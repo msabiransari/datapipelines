@@ -96,17 +96,12 @@ class PromotionReceiveService(
         val registry = requireNotNull(families.registry) { "PromotableFamilyRegistry is required for envelope v1 receive" }
         val promotable = portableFamily(registry, familyKey, push.formatVersion)
         val step = PromotionStepShape.check(push, promotable.descriptor)
+        // #1349 A2: an enrolled receiver admits a fresh page or shape step before its first ordinary or staged lookup.
+        designFence?.admit(workspace.id, familyKey)
         val port = families.of(familyKey)
         val decoded = decodeAndVerifyEntries(workspace.id, registry, promotable, port, step)
-
-        // A2 step 2: first look across live + staged outside transaction; run customer prechecks for ABSENT only.
         val firstLook = decoded.map { classify(workspace.id, familyKey, port, it) }
-        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw conflictOf(workspace.id, familyKey, port, it.first) }
-        val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
-        val absentDecoded = absentIndexes.map { decoded[it] }
-        refuseMissingDatasources(workspace.id, promotable, absentDecoded)
-        checkNamesOutsideLock(workspace.id, familyKey, port, decoded)
-        val preparedDecoded = runAbsentPrechecks(workspace.id, port, decoded, absentIndexes, peer.userId)
+        val preparedDecoded = precheckOutsideLock(workspace.id, promotable, port, decoded, firstLook, peer.userId)
 
         val run =
             PushRun(
@@ -613,6 +608,23 @@ class PromotionReceiveService(
                 )
             }
         }
+    }
+
+    /** A2 step 2: the first look across live + staged outside the transaction; customer prechecks run for ABSENT only. */
+    private fun precheckOutsideLock(
+        workspaceId: UUID,
+        promotable: PromotableFamily<*>,
+        port: PromotionStepPort,
+        decoded: List<DecodedEntry>,
+        firstLook: List<Look>,
+        actor: UUID,
+    ): List<DecodedEntry> {
+        val family = promotable.descriptor.key
+        decoded.zip(firstLook).firstOrNull { it.second == Look.CONFLICT }?.let { throw conflictOf(workspaceId, family, port, it.first) }
+        val absentIndexes = firstLook.indices.filter { firstLook[it] == Look.ABSENT }
+        refuseMissingDatasources(workspaceId, promotable, absentIndexes.map { decoded[it] })
+        checkNamesOutsideLock(workspaceId, family, port, decoded)
+        return runAbsentPrechecks(workspaceId, port, decoded, absentIndexes, actor)
     }
 
     private fun runAbsentPrechecks(

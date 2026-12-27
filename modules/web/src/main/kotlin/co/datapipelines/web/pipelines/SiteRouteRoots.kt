@@ -1,26 +1,23 @@
 package co.datapipelines.web.pipelines
 
 import co.datapipelines.dependencies.LogicalObjectKey
-import co.datapipelines.pages.WorkspaceContinuity
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.util.UUID
 
 /**
  * The enrolled root reader (#1349 P-10): every page version a site route of [workspace] retains, active or not and on an
- * enabled or disabled site, so a disabled but resumable exposure still counts. The read runs under the enrolled read
- * fence: the workspace is pinned before the statement and revalidated after it, so a confirmed hold refuses with 409
- * page.recovery_hold and pending or unverifiable continuity with 503 page.unavailable, and no roots are accepted.
+ * enabled or disabled site, so a disabled but resumable exposure still counts. It is one statement on the caller's
+ * connection and asks the witness nothing: both callers run it inside a metadata transaction, and the continuity proof is
+ * theirs, taken outside that transaction (the inventory's pin and revalidation, the receive step's reservation).
  */
 class SiteRouteRoots(
     private val jdbc: NamedParameterJdbcTemplate,
-    private val continuity: WorkspaceContinuity,
 ) : RetainedPageRoots {
     override fun visit(
         workspace: UUID,
         accept: (LogicalObjectKey, Int) -> Unit,
     ): Boolean {
-        val pin = continuity.pin(workspace)
         val roots =
             jdbc.query(
                 """
@@ -32,7 +29,6 @@ class SiteRouteRoots(
                 """.trimIndent(),
                 MapSqlParameterSource("workspace", workspace),
             ) { rs, _ -> rs.getString(1) to rs.getInt(2) }
-        continuity.revalidate(pin)
         roots.forEach { (name, version) -> accept(LogicalObjectKey.of(name), version) }
         return true
     }

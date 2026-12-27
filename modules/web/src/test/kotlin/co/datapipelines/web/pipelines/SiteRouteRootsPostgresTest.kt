@@ -3,15 +3,12 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.pages.WorkspaceSettlement
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.pages.ContinuityScope
-import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WorkspaceAuthority
-import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.SharedPostgres
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -28,7 +25,7 @@ import java.util.UUID
 /**
  * #1349 P-10: the enrolled root reader visits every page version a site route of the workspace retains, the active
  * route of an enabled site and the inactive route of a disabled (resumable) one alike, and nothing of another
- * workspace; under a confirmed hold it refuses with 409 page.recovery_hold before accepting any root.
+ * workspace. It reads the rows only; the continuity proof belongs to its callers.
  */
 class SiteRouteRootsPostgresTest {
     @TempDir
@@ -83,7 +80,7 @@ class SiteRouteRootsPostgresTest {
             route(workspace, disabled, page(workspace, "a-about", 1), 1, active = false)
         }
         settled(other) { route(other, site(other, "elsewhere-$tag", enabled = true), page(other, "c-other", 1), 1, active = true) }
-        roots = SiteRouteRoots(NamedParameterJdbcTemplate(jdbc), continuity)
+        roots = SiteRouteRoots(NamedParameterJdbcTemplate(jdbc))
     }
 
     @Test
@@ -93,15 +90,13 @@ class SiteRouteRootsPostgresTest {
         visited shouldBe listOf(LogicalObjectKey.of("a-about") to 1, LogicalObjectKey.of("b-home") to 2)
     }
 
+    /** The continuity proof is the caller's, outside its transaction: PromotionContinuityPostgresTest holds it there. */
     @Test
-    fun `a held workspace refuses before any root is accepted`() {
+    fun `the reader itself asks the witness nothing`() {
         peer.close(peer.observe(ContinuityScope(identity.installation, workspace)))
         val visited = mutableListOf<LogicalObjectKey>()
-        val refused = shouldThrow<DatapipelinesException> { roots.visit(workspace) { key, _ -> visited += key } }
-        refused.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
-        visited shouldBe emptyList()
-        roots.visit(other) { key, _ -> visited += key } shouldBe true
-        visited shouldBe listOf(LogicalObjectKey.of("c-other"))
+        roots.visit(workspace) { key, _ -> visited += key } shouldBe true
+        visited shouldBe listOf(LogicalObjectKey.of("a-about"), LogicalObjectKey.of("b-home"))
     }
 
     private fun site(

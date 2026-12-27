@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointRegistry
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.promotion.JdbcStagedVersionReservation
 import co.datapipelines.application.promotion.PromotionReceiveRepository
 import co.datapipelines.application.promotion.PromotionSendRepository
@@ -35,6 +36,7 @@ import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
 import co.datapipelines.web.pipelines.PromotionWireLimits
 import co.datapipelines.web.pipelines.RetainedPageInventory
 import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
@@ -103,6 +105,7 @@ class PromotionConfiguration {
         receiveRepository: PromotionReceiveRepository,
         retained: RetainedPageInventory,
         transactionManager: PlatformTransactionManager,
+        compatibility: ObjectProvider<DesignCompatibility>,
     ): PromotionInventoryService =
         PromotionInventoryService(
             workspaces = workspaces,
@@ -111,6 +114,7 @@ class PromotionConfiguration {
             authoringEnabled = authoringEnabled(environment),
             storedReleases = storedReleases,
             receiveRepository = receiveRepository,
+            continuity = compatibility.ifAvailable?.continuity,
             retained = retained,
             snapshot =
                 TransactionTemplate(transactionManager).apply {

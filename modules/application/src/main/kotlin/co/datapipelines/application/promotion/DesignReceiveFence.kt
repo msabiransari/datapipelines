@@ -12,6 +12,18 @@ import java.util.UUID
 class DesignReceiveFence(
     private val writer: DesignWriter,
 ) {
+    /**
+     * Refuses a fresh page or shape step on a held (409 page.recovery_hold) or pending or unverifiable (503
+     * page.unavailable) workspace. Called outside any transaction, before the step's first ordinary or staged lookup, so
+     * the answer reveals nothing about what is stored. The reservation of [around] still decides a later hold.
+     */
+    fun admit(
+        workspaceId: UUID,
+        family: FamilyKey,
+    ) {
+        if (family == BuiltInPromotableFamilies.PAGE.key || family == BuiltInPromotableFamilies.SHAPE.key) writer.admit(workspaceId)
+    }
+
     fun <T : Any> around(
         workspaceId: UUID,
         family: FamilyKey,

@@ -29,8 +29,8 @@ import java.time.Duration
 class PromotionExposureConfiguration {
     /**
      * Stock has no route writer and answers a complete, empty root set. An enrolled deployment reads its site routes
-     * under the enrolled read fence (#1349 P-10, [SiteRouteRoots]). An enrolled deployment without continuity answers an
-     * incomplete root set (never a complete empty one).
+     * (#1349 P-10, [SiteRouteRoots]); the continuity proof belongs to that read's callers. An enrolled deployment
+     * without continuity answers an incomplete root set (never a complete empty one).
      */
     @Bean
     fun retainedPageRoots(
@@ -46,7 +46,7 @@ class PromotionExposureConfiguration {
                 !startup.enrolled
             }
         }
-        return SiteRouteRoots(ceiling.jdbc, continuity)
+        return SiteRouteRoots(ceiling.jdbc)
     }
 
     @Bean
