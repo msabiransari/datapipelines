@@ -9,11 +9,19 @@ data class PageVersionPin(
     val version: Int,
 )
 
+/** A site exposure grant pinning a pipeline version (#1349 P-11): disclosed only when visible to the caller. */
+data class SiteGrantPin(
+    val siteId: UUID,
+    val grantId: UUID,
+)
+
 data class PageBlockers(
     val visible: List<PageVersionPin> = emptyList(),
     val concealed: Boolean = false,
+    /** Visible, current-installation site grants; a grant the caller may not see only sets [concealed]. */
+    val siteGrants: List<SiteGrantPin> = emptyList(),
 ) {
-    val blocked: Boolean get() = concealed || visible.isNotEmpty()
+    val blocked: Boolean get() = concealed || visible.isNotEmpty() || siteGrants.isNotEmpty()
 }
 
 /** Entity checks pass a null version. Version checks match the exact addressed pin. */
@@ -169,13 +177,20 @@ class PipelinePurgePinGuard(
         )
 
     /**
-     * The page part of [pinned]'s details: `referencing_pages` for visible versions only, and (#1349 P-11) a concealed
-     * reference admitted only as `pins_hidden`, never by identity or count.
+     * The page part of [pinned]'s details, the one disclosure projection every pinned surface uses: `referencing_pages`
+     * for visible versions only, `referencing_site_grants` (#1349 P-11) for visible current site grants only, each exactly
+     * `{site_id, grant_id}`, and a concealed reference admitted only as `pins_hidden`, never by identity or count.
      */
     private fun MutableMap<String, Any>.putPages(pages: PageBlockers) {
         if (pages.concealed) put("pins_hidden", true)
         if (pages.visible.isNotEmpty()) {
             put("referencing_pages", pages.visible.map { mapOf("page_id" to it.pageId.toString(), "version" to it.version) })
+        }
+        if (pages.siteGrants.isNotEmpty()) {
+            put(
+                "referencing_site_grants",
+                pages.siteGrants.map { mapOf("site_id" to it.siteId.toString(), "grant_id" to it.grantId.toString()) },
+            )
         }
     }
 }
