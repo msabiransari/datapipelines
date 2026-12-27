@@ -1,5 +1,8 @@
 package co.datapipelines.web.pipelines
 
+import co.datapipelines.application.pages.DesignCommands
+import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.StandardVersionedAdapter
 import co.datapipelines.dependencies.Deadline
@@ -9,6 +12,12 @@ import co.datapipelines.dependencies.PromotableExtensionTestSpi
 import co.datapipelines.dependencies.PromotableFamily
 import co.datapipelines.dependencies.PromotableFamilyDescriptor
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.ExpectedDesign
+import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.web.api.ApiException
 import co.datapipelines.web.release.PromotionProductionWiring
 import co.datapipelines.web.release.PromotionProductionWiring.withExtension
@@ -22,6 +31,7 @@ import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -34,7 +44,7 @@ import java.util.UUID
  * and every declared state has a source. The registries compared are the ones the application's own configurations assemble
  * ([PromotionProductionWiring]); the discovery consults none of them.
  *
- * States: active `PORTABLE` (the six System families), `LOCAL_ONLY` (schedule and datasource), and an evidenced
+ * States: active `PORTABLE` (the eight System families), `LOCAL_ONLY` (schedule and datasource), and an evidenced
  * `DEFERRED_PORTABLE` whose evidence must still be true ([DEFERRED_PORTABLE]).
  */
 class PromotionFamilyCompletenessTest {
@@ -65,7 +75,7 @@ class PromotionFamilyCompletenessTest {
         withClue(problems.joinToString("\n")) { problems.shouldBeEmpty() }
 
         registry.portableKeys shouldContainExactly PORTABLE
-        registry.portable.map { it.descriptor.rank } shouldContainExactly (1..6).toList()
+        registry.portable.map { it.descriptor.rank } shouldContainExactly ((1..6).toList() + listOf(8, 9))
         registry.localOnlyKeys shouldBe setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE)
     }
 
@@ -79,9 +89,12 @@ class PromotionFamilyCompletenessTest {
         loaded.fold(PromotionProductionWiring.context()) { runner, spi -> runner.withExtension(spi) }.run { context ->
             context.startupFailure.shouldBeNull()
             val extended = context.getBean(PromotableFamilyRegistry::class.java)
-            extended.portableKeys.size shouldBe 6 + loaded.size
-            extended.portableKeys.size shouldBe 7
-            extended.rankOf(extended.portableKeys.last()) shouldBe 7
+            extended.portableKeys.size shouldBe PORTABLE.size + loaded.size
+            extended.portableKeys.size shouldBe 9
+            val expected = PORTABLE.take(6) + FamilyKey("composite_rule") + PORTABLE.drop(6)
+            extended.portableKeys shouldContainExactly expected
+            extended.rankOf(FamilyKey("composite_rule")) shouldBe 7
+            extended.portable.map { it.descriptor.rank } shouldContainExactly (1..9).toList()
             fixtureProblems(discovered, loaded, extended).shouldBeEmpty()
 
             // Plant 3 — a service file that lost its line, and a family class that never had one.
@@ -287,6 +300,87 @@ class PromotionFamilyCompletenessTest {
     }
 
     @Test
+    fun `each portable family requires each of its release kinds independently`() {
+        val cascade = PORTABLE.filter { ReleaseFamily.fromWireOrNull(it.wire) != null }
+        cascade.size shouldBe 6
+        cascade.map { it.wire } shouldContainExactlyInAnyOrder ReleaseFamily.entries.map { it.wire }
+        val designs = PORTABLE - cascade.toSet()
+        designs shouldContainExactlyInAnyOrder listOf(FamilyKey("shape"), FamilyKey("page"))
+        val sources = PromotionCompletenessScanner(SOURCES).scan().releaseSources
+        for (family in PORTABLE) {
+            val required =
+                if (family in cascade) ReleaseSource.Kind.entries else listOf(ReleaseSource.Kind.PROVIDER, ReleaseSource.Kind.SERVICE)
+            for (kind in required) {
+                withClue("'$family' without its $kind sources") {
+                    val withheld = RELEASE_SOURCES.filter { (name, entry) -> entry.family == family && sources[name]?.kind == kind }.keys
+                    withheld.shouldNotBeEmpty()
+                    val findings = problems(classifications = CLASSIFICATIONS.copy(releaseSources = RELEASE_SOURCES - withheld))
+                    findings.filter { "has no release" in it } shouldBe
+                        listOf("active PORTABLE family '$family' has no release $kind in production sources")
+                }
+            }
+        }
+        for (family in designs) {
+            val planted = plant("Rogue.kt", "class Rogue : ReleaseParticipant")
+            val extra = RELEASE_SOURCES + serves(family, "Rogue")
+            problems(planted, CLASSIFICATIONS.copy(releaseSources = extra)) shouldHaveProblem
+                "family '$family' is outside the release cascade and declares a release PARTICIPANT"
+        }
+    }
+
+    @OptIn(co.datapipelines.application.pages.DesignReleaseEntry::class)
+    @Test
+    fun `each design declares its assembled provider and its own release service`() {
+        val sources = PromotionCompletenessScanner(SOURCES).scan().releaseSources
+        val commands = mockk<DesignCommands>()
+        val workspace = UUID.randomUUID()
+        val id = UUID.randomUUID()
+        val expected = ExpectedDesign(1, "digest", 1L)
+        val actor = UUID.randomUUID()
+        every { commands.release(any(), expected, actor) } answers { DesignHead(firstArg(), "test", 2L, 1) }
+        for (kind in listOf(DesignKind.SHAPE, DesignKind.PAGE)) {
+            val key = FamilyKey(kind.name.lowercase())
+            withClue("'$key'") {
+                val result =
+                    when (kind) {
+                        DesignKind.PAGE -> PageReleaseService(commands).release(workspace, id, expected, actor)
+                        DesignKind.SHAPE -> ShapeReleaseService(commands).release(workspace, id, expected, actor)
+                    }
+                result.address shouldBe DesignAddress(workspace, kind, id)
+                val provider = requireNotNull(assembled.second[key]).provider.javaClass.simpleName
+                val service =
+                    if (kind ==
+                        DesignKind.PAGE
+                    ) {
+                        PageReleaseService::class.java.simpleName
+                    } else {
+                        ShapeReleaseService::class.java.simpleName
+                    }
+                sources[provider]?.kind shouldBe ReleaseSource.Kind.PROVIDER
+                sources[service]?.kind shouldBe ReleaseSource.Kind.SERVICE
+                RELEASE_SOURCES.filterValues { it.family == key }.keys shouldBe setOf(provider, service)
+            }
+        }
+        val guarded = DesignCommands(mockk(), mockk(), mockk(), true, mockk())
+        shouldThrow<IllegalArgumentException> {
+            guarded.change(DesignAddress(workspace, DesignKind.PAGE, id), expected, DesignTransition.RELEASE, actor)
+        }
+    }
+
+    @Test
+    fun `each design has its own permanent version table and reserved production rank`() {
+        for ((key, rank) in listOf(FamilyKey("shape") to 8, FamilyKey("page") to 9)) {
+            val lost = CLASSIFICATIONS.copy(versionTables = ACTIVE_PRODUCTION_VERSION_TABLES - key)
+            problems(classifications = lost) shouldHaveProblem "authored version table '${key.wire}_versions'"
+            registry.rankOf(key) shouldBe rank
+            val collision = BuiltInPromotableFamilies.ALL.map { if (it.key == key) it.copy(rank = 1) else it }
+            shouldThrow<IllegalArgumentException> {
+                PromotableFamilyRegistry.assemble(collision, registry.families())
+            }.message shouldContain "duplicate family rank 1"
+        }
+    }
+
+    @Test
     fun `falsification guards catch invalid registry contracts`() {
         val spi = ServiceLoader.load(PromotableExtensionTestSpi::class.java).single()
         val family = spi.createFamily(StandardVersionedAdapter.factoryForBridge(InMemoryExtensionBridge(spi.declaration().key)))
@@ -388,6 +482,8 @@ class PromotionFamilyCompletenessTest {
                 FamilyKey.VISUALIZATION,
                 FamilyKey.DASHBOARD,
                 FamilyKey.API_ENDPOINT,
+                FamilyKey("shape"),
+                FamilyKey("page"),
             )
 
         /** Read once: the sources do not change while the tests run. */
@@ -402,6 +498,8 @@ class PromotionFamilyCompletenessTest {
                 FamilyKey.VISUALIZATION to "visualization_versions",
                 FamilyKey.DASHBOARD to "dashboard_versions",
                 FamilyKey.API_ENDPOINT to "published_endpoint_versions",
+                FamilyKey("shape") to "shape_versions",
+                FamilyKey("page") to "page_versions",
             )
 
         /**
@@ -473,13 +571,15 @@ class PromotionFamilyCompletenessTest {
 
         /** What each class the scan recognises as releasing, or reading a release of, an authored object serves. */
         private val RELEASE_SOURCES: Map<String, ReleaseSourceClassification> =
-            serves(
-                FamilyKey.TEMPLATE,
-                "TemplateReleaseParticipant",
-                "TemplateReleaseProvider",
-                "TemplateReleaseService",
-                "TemplateDependencySource",
-            ) +
+            serves(FamilyKey("shape"), "ShapeDependencyProvider", "ShapeReleaseService") +
+                serves(FamilyKey("page"), "PageDependencyProvider", "PageReleaseService") +
+                serves(
+                    FamilyKey.TEMPLATE,
+                    "TemplateReleaseParticipant",
+                    "TemplateReleaseProvider",
+                    "TemplateReleaseService",
+                    "TemplateDependencySource",
+                ) +
                 serves(FamilyKey.PARAMETER_SET, "ParameterSetReleaseParticipant", "ParameterSetReleaseProvider", "ParameterSetService") +
                 serves(
                     FamilyKey.PIPELINE,
@@ -505,6 +605,7 @@ class PromotionFamilyCompletenessTest {
                 ) +
                 serves(FamilyKey.SCHEDULE, "ScheduleDependencyProvider") +
                 serves(FamilyKey.DATASOURCE, "DatasourceDependencyProvider") +
+                everyFamily("DesignCommands", "the locked command both design release services call") +
                 everyFamily("ReleaseCoordinator", "runs the registered participants of whichever family is released") +
                 everyFamily("ReleaseSourceProvider", "adapts any family's dependency source to the graph") +
                 everyFamily("ReleaseReferences", "narrows any family's provider to its release references for a restore")

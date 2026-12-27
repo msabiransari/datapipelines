@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.93 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.94 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-25
 
 ---
 
@@ -3172,6 +3172,40 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **Post-settlement fence reactivation (#1325, #1293):** Ending a single tenant membership closes only `WriteFenceTargets.membership(ns, principalId, tenantId)` so sibling tenant writes survive. Reactivating a disabled principal, client, provider, binding, admission, or membership locks fences before installation/registry rows, refuses while any transition or admission on those fences remains unsettled (`409 settlement_pending`), and advances fence epochs cleanly after settlement while old sessions, admissions, and terminal rows stay closed.
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
 
+### 4.90 `shapes` (#1348, V82)
+
+Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
+`revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
+version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
+release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
+
+### 4.91 `shape_versions` (#1348, V82)
+
+`(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
+`shapes`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
+`schema_format` (1 for every shape), exact scoped dependencies in `pins_json` and local needs in `requirements_json`.
+The writer compares the draft digest under lock. Release freezes the body and pins. Record the author and creation
+instant and the update, release and discard actors and instants. A DRAFT has no release time. A RELEASED version
+keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
+includes delete for a checked draft purge.
+
+### 4.92 `pages` (#1348, V82)
+
+Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
+`revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
+version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
+release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
+
+### 4.93 `page_versions` (#1348, V82)
+
+`(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
+`pages`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
+`schema_format` (2 for an object-valued `demo`, 1 when absent), exact scoped dependencies in `pins_json` and local needs in `requirements_json`.
+The writer compares the draft digest under lock. Release freezes the body and pins. Record the author and creation
+instant and the update, release and discard actors and instants. A DRAFT has no release time. A RELEASED version
+keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
+includes delete for a checked draft purge.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3300,6 +3334,18 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `visualization_versions` | `uq_visualization_versions_one_draft` | explicit (partial, unique) | V42: the one-DRAFT rule of versioning §3.3 ([§4.29](#429-visualization_versions)) |
 | `dashboards` | `dashboards_pkey` | via PK | Lookup by id |
 | `dashboards` | `uq_dashboards_workspace_name` | via UNIQUE | V42: one name per workspace forever; the tree browse ([§4.30](#430-dashboards)) |
+| `shapes` | `pk_shapes` | via PK | permanent UUID |
+| `shapes` | `uq_shapes_workspace_name` | via UNIQUE | permanent workspace name |
+| `shapes` | `uq_shapes_workspace_id` | via UNIQUE | scoped version parent |
+| `shape_versions` | `pk_shape_versions` | via PK | object and version |
+| `shape_versions` | `uq_shape_versions_scope` | via UNIQUE | workspace, object and version for current pointer |
+| `shape_versions` | `uq_shape_versions_draft` | partial unique | one draft per workspace and object |
+| `pages` | `pk_pages` | via PK | permanent UUID |
+| `pages` | `uq_pages_workspace_name` | via UNIQUE | permanent workspace name |
+| `pages` | `uq_pages_workspace_id` | via UNIQUE | scoped version parent |
+| `page_versions` | `pk_page_versions` | via PK | object and version |
+| `page_versions` | `uq_page_versions_scope` | via UNIQUE | workspace, object and version for current pointer |
+| `page_versions` | `uq_page_versions_draft` | partial unique | one draft per workspace and object |
 | `dashboard_versions` | `dashboard_versions_pkey` | via PK | `(dashboard_id, version)` — every version read |
 | `dashboard_versions` | `uq_dashboard_versions_one_draft` | explicit (partial, unique) | V42: the one-DRAFT rule ([§4.31](#431-dashboard_versions)) |
 | `dashboard_versions` | `idx_dashboard_versions_pins` | explicit (GIN, expression) | V46 (#331): the pins path the containment probe reads — `body_json -> 'visualizations' @> :probe` — as a bitmap index scan (the visualization purge/discard/restore guards and `visualizations_get`'s `used_by`); the batched page answer reads the pins whole and does not use it |
@@ -3497,6 +3543,10 @@ table and the test's expected-table list in the same commit.
 | `visualizations` | promotable | Visualization | `current_version` (sticky; versioning §3.4) | `id` (UUID, portable — an import keeps it; C29 refuses a taken one) | The index over the current body; promotion order templates → parameter sets → pipelines → visualizations → dashboards (D61) |
 | `visualization_versions` | promotable | Visualization | per-visualization `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an import validates against the TARGET's templates (spec §12) and lands RELEASED |
 | `dashboards` | promotable | Dashboard | `current_version` (sticky) | `id` (UUID, portable) | The index over the current body; promoted last (D61) |
+| `shapes` | promotable | Shape | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `ShapeReleaseService`. |
+| `shape_versions` | promotable | Shape | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `ShapeReleaseService`. |
+| `pages` | promotable | Page | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `PageReleaseService`. |
+| `page_versions` | promotable | Page | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `PageReleaseService`. |
 | `dashboard_versions` | promotable | Dashboard | per-dashboard `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an export carries its pinned visualizations and REFERENCES its pipelines and set (spec §12) |
 | `visualization_test_runs` | environment-local | Visualization | — | — | Test evidence qualifies a release in the environment that ran it; the released version travels, its evidence does not |
 | `visualization_test_screenshots` | environment-local | Visualization | — | — | A run's image — the run's classification |
@@ -4220,6 +4270,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.94 | #1348 | V82 adds private page and shape designs and version history (§4.90–§4.93, §5, §5A). |
 | 2026-12-21 | v1.93 | 1020 (#1020) — renumbered at merge after #996's v1.92 | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |
 | 2026-12-18 | v1.91 | startup order (#1293 round 5) | §Business V2: the provider configuration import commits between the public and the Business migration; the issuer backfill's ambiguous branch is unreachable under `uq_auth_providers_oidc_issuer`. No DDL change. Status line corrected from v1.89 (v1.90 had not raised it). |

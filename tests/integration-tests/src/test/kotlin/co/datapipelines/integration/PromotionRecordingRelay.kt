@@ -111,6 +111,9 @@ class PromotionRecordingRelay(
     /** The pushes recorded at or after [since], in order. */
     fun pushes(since: Int = 0): List<Exchange> = since(since).filter { it.isPush }
 
+    /** Optional fixture edits apply only after reading the real target response. */
+    @Volatile var mapInventory: ((String) -> String)? = null
+
     private fun relay(exchange: HttpExchange) {
         exchange.use {
             val body = exchange.requestBody.use { it.readAllBytes() }
@@ -140,7 +143,12 @@ class PromotionRecordingRelay(
                 }
             }
             answer.headers().firstValue("Content-Type").ifPresent { exchange.responseHeaders.add("Content-Type", it) }
-            val bytes = answer.body()
+            val bytes =
+                if (recorded.isInventoryRead) {
+                    mapInventory?.invoke(checkNotNull(recorded.answer))?.toByteArray() ?: answer.body()
+                } else {
+                    answer.body()
+                }
             exchange.sendResponseHeaders(answer.statusCode(), if (bytes.isEmpty()) -1 else bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }

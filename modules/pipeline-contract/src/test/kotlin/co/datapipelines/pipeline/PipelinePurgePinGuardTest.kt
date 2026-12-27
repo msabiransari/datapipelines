@@ -102,6 +102,32 @@ class PipelinePurgePinGuardTest {
     }
 
     @Test
+    fun `a page refuses the pinned version and the whole pipeline without disclosing a concealed version`() {
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
+        val page = UUID.randomUUID()
+        val references =
+            PipelinePageReferences { workspace, name, number ->
+                workspace shouldBe WORKSPACE
+                name shouldBe NAME
+                when (number) {
+                    2 -> PageBlockers(listOf(PageVersionPin(page, 4)))
+                    null -> PageBlockers(concealed = true)
+                    else -> PageBlockers()
+                }
+            }
+        val guarded = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins, references)
+        val exact = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        exact.details["referencing_pages"] shouldBe listOf(mapOf("page_id" to page.toString(), "version" to 4))
+        val whole = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2, entityPurge = true) }
+        whole.code shouldBe PipelineErrorCodes.Versioning.PINNED
+        whole.details.containsKey("referencing_pages") shouldBe false
+        whole.message.orEmpty().contains(page.toString()) shouldBe false
+        (exact.details - "referencing_pages") shouldBe whole.details
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 3) } returns emptyList()
+        guarded.refuseIfPinned(WORKSPACE, record, 3)
+    }
+
+    @Test
     fun `nothing pinning passes`() {
         every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
         val quiet = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins)

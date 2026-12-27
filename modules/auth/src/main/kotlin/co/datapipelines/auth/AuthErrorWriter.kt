@@ -55,6 +55,7 @@ class AuthErrorWriter(
         details: Map<String, Any?> = emptyMap(),
     ) {
         if (response.isCommitted) return
+        if (SecurityHeaders.refuseSample(request, response, status)) return
         val correlationId = correlationId(request)
         response.status = status
         response.contentType = MediaType.APPLICATION_JSON_VALUE

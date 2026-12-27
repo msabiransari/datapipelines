@@ -1,0 +1,243 @@
+package co.datapipelines.application.pages
+
+import co.datapipelines.pages.BodyOrigin
+import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignAdmission
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignReferences
+import co.datapipelines.pages.DesignRepository
+import co.datapipelines.pages.DesignResolver
+import co.datapipelines.pages.DesignStatus
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.ExpectedDesign
+import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PortableDesign
+import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.typesystem.DatapipelinesException
+import java.sql.Connection
+import java.util.UUID
+
+/** Only the two family services own the public release verb. */
+@RequiresOptIn(message = "Release through the family's release service", level = RequiresOptIn.Level.ERROR)
+@Target(AnnotationTarget.FUNCTION)
+annotation class DesignReleaseEntry
+
+/** Access to this command is private to the authenticated orchestration layer. No operator route in P2. */
+data class DesignEdit(
+    val address: DesignAddress,
+    val actor: UUID,
+    val expectedDigest: String?,
+)
+
+/** One authoritative validation per command. No caller-provided compiled plan crosses a write boundary. */
+class DesignCommands(
+    private val writer: DesignWriter,
+    private val compilation: DesignCompilation,
+    private val admission: DesignAdmission,
+    private val authoring: Boolean,
+    private val selection: ProtectedSelectionPort,
+) {
+    fun validate(
+        address: DesignAddress,
+        body: ByteArray,
+    ): CompileResult =
+        writer.locked(address) { db ->
+            compilation.compile(db, address, DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, body)
+        }
+
+    fun save(
+        edit: DesignEdit,
+        body: ByteArray,
+    ): DesignHead =
+        writer.locked(edit.address) { db ->
+            val candidate = compilation.compile(db, edit.address, DesignOperation.SAVE, BodyOrigin.SUBMITTED, body).requireCandidate()
+            store(db).saveDraft(edit.address, candidate, edit.expectedDigest, edit.actor)
+        }
+
+    /** Validate received bytes in their destination workspace before the caller may materialize or stage the version. */
+    fun receive(
+        address: DesignAddress,
+        body: ByteArray,
+        insert: (Connection, CompileResult.Compiled) -> DesignHead,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val decoded = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, body)
+            val candidate = decoded.requireCandidate()
+            admission.save(address, candidate)
+            insert(db, candidate)
+        }
+
+    /** Recheck the addressed bytes and revision under the same lock as the write. */
+    @DesignReleaseEntry
+    fun release(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+    ): DesignHead = transition(address, expected, DesignTransition.RELEASE, actor)
+
+    fun change(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+        actor: UUID,
+    ): DesignHead {
+        require(operation != DesignTransition.RELEASE) { "Release through the family's release service" }
+        return transition(address, expected, operation, actor)
+    }
+
+    /** Preview the exact private pointer change. Commit repeats admission under the same writer discipline. */
+    fun plan(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            val projected = repository.plan(address, expected, operation)
+            checkPins(db, version, operation)
+            if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) validateStored(db, version)
+            if (operation == DesignTransition.SWITCH) checkDirectSelection(selection, version)
+            projected
+        }
+
+    private fun validateStored(
+        db: Connection,
+        version: DesignVersion,
+    ): CompileResult.Compiled {
+        val address = version.head.address
+        val result = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, version.canonical)
+        val compiled = result.requireCandidate()
+        if (compiled.design.digest != version.digest) conflict(address.kind)
+        return compiled
+    }
+
+    private fun checkPins(
+        db: Connection,
+        version: DesignVersion,
+        operation: DesignTransition,
+    ) {
+        val head = version.head
+        if (head.address.kind != DesignKind.SHAPE || operation !in REMOVALS) return
+        val references = DesignReferences(db, head.address.workspaceId)
+        if (references.pagePins("shape", head.name, version.version).isNotEmpty() ||
+            references.stagedPagePins("shape", head.name, version.version)
+        ) {
+            throw DatapipelinesException(PagesErrorCodes.SHAPE_CONFLICT, "A retained page references this version")
+        }
+    }
+
+    private fun transition(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        operation: DesignTransition,
+        actor: UUID,
+    ): DesignHead =
+        writer.locked(address) { db ->
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            checkPins(db, version, operation)
+            if (operation == DesignTransition.RELEASE || operation == DesignTransition.RESTORE) {
+                val compiled = validateStored(db, version)
+                if (operation == DesignTransition.RELEASE) {
+                    compilation.probe(address, compiled)?.let { failure ->
+                        val details = failure.binding?.let { mapOf("binding" to it) }.orEmpty()
+                        throw DatapipelinesException(failure.code, "Page release probe failed", details)
+                    }
+                }
+            }
+            if (operation == DesignTransition.SWITCH && version.status == DesignStatus.RELEASED) {
+                checkDirectSelection(selection, version)
+            }
+            repository.transition(address, expected, operation, actor)
+        }
+
+    private fun store(db: Connection): PostgresDesignRepository = PostgresDesignRepository(db, admission, authoring)
+
+    /** A sender re-resolves the exact frozen pins, including for a retry after a deployment change. */
+    fun portable(
+        address: DesignAddress,
+        version: Int,
+    ): PortableDesign =
+        writer.locked(address) { db ->
+            val stored = store(db).find(address, version) ?: conflict(address.kind)
+            val release = PortableDesign.released(stored)
+            val compiled = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, release.definition)
+            release.verify(compiled.requireCandidate())
+            release
+        }
+
+    fun checkIncoming(
+        db: Connection,
+        address: DesignAddress,
+        release: PortableDesign,
+        staged: DesignResolver? = null,
+    ): CompileResult.Compiled {
+        val result = compilation.compile(db, address, DesignOperation.RECEIVE, BodyOrigin.SUBMITTED, release.definition, staged)
+        val candidate = result.requireCandidate()
+        if (release.pins != candidate.pins) conflict(address.kind)
+        release.verify(candidate)
+        admission.save(address, candidate)
+        return candidate
+    }
+
+    private fun addressed(
+        repository: DesignRepository,
+        address: DesignAddress,
+        expected: ExpectedDesign,
+    ): DesignVersion {
+        val head = repository.lock(address)
+        val target = repository.find(address, expected.version)
+        if (head == null || target == null) {
+            val code = if (address.kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
+            throw DatapipelinesException(code, "Design not found")
+        }
+        if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
+        return target
+    }
+
+    private fun conflict(kind: DesignKind): Nothing {
+        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_CONFLICT else PagesErrorCodes.SHAPE_CONFLICT
+        throw DatapipelinesException(code, "The design has changed")
+    }
+}
+
+private val REMOVALS = setOf(DesignTransition.DISCARD, DesignTransition.PURGE)
+
+/** Keep the compiler's ordered field diagnostics for a trusted caller. Only the wrapper code crosses the boundary. */
+class DesignRefusal(
+    code: String,
+    val issues: List<co.datapipelines.pages.DesignIssue>,
+) : DatapipelinesException(code, "Design refused")
+
+private fun CompileResult.requireCandidate(): CompileResult.Compiled =
+    when (this) {
+        is CompileResult.Compiled -> {
+            this
+        }
+
+        is CompileResult.LimitRefused -> {
+            throw DatapipelinesException(code, "Design limit exceeded", mapOf("setting" to setting.key, "limit" to limit))
+        }
+
+        is CompileResult.Invalid -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        is CompileResult.Conflict -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        is CompileResult.Incompatible -> {
+            throw DesignRefusal(code, issues)
+        }
+
+        else -> {
+            throw DatapipelinesException(checkNotNull(code), "Design refused")
+        }
+    }

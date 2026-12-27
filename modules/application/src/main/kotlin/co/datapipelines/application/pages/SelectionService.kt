@@ -1,0 +1,54 @@
+package co.datapipelines.application.pages
+
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.ExpectedDesign
+import java.util.UUID
+
+/** The transport binds the actor and workspace before addressing a single version. */
+data class SelectionCommand(
+    val address: DesignAddress,
+    val operation: DesignTransition,
+    val expected: ExpectedDesign,
+    val actor: UUID,
+)
+
+/** The private deployment has no site tenant. A later operational assembly must own both pointers. */
+data class DesignReceipt(
+    val id: UUID,
+    val designRevision: Long,
+    val currentVersion: Int?,
+)
+
+/** A plan is an observation only. Commit evaluates the addressed transition again under the workspace lock. */
+class SelectionService(
+    private val commands: DesignCommands,
+    private val pages: PageReleaseService,
+    private val shapes: ShapeReleaseService,
+) {
+    fun plan(request: SelectionCommand): DesignReceipt = commands.plan(request.address, request.expected, request.operation).receipt()
+
+    fun commit(request: SelectionCommand): DesignReceipt {
+        val address = request.address
+        val expected = request.expected
+        val actor = request.actor
+        val head =
+            when (request.operation) {
+                DesignTransition.RELEASE -> {
+                    when (address.kind) {
+                        DesignKind.PAGE -> pages.release(address.workspaceId, address.id, expected, actor)
+                        DesignKind.SHAPE -> shapes.release(address.workspaceId, address.id, expected, actor)
+                    }
+                }
+
+                else -> {
+                    commands.change(address, expected, request.operation, actor)
+                }
+            }
+        return head.receipt()
+    }
+
+    private fun DesignHead.receipt() = DesignReceipt(address.id, revision, currentVersion)
+}

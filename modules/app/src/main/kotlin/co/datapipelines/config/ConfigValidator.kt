@@ -1,6 +1,8 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
+import co.datapipelines.web.config.PagesProperties
+import co.datapipelines.web.config.PagesStartup
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -29,10 +31,11 @@ class ConfigValidator(
     private val containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
 ) {
     private val log = LoggerFactory.getLogger(ConfigValidator::class.java)
+    internal val pagesStartup = PagesStartup(environment)
 
     @PostConstruct
     fun validateOnStartup() {
-        val report = validate(snapshotFrom(environment, containerMemoryLimit))
+        val report = validate(startupSnapshot(environment, containerMemoryLimit, pagesStartup))
         report.warnings.forEach { log.warn(it) }
         report.notices.forEach { log.info(it) }
         if (report.violations.isNotEmpty()) {
@@ -93,8 +96,9 @@ class ConfigValidator(
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
+         * 62 since #1348 added Pages enrollment pin and independent limit validation (§7).
          */
-        internal const val CHECK_COUNT = 60
+        internal const val CHECK_COUNT = 62
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -191,7 +195,17 @@ class ConfigValidator(
             SchedulerNotificationRules.checkSchedulerNotifications(snapshot, violations)
             // §3.36 (#785/#804/#957/#819) & §3.37 (#1292) — lake, scheduler maintenance, memory admission, and Business switch.
             validateLakeAndBusiness(snapshot, violations, notices)
+            snapshot.pagesAdmission.checkPagesAdmission(violations)
+            snapshot.pagesCapabilitiesViolation?.let { violations += it }
+            checkPagesLimits(snapshot, violations)
             return ValidationReport(violations, warnings, notices)
+        }
+
+        private fun checkPagesLimits(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            violations += snapshot.pagesLimitViolations
         }
 
         private fun validateLakeAndBusiness(
@@ -791,6 +805,13 @@ class ConfigValidator(
         internal fun snapshotFrom(
             environment: Environment,
             containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
+        ): ConfigSnapshot = startupSnapshot(environment, containerMemoryLimit, PagesStartup(environment))
+
+        @Suppress("LongMethod")
+        private fun startupSnapshot(
+            environment: Environment,
+            containerMemoryLimit: ContainerMemoryLimitSource,
+            pagesStartup: PagesStartup,
         ): ConfigSnapshot =
             ConfigSnapshot(
                 datasourceUrl = environment.getProperty("spring.datasource.url"),
@@ -955,6 +976,9 @@ class ConfigValidator(
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
                 resultRetention = ResultRetentionRules.snapshot(environment),
+                pagesAdmission = PagesAdmissionRules.read(environment),
+                pagesCapabilitiesViolation = pagesStartup.violation(),
+                pagesLimitViolations = PagesProperties.violations(environment),
                 businessEnabledRaw = environment.getProperty(BusinessRules.ENABLED_KEY),
                 businessTrustedOrigins = businessTrustedOriginsOf(environment),
             ).withMetadataDatabase(environment)
@@ -1072,6 +1096,9 @@ class ConfigValidator(
 
 /** Everything §7 checks, lifted out of the `Environment` so the rules are testable as data. */
 internal data class ConfigSnapshot(
+    val pagesAdmission: PagesAdmissionRules = PagesAdmissionRules(),
+    val pagesCapabilitiesViolation: String? = null,
+    val pagesLimitViolations: List<String> = emptyList(),
     val datasourceUrl: String?,
     val datasourceUsername: String?,
     val datasourcePassword: String?,

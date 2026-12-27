@@ -249,6 +249,7 @@ class FlywayMigrationIntegrationTest {
                 // #1293 (V77) — shared identity provider registry, versions, commands and audit:
                 // auth_registry_state, auth_providers, auth_provider_versions, auth_registry_commands, auth_registry_audit.
                 "77|provider registry|true",
+                "82|page and shape designs|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2664,6 +2665,10 @@ class FlywayMigrationIntegrationTest {
         // In-any-order for the same collation reason as the index assertion below.
         tables shouldContainExactlyInAnyOrder
             listOf(
+                "pages",
+                "page_versions",
+                "shapes",
+                "shape_versions",
                 "api_keys",
                 "audit_log",
                 // #1293 (V77) — shared identity provider registry, versions, commands and audit (metadata-db §4.85–§4.89).
@@ -2818,6 +2823,18 @@ class FlywayMigrationIntegrationTest {
         // which is the collation trap this project has already paid for once.
         indexes shouldContainExactlyInAnyOrder
             listOf(
+                "pages.pk_pages",
+                "pages.uq_pages_workspace_name",
+                "pages.uq_pages_workspace_id",
+                "shapes.pk_shapes",
+                "shapes.uq_shapes_workspace_name",
+                "shapes.uq_shapes_workspace_id",
+                "shape_versions.pk_shape_versions",
+                "shape_versions.uq_shape_versions_scope",
+                "shape_versions.uq_shape_versions_draft",
+                "page_versions.pk_page_versions",
+                "page_versions.uq_page_versions_scope",
+                "page_versions.uq_page_versions_draft",
                 "api_keys.api_keys_pkey",
                 // Keys v2 (V37, A18): live `(workspace_id, name)` is unique — the mint's V31
                 // index is gone with the login mint.
@@ -3356,6 +3373,17 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_enroll_auth_expiry",
                 "chk_member_mfa_enroll_auth_via",
                 // #376 (V48) — the evaluation history's state machine, closed lists and the outcomes bound (§4.37/§4.38).
+                "chk_page_versions_body",
+                "chk_page_versions_discard",
+                "chk_page_versions_format",
+                "chk_page_versions_hash",
+                "chk_page_versions_pins",
+                "chk_page_versions_release",
+                "chk_page_versions_requirements",
+                "chk_page_versions_status",
+                "chk_page_versions_version",
+                "chk_pages_name",
+                "chk_pages_revision",
                 "chk_parameter_evaluation_queries_codes",
                 "chk_parameter_evaluation_queries_outcome",
                 "chk_parameter_evaluations_caller",
@@ -3475,6 +3503,17 @@ class FlywayMigrationIntegrationTest {
                 // 7b (V33) created it as chk_transform_blocks; script-node-rename (V50) renamed
                 // it — the blocks exist exactly on the script types (metadata-db §4.9).
                 "chk_script_blocks",
+                "chk_shape_versions_body",
+                "chk_shape_versions_discard",
+                "chk_shape_versions_format",
+                "chk_shape_versions_hash",
+                "chk_shape_versions_pins",
+                "chk_shape_versions_release",
+                "chk_shape_versions_requirements",
+                "chk_shape_versions_status",
+                "chk_shape_versions_version",
+                "chk_shapes_name",
+                "chk_shapes_revision",
                 "chk_status",
                 "chk_template_type",
                 "chk_template_versions_discard_stamps",

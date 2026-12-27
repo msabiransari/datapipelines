@@ -58,6 +58,10 @@ enum class PagesTextKey(
     INVALID_SELECTOR("pages.invalid.selector", "{field} is chosen by the server and cannot be set here."),
 
     // ---- status and refusal documents (B §7) --------------------------------------------------------------------
+    STATUS_BAD_REQUEST("pages.status.bad_request", "The sample request is invalid."),
+    STATUS_UNAUTHORIZED("pages.status.unauthorized", "Sign in to view this sample."),
+    STATUS_FORBIDDEN("pages.status.forbidden", "Access to this sample is denied."),
+    STATUS_CHANGED("pages.status.changed", "This version has changed. Select it again."),
     STATUS_NOT_FOUND("pages.status.not_found", "Page not found"),
     STATUS_UNAVAILABLE("pages.status.unavailable", "This page is unavailable. Try again shortly."),
     STATUS_LIMIT_EXCEEDED("pages.status.limit_exceeded", "This page is larger than this deployment allows."),

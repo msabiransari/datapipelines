@@ -399,6 +399,21 @@ KUBECONFORM="$WORK/kubeconform/kubeconform"
 [ -x "$KUBECONFORM" ] || { echo "helm-check: FAIL — $KC_ASSET did not contain kubeconform at its root (packaging layout changed?)" >&2; exit 2; }
 KC_CACHE="$WORK/kubeconform-cache"
 
+# Opt in to the packaged deployment probe only after verifying the chart toolchain.
+if [[ ${1:-} == --pages-mode-guard ]]; then
+  if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set-string pages.admissionMode=unknown \
+    >"$WORK/mode.out" 2>"$WORK/mode.err"; then
+    echo "Chart accepted unknown admission mode" >&2
+    exit 1
+  fi
+  grep -F 'admissionMode' "$WORK/mode.err"
+  exit 0
+fi
+if [[ ${1:-} == --pages-stock-boot ]]; then
+  bash scripts/compose-env-audit.sh --pages-stock-boot "$HELM" "$CHART_DIR"
+  exit 0
+fi
+
 fails=0
 verdict() {  # verdict <case-label> <ok:0|1> <the assertion that decided it>
   if [ "$2" -eq 0 ]; then
@@ -676,6 +691,35 @@ else
   fi
 fi
 if [ "$rc" -eq 0 ]; then kc_validate "(a) defaults" "$WORK/a.out"; fi
+
+# Pages inherits the packaged settings without injecting a launcher policy into the default release.
+if grep -Eq '(DP_PAGES_|DATAPIPELINES_PAGES_)' "$WORK/a.out"; then
+  verdict "(pages) stock omissions" 1 "launcher or budget override appeared in the default pod"
+else
+  verdict "(pages) stock omissions" 0 "packaged defaults, no launcher pair"
+fi
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+  --set pages.maxComponents=11 --set replicaCount=3 --set pages.admissionMode=stock \
+  --set pages.fleetConfigMap=checked-pages --set pages.fleetCapabilitiesFile=/protected/inventory.json \
+  --set-string pages.fleetCapabilitiesSha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  >"$WORK/pages.out"
+if grep -Fq 'replicas: 3' "$WORK/pages.out" &&
+   grep -A1 'name: DATAPIPELINES_PAGES_MAX_COMPONENTS$' "$WORK/pages.out" | grep -Fq 'value: "11"' &&
+   grep -A1 'name: DP_PAGES_ADMISSION_MODE$' "$WORK/pages.out" | grep -Fq 'value: "stock"' &&
+   grep -A1 'name: DP_PAGES_FLEET_CAPABILITIES_FILE$' "$WORK/pages.out" | grep -Fq 'value: "/protected/inventory.json"' &&
+   grep -A1 'name: DP_PAGES_FLEET_CAPABILITIES_SHA256$' "$WORK/pages.out" | grep -Fq 'value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' &&
+   grep -A3 'name: pages-fleet$' "$WORK/pages.out" | grep -Fq 'readOnly: true'; then
+  verdict "(pages) explicit budgets and fleet" 0 "independent chart override, checked pair and read-only file"
+else
+  verdict "(pages) explicit budgets and fleet" 1 "deployment differs from private Pages inputs"
+fi
+kc_validate "(pages) override" "$WORK/pages.out"
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.maxComponents=0 >"$WORK/pages-invalid.out" 2>"$WORK/pages-invalid.err" ||
+   ! grep -Fq 'maxComponents' "$WORK/pages-invalid.err" || ! grep -qi 'schema' "$WORK/pages-invalid.err" || [ -s "$WORK/pages-invalid.out" ]; then
+  verdict "(pages) schema" 1 "zero components must fail schema validation before rendering"
+else
+  verdict "(pages) schema" 0 "component minimum rejected by values.schema.json"
+fi
 
 # (a-off) the egress proxy off — the pre-#845 default contract: no env: block.
 rc=0

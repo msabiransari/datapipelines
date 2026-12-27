@@ -31,6 +31,19 @@ class ShellRenderTest {
     private val engine = ShellRenderFixture.engine()
 
     @Test
+    fun `a session without a selected workspace has no private Pages rail or panel`() {
+        val context =
+            webContext().apply {
+                fillList()
+                setVariable("activeWorkspaceId", null)
+            }
+        val html = engine.process("pipelines/list", context)
+        html.contains("data-nav-section=\"/pages\"") shouldBe false
+        html.contains("data-browser-family=\"pages\"") shouldBe false
+        html.contains("nav-tree-pages") shouldBe false
+    }
+
+    @Test
     fun `every app page renders the boost shell on nav and main`() {
         val html = engine.process("pipelines/list", webContext().apply { fillList() })
 
@@ -60,6 +73,7 @@ class ShellRenderTest {
                 "Dashboards" to "boxes",
                 "Visualizations" to "chart-line",
                 "Parameter Sets" to "sliders-horizontal",
+                "Pages" to "file",
             )
         for ((label, glyph) in glyphs) {
             html shouldContain "data-browser-label=\"$label\" data-browser-glyph=\"$glyph\""
@@ -420,6 +434,7 @@ class ShellRenderTest {
 
     private fun WebContext.fillList() {
         ShellRenderFixture.fillList(this)
+        setVariable("activeWorkspaceId", "123e4567-e89b-12d3-a456-426614174000")
     }
 
     private fun WebContext.fillLogin() {
@@ -491,12 +506,12 @@ class ShellRenderTest {
 
     /**
      * #554 (record §3, §7): the resource browser is the menu's SIBLING, outside the boosted
-     * #app-main, hosting the five REST-tree panels with their #350 ids and `data-nav-tree` — the
+     * #app-main, hosting the six REST-tree panels with their #350 ids and `data-nav-tree` — the
      * active family's visible, the rest `hidden` — then the footer's View all for that family,
      * the width reset, and the separator on the browser/content boundary.
      */
     @Test
-    fun `the browser column hosts the five tree panels outside main, the active family visible`() {
+    fun `the browser column hosts the six tree panels outside main, the active family visible`() {
         val html = engine.process("pipelines/list", webContext().apply { fillList() })
         val shell = html.substringAfter("<div class=\"app-shell\"")
         val browser =
@@ -513,7 +528,8 @@ class ShellRenderTest {
         browser.substringBefore(">") shouldNotContain "hidden"
 
         val panels = PANEL.findAll(browser).toList()
-        panels.map { it.groupValues[1] } shouldBe listOf("pipelines", "templates", "dashboards", "visualizations", "parameter-sets")
+        panels.map { it.groupValues[1] } shouldBe
+            listOf("pipelines", "templates", "dashboards", "visualizations", "parameter-sets", "pages")
         panels.forEach { panel ->
             panel.groupValues[2] shouldBe panel.groupValues[1]
             panel.value shouldContain "data-nav-workspace=\"acme\""

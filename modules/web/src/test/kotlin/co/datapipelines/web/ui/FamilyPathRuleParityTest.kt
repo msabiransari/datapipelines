@@ -25,9 +25,10 @@ class FamilyPathRuleParityTest {
     fun `AppNav agrees with the shared family path fixture`() {
         familyPaths.forEach { row ->
             withClue("AppNav path=${row.path}") {
-                AppNav.ITEMS.filter { AppNav.matches(it.section, row.path) }.map { it.section } shouldBe listOfNotNull(row.section)
+                AppNav.ITEMS.filter { AppNav.matches(it.section, row.path, workspace) }.map { it.section } shouldBe
+                    listOfNotNull(row.section)
                 val item = row.section?.let { AppNav.bySection(it).shouldNotBeNull() }
-                AppNav.crumbFor(row.path) shouldBe
+                AppNav.crumbFor(row.path, workspace) shouldBe
                     if (item != null) item.group to item.label else offRailCrumbs[row.path]?.let { null to it }
             }
         }
@@ -42,9 +43,10 @@ class FamilyPathRuleParityTest {
                         "pipelines/list",
                         ShellRenderFixture.context().apply {
                             ShellRenderFixture.fillList(this)
+                            setVariable("activeWorkspaceId", workspace)
                             setVariable("currentPath", row.path)
-                            setVariable("crumbGroup", AppNav.crumbFor(row.path)?.first)
-                            setVariable("crumbPage", AppNav.crumbFor(row.path)?.second)
+                            setVariable("crumbGroup", AppNav.crumbFor(row.path, workspace)?.first)
+                            setVariable("crumbPage", AppNav.crumbFor(row.path, workspace)?.second)
                         },
                     )
                 val active = Regex("""<a [^>]*class="app-nav-link active"[^>]*>""").findAll(html).toList()
@@ -67,6 +69,8 @@ class FamilyPathRuleParityTest {
         val family: String?,
     )
 
+    private val workspace = "123e4567-e89b-12d3-a456-426614174000"
+
     private val familyPaths =
         requireNotNull(javaClass.getResourceAsStream("/shell/family-path-rule.json")) {
             "Missing shared family path fixture"
@@ -84,7 +88,7 @@ class FamilyPathRuleParityTest {
         mapOf("/settings/api-keys" to "API keys", "/api-keys" to "API keys", "/settings/password" to "Password", "/settings" to "Settings")
 
     private companion object {
-        const val FAMILY_PATH_FLOOR = 96
+        const val FAMILY_PATH_FLOOR = 106
         val PANEL = Regex("""<div class="app-nav-tree app-browser-tree" id="nav-tree-([a-z-]+)" data-nav-tree="([a-z-]+)"[^>]*>""")
     }
 }

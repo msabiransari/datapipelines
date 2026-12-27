@@ -100,6 +100,11 @@ internal object PromotionProductionWiring {
 
     private val COLLABORATORS: List<KClass<*>> =
         listOf(
+            co.datapipelines.application.pages.DesignCommands::class,
+            co.datapipelines.application.pages.DesignBrowser::class,
+            co.datapipelines.application.pages.DesignWriter::class,
+            co.datapipelines.application.pages.DesignCompatibility::class,
+            co.datapipelines.web.config.PagesStartup::class,
             WorkspaceRepository::class,
             ParameterSetRepository::class,
             VisualizationRepository::class,

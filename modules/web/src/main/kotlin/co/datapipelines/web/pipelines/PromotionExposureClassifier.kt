@@ -55,7 +55,7 @@ class PromotionExposureClassifier(
             }
         }
         markDirectPlanStaged(workspaceId, plan, target, registry, readSourceDef, staged)
-        propagatePlanStaging(plan, stepByRelease, stepByObject, staged)
+        propagatePlanStaging(plan, stepByRelease, stepByObject, staged, target)
         return staged.toList()
     }
 
@@ -72,13 +72,29 @@ class PromotionExposureClassifier(
         lockedPinView: PromotionPinView,
         registry: PromotableFamilyRegistry,
         senderStageRequired: Boolean,
+        retained: Set<Pair<FamilyKey, LogicalObjectKey>> = emptySet(),
     ): Boolean {
         val absent = incoming.filter { it.absent }
         return when {
-            senderStageRequired -> true
-            absent.isEmpty() -> false
-            pinsAnyStagedRelease(absent, pinsOf, lockedPinView) -> true
-            else -> requiresStagingForExposure(workspaceId, family, absent, registry)
+            senderStageRequired -> {
+                true
+            }
+
+            absent.isEmpty() -> {
+                false
+            }
+
+            pinsAnyStagedRelease(absent, pinsOf, lockedPinView) -> {
+                true
+            }
+
+            absent.any { family to it.key in retained } -> {
+                requiresStagingForExposure(workspaceId, family, absent, registry, retained)
+            }
+
+            else -> {
+                requiresStagingForExposure(workspaceId, family, absent, registry)
+            }
         }
     }
 
@@ -87,6 +103,7 @@ class PromotionExposureClassifier(
         family: FamilyKey,
         absent: List<IncomingRelease>,
         registry: PromotableFamilyRegistry,
+        retained: Set<Pair<FamilyKey, LogicalObjectKey>> = emptySet(),
     ): Boolean {
         val promotable = registry.requirePortable(family)
         val scope = OwnerScope.Workspace(workspaceId)
@@ -98,7 +115,7 @@ class PromotionExposureClassifier(
                 .exposedObjects(workspaceId, registry, family)
         return absent.any { release ->
             val directlyExposed =
-                (family to release.key) in exposed ||
+                (family to release.key) in exposed || (family to release.key) in retained ||
                     (family == FamilyKey.DASHBOARD && isDashboardBound(workspaceId, release.name))
             directlyExposed && !isPresentationOnlyAgainstLive(scope, promotable, release)
         }
@@ -122,7 +139,7 @@ class PromotionExposureClassifier(
                         target.findExactVersion(pin.family, pinKey, pin.version)?.visibility == ReleaseVisibility.STAGED
                     }
                 }
-            if (pinsStagedOnTarget) {
+            if (pinsStagedOnTarget || changesRetainedObject(step, target, registry, readSourceDef)) {
                 staged[idx] = true
             } else if (family == FamilyKey.API_ENDPOINT) {
                 val allPresentationOnly =
@@ -147,13 +164,50 @@ class PromotionExposureClassifier(
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun changesRetainedObject(
+        step: PlannedStep,
+        target: TargetInventoryProjection,
+        registry: PromotableFamilyRegistry?,
+        readSourceDef: (FamilyKey, LogicalObjectKey, Int) -> Any?,
+    ): Boolean {
+        val members = target.exposure?.members ?: return false
+        val family = step.family
+        return step.releases.any { release ->
+            val key = PromotionIdentities.logicalKeyOf(family, release.id)
+            if (family to key !in members) return@any false
+            val current = members[family to key] ?: return@any true
+            val source = readSourceDef(family, key, current.version) ?: return@any true
+            val candidate = readSourceDef(family, key, release.version) ?: return@any true
+            val provider = registry?.requirePortable(family) as? PromotableFamily<Any> ?: return@any true
+            val format = target.findExactVersion(family, key, current.version)?.formatVersion ?: return@any true
+            provider.digest(source, format) != current.hash || !provider.isPresentationOnlyChange(source, candidate)
+        }
+    }
+
+    private fun exposedConsumers(
+        plan: PromotionPlan,
+        target: TargetInventoryProjection,
+    ): List<Boolean> =
+        plan.steps.map { step ->
+            isExposedConsumer(step.family) ||
+                step.objects.any {
+                    step.family to LogicalObjectKey(it.keyComponents) in target.exposure?.members.orEmpty()
+                }
+        }
+
     private fun propagatePlanStaging(
         plan: PromotionPlan,
         stepByRelease: Map<Triple<FamilyKey, LogicalObjectKey, Int>, Int>,
         stepByObject: Map<Pair<FamilyKey, LogicalObjectKey>, List<Int>>,
         staged: BooleanArray,
+        target: TargetInventoryProjection,
     ) {
-        val exposedDownstream = BooleanArray(plan.steps.size) { idx -> staged[idx] && isExposedConsumer(plan.steps[idx].family) }
+        val consumers = exposedConsumers(plan, target)
+        // Legacy transfers seed only the initially exposed steps. Negotiated plans also
+        // follow consumers that acquire a staged dependency during the walk.
+        val negotiatedConsumers = consumers.map { it && target.exposure != null }
+        val exposedDownstream = BooleanArray(plan.steps.size) { idx -> staged[idx] && consumers[idx] }
         var changed = true
         while (changed) {
             changed = false
@@ -163,11 +217,12 @@ class PromotionExposureClassifier(
                         val pinKey = PromotionIdentities.logicalKeyOf(pin.family, pin.id)
                         val depIdx =
                             stepByRelease[Triple(pin.family, pinKey, pin.version)]
-                                ?: stepByObject[pin.family to pinKey]?.firstOrNull()
+                                ?: stepByObject[pin.family to pinKey]?.firstOrNull()?.takeUnless { step.family == RetainedExposure.PAGE }
                         if (depIdx != null) {
                             // Rule 3: reverse dependent of a staged dependency must stage.
                             if (staged[depIdx] && !staged[idx]) {
                                 staged[idx] = true
+                                if (negotiatedConsumers[idx]) exposedDownstream[idx] = true
                                 changed = true
                             }
                             // Rule 3: transitive dependencies of a staged exposed consumer must stage.

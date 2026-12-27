@@ -5,6 +5,7 @@ import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
@@ -99,6 +100,15 @@ class PermissionSeamE2eTest {
             val routeAnswers = routes.associateWith { route -> callRoute(route, principal) }
             routeAnswers.filterValues { it.first in UNSCORABLE_STATUSES }.forEach { (route, answer) ->
                 mismatches += "$permission UNSCORABLE ${route.method} ${route.pattern}: ${answer.first} ${answer.second.take(EXCERPT)}"
+            }
+            val pageAnswers = routeAnswers.filterKeys { pageRoutes(principal).path(it.pattern) != null }
+            pageAnswers.size shouldBe 5
+            pageAnswers.forEach { (route, answer) ->
+                if (permission == "page.read") {
+                    withClue(route.pattern) { answer.first shouldBe 200 }
+                } else {
+                    withClue(route.pattern) { answer.roleRefusal() shouldBe true }
+                }
             }
             val reachedRoutes = routeAnswers.filterValues { !it.roleRefusal() }.keys.toList()
             // The oracle is the REVIEWED placement — the routes §7.6 names on this permission's row —
@@ -304,6 +314,14 @@ class PermissionSeamE2eTest {
 
     // ------------------------------------------------------------------ the walk
 
+    private val admitted by lazy {
+        val reader = principals.getValue("page.read")
+        SavedPageFixture(context).seed(reader.address, reader.actor)
+    }
+
+    private fun pageRoutes(witness: Witness): SavedRoutes =
+        admitted.copy(address = admitted.address.copy(workspaceId = UUID.fromString(witness.address)))
+
     private data class Route(
         val method: String,
         val pattern: String,
@@ -333,6 +351,9 @@ class PermissionSeamE2eTest {
         route: Route,
         principal: Witness,
     ): Pair<Int, String> {
+        val selected = pageRoutes(principal)
+        val path = selected.path(route.pattern) ?: route.path
+        val after = if (path == selected.sample) SampleDenial(context).snapshot() else null
         val request =
             given()
                 .port(port)
@@ -349,13 +370,19 @@ class PermissionSeamE2eTest {
                 "PUT" -> request.put(route.path)
                 "PATCH" -> request.patch(route.path)
                 "DELETE" -> request.delete(route.path)
-                else -> request.get(route.path)
+                else -> request.get(path)
             }.then().extract()
-        return response.statusCode() to response.asString()
+        val status = response.statusCode()
+        if (path == selected.sample && status == HTTP_FORBIDDEN) {
+            val code = SampleDenial(context).refusal(response.response(), requireNotNull(after), principal.actor)
+            code shouldBe ROLE_REQUIRED
+            return status to code
+        }
+        return status to response.asString()
     }
 
     private fun Pair<Int, String>.roleRefusal(): Boolean =
-        first == HTTP_FORBIDDEN && CODE.find(second)?.groupValues?.get(1) == ROLE_REQUIRED
+        first == HTTP_FORBIDDEN && (second == ROLE_REQUIRED || CODE.find(second)?.groupValues?.get(1) == ROLE_REQUIRED)
 
     // ---------------------------------------------------------- the tool witness (#239)
 
@@ -480,6 +507,8 @@ class PermissionSeamE2eTest {
 
     /** One witnessed permission's principal: a viewer member of its own workspace, with a session. */
     private data class Witness(
+        val address: String,
+        val actor: String,
         val session: String,
     )
 
@@ -487,6 +516,8 @@ class PermissionSeamE2eTest {
         WITNESSED.associateWith { permission ->
             val index = WITNESSED.indexOf(permission)
             Witness(
+                address = workspaceId(index),
+                actor = userId(index),
                 session = E2eSession.jwt(jwtSecret, userId(index), email(index), workspace = workspaceName(index)),
             )
         }
@@ -544,6 +575,7 @@ class PermissionSeamE2eTest {
         val WITNESSED =
             listOf(
                 "pipeline.read",
+                "page.read",
                 "pipeline.create",
                 "pipeline.delete",
                 "pipeline.execute",

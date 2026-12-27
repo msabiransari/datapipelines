@@ -93,8 +93,9 @@ open class PipelineReleaseService(
     private val schedules: ScheduleConsumers,
     /** #1287 — local result retention policy check before release; [ResultPolicyGate.ALLOW_ALL] in unit tests. */
     private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
+    pages: PipelinePageReferences = PipelinePageReferences.NONE,
 ) {
-    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
+    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules, pages)
 
     /** What a release produced: the bumped record, the released version, the released body. */
     data class Released(

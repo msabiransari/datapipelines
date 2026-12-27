@@ -175,6 +175,7 @@ waived-for-cost co.datapipelines.application.endpoints.PublishedMutationReservat
 waived-for-cost co.datapipelines.application.endpoints.RetirePreRep5RowsMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.lake.LakeReferenceIndexRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.mcp.McpToolLearningsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.DesignCommandsPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.JdbcStagedVersionReservationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.PromotionReceiveRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.PromotionSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -490,6 +491,7 @@ waived-for-cost co.datapipelines.pipeline.PipelineRestorePinsIntegrationTest  st
 waived-for-cost co.datapipelines.pipeline.PipelineServiceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionBodiesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionNodesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.PostgresDesignRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PreDeployScanQueriesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionBackfillMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionLifecycleModelTest  starts a container or context: PostgreSQLContainer

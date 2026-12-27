@@ -1413,6 +1413,38 @@ object PipelineErrorCodes {
          * purges nothing.
          */
         const val IN_USE = "workspace.in_use"
+
+        /** The workspace writer wait expired before deletion (§13.12). */
+        const val WRITE_BUSY = "workspace.write.busy"
+    }
+
+    /** §13.28 — private page operations. */
+    object Page {
+        const val INVALID_DESIGN = "page.invalid_design"
+        const val RESERVED_SELECTOR = "page.reserved_selector"
+        const val INVALID_REQUEST = "page.invalid_request"
+        const val UNSAFE_HTML = "page.unsafe_html"
+        const val INVALID_ASSET = "page.invalid_asset"
+        const val AUTHORING_DISABLED = "page.authoring_disabled"
+        const val NOT_FOUND = "page.not_found"
+        const val LIMIT_EXCEEDED = "page.limit_exceeded"
+        const val CONFLICT = "page.conflict"
+        const val REQUIREMENT_MISSING = "page.requirement_missing"
+        const val INCOMPATIBLE = "page.incompatible"
+        const val RECOVERY_HOLD = "page.recovery_hold"
+        const val UNAVAILABLE = "page.unavailable"
+        const val RELEASE_BUSY = "page.release.busy"
+        const val RELEASE_METADATA_UNAVAILABLE = "page.release.metadata_unavailable"
+    }
+
+    /** §13.29 — private shape operations. */
+    object Shape {
+        const val INVALID_DESIGN = "shape.invalid_design"
+        const val AUTHORING_DISABLED = "shape.authoring_disabled"
+        const val NOT_FOUND = "shape.not_found"
+        const val CONFLICT = "shape.conflict"
+        const val RELEASE_BUSY = "shape.release.busy"
+        const val RELEASE_METADATA_UNAVAILABLE = "shape.release.metadata_unavailable"
     }
 
     /**
@@ -1508,6 +1540,9 @@ object PipelineErrorCodes {
          * than the selection needs (an older target, or an API at level 1). `details.required`, `details.reported`.
          */
         const val PROMOTION_STEPS_UNSUPPORTED = "pipeline.promotion.steps_unsupported"
+
+        /** §13.13 — 409: the protected selection guard refused or could not classify a direct pointer switch. */
+        const val PROMOTION_ACTIVATION_CONFLICT = "pipeline.promotion.activation_conflict"
 
         /** §13.13 (#523, R10) — 409: a push without `envelope_version: 1` — an older sender; refused whole, nothing written. */
         const val PROMOTION_SENDER_OUTDATED = "pipeline.promotion.sender_outdated"

@@ -329,8 +329,19 @@ class WorkspaceCrudServiceTest {
     }
 
     @Test
+    fun `a failed delete under the lock refuses without claiming an audit success`() {
+        every { repository.findByName("acme") } returns ws
+        every { contentCheck.nonDeletedCounts(ws.id) } returns emptyMap()
+        every { repository.softDelete(ws.id) } returns false
+
+        shouldThrow<WorkspaceNotFoundException> { service.delete(superAdmin(), "acme") }
+        verify(exactly = 0) { auditLogger.log("auth.workspace.deleted", any(), null, null, null, any()) }
+    }
+
+    @Test
     fun `delete with empty content soft-deletes and invalidates every member's cache`() {
         every { repository.findByName("acme") } returns ws
+        every { repository.softDelete(ws.id) } returns true
         every { contentCheck.nonDeletedCounts(ws.id) } returns emptyMap()
         every { repository.findMembersOf(ws.id) } returns listOf(memberRow(memberB, authorRole))
 
@@ -343,6 +354,7 @@ class WorkspaceCrudServiceTest {
     @Test
     fun `content landing in the delete window is detected and audited, not silently stranded`() {
         every { repository.findByName("acme") } returns ws
+        every { repository.softDelete(ws.id) } returns true
         every { contentCheck.nonDeletedCounts(ws.id) } returns emptyMap() andThen mapOf("pipelines" to 1)
         every { repository.findMembersOf(ws.id) } returns emptyList()
 

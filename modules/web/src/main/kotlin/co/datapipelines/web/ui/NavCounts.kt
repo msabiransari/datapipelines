@@ -54,11 +54,7 @@ class NavCounts(
         // A lensed principal whose higher environment could not be read admits nothing BECAUSE
         // nothing is known (fail closed, roles design §3.1): that is an unknown count, not zero.
         if (view.unavailable != null) return Counts.NONE
-        val narrowed = narrowed(view)
-        if (narrowed.size == NavigationFamily.entries.size) return Counts.of(narrowed)
-        // A failed live read leaves only the narrowed arms: the rest are unknown, never zero. The read
-        // waits for the first value the template asks for (#574: a JSON request asks for none).
-        return Counts.deferred { (live(workspaceId) ?: emptyMap()) + narrowed }
+        return Counts.deferred { admitted(workspaceId, view) }
     }
 
     /**
@@ -79,21 +75,36 @@ class NavCounts(
         return Counts.deferred {
             val asked = lensed(workspaceId, view) ?: return@deferred emptyMap()
             if (asked.unavailable != null) return@deferred emptyMap()
-            val narrowed = narrowed(asked)
-            if (narrowed.size == NavigationFamily.entries.size) narrowed else (live(workspaceId) ?: emptyMap()) + narrowed
+            admitted(workspaceId, asked)
         }
     }
 
-    /**
-     * 178: a lensed principal's count is the SIZE of the admitted set — the same names every lensed
-     * list shows, so the header can never say "3 pipelines" beside an empty tree. No read for those
-     * arms: the view already paid for the answer.
-     */
-    private fun narrowed(view: LensedView): Map<NavigationFamily, Int> =
-        NavigationFamily.entries
-            .associateWith { view.arm(it) }
-            .mapNotNull { (family, lens) -> (lens as? ReadLens.Only)?.let { family to it.names.size } }
-            .toMap()
+    private fun admitted(
+        workspaceId: UUID,
+        view: LensedView,
+    ): Map<NavigationFamily, Int> {
+        val counts = EnumMap<NavigationFamily, Int>(NavigationFamily::class.java)
+        for (family in NavigationFamily.entries) {
+            admittedCount(workspaceId, family, view)?.let { counts[family] = it }
+        }
+        return counts
+    }
+
+    private fun admittedCount(
+        workspaceId: UUID,
+        family: NavigationFamily,
+        view: LensedView,
+    ): Int? =
+        runCatching {
+            when (val arm = view.arm(family)) {
+                null -> null
+                is ReadLens.Only -> arm.names.size
+                ReadLens.Everything -> sources[family]?.invoke(workspaceId)
+            }
+        }.getOrElse { failure ->
+            log.warn("Inventory count unavailable for workspace {} family {} ({})", workspaceId, family, failure.javaClass.name)
+            null
+        }
 
     /** The view [view] answers, asked now, or null when asking it failed (#1190). */
     private fun lensed(
@@ -102,15 +113,6 @@ class NavCounts(
     ): LensedView? =
         runCatching(view).getOrElse { failure ->
             log.warn("nav counts unavailable for workspace {}: the lens failed ({})", workspaceId, failure.javaClass.name)
-            null
-        }
-
-    /** The live counts, read now, or null when the read failed. */
-    private fun live(workspaceId: UUID): Map<NavigationFamily, Int>? =
-        runCatching {
-            sources.mapValuesTo(EnumMap(NavigationFamily::class.java)) { (_, read) -> read(workspaceId) }
-        }.getOrElse { failure ->
-            log.warn("nav counts unavailable for workspace {}: {}", workspaceId, failure.toString())
             null
         }
 
@@ -134,6 +136,7 @@ class NavCounts(
             dashboards: Int? = null,
             visualizations: Int? = null,
             parameterSets: Int? = null,
+            pages: Int? = null,
         ) : this(
             lazyOf(
                 listOfNotNull(
@@ -142,6 +145,7 @@ class NavCounts(
                     dashboards?.let { NavigationFamily.DASHBOARDS to it },
                     visualizations?.let { NavigationFamily.VISUALIZATIONS to it },
                     parameterSets?.let { NavigationFamily.PARAMETER_SETS to it },
+                    pages?.let { NavigationFamily.PAGES to it },
                 ).toMap(),
             ),
         )
@@ -151,6 +155,7 @@ class NavCounts(
         val dashboards: Int? get() = of(NavigationFamily.DASHBOARDS)
         val visualizations: Int? get() = of(NavigationFamily.VISUALIZATIONS)
         val parameterSets: Int? get() = of(NavigationFamily.PARAMETER_SETS)
+        val pages: Int? get() = of(NavigationFamily.PAGES)
 
         fun of(family: NavigationFamily): Int? = values.value[family]
 
@@ -174,13 +179,14 @@ class NavCounts(
 
     companion object {
         /** The lens arm that governs [family] — one place, so a sixth family is a compile error here. */
-        private fun LensedView.arm(family: NavigationFamily): ReadLens =
+        private fun LensedView.arm(family: NavigationFamily): ReadLens? =
             when (family) {
                 NavigationFamily.PIPELINES -> pipelines
                 NavigationFamily.TEMPLATES -> templates
                 NavigationFamily.DASHBOARDS -> dashboards
                 NavigationFamily.VISUALIZATIONS -> visualizations
                 NavigationFamily.PARAMETER_SETS -> parameterSets
+                NavigationFamily.PAGES -> pages.takeIf { pagesAvailable }
             }
     }
 }

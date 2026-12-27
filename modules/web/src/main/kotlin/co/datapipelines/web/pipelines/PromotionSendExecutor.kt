@@ -363,5 +363,6 @@ internal class PromotionSendExecutor(
         plan: PromotionPlan,
         formats: Map<FamilyKey, Int>,
         stageFlags: List<Boolean>,
-    ): BuiltSteps = rechecks.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags)
+        exposureStamp: String? = null,
+    ): BuiltSteps = rechecks.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags, exposureStamp)
 }

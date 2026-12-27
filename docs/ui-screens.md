@@ -161,6 +161,11 @@ so the frame binds only on wider windows and on non-family pages, where the brow
 
 ### 3.4 The shell chrome (079, normative)
 
+Show **Pages** after Parameter Sets when a workspace is selected and the session has
+`page.read`. The link opens `/pages-admin/{workspaceId}/pages`. Keep the tree mounted as
+the reader changes selection. Accept a leaf link only when its workspace and design UUIDs
+match the selected workspace and the returned row.
+
 The 076 horizontal navbar became a left rail plus a top bar
 (`design-records/mocks/2026-09-05-app-shell-v2.html`, owner approved 2026-09-05). The boosted
 -navigation contract of §3.2 is unchanged — same `nav.app-nav`, same `hx-boost`, same swap
@@ -1063,6 +1068,10 @@ same services 101 wired, never the REST controllers over HTTP and never a second
 | Restore | `…/lifecycle/restore?version=v` | whether restoring moves the pointer (v > current, or current is NULL); "Restoring makes v`<n>` a live release again." | DISCARDED rows |
 | Purge entity | `…/lifecycle/purge-entity` | only in the `{D}` shape (else the `last_release` branch, no button); **since #471, when the sole draft is pinned, exact parent pipeline names, versions and nodes and dashboard names, versions and statuses — and since #786 the API versions and schedules — appear when pinned, with no button** — the same ports the POST's `refuseIfPinned(entityPurge = true)` asks; else the exclusive draft templates the service offers, with a checkbox "also purge these `<k>` templates (they are pinned by nothing else)"; **since #335, beneath the offer, the draft templates the offer KEEPS** — a parameter set or a visualization also pins them (`ExclusiveDraftTemplates.keptIds`, the list the REST response reports as `kept_draft_templates`) — each with the sets and visualizations that hold it, under "`<k>` draft template(s) stay — something else pins them" (nothing kept renders nothing; unlensed, the verb is author-or-above); typed confirm is the entity's NAME | `{D}` |
 | Switch | `…/lifecycle/switch` | the live versions as radio rows (RELEASED always; DRAFT under development posture), the current one marked, discarded ones disabled with "restore first"; "endpoints published on this pipeline serve v`<n>` after this." Not authoring-gated (§3.1: the receiver's rollback lever) | ≥ 2 live eligible versions |
+
+The pipeline discard and purge dialogs show the page ID and version for each visible private page pin.
+A concealed or staged pin gives one protected-reference notice without identities or counts.
+When a new pin appears after the dialog opened, the command repeats the check under the workspace lock.
 
 **The Release form posts the hash the dialog read (#416).** Every family's Release dialog
 (pipelines, templates, dashboards, visualizations and, since #876, parameter sets) carries ONE hidden root-hash input in
@@ -3223,6 +3232,21 @@ served (inventory only) and its menu item still links the catalog.
 
 `admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
+### 4.27 Pages — saved designs
+
+Select a page in the tree to see its saved sample in the right pane. The reader opens
+`/pages-admin/{workspaceId}/pages/{id}` at the visible current release, then the eligible draft
+if there is no visible current release. Otherwise it offers the visible versions for selection.
+Choosing a version adds `?version={number}` to the detail URL.
+
+Selecting a different page or version clears the previous frame and highlight. Only the latest successful request
+may mark the active link, update the address and load the titled frame. The frame uses an empty
+`sandbox` and `referrerpolicy="no-referrer"`. Its source is
+`/pages-admin/{workspaceId}/pages/{id}/sample?version={number}&hash={digest}` with the selected
+positive version and its 64-character lowercase hexadecimal hash. The server checks the session,
+workspace and version again before sending the document. A saved sample uses only the data in
+that version. A missing sample produces an explanatory document. Opening the page runs no pipeline.
+
 ## 5. htmx Usage Pattern
 
 Standard pattern for list/filter/pagination. The page (`GET /pipelines`) renders the shell **and** the initial fragment; every subsequent refresh hits the partial endpoint (`GET /partials/pipelines`) and swaps the fragment only.
@@ -3390,6 +3414,8 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.261 | #1348 | §§3 and 4 describe navigation and saved samples in Pages. |
+| 2026-12-25 | v1.260 | #1348 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |

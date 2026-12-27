@@ -14,6 +14,7 @@ import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.method.HandlerMethod
+import org.springframework.web.servlet.HandlerMapping
 import java.util.UUID
 
 /**
@@ -31,6 +32,9 @@ class ScopeInterceptorTest {
 
     /** Method-level annotations, including a deliberately unannotated handler. */
     class ProbeController {
+        @RequiredScope(Permission.PAGE_READ)
+        fun privateTree() = Unit
+
         @RequiredScope(Permission.PIPELINE_READ)
         fun read() = Unit
 
@@ -84,6 +88,40 @@ class ScopeInterceptorTest {
 
     private fun body(response: MockHttpServletResponse): Map<*, *> =
         (mapper.readValue(response.contentAsString, Map::class.java)["error"] as Map<*, *>)
+
+    @Test
+    fun `only the two matched Pages tree reads distinguish session from role after workspace confinement`() {
+        val workspace = adminContext()
+        val session = AuthenticatedPrincipal(UUID.randomUUID(), "tree@example.invalid", "Reader", AuthMethod.OIDC, workspace = workspace)
+        val token = session.copy(authMethod = AuthMethod.API_KEY, keyId = "synthetic-key")
+        for (suffix in listOf("", "/search")) {
+            val mapping = "/api/system/v1/workspaces/{workspaceId}/pages/tree$suffix"
+            treeDecision(session, mapping, workspace.id).first shouldBe true
+            val (allowed, response) = treeDecision(token, mapping, workspace.id)
+            allowed shouldBe false
+            response.status shouldBe 403
+            body(response)["code"] shouldBe "auth.session.required"
+            val concealed = treeDecision(token, mapping, UUID.randomUUID()).second
+            concealed.status shouldBe 404
+            body(concealed)["code"] shouldBe "workspace.not_found"
+        }
+        val ordinary = treeDecision(token, "/api/system/v1/workspaces/{workspaceId}/pages/tree/other", workspace.id)
+        body(ordinary.second)["code"] shouldBe "auth.role_required"
+    }
+
+    private fun treeDecision(
+        caller: AuthenticatedPrincipal,
+        mapping: String,
+        workspace: UUID,
+    ): Pair<Boolean, MockHttpServletResponse> {
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(caller, null, emptyList())
+        val handler = HandlerMethod(ProbeController(), ProbeController::class.java.getMethod("privateTree"))
+        val request = MockHttpServletRequest("GET", mapping.replace("{workspaceId}", workspace.toString()))
+        request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, mapping)
+        request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, mapOf("workspaceId" to workspace.toString()))
+        val response = MockHttpServletResponse()
+        return interceptor.preHandle(request, response, handler) to response
+    }
 
     @Test
     fun `a principal whose role holds the declared permission proceeds`() {

@@ -120,6 +120,24 @@ class ConfigurationReferenceSpecDriftTest {
     }
 
     @Test
+    fun `Pages launcher declarations agree with the operator rows under section 10 point 2`() {
+        val keys = Regex("""DP_PAGES_[A-Z0-9_]+""")
+        val section = doc.substringAfter("### 10.2 ").substringBefore("### 10.3 ")
+        val rows = Regex("""(?m)^\| `(DP_PAGES_[A-Z0-9_]+)` \|""").findAll(section).map { it.groupValues[1] }.toList()
+        val expected = listOf("DP_PAGES_ADMISSION_MODE", "DP_PAGES_FLEET_CAPABILITIES_FILE", "DP_PAGES_FLEET_CAPABILITIES_SHA256")
+        rows.sorted() shouldContainExactly expected
+        for (file in listOf("app.sh", "deploy/compose.yml", "deploy/helm/datapipelines/templates/deployment.yaml")) {
+            val text = File(inventory.root, file).readLines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
+            keys
+                .findAll(text)
+                .map { it.value }
+                .distinct()
+                .sorted()
+                .toList() shouldContainExactly expected
+        }
+    }
+
+    @Test
     fun `inventory detects a missing row and changed defaults and environment mappings`() {
         val shipped = inventory.yaml("datapipelines:\n  probe: \${PROBE:10}")
         val changedDefault = inventory.yaml("datapipelines:\n  probe: \${PROBE:11}")

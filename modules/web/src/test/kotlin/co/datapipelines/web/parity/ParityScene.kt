@@ -20,9 +20,11 @@ import java.util.UUID
  * - `GET` and `POST` of one path, and a route today's grammar refuses;
  * - `loop_a`/`loop_b`: two templates importing each other; `lake`: a pipeline reading a lake table.
  */
-internal class ParityScene : AutoCloseable {
+internal class ParityScene(
+    legacy: Boolean = false,
+) : AutoCloseable {
     private val receiver = ParityDeployment("uat", PromotionProperties(serverKey = KEY), authoring = false)
-    val target = ParityTarget { receiver }
+    val target = ParityTarget(legacy = legacy) { receiver }
     private val sender = ParityDeployment("dev", properties(target.url), authoring = true)
 
     val source: ParityDeployment get() = sender

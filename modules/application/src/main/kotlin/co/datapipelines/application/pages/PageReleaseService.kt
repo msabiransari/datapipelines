@@ -1,0 +1,20 @@
+package co.datapipelines.application.pages
+
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignHead
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.ExpectedDesign
+import java.util.UUID
+
+/** A page release addresses only its own version series. */
+class PageReleaseService(
+    private val commands: DesignCommands,
+) {
+    @OptIn(DesignReleaseEntry::class)
+    fun release(
+        workspaceId: UUID,
+        pageId: UUID,
+        expected: ExpectedDesign,
+        actor: UUID,
+    ): DesignHead = commands.release(DesignAddress(workspaceId, DesignKind.PAGE, pageId), expected, actor)
+}

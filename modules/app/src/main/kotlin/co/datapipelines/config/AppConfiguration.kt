@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.BusinessPreMigrationImport
+import co.datapipelines.web.config.PagesStartup
 import co.datapipelines.web.endpoints.ConversionLocks
 import co.datapipelines.web.endpoints.StartupConversion
 import org.springframework.beans.factory.ObjectProvider
@@ -23,6 +24,9 @@ import javax.sql.DataSource
 class AppConfiguration {
     @Bean
     fun configValidator(environment: Environment): ConfigValidator = ConfigValidator(environment)
+
+    @Bean
+    fun pagesStartup(configValidator: ConfigValidator): PagesStartup = configValidator.pagesStartup
 
     /**
      * #786 §E.1 — the upgrade's in-place conversion families, run after Flyway and before serving or dispatch; #895 —

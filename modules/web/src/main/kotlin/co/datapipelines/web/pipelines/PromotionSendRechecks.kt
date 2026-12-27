@@ -39,6 +39,7 @@ internal class PromotionSendRechecks(
         plan: PromotionPlan,
         formats: Map<FamilyKey, Int>,
         stageFlags: List<Boolean>,
+        exposureStamp: String? = null,
     ): PromotionSendExecutor.BuiltSteps {
         val drafts = ArrayList<PromotionWire.PushStep>(plan.steps.size)
         plan.steps.forEachIndexed { idx, step ->
@@ -52,6 +53,7 @@ internal class PromotionSendRechecks(
                     step = step,
                     formatVersion = formats.getValue(step.family),
                     stageFlags = stageFlags,
+                    exposureStamp = exposureStamp,
                 )
             if (built is DraftOutcome.Failed) return PromotionSendExecutor.BuiltSteps.SourceFailure(built.run)
             drafts += (built as DraftOutcome.Ready).draft
@@ -85,6 +87,7 @@ internal class PromotionSendRechecks(
         step: PlannedStep,
         formatVersion: Int,
         stageFlags: List<Boolean>,
+        exposureStamp: String?,
     ): DraftOutcome {
         val entries =
             try {
@@ -123,6 +126,7 @@ internal class PromotionSendRechecks(
                 entries = entries,
                 lakeReferences = lakeRefs,
                 stageRequired = stageFlags.getOrElse(idx) { false },
+                exposureStamp = exposureStamp,
                 payloadSha256 = ZERO_SHA256,
             ),
         )
@@ -142,6 +146,12 @@ internal class PromotionSendRechecks(
             )
         }
         val target = PromotionIdentities.fromWire(inventory)
+        if (stepsToCheck.any { it.step.exposureStamp != null && it.step.exposureStamp != target.exposure?.stamp }) {
+            return PromotionStepOutcome.SourceFailed(
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+                "Retained exposure changed. Start a fresh promotion plan.",
+            )
+        }
         val targetDatasources = inventory.datasources.toSet()
         val scope = OwnerScope.Workspace(workspaceId)
         val pins = PromotionPinRecheck(target, acknowledged)

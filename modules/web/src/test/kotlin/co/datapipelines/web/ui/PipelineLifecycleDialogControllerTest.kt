@@ -288,6 +288,42 @@ class PipelineLifecycleDialogControllerTest {
     }
 
     @Test
+    fun `a late hidden page pin blocks every destructive submit with no audit or address disclosure`() {
+        val failure =
+            DatapipelinesException(
+                PipelineErrorCodes.Versioning.PINNED,
+                "Version 1 of 'nyc/mobility/probe' is pinned by a protected reference.",
+                mapOf("pipeline_id" to PIPELINE.toString(), "version" to 1, "pinned_by" to emptyList<String>()),
+            )
+        every { pipelines.findRecord(WORKSPACE, any(), PIPELINE) } returns record(currentVersion = null)
+        every { pipelines.discardVersion(WORKSPACE, PIPELINE, 1, USER) } throws failure
+        every { pipelines.purgeVersion(WORKSPACE, PIPELINE, 1) } throws failure
+        every { pipelines.purgeEntity(WORKSPACE, PIPELINE, includeExclusiveDraftTemplates = false) } throws failure
+        for (action in listOf("discard", "purge", "purge-entity")) {
+            val form =
+                post("/partials/pipelines/$PIPELINE/lifecycle/$action")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .header("HX-Request", "true")
+            if (action != "purge-entity") form.param("version", "1")
+            if (action == "purge") form.param("confirm", "v1")
+            if (action == "purge-entity") form.param("confirm", "nyc/mobility/probe")
+            val body =
+                mvc
+                    .perform(form)
+                    .andExpect(status().isConflict)
+                    .andReturn()
+                    .response.contentAsString
+            body shouldContain "pipeline.version.pinned"
+            body.contains("referencing_pages") shouldBe false
+            body.contains("page_id") shouldBe false
+        }
+        verify(exactly = 1) { pipelines.discardVersion(WORKSPACE, PIPELINE, 1, USER) }
+        verify(exactly = 1) { pipelines.purgeVersion(WORKSPACE, PIPELINE, 1) }
+        verify(exactly = 1) { pipelines.purgeEntity(WORKSPACE, PIPELINE, includeExclusiveDraftTemplates = false) }
+        audit.events shouldBe emptyList()
+    }
+
+    @Test
     fun `purge - a typed-confirm mismatch is a 400 confirm_mismatch and the service was never called`() {
         val response =
             mvc

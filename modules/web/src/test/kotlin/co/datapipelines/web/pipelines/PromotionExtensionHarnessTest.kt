@@ -273,10 +273,10 @@ class PromotionExtensionHarnessTest {
 
             val builtIns = BuiltInPromotableFamilies.readOnlyRegistry(mockk(), mockk(), mockk(), mockk(), mockk(), mockk()).all
             shouldThrow<IllegalArgumentException> {
-                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL + declaration, builtIns)
+                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.BEFORE_PAGES + declaration, builtIns)
             }.message shouldContain "declared family missing provider"
             shouldThrow<IllegalArgumentException> {
-                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL + declaration + declaration, builtIns + family)
+                PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.BEFORE_PAGES + declaration + declaration, builtIns + family)
             }.message shouldContain "duplicate family declaration"
         }
     }

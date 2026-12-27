@@ -28,7 +28,7 @@ class NavigationSourceIntegrationTest {
 
     @AfterEach
     fun cleanOwnRows() {
-        NavigationFamily.entries.forEach { family ->
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach { family ->
             jdbc.update(
                 "DELETE FROM ${family.table} WHERE workspace_id = :id",
                 mapOf("id" to workspace),
@@ -38,8 +38,9 @@ class NavigationSourceIntegrationTest {
         jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
     }
 
+    // Pages uses PrivateDesignIndex over workspace-scoped keys, exercised in PagesDesignStoreE2eTest.
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `one level continues all folders and leaves past 200 without grandchildren`(family: NavigationFamily) {
         seedContext()
         repeat(LARGE_LEVEL) { index ->
@@ -58,7 +59,7 @@ class NavigationSourceIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `name search covers every match and display name but never description or a foreign workspace`(family: NavigationFamily) {
         seedContext()
         repeat(LARGE_LEVEL) { index -> insert(family, "scope/deep/match_${index.toString().padStart(3, '0')}") }
@@ -91,7 +92,7 @@ class NavigationSourceIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `narrowing excludes hidden folder metadata and drafts before paging`(family: NavigationFamily) {
         seedContext()
         insert(family, "scope/visible/leaf")
@@ -108,7 +109,7 @@ class NavigationSourceIntegrationTest {
      * `current_version` and names the draft; a narrowing view emits released metadata only.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `a released current version beside a newer draft lists the release and names the draft`(family: NavigationFamily) {
         seedContext()
         insertVersions(family, "scope/pair", listOf(1 to RELEASED, 2 to DRAFT), current = 1)
@@ -127,7 +128,7 @@ class NavigationSourceIntegrationTest {
      * draft and no current version is listed through that draft.
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `an all-discarded entity is absent and a discarded release beside a draft lists the draft`(family: NavigationFamily) {
         seedContext()
         insertVersions(family, "scope/gone", listOf(1 to DISCARDED), current = null)
@@ -149,7 +150,7 @@ class NavigationSourceIntegrationTest {
      * is the escaping of the prefix, not the `ESCAPE` clause itself.)
      */
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `underscore and percent in a root or parent folder are literal`(family: NavigationFamily) {
         seedContext()
         insert(family, "scope/a_b/inside")
@@ -193,14 +194,16 @@ class NavigationSourceIntegrationTest {
     private fun pointer(id: UUID): Int? =
         jdbc.queryForObject("SELECT current_version FROM pipelines WHERE id = :id", mapOf("id" to id), Int::class.javaObjectType)
 
-    private fun discardedPointers(family: NavigationFamily): Int =
-        jdbc.queryForObject(
+    private fun discardedPointers(family: NavigationFamily): Int {
+        val key = if (family == NavigationFamily.PAGES) "object_id" else family.foreignKey
+        return jdbc.queryForObject(
             "SELECT count(*) FROM ${family.table} s JOIN ${versionsOf(family)} v" +
-                " ON v.${family.foreignKey} = s.id AND v.version = s.current_version" +
+                " ON v.$key = s.id AND v.version = s.current_version" +
                 " WHERE s.workspace_id = :workspace AND v.status = 'DISCARDED'",
             mapOf("workspace" to workspace),
             Int::class.java,
         ) ?: 0
+    }
 
     private fun page(
         family: NavigationFamily,

@@ -434,6 +434,12 @@ for it (dashboards §4.3). The audit row carries the same word, never the column
 
 ### 5.11 Purge pipeline draft
 
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
+
 ```
 POST /pipelines/{id}/draft/discard
 If-Match: <the draft's body_hash>
@@ -457,6 +463,12 @@ same way (any version for a sole-draft purge). Refusal
 precedes all deletion and preserves executions, hash and pointer.
 
 ### 5.12 Discard pipeline version
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 POST /pipelines/{id}/versions/{v}/discard
@@ -492,6 +504,12 @@ a present-but-DRAFT one `409 pipeline.release.dependency_not_released` in §5.10
 Response: `200 OK` with the pipeline's full shape.
 
 ### 5.14 Purge pipeline version
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 DELETE /pipelines/{id}/versions/{v}
@@ -562,6 +580,12 @@ runs when none was ever recorded. This is what the UI's release dialog and versi
 read.
 
 ### 5.6 Delete pipeline (the entity purge)
+
+A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
+exact pin. Entity removal checks every version. Only visible private versions appear in
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty.
+Concealed and staged references still block removal. Their identities and counts stay private.
+
 
 ```
 DELETE /pipelines/{id}?include_exclusive_draft_templates=false
@@ -2098,7 +2122,12 @@ Renames the display name; `name` is immutable v1. An absent `display_name` keeps
 ```
 DELETE /workspaces/{name}
 ```
-Soft delete. `409 workspace.in_use` while the workspace still owns non-deleted pipelines, templates or (workspace-bound) datasources — `details.counts` names what blocks, by kind. Owner or global admin.
+The owner or a global admin can soft-delete an empty workspace. Under the workspace writer lock,
+the server checks pipelines, templates, live schedules, workspace datasources, pages and shapes.
+A positive count returns `409 workspace.in_use`. The `details.counts` object includes only positive
+counts. Each of `pages` and `shapes` counts an identity once across ordinary and staged storage,
+even if only staged releases remain. If the lock wait expires, the server returns
+`409 workspace.write.busy` with `details.lock_wait_seconds` and leaves the workspace intact.
 
 ### 17.5a Deactivate / reactivate a workspace
 
@@ -2268,6 +2297,23 @@ In the sample `acme/a` serves release 2 and stores up to 5, so T is 5 although 5
 
 **`capabilities` of `api_endpoint` (#1040, published-mutation-apis §7)** is what this receiver can import of an API route: the methods it stores as their own identity, whether it imports a route on the sender's EXACT pipeline version (`exact_pin`), and the request-body modes it understands. It describes the binary (what this deployment can store faithfully), never the `mutations-enabled` serving switch, so a receiver may import a mutation route it does not yet serve. The sender reads it at planning and again before it sends a step a second time; a route the target does not declare is refused before that step leaves (`409 pipeline.promotion.steps_unsupported`, `details.family`). No member promises a key bind (#1153): a promotion binds no API key on the receiver.
 
+**Private design inventory (#1348).** The receiver advertises `shape` (format 1) and `page`
+(formats 1 and 2). The confined peer reads `families.page.capabilities.retained_exposure_v1`.
+A complete result has `available: true`, an opaque `stamp` (64 lowercase hexadecimal characters)
+and a `members` array. Each member identifies a retained dependency by `family` and ordered
+`identity` in this workspace's inventory. Its `current` is null if no ordinary release is selected,
+otherwise it contains `version` and `body_hash` from that same read. An empty array with a valid
+stamp means the walk found no retained releases. The target keeps routes, site identifiers,
+grants and selection history private.
+
+An incomplete walk returns only `{"available":false}` in this capability. The peer can still
+recover an existing receipt. A nonempty plan with a page, shape, pipeline or template step needs
+this fact when the receiver advertises pages. If the walk is incomplete the sender returns `503 page.release.metadata_unavailable` with empty details at the sender.
+A peer advertising pages without the capability yields `409 pipeline.promotion.steps_unsupported`
+for family `page`. Duplicate identities, inconsistent comparisons or a malformed stamp in a
+successful answer yield `502 pipeline.promotion.target_unreachable` with reason
+`malformed_response` and target status 200.
+
 **Receipt lookup (`operation_id` and `step_id`, #1291).** The two optional query parameters travel together and ask one more question: did this receiver save that step of that operation? The answer is the inventory above plus `receipt`: the stored receipt of §18.2, byte for byte, or `null`, written. It is the receipt only when the operation is bound to the calling peer and to this deployment; for another peer's operation it is `null`, the same answer as for one that does not exist. The lookup reads fresh on both sides. A request without the pair has no `receipt` member. One parameter without the other, an `operation_id` that is not the canonical text of a UUID, or a `step_id` below 1 is `400 pipeline.execution.invalid_parameter_type`.
 
 **The sender caches this answer (178).** The promoter lens evaluates §10.2 on every read a promoter makes, so the sender reads this endpoint through a per-workspace cache (`datapipelines.deployment.promotion.inventory-cache-ttl-seconds`, default 60 s; [Configuration §3.19](configuration.md#319-deployment)); an unreachable answer is remembered for the same window, a successful push invalidates the entry, and the push path itself always reads fresh (§10.3).
@@ -2300,6 +2346,7 @@ Two bodies travel here, both strict envelope v1 JSON (#1291): a **data step**, w
 | `family`, `format_version` | string, integer | a family of §18.1's `families` and one of its `format_versions` |
 | `entries` | array | the step's releases, the versions of one identity strictly ascending |
 | `lake_references` | array, optional | the sender's lake resolutions (#791, below); absent or `null`: not compared |
+| `exposure_stamp` | string, optional | When §18.1 supplies the retained comparison for this plan, include its stamp in every step, including dependencies. The digest covers it. Omit the field on legacy transfers. |
 | `stage_required` | boolean | `true` asks this receiver to hold the releases back as staged. It can only add caution: `false` does not make a release eligible that this receiver stages by its own rule |
 | `payload_sha256` | string | 64 lowercase hex characters: the digest of this step without this member |
 | an entry | object | `identity` (the components of §18.1's rows), `version` (integer ≥ 1), `body_hash` (64 hex), `payload` (the family's portable document of that release) and `pins` |
@@ -2531,7 +2578,7 @@ From then on every data step of that operation is row 12. A settlement of a step
 | `pipeline.execution.invalid_parameter_type` | 400 | The body is not envelope v1 JSON (rows 1 and 4 above); `details.reason` and `details.path` |
 | `pipeline.promotion.step_malformed` | 400 | The body is not one step this receiver can read (rows 5, 7, 13 and 16 to 23 above); `details.reason` names the rule |
 | `pipeline.promotion.steps_unsupported` | 409 | A newer envelope (row 3) or a family or format this receiver does not save (row 15) |
-| `pipeline.promotion.target_changed` | 409 | A release that was already stored at the first look is gone under the guard (`details.object`, `details.version`); the operation was settled as stopped (`details.stopped_step`); or the step is not its next expected one (`details.expected_step`). Nothing was written |
+| `pipeline.promotion.target_changed` | 409 | A release that was already stored at the first look is gone under the guard (`details.object`, `details.version`); the operation was settled as stopped (`details.stopped_step`); the step is not its next expected one (`details.expected_step`), or the retained comparison changed under lock after receipt lookup (`details.reason=exposure_changed`, `details.family` names the incoming step). A matching receipt still replays. Replan missing work. Nothing was written |
 | `pipeline.promotion.pin_identity_mismatch` | 409 | A pinned name is held here by another object; `details.family`, `key`, `expected_id`, `found_id` |
 | `pipeline.import.missing_datasource` | 400 | A pushed pipeline references a datasource not registered here. The sender pre-validates (§10.5) and refuses with `pipeline.promotion.missing_datasources` before the first push; this is the receiver's own end of the same guard |
 | `<family>.release.dependency_not_released` | 409 | An entry pins a release this deployment does not hold RELEASED; `details.pin`, `details.pinned_by` |
@@ -3672,6 +3719,20 @@ The search audit records a logical choice count and the visibly resolved version
 
 ## 24. First-party navigation trees
 
+**Pages (#1348).** Use the following System routes for the selected workspace.
+
+- `GET /api/system/v1/workspaces/{workspaceId}/pages/tree` accepts optional `root`, `parent` and `cursor`.
+- `GET /api/system/v1/workspaces/{workspaceId}/pages/tree/search` requires `q` and accepts `root` and `cursor`.
+
+Both require an interactive session with `page.read` and the selected workspace UUID.
+A workspace mismatch returns `404 workspace.not_found`. A caller confined to the right surface
+and workspace still needs a session (403 `auth.session.required`). Responses use the navigation
+envelope below with `family` set to `pages` and artifact links of the
+form `/pages-admin/{workspaceId}/pages/{id}`. The server filters by the caller's view before
+deriving folders. The 200-node limit, query length, cursor binding and response byte budget
+below also apply to Pages. Follow `next_cursor` with the same inputs until null and discard a continuation
+when that view changes. A temporarily unavailable view returns `503 navigation.view.unavailable`.
+
 `GET /api/v1/<family>/tree` and `GET /api/v1/<family>/tree/search` are literal session-only
 reads for `pipelines`, `templates`, `dashboards`, `visualizations` and `parameter-sets`.
 Each declares its existing read permission and derives the workspace from the principal.
@@ -3979,6 +4040,8 @@ A workspace administrator's temporary, private capture of what a published `POST
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v2.159 | #1348 | §§17.5, 18 and 24 cover workspace deletion, retained releases and the Pages tree. |
+| 2026-12-25 | v2.158 | #1348 | §§5.6, 5.11, 5.12 and 5.14 describe private page pin refusals. |
 | 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
 | 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
 | 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |

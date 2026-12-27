@@ -84,6 +84,8 @@ class PromotionStagingValidation(
     private val visualizationRepository: VisualizationRepository,
     private val maxCompositionDepth: Int,
 ) {
+    internal fun designPins(workspace: UUID) = StagedDesignPins(workspace, stagedVersions)
+
     /** Staged template payloads as JSON nodes for `ParameterSetReceiveValidation` out-of-tx precheck. */
     fun stagedTemplatePayloads(workspaceId: UUID): List<JsonNode> =
         stagedVersions

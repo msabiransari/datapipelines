@@ -40,6 +40,23 @@ existingSecret: ""
 # restart both deployments: Helm cannot see Secret content.
 extraEnv: {}
 
+# Private Pages budgets inherit the application's ceilings unless set individually.
+pages: {}
+  # maxComponents: 32  # Component instances
+  # maxBindings: 4  # Design bindings
+  # maxRows: 100  # Rows per binding
+  # maxDesignBytes: 262144  # UTF-8 bytes before decoding
+  # maxProjectedBytes: 1048576  # Combined projected JSON bytes before formatting
+  # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
+  # deadlineMs: 3000  # Milliseconds per private operation
+  # Deployment-owned. Only independently verified virgin stock can rely on the stock default.
+  # admissionMode: stock
+  # Absolute read-only mount supplied by the operator. Set the digest independently.
+  # fleetCapabilitiesFile: /protected/inventory.json
+  # fleetCapabilitiesSha256: <sha256>
+  # ConfigMap holding the checked bytes in the key inventory.json.
+  # fleetConfigMap: protected-pages
+
 # configuration.md §3.25 — the two DuckDB operator keys (#140). Both EMPTY by default, and an
 # empty value renders NO env entry: the image's own
 # DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY=/opt/duckdb/extensions (Dockerfile) stays in force.

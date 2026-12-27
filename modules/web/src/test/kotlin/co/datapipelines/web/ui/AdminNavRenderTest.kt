@@ -81,7 +81,9 @@ class AdminNavRenderTest {
         listOf(users, members)
             .forEach { html ->
                 val links = Regex(NAV_LINK).findAll(html).toList()
-                links.size shouldBe AppNav.ITEMS.size
+                // This fixture has no selected workspace, so the private Pages item has no destination.
+                val sections = AppNav.ITEMS.map { it.section } - "/pages"
+                links.map { it.groupValues[1] }.sorted() shouldBe sections.sorted()
                 val admin = links.single { it.groupValues[1] == "/admin" }
                 AppNav.bySection("/admin").shouldNotBeNull().label shouldBe admin.groupValues[3]
             }

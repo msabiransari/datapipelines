@@ -54,6 +54,7 @@ class AuthAccessDeniedHandler(
         response: HttpServletResponse,
         accessDeniedException: AccessDeniedException,
     ) {
+        if (SecurityHeaders.refuseSample(request, response, HttpServletResponse.SC_FORBIDDEN)) return
         if (accessDeniedException is CsrfException) {
             val reason = csrfReason(request, accessDeniedException)
             log.info(

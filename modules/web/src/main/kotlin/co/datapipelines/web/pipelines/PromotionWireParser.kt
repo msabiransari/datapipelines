@@ -59,6 +59,7 @@ object PromotionWireParser {
             "entries",
             "lake_references",
             "stage_required",
+            "exposure_stamp",
             "payload_sha256",
         )
 
@@ -205,7 +206,11 @@ object PromotionWireParser {
 
     private fun parseDataStep(root: ObjectNode): PromotionWire.PushStep {
         rejectUnknownFields(root, PUSH_FIELDS, "")
-        requireExactFields(root, PUSH_FIELDS - "lake_references")
+        requireExactFields(root, PUSH_FIELDS - "lake_references" - "exposure_stamp")
+        val stamp = root.get("exposure_stamp")
+        if (stamp != null && !isSha256Hex(stamp.textValue())) {
+            throw PromotionStepShape.malformed(PromotionStepShape.REASON_DIGEST_INVALID, "path" to "exposure_stamp")
+        }
         val entriesNode = root.get("entries")
         if (entriesNode != null && entriesNode.isArray) {
             entriesNode.forEachIndexed { idx, entryNode ->

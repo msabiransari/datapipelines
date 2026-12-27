@@ -87,6 +87,9 @@ object WorkspaceErrorCodes {
     /** 409 — delete blocked: the workspace still owns non-deleted pipelines/templates/datasources (design §8). */
     const val IN_USE = "workspace.in_use"
 
+    /** The metadata writer could not lock the workspace in time for deletion. */
+    const val WRITE_BUSY = "workspace.write.busy"
+
     /** The full §13.12 set — the spec-drift test asserts this equals the doc. */
     val ALL: Set<String> =
         setOf(
@@ -101,6 +104,7 @@ object WorkspaceErrorCodes {
             NAME_INVALID,
             DUPLICATE_NAME,
             IN_USE,
+            WRITE_BUSY,
         )
 }
 

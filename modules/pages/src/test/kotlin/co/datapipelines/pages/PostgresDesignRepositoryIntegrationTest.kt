@@ -1,0 +1,245 @@
+package co.datapipelines.pages
+
+import co.datapipelines.dependencies.WorkMeter
+import co.datapipelines.typesystem.DatapipelinesException
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+import org.testcontainers.postgresql.PostgreSQLContainer
+import java.io.File
+import java.sql.Connection
+import java.sql.DriverManager
+import java.util.UUID
+
+class PostgresDesignRepositoryIntegrationTest {
+    private val actor = UUID.randomUUID()
+    private val workspace = UUID.randomUUID()
+    private val page = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
+    private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
+
+    @Test
+    fun `a draft edit replaces its pins under the expected digest and stale commands leave the release intact`() {
+        transaction { db, store ->
+            val initial = store.saveDraft(page, directory, null, actor)
+            store.saveDraft(page, directory, directory.design.digest, actor) shouldBe initial
+            val changed = compile(PagesFixtures.DIRECTORY.replace("staff-directory@3", "staff-directory@4"))
+            val updated = store.saveDraft(page, changed, directory.design.digest, actor)
+            updated.revision shouldBe initial.revision + 1
+            val draft = checkNotNull(store.find(page, 1))
+            draft.pins shouldBe changed.pins
+            draft.requirements shouldBe changed.requirements
+            draft.canonical.contentEquals(changed.design.canonical) shouldBe true
+            draft.schemaFormat shouldBe 2
+            val references = DesignReferences(db, workspace)
+            references.pagePins("pipeline", "people/staff-directory", 3) shouldBe emptyList()
+            references.pagePins("pipeline", "people/staff-directory", 4) shouldBe
+                listOf(ReferringDesign(page.id, 1, DesignStatus.DRAFT, "Directory"))
+            references.stagedPagePins("shape", "StaffSummary", null) shouldBe false
+            DesignInventory.draftNames(db, page.kind) shouldBe listOf("Directory")
+            val expected = ExpectedDesign(1, draft.digest, updated.revision)
+            conflict { store.saveDraft(page, directory, directory.design.digest, actor) }
+            conflict { store.transition(page, expected.copy(digest = directory.design.digest), DesignTransition.RELEASE, actor) }
+            store.lock(page) shouldBe updated
+            val released = store.transition(page, expected, DesignTransition.RELEASE, actor)
+            released.currentVersion shouldBe 1
+            conflict { store.transition(page, expected, DesignTransition.DISCARD, actor) }
+            store.lock(page) shouldBe released
+            store.find(page, 1)?.status shouldBe DesignStatus.RELEASED
+            DesignInventory.draftNames(db, page.kind) shouldBe emptyList()
+        }
+    }
+
+    @Test
+    fun `discard selects a fallback while preserving history and restore makes the exact name address visible again`() {
+        transaction { db, store ->
+            val refs = DesignReferences(db, workspace)
+            val name = ObjectReference("Directory", 2)
+            val first = store.saveDraft(page, directory, null, actor)
+            store.transition(page, ExpectedDesign(1, directory.design.digest, first.revision), DesignTransition.RELEASE, actor)
+            val second = store.saveDraft(page, directory, null, actor)
+            val target = ExpectedDesign(2, directory.design.digest, second.revision)
+            val released = store.transition(page, target, DesignTransition.RELEASE, actor)
+            refs.named(page.kind, name)?.head shouldBe released
+            DesignReferences(db, UUID.randomUUID()).named(page.kind, name) shouldBe null
+            val current = target.copy(revision = released.revision)
+            val plan = store.plan(page, current, DesignTransition.DISCARD)
+            store.lock(page) shouldBe released
+            val discarded = store.transition(page, current, DesignTransition.DISCARD, actor)
+            discarded shouldBe plan
+            discarded.currentVersion shouldBe 1
+            refs.named(page.kind, name) shouldBe null
+            DesignInventory.names(db, workspace, page.kind) shouldBe listOf("Directory")
+            val history = mutableListOf<Int>()
+            DesignInventory.scanHistory(db, page.kind) { format, bytes ->
+                compile(bytes.decodeToString()).design.digest shouldBe directory.design.digest
+                history += format
+            }
+            history shouldBe listOf(2, 2)
+            val restore = current.copy(revision = discarded.revision)
+            store.transition(page, restore, DesignTransition.RESTORE, actor).currentVersion shouldBe 2
+            refs.named(page.kind, name)?.status shouldBe DesignStatus.RELEASED
+        }
+    }
+
+    @Test
+    fun `a receiver reserves gaps and replay preserves an existing selection`() {
+        transaction { db, store ->
+            val receiver = PostgresDesignRepository(db, admission, authoring = false)
+            val shape = DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID())
+            val staff = compile(PagesFixtures.STAFF_SUMMARY, shape.kind)
+            val imported = receiver.importRelease(shape, 5, staff, actor)
+            imported.currentVersion shouldBe null
+            receiver.importRelease(shape, 5, staff, actor) shouldBe imported
+            receiver.selectIfAbsent(shape, 5) shouldBe true
+            receiver.importRelease(shape, 2, staff, actor)
+            receiver.selectIfAbsent(shape, 2) shouldBe false
+            receiver.lock(shape)?.currentVersion shouldBe 5
+            store.saveDraft(shape, staff, null, actor)
+            val draft = checkNotNull(store.find(shape, 6))
+            draft.status shouldBe DesignStatus.DRAFT
+            val purge = ExpectedDesign(6, draft.digest, draft.head.revision)
+            store.transition(shape, purge, DesignTransition.PURGE, actor).currentVersion shouldBe 5
+            store.find(shape, 6) shouldBe null
+            store.find(shape, 5)?.status shouldBe DesignStatus.RELEASED
+        }
+    }
+
+    @Test
+    fun `inventory distinguishes latest from selected and scopes draft visibility before pagination`() {
+        transaction { db, store ->
+            val index = DesignTransferIndex(db, workspace, page.kind)
+            val other = DesignTransferIndex(db, UUID.randomUUID(), page.kind)
+            val slice = DesignSlice("", null, "", 10)
+            val name = "Directory"
+            store.saveDraft(page, directory, null, actor)
+            PrivateDesignIndex.count(db, workspace, drafts = false) shouldBe 0
+            PrivateDesignIndex.count(db, workspace, drafts = true) shouldBe 1
+            PrivateDesignIndex.level(db, workspace, null, true, slice).single().draft shouldBe 1
+            index.inventory(null) { it.version } shouldBe emptyList()
+            store.importRelease(page, 3, directory, actor)
+            store.importRelease(page, 5, directory, actor)
+            store.selectIfAbsent(page, 3) shouldBe true
+            index.address(name) shouldBe page
+            index.pointer(name)?.currentVersion shouldBe 3
+            index.find(name, 1)?.status shouldBe DesignStatus.DRAFT
+            index.inventory(null) { it.version } shouldBe listOf(5)
+            index.inventory(name) { it.version } shouldBe listOf(3, 5)
+            val requests = setOf(name to 1, name to 3, name to 4)
+            index.exact(requests, WorkMeter.NONE).keys shouldBe setOf(name to 3)
+            other.exact(requests, WorkMeter.NONE) shouldBe emptyMap()
+            other.pointer(name) shouldBe null
+            PrivateDesignIndex.newer(db, workspace, page.kind, mapOf(name to 3)) shouldBe setOf(name)
+            PrivateDesignIndex.newer(db, workspace, page.kind, mapOf(name to 5)) shouldBe emptySet()
+            PrivateDesignIndex.level(db, workspace, setOf(name), false, slice).single().draft shouldBe null
+            PrivateDesignIndex.level(db, workspace, emptySet(), true, slice) shouldBe emptyList()
+        }
+    }
+
+    @Test
+    fun `a retained demo round trips at format two and refuses downgrade or rebind`() {
+        transaction { _, store ->
+            val initial = store.saveDraft(page, directory, null, actor)
+            val target = ExpectedDesign(1, directory.design.digest, initial.revision)
+            val draft = checkNotNull(store.find(page, 1))
+            shouldThrow<IllegalArgumentException> { PortableDesign.released(draft) }
+            store.transition(page, target, DesignTransition.RELEASE, actor)
+            val source = PortableDesign.released(checkNotNull(store.find(page, 1)))
+            shouldThrow<DatapipelinesException> { source.encode(1) }.code shouldBe PagesErrorCodes.PAGE_INCOMPATIBLE
+            val wire = source.encode(2)
+            val received = PortableDesign.decode(page.kind, wire, 2, wire.size, 64)
+            received.digest shouldBe directory.design.digest
+            received.version shouldBe 1
+            received.pins shouldBe directory.pins
+            received.sameBehavior(source) shouldBe true
+            received.verify(directory)
+            val changed = compile(PagesFixtures.DIRECTORY.replace("staff-directory@3", "staff-directory@4"))
+            shouldThrow<IllegalArgumentException> { received.verify(changed) }
+            wire.fill(0)
+            received.definition.contentEquals(directory.design.canonical) shouldBe true
+            store.lock(page)?.currentVersion shouldBe 1
+        }
+    }
+
+    private fun conflict(write: () -> Unit) {
+        shouldThrow<DatapipelinesException> { write() }.code shouldBe "page.conflict"
+    }
+
+    private val pipelines = mapOf("people/staff-directory@3" to true, "people/staff-directory@4" to true)
+
+    private fun compile(
+        body: String,
+        kind: DesignKind = DesignKind.PAGE,
+    ): CompileResult.Compiled {
+        val context = PagesFixtures.context(kind = kind, resolver = PagesFixtures.Resolver(pipelines = pipelines))
+        return Pages.compiler().compile(PagesFixtures.bytes(body), context) as CompileResult.Compiled
+    }
+
+    private fun transaction(checks: (Connection, PostgresDesignRepository) -> Unit) {
+        DriverManager.getConnection(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password).use { db ->
+            db.autoCommit = false
+            try {
+                db.prepareStatement("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Pages')").use {
+                    it.setObject(1, workspace)
+                    it.setString(2, "pages-$workspace")
+                    it.executeUpdate()
+                }
+                db
+                    .prepareStatement(
+                        "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES (?, ?, 'Pages', 'test', ?, true, false)",
+                    ).use {
+                        it.setObject(1, actor)
+                        it.setString(2, "$actor@example.invalid")
+                        it.setString(3, actor.toString())
+                        it.executeUpdate()
+                    }
+                checks(db, PostgresDesignRepository(db, admission, authoring = true))
+            } finally {
+                db.rollback()
+            }
+        }
+    }
+
+    private companion object {
+        val admission =
+            object : DesignAdmission {
+                override fun save(
+                    address: DesignAddress,
+                    candidate: CompileResult.Compiled,
+                ) {
+                    candidate.design.kind shouldBe address.kind
+                }
+
+                override fun change(
+                    version: DesignVersion,
+                    operation: DesignTransition,
+                    currentAfter: Int?,
+                ) {
+                    if (operation == DesignTransition.RELEASE || operation == DesignTransition.SWITCH) currentAfter shouldBe version.version
+                }
+            }
+
+        val postgres by lazy {
+            PostgreSQLContainer("postgres:16-alpine").withDatabaseName("datapipelines_pages").also { container ->
+                container.start()
+                MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
+                val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+                val migrations = File(root, "modules/app/src/main/resources/db/migration")
+                val scripts = checkNotNull(migrations.listFiles()).filter { it.extension == "sql" }
+                DriverManager.getConnection(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password).use { db ->
+                    db.createStatement().use { sql ->
+                        scripts
+                            .sortedBy {
+                                it.name
+                                    .substringBefore("__")
+                                    .removePrefix("V")
+                                    .toInt()
+                            }.forEach {
+                                sql.execute(MetadataLogins.migration(it.readText()))
+                            }
+                    }
+                }
+            }
+        }
+    }
+}

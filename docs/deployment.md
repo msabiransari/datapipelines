@@ -1153,6 +1153,14 @@ The `lib/` driver drop-in (§3.5) is opt-in: set `libVolume.enabled: true` and s
 
 No sticky session affinity needed. Standard `ClusterIP` service with round-robin or random load balancing.
 
+#### Private Pages startup (#1348)
+
+Keep the deployment enrollment record outside metadata, service data and backups. Establish the installation’s history before selecting the mode. Only an independently verified virgin stock deployment may omit `pages.admissionMode` and use stock. A stock start refuses any enrollment pin. Recover a lost record from the operator’s authoritative history before restarting. An enrolled start is held after migration until the participant verifier ships.
+
+Use the seven independent ceilings in configuration.md §3.38. The chart accepts `pages.maxComponents`, `maxBindings`, `maxRows`, `maxDesignBytes`, `maxProjectedBytes`, `maxResponseBytes` and `deadlineMs` under `pages`. Unset limits use the packaged defaults. For enrolled or multi-image deployments supply the intersection in an operator-created ConfigMap under `inventory.json`. Set `pages.fleetConfigMap`, an absolute `pages.fleetCapabilitiesFile` path and an independent `pages.fleetCapabilitiesSha256` in the release. The launcher mounts only that file read-only. With Compose, use the same absolute path on the host and container and run app.sh with the pair in configuration.md §10.2. The launcher selects deploy/compose.pages-fleet.yml for this mount.
+
+Keep joins and writes closed during fleet changes. Hold the metadata session lock `pg_advisory_lock(4922522634014774066)` on PostgreSQL 16 or newer. Intersect the packaged catalogs and schema and writer ranges of all proposed images. Exclude empty ranges, compare with all retained and staged requirements, then stop every old process and verify its waiting transactions have exited. Install the read-only bytes and independently checked digest. Verify the effective pairs and retained data on each replacement outside service. While a replacement is rejected, keep admission closed through repair or rollback. Reopen only for the checked set after confirming the effective configuration. See configuration.md §10.2 for the operational inputs.
+
 ### 6.5 Bare JVM
 
 For development:
@@ -2092,6 +2100,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.99 | 1348 (#1348) | §6.4 documents Pages limits and deployment custody. |
 | 2026-12-22 | v1.98 | 1329 (#1329) | **§4.3:** a new "The app must reach" bullet — a LAKE runtime without the bundled extension directory downloads a missing DuckDB extension directly from `extensions.duckdb.org`, never through the managed lake's store-only proxy; the shipped image bundles the four extensions at build time, and reference Compose and the default Helm chart make no runtime extension download. No behaviour change. |
 | 2026-12-21 | v1.97 | 1009 (#1009) | **§6.6:** explain how the cgroup v1 inherited limit enters process memory admission and which ancestors are visible on v2. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |

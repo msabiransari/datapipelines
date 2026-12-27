@@ -3,21 +3,47 @@ package co.datapipelines.pipeline
 import co.datapipelines.typesystem.DatapipelinesException
 import java.util.UUID
 
+/** Private page references are projected before leaving their owner. Hidden references still prevent removal. */
+data class PageVersionPin(
+    val pageId: UUID,
+    val version: Int,
+)
+
+data class PageBlockers(
+    val visible: List<PageVersionPin> = emptyList(),
+    val concealed: Boolean = false,
+) {
+    val blocked: Boolean get() = concealed || visible.isNotEmpty()
+}
+
+/** Entity checks pass a null version. Version checks match the exact addressed pin. */
+fun interface PipelinePageReferences {
+    fun pins(
+        workspace: UUID,
+        name: String,
+        version: Int?,
+    ): PageBlockers
+
+    companion object {
+        /** Direct isolated assemblies without a Pages store. Web always binds the database adapter. */
+        val NONE = PipelinePageReferences { _, _, _ -> PageBlockers() }
+    }
+}
+
 /**
  * The shared pin preflight for pipeline discard and purge, before any destructive write: parent pipelines, dashboards
  * and — since #786 B.4 (record §14, A39) — live API versions and live schedules.
  *
- * Every blocker is named. Native visibility admits them all here: the verbs that reach this guard
- * (`pipeline.version.manage`, `pipeline.delete`) are held only by roles that read API versions and schedules unlensed
- * (auth.md §7.6), and both lenses that do exist admit an API version or a schedule exactly when they admit the pipeline
- * it pins — the pipeline the caller is acting on. A hidden pinner, which would take the safe protected-reference
- * wording, therefore cannot reach this refusal.
+ * Pipeline management roles read the native references directly. Pages can also hold staged
+ * or concealed versions. The Pages port returns just their blocking decision alongside visible
+ * addresses. The refusal and the dialog use this same projection.
  */
 class PipelinePurgePinGuard(
     private val pipelines: PipelineRepository,
     private val dashboards: PipelineVersionConsumers,
     private val endpointVersions: EndpointVersionConsumers,
     private val schedules: ScheduleConsumers,
+    private val designs: PipelinePageReferences = PipelinePageReferences.NONE,
 ) {
     /** Everything that pins one pipeline version, by consumer family. */
     data class Pinners(
@@ -25,9 +51,10 @@ class PipelinePurgePinGuard(
         val dashboards: List<DashboardPin> = emptyList(),
         val endpointVersions: List<EndpointVersionPin> = emptyList(),
         val schedules: List<SchedulePin> = emptyList(),
+        val pages: PageBlockers = PageBlockers(),
     ) {
         val isEmpty: Boolean
-            get() = pipelines.isEmpty() && dashboards.isEmpty() && endpointVersions.isEmpty() && schedules.isEmpty()
+            get() = pipelines.isEmpty() && dashboards.isEmpty() && endpointVersions.isEmpty() && schedules.isEmpty() && !pages.blocked
     }
 
     /** A sole draft takes the entity: dashboards, API versions and schedules are checked across all stored versions. */
@@ -50,7 +77,7 @@ class PipelinePurgePinGuard(
         if (!pinners.isEmpty) throw pinned(record, version, pinners)
     }
 
-    /** The four reads [refuseIfPinned] judges, also the discard concurrency recovery's re-read. */
+    /** The consumer reads [refuseIfPinned] judges, also the discard concurrency recovery's re-read. */
     fun pinnersOf(
         workspaceId: UUID,
         record: PipelineRecord,
@@ -58,6 +85,7 @@ class PipelinePurgePinGuard(
         entityPurge: Boolean = false,
     ): Pinners =
         Pinners(
+            pages = designs.pins(workspaceId, record.name, version.takeUnless { entityPurge }),
             pipelines = pipelines.findLiveParentsPinningVersion(workspaceId, record.name, version),
             dashboards =
                 if (entityPurge) {
@@ -93,6 +121,7 @@ class PipelinePurgePinGuard(
                         pinners.pipelines.takeIf { it.isNotEmpty() }?.let { "${it.size} live pipeline version(s)" },
                         pinners.dashboards.takeIf { it.isNotEmpty() }?.let { "${it.size} dashboard version(s)" },
                         pinners.endpointVersions.takeIf { it.isNotEmpty() }?.let { "${it.size} API version(s)" },
+                        "a protected reference".takeIf { pinners.pages.blocked },
                         pinners.schedules.takeIf { it.isNotEmpty() }?.let { "${it.size} schedule(s)" },
                     ).joinToString(" and ") +
                     "; discard or repoint them first.",
@@ -110,6 +139,12 @@ class PipelinePurgePinGuard(
                             )
                         },
                     )
+                    if (pinners.pages.visible.isNotEmpty()) {
+                        put(
+                            "referencing_pages",
+                            pinners.pages.visible.map { mapOf("page_id" to it.pageId.toString(), "version" to it.version) },
+                        )
+                    }
                     if (pinners.dashboards.isNotEmpty()) {
                         put(
                             "referencing_dashboards",

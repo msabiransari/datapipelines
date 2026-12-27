@@ -17,6 +17,7 @@ class InventorySourceTest {
     fun `SQL groups objects in the correct family with bound workspace and lens`(family: NavigationFamily) {
         val (table, versions, fk) =
             when (family) {
+                NavigationFamily.PAGES -> Triple("pages", "page_versions", "object_id")
                 NavigationFamily.PIPELINES -> Triple("pipelines", "pipeline_versions", "pipeline_id")
                 NavigationFamily.TEMPLATES -> Triple("templates", "template_versions", "template_id")
                 NavigationFamily.DASHBOARDS -> Triple("dashboards", "dashboard_versions", "dashboard_id")

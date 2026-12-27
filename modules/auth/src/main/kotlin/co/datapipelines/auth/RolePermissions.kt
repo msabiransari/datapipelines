@@ -52,6 +52,7 @@ import co.datapipelines.auth.Permission.LAKE_TABLE_MANAGE
 import co.datapipelines.auth.Permission.MCP_KEY_CREATE
 import co.datapipelines.auth.Permission.MCP_KEY_OWN
 import co.datapipelines.auth.Permission.MCP_KEY_REVOKE_OWN
+import co.datapipelines.auth.Permission.PAGE_READ
 import co.datapipelines.auth.Permission.PARAMETER_SET_CREATE
 import co.datapipelines.auth.Permission.PARAMETER_SET_DELETE
 import co.datapipelines.auth.Permission.PARAMETER_SET_EVALUATE
@@ -151,6 +152,7 @@ object RolePermissions {
             PARAMETER_SET_EVALUATE,
             // #10 L1b: every role reads visualizations and dashboards (the parameter-set read row's cells); the
             // promoter's read is LENSED — a value on the read surface, never a row here.
+            PAGE_READ,
             VISUALIZATION_READ,
             DASHBOARD_READ,
             // #10 L2 (D50): refreshing a dashboard is the viewer's — the row authorizes the delegated act, and the
@@ -259,6 +261,7 @@ object RolePermissions {
             PARAMETER_SET_READ,
             // #10 L1b: the promoter reads dashboards and visualizations through the LENS — since #523 (R2a) each by its
             // own row: current version released and newer than the newest release the promotion target stores.
+            PAGE_READ,
             VISUALIZATION_READ,
             DASHBOARD_READ,
             // #10 L2: she refreshes a dashboard she can read (the lens is the same value on the runtime routes — a
@@ -370,6 +373,7 @@ object RolePermissions {
      */
     val SESSION_ONLY: Set<Permission> =
         setOf(
+            PAGE_READ,
             EXECUTION_CAPTURE_MANAGE,
             EXECUTION_CAPTURE_READ,
             AUTH_FACTOR_OWN,

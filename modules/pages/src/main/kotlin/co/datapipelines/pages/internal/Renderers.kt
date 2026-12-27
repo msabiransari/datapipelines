@@ -158,21 +158,18 @@ internal class PagesSampleRenderer(
         val page = requireNotNull(design.page) { "Only a page has a saved version view" }
         val plan = requireNotNull(design.plan) { "A compiled page has a plan" }
         val site = presentation.core.site
-        if (presentation.unmetRequirements(plan).isNotEmpty()) {
-            val status =
-                StatusView(
-                    title = PagesText.english(PagesTextKey.STATUS_REQUIREMENT_MISSING),
-                    message = PagesText.english(PagesTextKey.CURRENCY_UNCONFIGURED),
-                    code = PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
-                    setting = InstanceCompiler.CURRENCY_SETTING,
-                )
-            val document = documents.status(status, PagesStylesheets.status.text, site, limit)
-            return status(document, PagesErrorCodes.PAGE_REQUIREMENT_MISSING)
-        }
         val demo = page.demo
         if (demo == null && page.bindings.isNotEmpty()) {
             val status = StatusView(page.title, PagesText.english(PagesTextKey.DEMO_NO_SAMPLES))
-            return status(documents.status(status, PagesStylesheets.status.text, site, limit), null)
+            return success(documents.status(status, PagesStylesheets.status.text, site, limit))
+        }
+        if (presentation.unmetRequirements(plan).isNotEmpty()) {
+            return sampleRefusal(
+                PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
+                PagesTextKey.STATUS_REQUIREMENT_MISSING,
+                PagesTextKey.CURRENCY_UNCONFIGURED,
+                presentation,
+            )
         }
         val logo = SampleDocuments.logo(localBranding) ?: SampleDocuments.logo(null)
         val label =
@@ -191,22 +188,20 @@ internal class PagesSampleRenderer(
             )
         val outcome = documents.document(ViewBuilder(page, inputs).document(), site, limit)
         if (outcome is RenderOutcome.ValueRejected) {
-            val status = StatusView(PagesText.english(PagesTextKey.STATUS_INCOMPATIBLE), page.title, PagesErrorCodes.PAGE_INCOMPATIBLE)
-            return status(documents.status(status, PagesStylesheets.status.text, site, limit), PagesErrorCodes.PAGE_INCOMPATIBLE)
+            return sampleRefusal(
+                PagesErrorCodes.PAGE_INCOMPATIBLE,
+                PagesTextKey.STATUS_INCOMPATIBLE,
+                PagesTextKey.NAVIGATION_ERROR,
+                presentation,
+            )
         }
-        return status(outcome, null)
+        return success(outcome)
     }
 
-    /** A sample result: [code] null is a 200 document, otherwise the code's own status. */
-    private fun status(
-        outcome: RenderOutcome,
-        code: String?,
-    ): SampleResult {
-        val status = code?.let(PagesErrorCodes::status) ?: PagesErrorCodes.OK
-        return when (outcome) {
-            is RenderOutcome.Html -> SampleResult.Document(outcome.bytes, status, code, SampleDocuments.POLICY)
+    private fun success(outcome: RenderOutcome): SampleResult =
+        when (outcome) {
+            is RenderOutcome.Html -> SampleResult.Document(outcome.bytes, PagesErrorCodes.OK, null, SampleDocuments.POLICY)
             RenderOutcome.Overflow -> SampleResult.Overflow
-            is RenderOutcome.Counted, is RenderOutcome.ValueRejected -> error("A status document formats no values")
+            is RenderOutcome.Counted, is RenderOutcome.ValueRejected -> error("Expected a rendered document or overflow")
         }
-    }
 }

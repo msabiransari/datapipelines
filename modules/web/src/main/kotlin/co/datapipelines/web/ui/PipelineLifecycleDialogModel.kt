@@ -69,12 +69,13 @@ class PipelineLifecycleDialogModel(
     endpointVersions: EndpointVersionConsumers,
     /** #786 B.4 — the live schedules that run a version, paused and blocked included: the guard's port too. */
     scheduleConsumers: ScheduleConsumers,
+    pages: co.datapipelines.pipeline.PipelinePageReferences = co.datapipelines.pipeline.PipelinePageReferences.NONE,
 ) {
     /**
      * #786 B.4 — the services' own pin guard over the same four ports, so every blocker list a dialog shows is the
      * list the POST would refuse with, read by the same code.
      */
-    private val pinGuard = PipelinePurgePinGuard(repository, dashboards, endpointVersions, scheduleConsumers)
+    private val pinGuard = PipelinePurgePinGuard(repository, dashboards, endpointVersions, scheduleConsumers, pages)
 
     /** "v3 is not draft" and friends: a dialog for a shape the table refuses still OPENS. */
     data class Refusal(
@@ -277,12 +278,13 @@ class PipelineLifecycleDialogModel(
         val pinnerApiVersions: List<EndpointVersionPin> = emptyList(),
         /** #786 B.4 — the live schedules running the draft (the entity scope for a sole draft); each refuses the purge. */
         val pinnerSchedules: List<SchedulePin> = emptyList(),
+        val pageBlockers: co.datapipelines.pipeline.PageBlockers = co.datapipelines.pipeline.PageBlockers(),
     ) {
         /** Any blocker at all: the dialog then lists them and carries no button. */
         val blocked: Boolean
             get() =
                 pinnerPipelines.isNotEmpty() || pinnerDashboards.isNotEmpty() || pinnerApiVersions.isNotEmpty() ||
-                    pinnerSchedules.isNotEmpty()
+                    pinnerSchedules.isNotEmpty() || pageBlockers.blocked
     }
 
     @Suppress("ThrowsCount") // each throw is a distinct catalogued refusal the dialog renders
@@ -314,6 +316,7 @@ class PipelineLifecycleDialogModel(
             pinnerDashboards = pinners.dashboards,
             pinnerApiVersions = pinners.endpointVersions,
             pinnerSchedules = pinners.schedules,
+            pageBlockers = pinners.pages,
         )
     }
 
@@ -354,12 +357,13 @@ class PipelineLifecycleDialogModel(
         val pinnerApiVersions: List<EndpointVersionPin> = emptyList(),
         /** #786 B.4 — the live schedules running this version (`referencing_schedules`); each refuses the discard. */
         val pinnerSchedules: List<SchedulePin> = emptyList(),
+        val pageBlockers: co.datapipelines.pipeline.PageBlockers = co.datapipelines.pipeline.PageBlockers(),
     ) {
         /** Any blocker at all: the dialog then lists them and carries no button. */
         val blocked: Boolean
             get() =
                 pinnerPipelines.isNotEmpty() || pinnerDashboards.isNotEmpty() || pinnerApiVersions.isNotEmpty() ||
-                    pinnerSchedules.isNotEmpty()
+                    pinnerSchedules.isNotEmpty() || pageBlockers.blocked
     }
 
     @Suppress("ThrowsCount") // each throw is a distinct catalogued refusal the dialog renders
@@ -416,6 +420,7 @@ class PipelineLifecycleDialogModel(
             pinnerDashboards = pinners.dashboards,
             pinnerApiVersions = pinners.endpointVersions,
             pinnerSchedules = pinners.schedules,
+            pageBlockers = pinners.pages,
         )
     }
 
@@ -495,12 +500,13 @@ class PipelineLifecycleDialogModel(
         val pinnerApiVersions: List<EndpointVersionPin> = emptyList(),
         /** #786 B.4 — the live schedules targeting the pipeline, the entity scope's blockers. */
         val pinnerSchedules: List<SchedulePin> = emptyList(),
+        val pageBlockers: co.datapipelines.pipeline.PageBlockers = co.datapipelines.pipeline.PageBlockers(),
     ) {
         /** Any blocker at all: the dialog then lists them and carries no button. */
         val blocked: Boolean
             get() =
                 pinnerPipelines.isNotEmpty() || pinnerDashboards.isNotEmpty() || pinnerApiVersions.isNotEmpty() ||
-                    pinnerSchedules.isNotEmpty()
+                    pinnerSchedules.isNotEmpty() || pageBlockers.blocked
     }
 
     /** A draft-only template the purge leaves in place, and the parameter sets and visualizations that hold it (#335). */
@@ -555,6 +561,7 @@ class PipelineLifecycleDialogModel(
             pinnerDashboards = pinners?.dashboards.orEmpty(),
             pinnerApiVersions = pinners?.endpointVersions.orEmpty(),
             pinnerSchedules = pinners?.schedules.orEmpty(),
+            pageBlockers = pinners?.pages ?: co.datapipelines.pipeline.PageBlockers(),
             expected = record.name,
             refusal =
                 if (soleDraft) {

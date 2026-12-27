@@ -58,6 +58,7 @@ class AuthoringStartupCheck(
     private val slots: ExecutionSlots,
     /** #762: the dashboard runtime's numbers — `max-executions-per-refresh` is the other ceiling. */
     private val dashboardRuntime: DashboardRuntimeConfig,
+    private val designDrafts: () -> Map<String, List<String>> = { emptyMap() },
     /** Kept LAST: the wiring passes it as a trailing lambda, which binds to the last function-typed parameter. */
     private val promotionServerKeyPresent: () -> Boolean = { false },
 ) {
@@ -151,7 +152,8 @@ class AuthoringStartupCheck(
         val parameterSetDrafts = parameterSets.findAllDraftParameterSetNames()
         val visualizationDrafts = visualizations.findAllDraftNames()
         val dashboardDrafts = dashboards.findAllDraftNames()
-        val all = listOf(pipelineDrafts, templateDrafts, parameterSetDrafts, visualizationDrafts, dashboardDrafts)
+        val designs = designDrafts()
+        val all = listOf(pipelineDrafts, templateDrafts, parameterSetDrafts, visualizationDrafts, dashboardDrafts) + designs.values
         if (all.all { it.isEmpty() }) return
         val message =
             buildString {
@@ -166,6 +168,7 @@ class AuthoringStartupCheck(
                 named("parameter set", parameterSetDrafts)
                 named("visualization", visualizationDrafts)
                 named("dashboard", dashboardDrafts)
+                designs.forEach { (kind, names) -> named(kind, names) }
             }
         log.error(message)
         throw IllegalStateException(message)

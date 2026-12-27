@@ -580,6 +580,8 @@ Error codes follow `{domain}.{entity}.{failure}` — three segments, all lowerca
 | `rate_limit.exceeded` | Rate limit hit (single code for all layers) | pipeline-contract §13.11 |
 | `rate_limit.unavailable` | The limiter could not decide; the request is refused (fail closed) | pipeline-contract §13.11 |
 | `idempotency.*` | Idempotency-key conflicts | pipeline-contract §13.11 |
+| `page.*` | Private page designs and saved samples | pipeline-contract §13.28 |
+| `shape.*` | Private shape versions | pipeline-contract §13.29 |
 | `workspace.*` | Workspace resolution, membership and provisioning refusals | pipeline-contract §13.12 (defined in [Auth §5](auth.md#5-oidc-login-flow)) |
 | `pipeline.version.*`, `pipeline.release.*`, `pipeline.promotion.*` | Draft/release version lifecycle and environment promotion — plus one WARNING, `pipeline.release.template_needs_review` (7e), returned in the release response's `warnings` array, never as an error | pipeline-contract §13.13 (defined in [Versioning](versioning.md)) |
 | `pipeline.check.*` | Release checks — the server-run cross-checks gating release | pipeline-contract §13.17 |
@@ -1511,6 +1513,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-25 | v1.88 | #1348 | §16 identifies private page and shape design errors. |
 | 2026-12-21 | v1.87 | 1019 (#1019) | §57 not-due reason `capacity` covers both causes: every unsorted file left larger than the profile's cap, and a zero deployment compaction declaration ceiling (`max-delivery-bytes × staging-expansion-factor` equals `scratch-bytes`), whatever the table's candidates. No new word. |
 | 2026-12-18 | v1.86 | 1293 (#1293, provider registry, round 5) | Reason codes: the credential and provider pin row — `invalid_public_key`, `invalid_managed_jwks_uri`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing`, `native_redirect_not_approved`, `provider_version_missing`, and `provider_unavailable` for a refused provider pin at sign-in. |
 | 2026-12-17 | v1.85 | #1291 | The accepted promotion audit records whether the sender covered every resolved position and retains the count of differences from a partial comparison. |

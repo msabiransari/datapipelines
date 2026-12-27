@@ -9,6 +9,7 @@ plugins { id("datapipelines.common-conventions") }
 
 dependencies {
     implementation(project(":modules:typesystem"))
+    implementation(project(":modules:pages"))
     implementation(project(":modules:pipeline-contract"))
     implementation(project(":modules:dag"))
     implementation(project(":modules:auth"))

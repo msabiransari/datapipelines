@@ -252,7 +252,7 @@ class ResultPolicyAdmissionTest {
             BuiltInPromotableFamilies.readOnlyRegistry(pipelines, mockk(), mockk(), mockk(), mockk(), mockk())
         val registry =
             PromotableFamilyRegistry.assemble(
-                BuiltInPromotableFamilies.ALL,
+                BuiltInPromotableFamilies.BEFORE_PAGES,
                 baseRegistry.all.map { fam ->
                     if (fam.descriptor.key == FamilyKey.PIPELINE) {
                         StepPortSaveHooks.family<PipelineReleasedDef>({ pipelinePort }) {

@@ -164,7 +164,32 @@ object SecurityHeaders {
     /** True for the one route that gets no policy (the sitemap — class KDoc). */
     fun isUnpolicedRoute(request: HttpServletRequest): Boolean = request.appPath() == SITEMAP_PATH
 
-    /** The methods a resource handler answers; any other method on a font path is refused, and keeps the headers. */
+    private const val UUID_PART = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    private val samplePath = Regex("/pages-admin/$UUID_PART/pages/$UUID_PART/sample")
+    private const val SAMPLE_WRITER = "co.datapipelines.auth.sampleWriter"
+
+    fun markSample(
+        request: HttpServletRequest,
+        writer: SampleStatusWriter,
+    ) {
+        if (request.method == "GET" && request.decodedAppPath()?.matches(samplePath) == true) {
+            request.setAttribute(SAMPLE_WRITER, writer)
+        }
+    }
+
+    fun isSample(request: HttpServletRequest): Boolean = request.getAttribute(SAMPLE_WRITER) is SampleStatusWriter
+
+    fun refuseSample(
+        request: HttpServletRequest,
+        response: jakarta.servlet.http.HttpServletResponse,
+        status: Int,
+    ): Boolean {
+        val writer = request.getAttribute(SAMPLE_WRITER) as? SampleStatusWriter ?: return false
+        if (!response.isCommitted) writer.write(response, status)
+        return true
+    }
+
+    /** Only resource handler methods on a font path may use the long-lived cache. */
     private val FONT_FILE_METHODS = setOf("GET", "HEAD")
 
     /**
@@ -189,9 +214,17 @@ object SecurityHeaders {
 
     /** The CSP header writer, in the order [SecurityConfig] registers them. */
     fun cspWriters(): List<HeaderWriter> {
-        val everythingButSitemap = RequestMatcher { !isUnpolicedRoute(it) }
+        val shellPolicy = RequestMatcher { !isUnpolicedRoute(it) && !isSample(it) }
         return listOf(
-            DelegatingRequestMatcherHeaderWriter(everythingButSitemap, StaticHeadersWriter(CSP_HEADER, CSP_POLICY)),
+            DelegatingRequestMatcherHeaderWriter(shellPolicy, StaticHeadersWriter(CSP_HEADER, CSP_POLICY)),
         )
     }
+}
+
+/** Web binds the Pages standalone document without making Auth depend on a renderer. */
+fun interface SampleStatusWriter {
+    fun write(
+        response: jakarta.servlet.http.HttpServletResponse,
+        status: Int,
+    )
 }

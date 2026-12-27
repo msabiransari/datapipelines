@@ -212,6 +212,7 @@ class DashboardErrorReferenceCoverageTest {
             "LoginRateLimitFilter" to "only the sign-in prefixes (METERED_PREFIXES)",
             "PromotionServerKeyFilter" to "only the promotion prefix (isPromotionRoute)",
             "McpAuthFilter" to "only the MCP servlet — another surface",
+            "PagesSampleDispatchFilter" to "marks only private sample GETs and writes only their internal error dispatches",
             "FontErrorCacheFilter" to "only font files (SecurityHeaders.isFontFile); it adds headers, refuses nothing",
             "EndpointKeyBudgetFilter" to "only published serve paths, and only an api_caller key (shouldNotFilter)",
             "UiExceptionHandler" to "the UI controllers' advice (basePackageClasses) — HTML pages, not REST",
@@ -255,6 +256,10 @@ class DashboardErrorReferenceCoverageTest {
 
     private val notTraced: Map<String, String> =
         mapOf(
+            "Authority" to
+                "Provider.kt names its own sealed interface. Pages' policy and selection ports declare no Authority type " +
+                "and no producer of the four routes calls them. " +
+                "DirectDesignSelection.kt raises activation_conflict on a direct design switch.",
             "ApiErrorCatalog" to "the status and person's-text dictionary — a lookup, never a thrower",
             "ApiErrors" to "the helper object — each CALLED function is resolved at its call site instead",
             "ArtifactHttp" to "the artifact helper — each CALLED ArtifactFamily function is resolved at its call site instead",
@@ -394,6 +399,7 @@ class DashboardErrorReferenceCoverageTest {
      */
     private val producerCannotReach: Map<String, String> =
         mapOf(
+            "auth.session.required" to "ScopeInterceptor refuses non-session credentials only on the two matched System Pages tree GETs",
             "pipeline.node.timeout" to "DashboardTestResult uses this delegated code to classify the MCP test summary's timed_out state",
             "auth.role_required" to
                 "ScopeMatrix raises it when a role cell lacks the route's permission, and ApiKeyService when minting: " +
@@ -525,6 +531,16 @@ class DashboardErrorReferenceCoverageTest {
             }
         }
         return Trace(producers, passedThrough, unclassified, met)
+    }
+
+    @Test
+    fun `Provider declares its own Authority and the sole Authority file contains only unrelated Pages ports`() {
+        val declaration = Regex("""\b(?:class|interface|object)\s+Authority\b""")
+        val ports = File(root, "modules/pages/src/main/kotlin/co/datapipelines/pages/Authority.kt")
+        scan.sourcesByName["Authority"] shouldBe listOf(ports)
+        declaration.containsMatchIn(ProducerCodeScan.code(ports)) shouldBe false
+        val provider = File(root, "modules/dependency-contract/src/main/kotlin/co/datapipelines/dependencies/Provider.kt")
+        declaration.containsMatchIn(ProducerCodeScan.code(provider)) shouldBe true
     }
 
     @Test

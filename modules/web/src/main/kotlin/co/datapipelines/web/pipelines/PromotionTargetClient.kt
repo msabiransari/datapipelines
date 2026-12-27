@@ -187,6 +187,19 @@ class PromotionTargetClient(
                 invalidFamilyReason(rawFamilies.get(familyWire), familyWire, info)
             }
         if (reason != null) throw malformed(response, reason)
+        validateExposure(response, families)
+    }
+
+    private fun validateExposure(
+        response: Answer,
+        families: Map<String, PromotionWire.FamilyInventory>,
+    ) {
+        if (RetainedExposure.CAPABILITY !in families[RetainedExposure.PAGE.wire]?.capabilities.orEmpty()) return
+        try {
+            RetainedExposure.project(families)
+        } catch (invalid: IllegalArgumentException) {
+            throw malformed(response, "invalid retained exposure").also { it.addSuppressed(invalid) }
+        }
     }
 
     private fun invalidFamilyReason(

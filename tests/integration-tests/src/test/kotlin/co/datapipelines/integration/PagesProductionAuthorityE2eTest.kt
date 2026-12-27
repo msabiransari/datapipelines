@@ -35,7 +35,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
  * bean of each port, each from its `PagesAuthorityConfiguration` method. Both refuse the pinned synthetic requests:
  * preparation stays unresolved, a direct selection is 409 `pipeline.promotion.activation_conflict` because the
  * future provider is absent, and only the in-process `RequiredReaderUnavailable` observation turns either into 503.
- * The booted handler mappings add nothing under the Pages roots and every live handler template is in the static
+ * The only handlers under the Pages roots are the three saved design GETs. Every live handler template is in the static
  * reservation scan. A separate test assembly with permissive beans is approved, and the stock assertions refuse it.
  * The compiler runs on this Standalone assembly in the outbound (release) and receive contexts.
  */
@@ -73,7 +73,7 @@ class PagesProductionAuthorityE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     @Test
-    fun `the boot adds no Pages handler and every live template is scanned or reserved`() {
+    fun `the boot registers exactly the saved Pages reads and every live template is scanned or reserved`() {
         val live = EntryDiscovery.handlerMethods(context)
         // A framework handler outside co.datapipelines (the Boot error controller) is reserved through PublicPaths.
         val known =
@@ -85,13 +85,24 @@ class PagesProductionAuthorityE2eTest : SharedOneProviderOidcE2eBase() {
         }
         val pagesRoots = listOf("/pages-admin", "/_pages", "/preview")
         withClue("a handler under a Pages root") {
-            val underRoots = live.map { it.pattern }.filter { pattern -> pagesRoots.any { pattern == it || pattern.startsWith("$it/") } }
-            underRoots.joinToString("\n") shouldBe ""
+            val underRoots = live.filter { row -> pagesRoots.any { row.pattern == it || row.pattern.startsWith("$it/") } }
+            underRoots.map { it.method to it.pattern }.toSet() shouldBe
+                setOf(
+                    "GET" to "/pages-admin/{workspaceId}/pages",
+                    "GET" to "/pages-admin/{workspaceId}/pages/{id}",
+                    "GET" to "/pages-admin/{workspaceId}/pages/{id}/sample",
+                )
         }
         withClue("a Pages type is a handler or filter") {
             val types = EntryRuntime.handlerBeanTypes(context).map { it.name } + EntryRuntime.filters(context).map { it.type }
             val pagesTypes = types.filter { it.startsWith("co.datapipelines.pages.") || it.substringAfterLast('.').startsWith("Pages") }
-            pagesTypes.joinToString("\n") shouldBe ""
+            pagesTypes.toSet() shouldBe
+                setOf(
+                    "co.datapipelines.web.navigation.PagesTreeController",
+                    "co.datapipelines.web.ui.pages.PagesUiController",
+                    "co.datapipelines.web.ui.pages.PagesSampleController",
+                    "PagesSampleDispatchFilter",
+                )
         }
     }
 
