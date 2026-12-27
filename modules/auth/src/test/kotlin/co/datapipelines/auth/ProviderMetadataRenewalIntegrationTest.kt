@@ -76,7 +76,8 @@ class ProviderMetadataRenewalIntegrationTest {
         fx: ProviderPinFixture,
         stub: FourOrigins,
         http: ProviderMetadataHttpClient,
-        name: String = "corp",
+        name: String,
+        clock: () -> Instant,
     ): AuthProviderRow {
         val entry =
             AuthProperties.Provider(
@@ -87,7 +88,7 @@ class ProviderMetadataRenewalIntegrationTest {
                 approvedOrigins = stub.extras,
             )
         val props = AuthProperties(baseUrl = "https://dp.example.com", oidc = AuthProperties.Oidc(providers = listOf(entry)))
-        AuthProviderConfigImporter(fx.providers, props, http, TestMfaSupport.sealer, mapper, fx.transactionManager)
+        AuthProviderConfigImporter(fx.providers, props, http, TestMfaSupport.sealer, mapper, fx.transactionManager, clock = clock)
             .importOnceOrCheckDrift()
             .importedCount shouldBe 1
         return requireNotNull(fx.providers.findProviderByRegistrationId(name))
@@ -100,7 +101,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fx = newFixture("r1", clock = testClock)
         val stub = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = testClock)
-        val imported = importProvider(fx, stub, http, "corp-r1")
+        val imported = importProvider(fx, stub, http, "corp-r1", testClock)
         val originalExpiry = requireNotNull(imported.metadataExpiresAt)
         val initialRegistryRev = fx.providers.readRegistryState().registryRevision
         val initialNamespace = requireNotNull(fx.providers.findProviderNamespace(imported.id, imported.revision))
@@ -181,7 +182,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val stubRevoked = track(FourOrigins())
         val stubReserved = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = now::get)
-        val active = importProvider(fx, stubActive, http, "corp-active")
+        val active = importProvider(fx, stubActive, http, "corp-active", now::get)
         val disabled = insertOidcRow(fx, stubDisabled, "corp-disabled", baseTime, state = AuthProviderRow.STATE_DISABLED)
         val revoked =
             insertOidcRow(
@@ -234,7 +235,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fx = newFixture("r3", clock = now::get)
         val stub = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, timeoutSeconds = 1L, allowLoopbackHttp = true, clock = now::get)
-        val row = importProvider(fx, stub, http, "corp-r3")
+        val row = importProvider(fx, stub, http, "corp-r3", now::get)
         val originalExpiry = requireNotNull(row.metadataExpiresAt)
         val auditCountBefore = fx.providers.listAudit(row.id).size
         val registry = SimpleMeterRegistry()
@@ -304,7 +305,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fifthOrigin = "http://127.0.0.1:${fifthServer.address.port}"
 
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = now::get)
-        val row = importProvider(fx, stub, http, "corp-r4")
+        val row = importProvider(fx, stub, http, "corp-r4", now::get)
         val originalExpiry = requireNotNull(row.metadataExpiresAt)
         val originalOrigins = row.approvedOrigins
         val auditCountBefore = fx.providers.listAudit(row.id).size
@@ -361,7 +362,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fx = newFixture("r5", clock = now::get)
         val stub = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = now::get)
-        importProvider(fx, stub, http, "corp-r5")
+        importProvider(fx, stub, http, "corp-r5", now::get)
         stub.resetCounts()
 
         now.set(baseTime.plus(Duration.ofHours(13)))
@@ -382,7 +383,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fx = newFixture("r6", poolSize = 4, clock = now::get)
         val stub = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = now::get)
-        val row = importProvider(fx, stub, http, "corp-r6")
+        val row = importProvider(fx, stub, http, "corp-r6", now::get)
         now.set(baseTime.plus(Duration.ofHours(13)))
 
         val bothArrived = CountDownLatch(2)
@@ -524,7 +525,7 @@ class ProviderMetadataRenewalIntegrationTest {
         val fx = newFixture("r8", clock = now::get)
         val stub = track(FourOrigins())
         val http = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true, clock = now::get)
-        val row = importProvider(fx, stub, http, "corp-r8")
+        val row = importProvider(fx, stub, http, "corp-r8", now::get)
         val initialSnapshot = requireNotNull(fx.providers.findProviderSnapshot(row.id))
 
         now.set(baseTime.plus(Duration.ofHours(13)))
