@@ -1,15 +1,21 @@
 package co.datapipelines.integration
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import co.datapipelines.logcapture.capturingLogEvents
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pipeline.AuthoringGuard
+import co.datapipelines.web.api.CorrelationId
+import co.datapipelines.web.ui.pages.PagesSampleController
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.response.Response
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
@@ -137,6 +143,48 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
         lost.asString() shouldNotContain "Welcome"
     }
 
+    @Test
+    fun `only an unexpected sample failure produces a single correlated and private diagnostic`() {
+        val (session, seed) = savedReader(dataSource, context)
+        val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        val wrong = "0".repeat(64)
+        val mismatched = "${seed.detail}/sample?version=1&hash=$wrong"
+        val controller = PagesSampleController::class.java.name
+        standalone(readAs(session, seed.sample), 200)
+        val refusals =
+            capturingLogEvents(root) {
+                standalone(readAs(session, seed.absent().sample), 404)
+                standalone(readAs(session, mismatched), 409)
+            }
+        refusals.filter { it.loggerName == controller && it.level == Level.ERROR }.size shouldBe 0
+        val sql = JdbcTemplate(dataSource)
+        val update = "UPDATE page_versions SET body_hash = ? WHERE object_id = ? AND body_hash = ?"
+        lateinit var response: Response
+        val events =
+            try {
+                sql.update(update, wrong, seed.address.id, seed.digest) shouldBe 1
+                capturingLogEvents(root) { response = readAs(session, mismatched) }
+            } finally {
+                sql.update(update, seed.digest, seed.address.id, wrong) shouldBe 1
+            }
+        standalone(readAs(session, seed.sample), 200)
+        standalone(response, 500)
+        val errors = events.filter { it.loggerName == controller && it.level == Level.ERROR }
+        errors.size shouldBe 1
+        val event = errors.single()
+        event.throwableProxy shouldBe null
+        val id = event.mdcPropertyMap[CorrelationId.MDC_KEY]
+        id.isNullOrBlank() shouldBe false
+        id shouldBe response.getHeader(CorrelationId.HEADER)
+        val message = event.formattedMessage
+        for (part in listOf("GET", "500", seed.address.workspaceId.toString(), seed.address.id.toString(), "java.lang.IllegalStateException")) {
+            message shouldContain part
+        }
+        for (secret in listOf("Welcome", "hash=", wrong, seed.digest, "page_versions", "SELECT")) {
+            message shouldNotContain secret
+        }
+    }
+
     private fun standalone(
         response: Response,
         status: Int,
@@ -156,6 +204,7 @@ class SavedPageReadsE2eTest : SharedOneProviderOidcE2eBase() {
                     403 -> PagesTextKey.STATUS_FORBIDDEN
                     404 -> PagesTextKey.STATUS_NOT_FOUND
                     409 -> PagesTextKey.STATUS_CHANGED
+                    500 -> PagesTextKey.STATUS_FAULT
                     else -> error("Unspecified sample refusal $status")
                 }
             val expected = Pages.statusDocuments().render(status, title, title, null, PagesPresentations.productionDefault(null))
