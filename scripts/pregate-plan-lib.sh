@@ -333,6 +333,12 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDataba
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCompatibilityPackagedIntegrationTest"  # 1036 r2: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/local-write-compatibility-report.sh
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ConfigurationPreflightPackagedIntegrationTest"  # #1361: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/dp-admin
+# #1239: the OAuth grants at the HTTP routes of running servers, and the fixture that orders their requests by the primary's
+# locks. A change of the issuer, its migrations or its fixtures in another module reaches them, and stage 2b would not.
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OauthStandaloneIssuanceE2eTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.BusinessGrantClosuresE2eTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.BusinessBudgetsE2eTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OauthLockWatchIntegrationTest"  # #1239: runs the issuer of modules/application over modules/app/src/main/resources/db/migration
 # buildSrc (#1004, owner ruling 2026-11-15): each buildSrc test class that reads the repository
 # beyond buildSrc and starts no nested build runs in EVERY lane check. Found by reading each class
 # (lane 1004's evidence, A.1) and by PregateGuardInventoryTest, which scans buildSrc's tests too.

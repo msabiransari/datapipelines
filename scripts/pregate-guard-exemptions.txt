@@ -79,6 +79,7 @@ own-module      co.datapipelines.browser.DashboardStatusPollingBrowserTest  reso
 own-module      co.datapipelines.jsrendered.JsRenderedEngineFilesTest  walks up to settings.gradle.kts only to read modules/js-rendered/src/main/resources and compare its own classpath resources
 waived-for-cost co.datapipelines.application.transition.TransitionCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.transition.OauthClosureIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.transition.OauthClosureAdaptersIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.transition.OauthClosureWorkerIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.transition.OauthRetentionPurgeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.IssuerSigningKeyBusinessIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -600,6 +601,7 @@ waived-for-cost co.datapipelines.application.oauth.OauthHeldDecisionIntegrationT
 waived-for-cost co.datapipelines.application.oauth.BusinessSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSessionReplacementIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessSignInEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.LinkBusinessSignInEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessOauthRetentionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.SystemDelegationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.SystemDelegationEndingsIntegrationTest  starts a container or context: PostgreSQLContainer
