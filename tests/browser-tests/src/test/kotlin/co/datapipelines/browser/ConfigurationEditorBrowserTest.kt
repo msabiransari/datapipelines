@@ -38,7 +38,11 @@ class ConfigurationEditorBrowserTest {
 
     @Test
     fun formHelpParity() {
-        shipped { host, base -> ConfigurationEditorHelpChecks.agree(host.editor(base)) }
+        shipped { host, base ->
+            val editor = host.editor(base)
+            ConfigurationEditorHelpChecks.agree(editor)
+            ConfigurationEditorHelpChecks.lands(editor)
+        }
         ConfigurationEditorHost().use { host ->
             val base = host.start().server(fixture = true)
             val editor = host.editor(base)

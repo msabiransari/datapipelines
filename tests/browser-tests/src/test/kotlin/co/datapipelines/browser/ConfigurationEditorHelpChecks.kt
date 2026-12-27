@@ -2,11 +2,47 @@ package co.datapipelines.browser
 
 import io.kotest.matchers.collections.shouldBeEmpty
 
-/** Compares every entry of the page with the installed definition and with the installed public manual, by exact ID. */
+/**
+ * Compares every entry of the page with the installed definition and with the installed public manual, by exact ID, and
+ * follows the help link of a setting to where the linked page shows it.
+ */
 internal object ConfigurationEditorHelpChecks {
     fun agree(editor: ConfigurationEditorPage) {
         editor.page.selectOption("#visibility", "all")
         (editor.page.evaluate(DIFFERENCES) as List<*>).shouldBeEmpty()
+    }
+
+    /**
+     * Follows the help link of each setting, as the administrator does, and waits for the linked page to show that setting:
+     * the element of the link's anchor prints the key, is the target of the fragment, and sits under the centre of each of its
+     * line boxes. The signed-in manual has no script that corrects where a fragment rests, so the page is measured as the
+     * browser left it.
+     */
+    fun lands(editor: ConfigurationEditorPage) {
+        val origin = editor.page.evaluate("() => location.origin").toString()
+        val problems = mutableListOf<String>()
+        for (key in LINKED) {
+            val href =
+                editor
+                    .card(key)
+                    .locator("a")
+                    .first()
+                    .getAttribute("href")
+            editor.page.navigate("$origin$href")
+            val deadline = System.currentTimeMillis() + 30_000
+            var last: Map<String, Any?> = emptyMap()
+            while (last["shown"] != true && System.currentTimeMillis() < deadline) {
+                @Suppress("UNCHECKED_CAST")
+                last = editor.page.evaluate(SHOWN, key) as Map<String, Any?>
+                if (last["shown"] != true) Thread.sleep(250)
+            }
+            if (last["shown"] != true) problems += "$key: its link $href did not show the setting within 30s; final state: $last"
+            if (key != LINKED.last()) {
+                editor.open()
+                editor.page.selectOption("#visibility", "all")
+            }
+        }
+        problems.shouldBeEmpty()
     }
 
     /**
@@ -18,7 +54,9 @@ internal object ConfigurationEditorHelpChecks {
             const read = path => fetch(path, {cache: 'no-store'});
             const entries = (await (await read('${ConfigurationEditorPage.API}/catalog')).json()).data.descriptors;
             const manual = await (await read('/skill/core-configuration.md')).text();
-            const docs = new DOMParser().parseFromString(await (await read('/docs/configuration')).text(), 'text/html').body.textContent;
+            const linked = new DOMParser().parseFromString(await (await read('/docs/configuration')).text(), 'text/html');
+            const docs = linked.body.textContent;
+            const ids = [...linked.querySelectorAll('[id]')].map(node => node.id);
             const sections = new Map(manual.split('\n### ').slice(1).map(text => {
                 const lines = text.split('\n');
                 return [lines[0].replaceAll('`', ''), lines.filter(line => line.startsWith('- '))];
@@ -73,7 +111,44 @@ internal object ConfigurationEditorHelpChecks {
                 const link = card.querySelector('a').getAttribute('href');
                 expect(link === '/docs/configuration#' + encodeURIComponent(d.help_anchor), d, 'link ' + link);
                 expect(docs.includes(d.key), d, 'the linked page lacks it');
+                const hits = ids.filter(id => id === d.help_anchor).length;
+                expect(hits === 1, d, 'the linked page has ' + hits + ' elements for its link');
             }
             return problems.slice(0, 20);
         }"""
+
+    /**
+     * Where the browser left the element that the `key` argument names: its line boxes, whether the fragment targets it,
+     * and what sits at the centre of each line box. A key can wrap onto a second line, and the centre of the union of its
+     * two line boxes lies between them, so each line box is asked on its own.
+     */
+    private const val SHOWN =
+        """key => {
+            const el = document.getElementById(key);
+            const state = {key: key, found: !!el, scrollY: Math.round(scrollY), innerHeight: innerHeight, href: location.href};
+            if (!el) return state;
+            const boxes = [...el.getClientRects()];
+            const centres = boxes.map(box => document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+            const describe = node => node ?
+                node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + ': ' + node.textContent.slice(0, 60) : null;
+            let scroller = el.parentElement, scrolledBy = null;
+            while (scroller) {
+                if (scroller.scrollTop > 0) { scrolledBy = scroller.id + ' scrollTop=' + Math.round(scroller.scrollTop); break; }
+                scroller = scroller.parentElement;
+            }
+            const target = document.querySelector(':target');
+            return {
+                ...state, found: true, text: el.textContent, top: Math.round(boxes[0].top), boxes: boxes.length,
+                scrolledBy: scrolledBy, isTarget: target === el, atCentres: centres.map(node => node === el),
+                centres: centres.map(describe),
+                shown: el.textContent === key && target === el && centres.length > 0 && centres.every(node => node === el)
+            };
+        }"""
+
+    /** One setting of the last generated table, whose link carries its key as it is, and one whose link encodes `[]`. */
+    private val LINKED =
+        listOf(
+            "datapipelines.configuration.retention-seconds",
+            "datapipelines.auth.oidc.providers[].name",
+        )
 }
