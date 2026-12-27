@@ -61,6 +61,7 @@ import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
 /** PostgreSQL state, with the downstream admission decision isolated from the transaction under test. */
+@Suppress("LargeClass") // one design-store suite over the shared context; #1349 P-11 added the site grant pin case
 class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext

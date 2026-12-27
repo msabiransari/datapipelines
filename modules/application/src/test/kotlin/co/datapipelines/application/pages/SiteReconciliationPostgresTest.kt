@@ -90,7 +90,13 @@ class SiteReconciliationPostgresTest {
         val rules = DesignCompatibility(PagesCapabilities.decode(build), continuity, peer)
         val writer = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
         val compilation =
-            DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), PagesPresentations.productionDefault(null))
+            DesignCompilation(
+                Pages.compiler(),
+                mockk<PipelineRepository>(),
+                ClosedDesignReader(),
+                DesignLimits(),
+                PagesPresentations.productionDefault(null),
+            )
         commands = DesignCommands(writer, compilation, rules, true, RefusingProtectedSelectionPort())
         writer.site(workspace, {}) { db ->
             db.createStatement().use {
@@ -244,10 +250,11 @@ class SiteReconciliationPostgresTest {
             expectedRevision: Long,
             operation: UUID,
         ): UUID {
-            val existing = pending[report.evidenceId] ?: return operation.also {
-                pending[report.evidenceId] = it
-                submitted[report.evidenceId] = siteId to expectedRevision
-            }
+            val existing =
+                pending[report.evidenceId] ?: return operation.also {
+                    pending[report.evidenceId] = it
+                    submitted[report.evidenceId] = siteId to expectedRevision
+                }
             check(submitted[report.evidenceId] == (siteId to expectedRevision)) { "not the interrupted request" }
             return existing
         }

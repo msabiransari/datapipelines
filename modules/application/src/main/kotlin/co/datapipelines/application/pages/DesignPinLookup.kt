@@ -42,7 +42,13 @@ class DesignPinLookup(
                         }
                     val grants = references.siteGrantPins(name, version)
                     val shown =
-                        if (grants.isNotEmpty() && siteGrantsVisible(workspace)) grants.map { (site, grant) -> SiteGrantPin(site, grant) } else emptyList()
+                        if (grants.isNotEmpty() &&
+                            siteGrantsVisible(workspace)
+                        ) {
+                            grants.map { (site, grant) -> SiteGrantPin(site, grant) }
+                        } else {
+                            emptyList()
+                        }
                     PageBlockers(
                         visible.map { PageVersionPin(it.objectId, it.version) },
                         staged || visible.size != hits.size || shown.size != grants.size,

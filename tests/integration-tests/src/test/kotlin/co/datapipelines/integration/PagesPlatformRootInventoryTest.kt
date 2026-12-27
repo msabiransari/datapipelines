@@ -45,6 +45,7 @@ class PagesPlatformRootInventoryTest {
 
     private companion object {
         const val FENCED = "reserved through DatasourceGrantFence / WorkspaceLifecycleFence"
+
         /** The outermost definition write reserves its owner and every grantee as one operation (#1349 A2). */
         const val DEFINITION = "reserved through DatasourceWriteGuarding.definition (owner and all grantees, one operation)"
 
@@ -79,7 +80,10 @@ class PagesPlatformRootInventoryTest {
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/DomainConfiguration.kt" to
                     Root(setOf("grantAllInstanceDatasourcesTo", "grantTo"), WRITER),
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/ManagedLakeDatasourceRegistrar.kt" to
-                    Root(setOf("grant", "grantToEveryWorkspace", "syncManagedLake"), "$FENCED (grants); definition sync $DEFINITION, deferred with its backfill and repair on refusal"),
+                    Root(
+                        setOf("grant", "grantToEveryWorkspace", "syncManagedLake"),
+                        "$FENCED (grants); definition sync $DEFINITION, deferred with its backfill and repair on refusal",
+                    ),
                 "modules/web/src/main/kotlin/co/datapipelines/web/config/PoolReaperSchedulingConfiguration.kt" to
                     Root(setOf("regrant"), FENCED),
                 "modules/web/src/main/kotlin/co/datapipelines/web/datasources/DatasourceGrantsController.kt" to

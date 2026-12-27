@@ -63,7 +63,6 @@ class DesignReferences(
         }
     }
 
-    /** Include drafts and retained pins. A null [version] checks the entire named entity. */
     /**
      * #1349 P-11: the site exposure grants of this workspace whose pipeline pin names [name] (at [version] when not null),
      * as (site id, grant id) in site and grant order. A grant's `pipeline_pin_json` uses the page pin element shape:
@@ -93,6 +92,7 @@ class DesignReferences(
         }
     }
 
+    /** Include drafts and retained pins. A null [version] checks the entire named entity. */
     fun pagePins(
         family: String,
         name: String,

@@ -24,7 +24,8 @@ class DesignWorkspaceContent(
                 if (count > 0) put(family.name.lowercase() + "s", count)
             }
             for ((key, table) in SITE_CONTENT) {
-                val count = checkNotNull(jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = ?", Int::class.java, workspaceId))
+                val count =
+                    checkNotNull(jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = ?", Int::class.java, workspaceId))
                 if (count > 0) put(key, count)
             }
         }

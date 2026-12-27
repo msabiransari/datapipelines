@@ -90,12 +90,6 @@ class DemoWorkspaceSeeder(
     }
 
     /**
-     * Creates `demo` with no creator (`created_by` NULL — R1's system-provisioned convention)
-     * and no member. It is not [WorkspaceRepository.create], which inserts a creator membership
-     * in the same CTE: there is no human to make an admin of a workspace the product ships, and
-     * inventing one would put a real user in a role nobody granted them.
-     */
-    /**
      * #1349 A2: creation, its grants, its content seed and its success audit are one deferred unit. A bootstrap entry the
      * demo's datasources come from that was deferred, or a Pages refusal for the demo's workspace id (409
      * page.recovery_hold, 503 page.unavailable), defers it whole: nothing is created and the callers see the absent demo
@@ -115,6 +109,12 @@ class DemoWorkspaceSeeder(
         }
     }
 
+    /**
+     * Creates `demo` with no creator (`created_by` NULL — R1's system-provisioned convention)
+     * and no member. It is not [WorkspaceRepository.create], which inserts a creator membership
+     * in the same CTE: there is no human to make an admin of a workspace the product ships, and
+     * inventing one would put a real user in a role nobody granted them.
+     */
     private fun createRow(): Workspace? =
         try {
             workspaceRepository.createSystemWorkspace(DEMO_WORKSPACE_ID, DEMO_WORKSPACE, DEMO_DISPLAY_NAME).also { created ->

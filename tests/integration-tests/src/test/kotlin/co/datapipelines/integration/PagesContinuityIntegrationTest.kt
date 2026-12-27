@@ -38,7 +38,9 @@ class PagesContinuityIntegrationTest {
         val file = mount.resolve("registry.json")
         val custodian = RegistryCustodian(file)
         val virgin =
-            custodian.first(EnrollmentRecord(1L, expected.installation, EnrollmentPhase.ENROLLING, false, expected.witness, emptyMap(), emptyList()))
+            custodian.first(
+                EnrollmentRecord(1L, expected.installation, EnrollmentPhase.ENROLLING, false, expected.witness, emptyMap(), emptyList()),
+            )
         var pin = custodian.update(virgin) { next(it, EnrollmentPhase.ACTIVE, emptyMap()) }
         val running = pin
         for ((tuple, choice) in expected.bindings.entries.sortedBy { it.key.bindingId }) {
@@ -92,12 +94,19 @@ class PagesContinuityIntegrationTest {
         val legacy = RegistryPin(SUCCESSOR_GENERATION, digest(successor))
         shouldThrow<IllegalStateException> { custodian.upgrade(legacy, emptyMap()) }
         Files.readAllBytes(file).contentEquals(successor) shouldBe true
-        val current = RegistryCodec.decode(fixture("registry-v2/both.json")).bindings.keys.minBy { it.bindingId }
+        val current =
+            RegistryCodec
+                .decode(fixture("registry-v2/both.json"))
+                .bindings.keys
+                .minBy { it.bindingId }
         val converted = RegistryReader.verified(file, custodian.upgrade(legacy, mapOf(current to SettlementPackage.ORDINARY)))
         converted.generation shouldBe SUCCESSOR_GENERATION + 1
         converted.mixedRouting shouldBe true
         converted.selection(current) shouldBe SettlementPackage.ORDINARY
-        converted.history.single().receipt.toString() shouldBe SUCCESSOR_RECEIPT
+        converted.history
+            .single()
+            .receipt
+            .toString() shouldBe SUCCESSOR_RECEIPT
         val retired = converted.bindings.keys.single { it.installationId != converted.installation }
         converted.bindings[retired] shouldBe SettlementPackage.HISTORICAL_UNKNOWN
         shouldThrow<IllegalStateException> { converted.selection(retired) }
@@ -111,7 +120,15 @@ class PagesContinuityIntegrationTest {
         phase: EnrollmentPhase,
         bindings: Map<co.datapipelines.pages.witness.BindingTuple, SettlementPackage>,
         mixed: Boolean = record.mixedRouting,
-    ) = EnrollmentRecord(Math.incrementExact(record.generation), record.installation, phase, mixed, record.witness, bindings, record.history)
+    ) = EnrollmentRecord(
+        Math.incrementExact(record.generation),
+        record.installation,
+        phase,
+        mixed,
+        record.witness,
+        bindings,
+        record.history,
+    )
 
     /** The serialized reservation members exactly, independent of generation and state. */
     private fun reservations(bytes: ByteArray): String {

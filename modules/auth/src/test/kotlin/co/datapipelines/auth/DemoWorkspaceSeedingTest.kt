@@ -78,8 +78,13 @@ class DemoWorkspaceSeedingTest {
 
                 override fun deferred(): Boolean = true
             }
-        DemoWorkspaceSeeder(workspaces, auditLogger, userService, { id, actor -> seeded += id to actor }, instanceDatasourceGrants = deferredGrants)
-            .ensureDemoWorkspace() shouldBe null
+        DemoWorkspaceSeeder(
+            workspaces,
+            auditLogger,
+            userService,
+            { id, actor -> seeded += id to actor },
+            instanceDatasourceGrants = deferredGrants,
+        ).ensureDemoWorkspace() shouldBe null
         seeded shouldBe emptyList()
         grantsMade shouldBe emptyList()
         verify(exactly = 0) { workspaces.createSystemWorkspace(any(), any(), any()) }

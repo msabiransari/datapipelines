@@ -89,29 +89,43 @@ class SiteReconciliation(
         expectedRevision: Long,
         evidenceId: UUID,
     ): Result {
-        val (workspaceId, revision) = site(siteId) ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
-        when (authority.decide(workspaceId)) {
-            ReconcileAuthority.Decision.ADMINISTRATOR -> Unit
-            ReconcileAuthority.Decision.NOT_ADMINISTRATOR -> throw DatapipelinesException(AuthErrorCodes.ROLE_REQUIRED, "Role required")
-            ReconcileAuthority.Decision.UNAVAILABLE -> throw unavailable()
-        }
+        val (workspaceId, revision) = site(siteId) ?: throw notFound()
+        authorize(workspaceId)
         val scope = ContinuityScope(continuity.installation, workspaceId)
         val held = witness.observe(scope)
-        // Nothing held for this evidence: an old or replayed submission after release is refused like any stale proof.
-        if (held.state != WorkspacePrefix.State.HELD) throw recoveryHold()
-        if (held.pending != null) throw unavailable()
-        val report = evidence.find(evidenceId)?.takeIf { it.matches(workspaceId, held) } ?: throw recoveryHold()
-        if (revision != expectedRevision) throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
+        val report = admitted(workspaceId, held, evidenceId)
+        refuseUnless(revision == expectedRevision) { conflict() }
         // Consumed evidence is only the interrupted request's own: its pending record names the consuming operation.
         val interrupted = evidence.pending(evidenceId)
-        if (report.consumedBy != null && report.consumedBy != interrupted) throw recoveryHold()
+        refuseUnless(report.consumedBy == null || report.consumedBy == interrupted) { recoveryHold() }
         val operation = evidence.begin(report, siteId, expectedRevision, interrupted ?: UUID.randomUUID())
-        if (interrupted != null && operation != interrupted) throw recoveryHold()
+        refuseUnless(interrupted == null || operation == interrupted) { recoveryHold() }
         verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held)
         if (report.consumedBy == null) evidence.consume(evidenceId, operation)
         val released = witness.release(witness.observe(scope).also { check(it.position == held.position) })
         check(released.state != WorkspacePrefix.State.HELD)
         return Result(siteId, workspaceId, expectedRevision, operation)
+    }
+
+    /** The independent authority decides before any witness or evidence read. */
+    private fun authorize(workspaceId: UUID) {
+        when (authority.decide(workspaceId)) {
+            ReconcileAuthority.Decision.ADMINISTRATOR -> Unit
+            ReconcileAuthority.Decision.NOT_ADMINISTRATOR -> throw DatapipelinesException(AuthErrorCodes.ROLE_REQUIRED, "Role required")
+            ReconcileAuthority.Decision.UNAVAILABLE -> throw unavailable()
+        }
+    }
+
+    /** The held workspace with no pending reservation, and the custody-verified evidence bound to its hold generation. */
+    private fun admitted(
+        workspaceId: UUID,
+        held: WorkspacePrefix,
+        evidenceId: UUID,
+    ): RecoveryReport {
+        // Nothing held for this evidence: an old or replayed submission after release is refused like any stale proof.
+        refuseUnless(held.state == WorkspacePrefix.State.HELD) { recoveryHold() }
+        refuseUnless(held.pending == null) { unavailable() }
+        return evidence.find(evidenceId)?.takeIf { it.matches(workspaceId, held) } ?: throw recoveryHold()
     }
 
     private fun RecoveryReport.matches(
@@ -134,10 +148,10 @@ class SiteReconciliation(
                     ConnectionCallback { db ->
                         lockMarker(db, workspaceId, held)
                         val revisions = siteRevisions(db, workspaceId)
-                        val locked = revisions[siteId] ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
-                        if (locked != expectedRevision) throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
+                        val locked = revisions[siteId] ?: throw notFound()
+                        refuseUnless(locked == expectedRevision) { conflict() }
                         val participants = ServingParticipants.captured(db, continuity.installation, workspaceId)
-                        if (participants.isEmpty()) throw recoveryHold()
+                        refuseUnless(participants.isNotEmpty()) { recoveryHold() }
                         true
                     },
                 )
@@ -154,12 +168,12 @@ class SiteReconciliation(
         db.prepareStatement(sql).use { statement ->
             statement.setObject(1, workspaceId)
             statement.executeQuery().use { rows ->
-                if (!rows.next()) throw recoveryHold()
+                refuseUnless(rows.next()) { recoveryHold() }
                 val expected = held.markers?.metadata ?: throw recoveryHold()
                 val matches =
-                    rows.getLong(1) == expected.committedSequence && rows.getLong(2) == expected.epoch &&
-                        rows.getObject(3, UUID::class.java) == continuity.installation
-                if (!matches) throw recoveryHold()
+                    rows.getLong("committed_sequence") == expected.committedSequence && rows.getLong("metadata_epoch") == expected.epoch &&
+                        rows.getObject("installation_id", UUID::class.java) == continuity.installation
+                refuseUnless(matches) { recoveryHold() }
             }
         }
     }
@@ -181,6 +195,17 @@ class SiteReconciliation(
                 rows.getObject(1, UUID::class.java) to rows.getLong(2)
             }, siteId)
             .firstOrNull()
+
+    private inline fun refuseUnless(
+        admitted: Boolean,
+        refusal: () -> DatapipelinesException,
+    ) {
+        if (!admitted) throw refusal()
+    }
+
+    private fun notFound() = DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
+
+    private fun conflict() = DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
 
     private fun recoveryHold() = DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Recovery evidence does not match")
 

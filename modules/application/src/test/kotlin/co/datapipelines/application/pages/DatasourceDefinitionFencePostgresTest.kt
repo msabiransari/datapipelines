@@ -115,7 +115,12 @@ class DatasourceDefinitionFencePostgresTest {
                 PagesPresentations.productionDefault(null),
             )
         val commands = DesignCommands(writer, compilation, rules, true, RefusingProtectedSelectionPort())
-        for (id in listOf(owner, grantee)) commands.save(DesignEdit(DesignAddress(id, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE)
+        for (id in listOf(
+            owner,
+            grantee,
+        )) {
+            commands.save(DesignEdit(DesignAddress(id, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE)
+        }
         jdbc.update(
             "INSERT INTO datasource_workspaces (datasource_name, workspace_id, granted_by) VALUES (?, ?, ?), (?, ?, ?)",
             datasource,
@@ -276,7 +281,10 @@ class DatasourceDefinitionFencePostgresTest {
     private fun exists(name: String): Boolean =
         checkNotNull(jdbc.queryForObject("SELECT COUNT(*) FROM datasources WHERE name = ?", Int::class.java, name)) > 0
 
-    private fun snapshot(workspace: UUID): List<Any?> = peer.observe(scope(workspace)).let { listOf(it.state, it.position, it.markers, it.pending) }
+    private fun snapshot(workspace: UUID): List<Any?> =
+        peer.observe(scope(workspace)).let {
+            listOf(it.state, it.position, it.markers, it.pending)
+        }
 
     private fun scope(workspace: UUID) = ContinuityScope(identity.installation, workspace)
 

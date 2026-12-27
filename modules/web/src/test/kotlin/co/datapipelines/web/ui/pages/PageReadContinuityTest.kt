@@ -5,11 +5,10 @@ import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
-import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignStatus
-import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.SampleResult
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.DirectoryWitness
@@ -17,6 +16,7 @@ import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.pipeline.NavigationRow
+import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.web.api.ApiExceptionHandler
 import co.datapipelines.web.navigation.PagesTreeController
@@ -165,7 +165,11 @@ class PageReadContinuityTest {
             mvc.get("/api/system/v1/workspaces/$workspace/pages/tree/search") { param("q", "landing") }.andReturn(),
             mvc.get(pages).andReturn(),
             mvc.get("$pages/$page").andReturn(),
-            mvc.get("$pages/$page/sample") { param("version", "1"); param("hash", hash) }.andReturn(),
+            mvc
+                .get("$pages/$page/sample") {
+                    param("version", "1")
+                    param("hash", hash)
+                }.andReturn(),
         )
     }
 
@@ -173,7 +177,13 @@ class PageReadContinuityTest {
 
     private fun authenticate(workspace: UUID) {
         val principal =
-            AuthenticatedPrincipal(actor, "reader@test.invalid", "Reader", AuthMethod.OIDC, workspace = WorkspaceContext(workspace, "pages"))
+            AuthenticatedPrincipal(
+                actor,
+                "reader@test.invalid",
+                "Reader",
+                AuthMethod.OIDC,
+                workspace = WorkspaceContext(workspace, "pages"),
+            )
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
     }
 }

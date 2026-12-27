@@ -222,6 +222,7 @@ class DesignWriter(
         }
     }
 
+    @Suppress("TooGenericExceptionCaught") // Any failure after reservation resolves every reservation before it propagates.
     private fun <T : Any> many(
         coordinator: WorkspaceSettlement,
         proofs: List<WorkspaceReadPin>,
@@ -229,13 +230,7 @@ class DesignWriter(
         work: () -> T,
     ): T {
         within(guard) {}
-        val reserved = mutableListOf<WorkspaceReservation>()
-        try {
-            proofs.forEach { reserved += coordinator.reserve(it, UUID.randomUUID()) {} }
-        } catch (refusal: RuntimeException) {
-            resolve(coordinator, reserved, refusal)
-            throw refusal
-        }
+        val reserved = reserveAll(coordinator, proofs)
         var result: T? = null
         val receipts =
             try {
@@ -244,10 +239,7 @@ class DesignWriter(
                 // As in [settled]: one transaction, so every receipt is COMMITTED or none is. One COMMITTED readback proves
                 // the whole change committed (a scope already settled cannot be recovered again and reads as unknown), and a
                 // committed change whose settlement failed afterwards is answered as the success it is.
-                if (resolve(coordinator, reserved, rejection).none { it == OperationOutcome.COMMITTED } || result == null) {
-                    throw rejection
-                }
-                return checkNotNull(result)
+                return answered(resolve(coordinator, reserved, rejection), result, rejection)
             }
         if (receipts.any { it.outcome != OperationOutcome.COMMITTED }) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
@@ -255,7 +247,33 @@ class DesignWriter(
         return checkNotNull(result)
     }
 
+    private fun <T : Any> answered(
+        outcomes: List<OperationOutcome?>,
+        result: T?,
+        rejection: RuntimeException,
+    ): T {
+        if (outcomes.none { it == OperationOutcome.COMMITTED } || result == null) throw rejection
+        return result
+    }
+
+    /** Reserve every member; a refused reservation resolves the ones already taken before it propagates. */
+    @Suppress("TooGenericExceptionCaught") // Any refusal or failure must release the reservations already taken.
+    private fun reserveAll(
+        coordinator: WorkspaceSettlement,
+        proofs: List<WorkspaceReadPin>,
+    ): List<WorkspaceReservation> {
+        val reserved = mutableListOf<WorkspaceReservation>()
+        try {
+            proofs.forEach { reserved += coordinator.reserve(it, UUID.randomUUID()) {} }
+        } catch (refusal: RuntimeException) {
+            resolve(coordinator, reserved, refusal)
+            throw refusal
+        }
+        return reserved
+    }
+
     /** Recover every reservation of a refused or failed change; one that cannot be read stays for the sweep. */
+    @Suppress("TooGenericExceptionCaught") // An unreadable recovery is kept on the failure and left to the sweep.
     private fun resolve(
         coordinator: WorkspaceSettlement,
         reserved: List<WorkspaceReservation>,

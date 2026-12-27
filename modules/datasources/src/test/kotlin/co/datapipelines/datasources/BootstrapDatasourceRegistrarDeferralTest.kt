@@ -19,7 +19,8 @@ import java.util.UUID
 class BootstrapDatasourceRegistrarDeferralTest {
     private val held = Fixtures.h2(name = "held-entry")
     private val fresh = Fixtures.h2(name = "fresh-entry")
-    private val seedImport = BootstrapLakeImport(tables = null, manifestUrl = "https://example.invalid/m", namespace = null, onlyTables = null)
+    private val seedImport =
+        BootstrapLakeImport(tables = null, manifestUrl = "https://example.invalid/m", namespace = null, onlyTables = null)
     private val repository = mockk<DatasourceRepository>()
     private val registry = mockk<DatasourceRegistry>()
     private val reader = mockk<BootstrapDatasourceFileReader>()

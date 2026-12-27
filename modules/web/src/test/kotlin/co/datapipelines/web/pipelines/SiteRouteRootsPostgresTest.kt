@@ -1,7 +1,7 @@
 package co.datapipelines.web.pipelines
 
-import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.application.pages.WorkspaceSettlement
+import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
@@ -65,6 +65,7 @@ class SiteRouteRootsPostgresTest {
             )
         // Site rows exist only through a settled operation of a joined workspace (rows without membership read as held).
         val settlement = WorkspaceSettlement(continuity, peer, TransactionTemplate(DataSourceTransactionManager(source)), jdbc)
+
         fun settled(
             workspaceId: UUID,
             effect: () -> Unit,
@@ -151,7 +152,8 @@ class SiteRouteRootsPostgresTest {
         active: Boolean,
     ) {
         jdbc.update(
-            "INSERT INTO site_routes(workspace_id, site_id, page_id, exposed_version, route, skeleton, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO site_routes(workspace_id, site_id, page_id, exposed_version, route, skeleton, active) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
             workspaceId,
             siteId,
             pageId,

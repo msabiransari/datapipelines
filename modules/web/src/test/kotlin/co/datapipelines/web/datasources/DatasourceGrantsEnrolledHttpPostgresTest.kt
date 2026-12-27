@@ -148,16 +148,28 @@ class DatasourceGrantsEnrolledHttpPostgresTest {
         val rest = "/api/v1/datasources/$datasource/grants/$memberName"
         val partial = "/partials/datasources/$datasource/grants"
         val start = secondPeer()
-        mvc.post(rest).andReturn().response.status shouldBe 200
+        mvc
+            .post(rest)
+            .andReturn()
+            .response.status shouldBe 200
         granted() shouldBe true
         secondPeer() shouldBe start + 1
-        mvc.delete(rest).andReturn().response.status shouldBe 204
+        mvc
+            .delete(rest)
+            .andReturn()
+            .response.status shouldBe 204
         granted() shouldBe false
         secondPeer() shouldBe start + 2
-        mvc.post(partial) { param("workspace", memberName) }.andReturn().response.status shouldBe 200
+        mvc
+            .post(partial) { param("workspace", memberName) }
+            .andReturn()
+            .response.status shouldBe 200
         granted() shouldBe true
         secondPeer() shouldBe start + 3
-        mvc.post("$partial/$memberName/remove").andReturn().response.status shouldBe 200
+        mvc
+            .post("$partial/$memberName/remove")
+            .andReturn()
+            .response.status shouldBe 200
         granted() shouldBe false
         secondPeer() shouldBe start + 4
     }
