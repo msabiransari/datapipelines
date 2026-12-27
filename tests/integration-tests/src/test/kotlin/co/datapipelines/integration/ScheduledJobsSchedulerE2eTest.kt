@@ -626,6 +626,8 @@ class ScheduledJobsSchedulerE2eTest {
                 "co.datapipelines.web.config.ManagedLakeFreshnessScheduler.tick",
                 // #1286: internal write recovery on `dp-scheduled`; inactive (no statement) without a verified runtime.
                 "co.datapipelines.web.config.WriteRecoveryScheduler.sweep",
+                // #1349: Pages reservation recovery on `dp-scheduled`; reads nothing without enrolled continuity.
+                "co.datapipelines.web.config.PagesRecoveryScheduler.sweep",
             )
         val WRITERS = listOf("audit", "execution_events", "replay_log")
 

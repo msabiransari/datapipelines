@@ -1,0 +1,80 @@
+package co.datapipelines.web.config
+
+import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.PagesRecoverySweep
+import co.datapipelines.persistence.FailureShape
+import co.datapipelines.pipeline.release.ReleaseBounds
+import org.slf4j.LoggerFactory
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
+
+/**
+ * The Pages recovery sweep's internal maintenance registration (#1349 A3; auth.md §8.6.1).
+ *
+ * One bean, [PagesRecoveryScheduler], ticks [PagesRecoverySweep] every 30 s after the previous tick ends, on the jobs'
+ * one `dp-scheduled` thread. On a stock installation (no enrolled continuity) a tick reads nothing. Enrolled, it reads one
+ * bounded batch of joined workspaces and recovers a reservation left pending for at least twice the writer lock budget
+ * and at least one tick interval; a late writer of a recovered reservation loses.
+ *
+ * No route, tool or request handler reaches this bean (ArchitectureGuardTest B5).
+ */
+@Configuration
+class PagesRecoverySchedulingConfiguration {
+    @Bean
+    fun pagesRecoveryScheduler(
+        compatibility: DesignCompatibility,
+        metadataTransactionManager: PlatformTransactionManager,
+        jdbc: NamedParameterJdbcTemplate,
+        bounds: ReleaseBounds,
+    ): PagesRecoveryScheduler =
+        PagesRecoveryScheduler(
+            PagesRecoverySweep(
+                compatibility,
+                TransactionTemplate(metadataTransactionManager),
+                jdbc.jdbcOperations,
+                minimumAge(bounds),
+            ),
+        )
+
+    companion object {
+        /** Twice the writer's lock budget, never less than one tick interval. */
+        fun minimumAge(bounds: ReleaseBounds): Duration =
+            maxOf(Duration.ofSeconds(bounds.lockWaitSeconds.toLong()).multipliedBy(2), Duration.ofMillis(SWEEP_INTERVAL_MILLIS))
+
+        /** PT30S, `fixedDelay`: a slow tick delays the next one instead of piling onto it. */
+        const val SWEEP_INTERVAL_MILLIS = 30_000L
+    }
+}
+
+/** The `@Scheduled` adapter over [PagesRecoverySweep] — see [PagesRecoverySchedulingConfiguration]. */
+class PagesRecoveryScheduler(
+    private val sweep: PagesRecoverySweep,
+) {
+    @Scheduled(fixedDelay = PagesRecoverySchedulingConfiguration.SWEEP_INTERVAL_MILLIS)
+    @Suppress("TooGenericExceptionCaught") // A failed tick defers recovery; driver and library text never reach the log.
+    fun sweep() {
+        try {
+            val report = sweep.tick()
+            if (report.recovered > 0 || report.deferred > 0) {
+                log.info(
+                    "event=pages.recovery.tick scanned={} awaiting={} recovered={} deferred={}",
+                    report.scanned,
+                    report.awaiting,
+                    report.recovered,
+                    report.deferred,
+                )
+            }
+        } catch (failure: Exception) {
+            log.warn("event=pages.recovery.tick_failed cause={} sql_state={}", FailureShape.cause(failure), FailureShape.sqlState(failure))
+        }
+    }
+
+    private companion object {
+        val log = LoggerFactory.getLogger(PagesRecoveryScheduler::class.java)
+    }
+}
