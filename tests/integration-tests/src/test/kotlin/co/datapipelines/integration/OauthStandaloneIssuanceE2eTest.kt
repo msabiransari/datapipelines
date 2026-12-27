@@ -142,7 +142,7 @@ class OauthStandaloneIssuanceE2eTest {
         val (cause, sibling) = if (trigger == REVOKE) revocation() else replay()
         val keys = owner.queryForList(KEYS)
 
-        proof(cause)
+        closures.recordsOnlyItsOwn(sibling, stranger.id) { proof(cause) }
 
         pair.both.forEach { peer ->
             verify(peer, cause.bearer).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
@@ -157,7 +157,7 @@ class OauthStandaloneIssuanceE2eTest {
         val token = accessToken(service.token(pair.one.port, pair.address()))
         val sibling = accessToken(service.token(pair.one.port, pair.address()))
         val cause =
-            LiveCause(REVOKE, "service", token, ::ended) { peer ->
+            LiveCause(REVOKE, "service", token, LiveHolder(service.id, service.account), ::ended) { peer ->
                 service.revoke(peer.port, pair.address(), token)
             }
         return cause to sibling
@@ -169,7 +169,8 @@ class OauthStandaloneIssuanceE2eTest {
         val sibling = accessToken(person.at.redeem(person.code()))
         val code = person.code()
         val token = accessToken(person.at.redeem(code))
-        return LiveCause(REPLAY, "code_child", token, { refused(it) shouldBe INVALID_GRANT }) { peer ->
+        val holder = LiveHolder(person.client, person.id)
+        return LiveCause(REPLAY, "code_child", token, holder, { refused(it) shouldBe INVALID_GRANT }) { peer ->
             person.at.via(peer.port, pair.address()).redeem(code)
         } to sibling
     }

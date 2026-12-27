@@ -80,12 +80,13 @@ class BusinessGrantClosuresE2eTest {
         trigger: String,
         proof: (LiveCause) -> Unit,
     ) {
-        val foreign = accessToken(business.service().at.token(pair.one.port, pair.address()))
+        val stranger = business.service().at
+        val foreign = accessToken(stranger.token(pair.one.port, pair.address()))
         val otherSide = accessToken(system.service().token(pair.one.port, pair.address()))
         val (cause, sibling) = if (trigger == REVOKE) revocation() else replay()
         val keys = KEYS.map { business.owner.queryForList(it) }
 
-        proof(cause)
+        closures.recordsOnlyItsOwn(sibling, stranger.id) { proof(cause) }
 
         pair.both.forEach { peer ->
             verify(peer, cause.bearer).shouldBeInstanceOf<BusinessGrantVerdict.Denied>()
@@ -97,11 +98,12 @@ class BusinessGrantClosuresE2eTest {
 
     /** A service that ends one of its two tokens, each time with a fresh assertion. */
     private fun revocation(): Pair<LiveCause, String> {
-        val service = business.service().at
+        val registered = business.service()
+        val service = registered.at
         val token = accessToken(service.token(pair.one.port, pair.address()))
         val sibling = accessToken(service.token(pair.one.port, pair.address()))
         val cause =
-            LiveCause(REVOKE, "service", token, ::ended) { peer ->
+            LiveCause(REVOKE, "service", token, LiveHolder(service.id, registered.principalId), ::ended) { peer ->
                 service.revoke(peer.port, pair.address(), token)
             }
         return cause to sibling
@@ -115,7 +117,7 @@ class BusinessGrantClosuresE2eTest {
         val code = signIns.code(app, person)
         val token = accessToken(app.redeem(pair.one.port, code))
         val cause =
-            LiveCause(REPLAY, "code_child", token, { refused(it) shouldBe INVALID_GRANT }) { peer ->
+            LiveCause(REPLAY, "code_child", token, LiveHolder(app.id, person.principalId), { refused(it) shouldBe INVALID_GRANT }) { peer ->
                 app.redeem(peer.port, code, pair.address())
             }
         return cause to sibling
