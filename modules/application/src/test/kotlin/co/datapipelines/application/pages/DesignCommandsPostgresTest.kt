@@ -38,6 +38,7 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.RefusingProtectedSelectionPort
+import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessCoordinates
@@ -55,6 +56,7 @@ import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
@@ -127,6 +129,51 @@ class DesignCommandsPostgresTest {
         landed shouldBe preview
         landed.currentVersion shouldBe 1
         return commands.portable(address, 1)
+    }
+
+    @Test
+    fun `the shared shape and page writer reserves outside JDBC and checks enrollment again before draft disclosure`() {
+        val id = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val directory = Files.createDirectory(protectedDirectory.resolve("journal"))
+        Files.createFile(directory.resolve("writer.lock"))
+        val history = DirectoryWitness(directory, id)
+        history.provision(1L, "enrolled".toByteArray())
+        val peer = WorkspaceAuthority(history)
+        val admission =
+            WorkspaceContinuity(
+                id.installation,
+                peer::observe,
+                { key ->
+                    val snapshot = ConnectionCallback { db -> ServingParticipants.captured(db, id.installation, key.workspaceId) }
+                    checkNotNull(jdbc.execute(snapshot))
+                },
+            )
+        val rules = DesignCompatibility(PagesCapabilities.verifyBuild(capabilities), admission, peer)
+        val replica = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
+        val operations = DesignCommands(replica, compilation, rules, true, RefusingProtectedSelectionPort())
+        val scope = admission.pin(sender).scope
+        val edit = DesignEdit(shape, actor, null)
+        val virgin = history.read().head
+        (operations.validate(shape, shapeBody) is CompileResult.Compiled) shouldBe true
+        shouldThrow<DatapipelinesException> { operations.save(edit, byteArrayOf(0)) }
+        history.read().head shouldBe virgin
+        operations.save(edit, shapeBody)
+        val first = peer.ready(scope)
+        first.markers.metadata.committedSequence shouldBe 1L
+        ShapeReleaseService(operations).release(sender, shape.id, expected(shape), actor)
+        operations.save(DesignEdit(page, actor, null), faq)
+        val current = peer.ready(scope)
+        current.markers.metadata.committedSequence shouldBe 3L
+        val checked = expected(page)
+        val head = history.read().head
+        shouldThrow<DatapipelinesException> { operations.save(edit.copy(expectedDigest = "a".repeat(64)), shapeBody) }
+        history.read().head shouldBe head
+        val closed = peer.close(peer.observe(scope))
+        val denied = shouldThrow<DatapipelinesException> { operations.save(DesignEdit(page, actor, checked.digest), faq) }
+        denied.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { operations.validate(page, faq) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        expected(page) shouldBe checked
+        history.read().head shouldBe closed.deployment
     }
 
     @Test

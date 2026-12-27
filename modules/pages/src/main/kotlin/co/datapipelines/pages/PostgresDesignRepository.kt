@@ -46,12 +46,20 @@ class PostgresDesignRepository(
         return rows
     }
 
-    override fun saveDraft(
+    /** Enrolled preflight checks ordinary authoring and the exact draft before first membership or reservation. */
+    fun planDraft(
         address: DesignAddress,
         candidate: CompileResult.Compiled,
         expectedDigest: String?,
-        actor: UUID,
-    ): DesignHead {
+    ) {
+        verifyDraft(address, candidate, expectedDigest)
+    }
+
+    private fun verifyDraft(
+        address: DesignAddress,
+        candidate: CompileResult.Compiled,
+        expectedDigest: String?,
+    ): DraftTarget {
         requireAuthoring(address.kind)
         val rows = writer(address)
         val head = rows.head()
@@ -60,6 +68,23 @@ class PostgresDesignRepository(
         val draft = rows.draft()?.let(rows::version)
         if (draft?.digest != expectedDigest) conflict(address.kind)
         admission.save(address, candidate)
+        return DraftTarget(rows, head, draft)
+    }
+
+    private data class DraftTarget(
+        val rows: DesignRows,
+        val head: DesignHead?,
+        val draft: DesignVersion?,
+    )
+
+    override fun saveDraft(
+        address: DesignAddress,
+        candidate: CompileResult.Compiled,
+        expectedDigest: String?,
+        actor: UUID,
+    ): DesignHead {
+        val (rows, head, draft) = verifyDraft(address, candidate, expectedDigest)
+        val design = candidate.design
         if (draft != null && draft.digest == design.digest && draft.pins == candidate.pins) return draft.head
         if (head == null) {
             rows.create(design.name)

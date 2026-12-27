@@ -112,7 +112,8 @@ class PagesAdmissionConfiguration {
             if (startup.enrolled) {
                 val pins = checkNotNull(properties.enrollment())
                 val authority = EnrolledStartup(pins.installation, pins.target, pins.file)
-                val enrolled = DesignCompatibility(supported, authority.continuity(supported, jdbc.jdbcOperations))
+                val continuity = authority.continuity(supported, jdbc.jdbcOperations)
+                val enrolled = DesignCompatibility(supported, continuity, authority.authority())
                 authority.verify(supported, jdbc.jdbcOperations) { enrolled.verifyRetained(jdbc.jdbcOperations, staged) }
                 enrolled
             } else {

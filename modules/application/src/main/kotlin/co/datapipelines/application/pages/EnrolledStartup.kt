@@ -3,6 +3,7 @@ package co.datapipelines.application.pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.DirectoryRuntime
 import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.ServingAdmission
 import co.datapipelines.pages.witness.ServingReceipt
@@ -11,6 +12,7 @@ import co.datapipelines.pages.witness.WitnessEntry
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessTarget
+import co.datapipelines.pages.witness.WorkspaceAuthority
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.datasource.DriverManagerDataSource
@@ -64,6 +66,21 @@ class EnrolledStartup(
                 )
             },
         )
+
+    /** Credential separation is physical on the host and role-enforced by the independent primary. */
+    fun authority(): WorkspaceAuthority {
+        checkedAdmission()
+        return when (val location = target.location) {
+            is WitnessLocation.Directory -> {
+                WorkspaceAuthority(DirectoryRuntime(location, boot.identity))
+            }
+
+            is WitnessLocation.Postgres -> {
+                val db = runtimeConnection(location, checkNotNull(target.credentialRef), checkNotNull(boot.role))
+                WorkspaceAuthority(PostgresWitness(db, boot.databasePin()))
+            }
+        }
+    }
 
     private fun checkedAdmission(): ServingAdmission {
         val proof = ServingReceipt.read(registry, installation, target.location)

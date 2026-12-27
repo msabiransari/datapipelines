@@ -5,6 +5,7 @@ import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
 import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.promotion.DesignWorkspaceContent
@@ -567,6 +568,7 @@ class DomainConfiguration {
         writer: co.datapipelines.typesystem.guard.MetadataWriterGuard,
         jdbc: NamedParameterJdbcTemplate,
         bounds: ReleaseBounds,
+        compatibility: DesignCompatibility,
     ): DesignWriter =
         DesignWriter(
             writer,
@@ -574,6 +576,7 @@ class DomainConfiguration {
                 .TransactionTemplate(metadataTransactionManager),
             jdbc.jdbcOperations,
             DesignFleetFence(jdbc.jdbcOperations, bounds.lockWaitSeconds),
+            compatibility,
         )
 
     @Bean
