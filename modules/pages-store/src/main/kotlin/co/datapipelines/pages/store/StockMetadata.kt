@@ -33,7 +33,6 @@ internal object StockMetadata {
                     serverNames = arrayOf(target.host)
                     portNumbers = intArrayOf(target.port)
                     databaseName = target.database
-                    sslMode = "verify-full"
                     targetServerType = "primary"
                     connectTimeout = TIMEOUT_SECONDS
                     socketTimeout = TIMEOUT_SECONDS

@@ -254,7 +254,9 @@ Give each its own password. What each may do, and what startup checks about them
 
 Where the operator's own practice is to create roles another way, do that instead: what matters is the state, and the application refuses to start, naming what is wrong, when it is not the one [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236) lists.
 
-**Pages enrollment reader.** After metadata migration V83, run `deploy/postgres/provision-roles.sh pages-enrollment-reader` on the custodian host before first enrollment. Use the installed operator distribution in `DP_PAGES_STORE_HOME`, an absolute `DP_PAGES_STORE_PROFILE` and the administrator's `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`. Set the runtime and migration names from the sample loader instructions below. Use a primary with a trusted TLS certificate for its configured hostname. The administrator must be able to set session authorization and inspect cluster and role identities. Protect the registry directory from other accounts.
+**Pages enrollment reader.** After metadata migration V83, run `deploy/postgres/provision-roles.sh pages-enrollment-reader` on the custodian host before first enrollment. Use the installed operator distribution in `DP_PAGES_STORE_HOME`, an absolute `DP_PAGES_STORE_PROFILE` and the administrator's `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`. Set the runtime and migration names from the sample loader instructions below. The administrator must be able to set session authorization and inspect cluster and role identities. Protect the registry directory from other accounts.
+
+Keep the metadata primary on a trusted network. The stock check, provisioning command and enrollment reader use the PostgreSQL JDBC default (`sslmode=prefer`). They can connect without TLS on the shipped Compose network and do not authenticate the server certificate when TLS is available.
 
 Choose a distinct `DP_PAGES_ENROLLMENT_READER_USER` for each database on the server (default `dp_pages_enrollment_reader`). Set that same name independently on the one-shot reader. Mount its JSON login under `/run/secrets/dp-pages/metadata-reader/<reader_credential_ref>`. Compose uses the same `APP_COMPOSE_PROJECT` as the launcher. For Helm set `DP_PAGES_CUSTODY_LOCK_FILE` to the absolute installation lock in the operator-only release directory. Use the same override on every host entry if configured.
 
@@ -408,8 +410,10 @@ storage. The schema owner installs the versioned bootstrap from the operator arc
 (`witness/v1/bootstrap.sql`) once after verifying role separation, target identity,
 schema ownership and server durability. It is outside platform Flyway. Use a
 dedicated custody login, the protected profile’s witness credential reference and a
-verified server certificate. Never pass a password on the command line. The probe
-uses `sslmode=verify-full` and the custodian's normal PostgreSQL JDBC trust store.
+server certificate valid for the configured witness host. Never pass a password
+on the command line. Both the operator and serving process use `sslmode=verify-full`.
+Install the same witness CA in the custodian account’s `~/.postgresql/root.crt`
+and in the serving process’s read-only witness mount as `root.crt`.
 Use the actual schema and primary control-system IDs. The participant list includes
 metadata and all content servers. The credential reference belongs only in the
 deployment profile. The probe opens a read-only transaction and joins the committed
