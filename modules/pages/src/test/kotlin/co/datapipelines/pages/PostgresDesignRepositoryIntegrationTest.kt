@@ -9,6 +9,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.SQLException
+import java.sql.Statement
 import java.util.UUID
 
 class PostgresDesignRepositoryIntegrationTest {
@@ -16,6 +18,88 @@ class PostgresDesignRepositoryIntegrationTest {
     private val workspace = UUID.randomUUID()
     private val page = DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID())
     private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
+
+    @Test
+    fun `the enrolled-only metadata reader needs precisely the five private relations and no effective writes`() {
+        val reader = "private_requirements"
+        val accessible = listOf("pages", "shapes", "page_versions", "shape_versions", "promotion_staged_version")
+        val grants = accessible.joinToString { "public.$it" }
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { owner ->
+            owner.createStatement().use { sql ->
+                sql.execute("CREATE ROLE $reader LOGIN PASSWORD '${postgres.password}'")
+                sql.execute("""GRANT CONNECT ON DATABASE "${postgres.databaseName}" TO $reader""")
+                sql.execute("GRANT USAGE ON SCHEMA public TO $reader")
+                sql.execute("GRANT SELECT ON $grants TO $reader")
+                readerTransaction(reader) { db ->
+                    EnrollmentReaderAccess.verify(db, reader)
+                    shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, postgres.username) }
+                    accessible.forEach { table ->
+                        db.createStatement().use { query -> query.executeQuery("SELECT * FROM $table LIMIT 0").close() }
+                    }
+                }
+                proveSqlDenial(reader)
+                proveReaderDrift(sql, reader, grants)
+            }
+        }
+    }
+
+    private fun proveReaderDrift(
+        sql: Statement,
+        reader: String,
+        grants: String,
+    ) {
+        val changes =
+            listOf(
+                "SELECT ON public.site_operations",
+                "UPDATE(name) ON public.pages",
+                "CREATE ON SCHEMA public",
+                "SELECT ON public.pages WITH GRANT OPTION",
+            )
+        changes.forEach { permission ->
+            val grant = permission.removeSuffix(" WITH GRANT OPTION")
+            sql.execute("GRANT $grant TO $reader${permission.removePrefix(grant)}")
+            readerTransaction(reader) { db -> shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, reader) } }
+            sql.execute("REVOKE ${permission.removeSuffix(" WITH GRANT OPTION")} FROM $reader")
+            sql.execute("GRANT SELECT ON $grants TO $reader")
+            readerTransaction(reader) { db -> EnrollmentReaderAccess.verify(db, reader) }
+        }
+        sql.execute("REVOKE SELECT ON public.page_versions FROM $reader")
+        readerTransaction(reader) { db -> shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, reader) } }
+        sql.execute("GRANT SELECT ON public.page_versions TO $reader")
+        sql.execute("GRANT ${MetadataLogins.RUNTIME} TO $reader")
+        readerTransaction(reader) { db -> shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, reader) } }
+        sql.execute("REVOKE ${MetadataLogins.RUNTIME} FROM $reader")
+        sql.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public GRANT SELECT ON TABLES TO $reader")
+        readerTransaction(reader) { db -> shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, reader) } }
+        sql.execute("ALTER DEFAULT PRIVILEGES FOR ROLE ${MetadataLogins.MIGRATOR} IN SCHEMA public REVOKE SELECT ON TABLES FROM $reader")
+        readerTransaction(reader) { db -> EnrollmentReaderAccess.verify(db, reader) }
+    }
+
+    private fun readerTransaction(
+        login: String,
+        body: (Connection) -> Unit,
+    ) {
+        DriverManager.getConnection(postgres.jdbcUrl, login, postgres.password).use { db ->
+            db.isReadOnly = true
+            db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+            db.autoCommit = false
+            try {
+                body(db)
+            } finally {
+                db.rollback()
+            }
+        }
+    }
+
+    private fun proveSqlDenial(login: String) {
+        DriverManager.getConnection(postgres.jdbcUrl, login, postgres.password).use { db ->
+            db.isReadOnly shouldBe false
+            listOf("SELECT * FROM site_operations", "DELETE FROM pages WHERE false", "CREATE TEMP TABLE planted(id int)").forEach { query ->
+                shouldThrow<SQLException> { db.createStatement().use { it.execute(query) } }.sqlState shouldBe "42501"
+            }
+            shouldThrow<IllegalStateException> { EnrollmentReaderAccess.verify(db, login) }
+        }
+    }
 
     @Test
     fun `static sizes publish once per deployment only for the still selected inputs`() {
