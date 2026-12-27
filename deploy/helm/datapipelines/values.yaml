@@ -42,6 +42,13 @@ extraEnv: {}
 
 # Private Pages budgets inherit the application's ceilings unless set individually.
 pages: {}
+  # Render the reader Pod separately while deployment admission is fenced.
+  # enrollmentReader:
+  #   enabled: true
+  #   username: dp_pages_enrollment_reader
+  #   secretName: pages-reader
+  #   credentialRef: read_inventory
+  #   coordinates: {host: metadata, port: 5432, database: core, schema: public, reader_credential_ref: read_inventory}
   # maxComponents: 32  # Component instances
   # maxBindings: 4  # Design bindings
   # maxRows: 100  # Rows per binding
@@ -51,6 +58,8 @@ pages: {}
   # deadlineMs: 3000  # Milliseconds per private operation
   # installationId: ""  # Deployment UUID in canonical lowercase notation
   # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
+  # Operator-created immutable peer copy. Its sole projected key is enrollment.json.
+  # enrollmentConfigMap: pages-admission-generation-2
   # enrollmentFile: ""  # Absolute read-only operator registry path
   # Deployment-owned. Only independently verified virgin stock can rely on the stock default.
   # admissionMode: stock

@@ -52,6 +52,34 @@ x-lake-render-env: &lake-render-env
   DATAPIPELINES_LAKE_READS_EGRESS_MAX_AGE_SECONDS: ${DATAPIPELINES_LAKE_READS_EGRESS_MAX_AGE_SECONDS:-960}
 
 services:
+  # Opt-in, post-migration, one request on stdin. No server environment or administrative mounts.
+  pages-enrollment-reader:
+    profiles: [pages-enrollment]
+    image: ghcr.io/datapipelines/datapipelines:1.0.0
+    entrypoint:
+      - java
+      - -Dloader.main=co.datapipelines.application.pages.EnrollmentRequirementsMain
+      - -cp
+      - /app/datapipelines.jar
+      - org.springframework.boot.loader.launch.PropertiesLauncher
+    environment:
+      DP_PAGES_INSTALLATION_ID:
+      DP_PAGES_ENROLLMENT_COORDINATES:
+      DP_PAGES_ENROLLMENT_READER_USER:
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_ENROLLMENT_READER_MOUNT:-./.unconfigured-pages-reader}
+        target: /run/secrets/dp-pages/metadata-reader
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: "none"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
   datapipelines:
     image: ghcr.io/datapipelines/datapipelines:1.0.0
     # #251 — the shutdown sequence must RUN TO COMPLETION before the runtime's SIGKILL:

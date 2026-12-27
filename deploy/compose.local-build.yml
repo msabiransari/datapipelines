@@ -12,6 +12,9 @@
 # production shape from compose.yml, unchanged. Secrets still come from
 # deploy/secrets.env (see deploy/secrets.env.example).
 services:
+  pages-enrollment-reader:
+    image: ${IMAGE_TAG:-datapipelines:local}
+    pull_policy: never
   datapipelines:
     image: ${IMAGE_TAG:-datapipelines:local}
     pull_policy: never

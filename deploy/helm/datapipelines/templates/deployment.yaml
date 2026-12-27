@@ -229,6 +229,12 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.pages.enrollmentConfigMap }}
+            - name: pages-registry
+              mountPath: {{ required "pages.enrollmentFile must name the registry copy" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json
+              readOnly: true
+            {{- end }}
             {{- if .Values.pages.fleetCapabilitiesFile }}
             - name: pages-fleet
               mountPath: {{ .Values.pages.fleetCapabilitiesFile | quote }}
@@ -243,6 +249,14 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.pages.enrollmentConfigMap }}
+        - name: pages-registry
+          configMap:
+            name: {{ .Values.pages.enrollmentConfigMap | quote }}
+            items:
+              - key: enrollment.json
+                path: enrollment.json
+        {{- end }}
         {{- if .Values.pages.fleetCapabilitiesFile }}
         - name: pages-fleet
           configMap:

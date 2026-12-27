@@ -1,0 +1,18 @@
+# Opt-in overlay. The stock service has no operator mount or authority to create these files.
+services:
+  datapipelines:
+    environment:
+      DP_PAGES_ADMISSION_MODE: enrolled
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_RUNTIME_REGISTRY:?supply the independently checked peer copy}
+        target: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:?supply the runtime admission path}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DP_PAGES_RUNTIME_FLEET:?supply the fleet intersection}
+        target: ${DP_PAGES_FLEET_CAPABILITIES_FILE:?supply the read-only inventory path}
+        read_only: true
+        bind:
+          create_host_path: false
