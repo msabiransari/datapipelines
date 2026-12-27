@@ -96,6 +96,55 @@ class LocalSignInGrantsE2eTest {
         verify(pair.one, fresh).shouldBeInstanceOf<SystemGrantVerdict.Active>()
     }
 
+    @Test
+    fun `a fixture-made record of each kind reads back as its cookie says, and a cookie naming no record is sent to sign in`() {
+        val person = person()
+        E2eMfa.seedActiveFactorForEmail(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password, person.email, pair.key)
+        val withMfa = fixtureSession(person, mfa = true)
+        val withoutCode = fixtureSession(person, mfa = false)
+        mapOf(withMfa to (1 to null), withoutCode to (null to 1)).forEach { (cookie, account) ->
+            val claims = claimsOf(cookie)
+            val record =
+                installation.owner.queryForMap(
+                    "SELECT member_id, factor_epoch, revocation_epoch, state FROM public.oauth_system_ceremonies WHERE id = ?",
+                    UUID.fromString(claims["sign_in"].textValue()),
+                )
+            withClue(claims) {
+                record["member_id"] shouldBe person.id
+                record["factor_epoch"] shouldBe account.first
+                record["revocation_epoch"] shouldBe account.second
+                record["state"] shouldBe "LIVE"
+                claims["mfa_epoch"]?.intValue() shouldBe account.first
+                claims["revocation_epoch"]?.intValue() shouldBe account.second
+            }
+        }
+        requiring.read(withMfa).statusCode shouldBe LocalMfaApp.HTTP_OK
+        local.read(withoutCode).statusCode shouldBe LocalMfaApp.HTTP_OK
+        requiring.read(withoutCode).shouldRequireMfa()
+
+        val unrecorded = fixtureSession(person, mfa = true, record = false)
+        claimsOf(unrecorded).has("sign_in") shouldBe false
+        pair.both.forEach { withClue(it.name) { LocalMfaApp(it.context).page(unrecorded).location() shouldBe SIGN_IN_AGAIN } }
+    }
+
+    /** A session cookie as the shared fixtures make one, with MFA at epoch 1 or without a code at revocation epoch 1. */
+    private fun fixtureSession(
+        person: LocalMfaApps.Member,
+        mfa: Boolean,
+        record: Boolean? = null,
+    ): String =
+        E2eSession.jwt(
+            SharedApp.jwtSecret,
+            person.id.toString(),
+            person.email,
+            workspace = null,
+            includeMfaClaims = mfa,
+            seedAuthenticator = false,
+            loginMethod = "pwd",
+            recordSignIn = record,
+            revocationEpoch = 1.takeUnless { mfa },
+        )
+
     /** A local password member admitted to the installation's browser client. */
     private fun person(): LocalMfaApps.Member {
         val email = "local-grants-${UUID.randomUUID().toString().take(EMAIL_CHARS)}@example.test"
@@ -146,6 +195,7 @@ class LocalSignInGrantsE2eTest {
         const val REQUIRING = "server-two"
         const val MFA_REQUIRED = "datapipelines.auth.mfa.required"
         const val EMAIL_CHARS = 12
+        const val SIGN_IN_AGAIN = "/login?error=mfa_required"
 
         /** A loopback origin, which lets a development application run without an authenticator, and an HTTPS issuer. */
         const val BASE_URL = "https://localhost"
