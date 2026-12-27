@@ -100,6 +100,37 @@ class PostgresWitnessIntegrationTest {
             }
     }
 
+    /**
+     * Original line 459, PostgreSQL backend: a shared restore holds a joined site-less workspace and a never-joined one
+     * under one generation, the never-joined one with no participant entry, and neither can join or reserve while held.
+     */
+    @Test
+    fun `a shared restore holds a never-joined workspace beside a joined site-less one`() {
+        PostgreSQLContainer("postgres:16-alpine")
+            .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on")
+            .use { server ->
+                server.start()
+                val identity = provision(server)
+                open(server, identity, operator).provision(1L, byteArrayOf(1))
+                val authority = WorkspaceAuthority(open(server, identity, runtime))
+                val joined = ContinuityScope(installation.installation, UUID.randomUUID())
+                val virgin = ContinuityScope(installation.installation, UUID.randomUUID())
+                val prior = authority.join(authority.observe(joined)).deployment
+                authority.observe(virgin).state shouldBe WorkspacePrefix.State.UNUSED
+                val receipt = WitnessReconstruction(open(server, identity, operator)).rebuild(prior, 2L, operator)
+                receipt.held shouldBe setOf(joined.workspaceId)
+                for (scope in listOf(joined, virgin)) {
+                    val held = WorkspaceAuthority(open(server, identity, runtime)).observe(scope)
+                    held.state shouldBe WorkspacePrefix.State.HELD
+                    held.holdGeneration shouldBe receipt.generation
+                    held.deployment shouldBe receipt.committed
+                }
+                authority.observe(virgin).joined shouldBe false
+                shouldThrow<IllegalStateException> { authority.join(authority.observe(virgin)) }
+                open(server, identity, runtime).read().head shouldBe receipt.committed
+            }
+    }
+
     private fun race(
         left: PostgresWitness,
         right: PostgresWitness,
