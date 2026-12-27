@@ -1070,7 +1070,9 @@ same services 101 wired, never the REST controllers over HTTP and never a second
 | Switch | `…/lifecycle/switch` | the live versions as radio rows (RELEASED always; DRAFT under development posture), the current one marked, discarded ones disabled with "restore first"; "endpoints published on this pipeline serve v`<n>` after this." Not authoring-gated (§3.1: the receiver's rollback lever) | ≥ 2 live eligible versions |
 
 The pipeline discard and purge dialogs show the page ID and version for each visible private page pin.
-A concealed or staged pin gives one protected-reference notice without identities or counts.
+A visible site grant that pins the pipeline is listed the same way, with its site ID and grant ID (#1349).
+A concealed page pin or site grant, or a staged pin, gives one protected-reference notice without identities or
+counts, whether one is concealed or several. Any of these removes the form from the dialog.
 When a new pin appears after the dialog opened, the command repeats the check under the workspace lock.
 
 **The Release form posts the hash the dialog read (#416).** Every family's Release dialog
@@ -2120,6 +2122,13 @@ Only a `completed` run ever shows "Promoted with warnings" or a success toast. G
 and lens), `PromotionRunFlashTest` (the take rules and the replacement race), `PromotionSetsRenderTest`
 (five tables, the two notes, a block per state, the toast table, the cut list), `PromotionErrorFlashRenderTest`
 (each toast key from a taken entry).
+
+**#1349 — a step withheld on an installation enrolled for Pages.** When the source workspace stops admitting its pages
+or shapes, or the actor can no longer promote, just before a page or shape step is sent, the press is a `refused` result
+whose toast is the variant `warning`, titled "Promotion paused", with the refusal's own message: it names the step that
+was not handed to the target and says that the steps saved before it stay and the operation can be resumed. It never
+says "Nothing was promoted". The operation stays in the list of incomplete operations. While the workspace is held or
+cannot be verified the listing itself shows its error block with that code. Guard: `PromotionPausedRefusalViewTest`.
 
 **178 — the listing IS the lens.** The plan this page renders is `PromotableView`, the same
 computation every other read a promoter makes narrows by ([Auth §11A.1](auth.md#11a1-the-404-rule),
@@ -3247,6 +3256,14 @@ positive version and its 64-character lowercase hexadecimal hash. The server che
 workspace and version again before sending the document. A saved sample uses only the data in
 that version. A missing sample produces an explanatory document. Opening the page runs no pipeline.
 
+**On an installation enrolled for Pages (#1349)** the list, the detail and the sample need the workspace's Pages
+continuity before they read what they show and again before they answer. A workspace under a recovery hold answers 409
+(`page.recovery_hold`); one whose continuity is pending, cannot be verified or changed during the read answers 503
+(`page.unavailable`). The list and the detail then render the error page with that status. The sample, in its frame or
+opened on its own address, answers the same status with the explanatory document and no part of the saved page. A page
+or version that does not exist, or that the reader may not see, is 404 as on every installation and is judged first, so
+neither status reports anything about a hidden page.
+
 ## 5. htmx Usage Pattern
 
 Standard pattern for list/filter/pagination. The page (`GET /pipelines`) renders the shell **and** the initial fragment; every subsequent refresh hits the partial endpoint (`GET /partials/pipelines`) and swaps the fragment only.
@@ -3414,6 +3431,7 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.262 | #1349 | §4.3d lists visible site grants in the removal dialogs, §4.17 the paused promotion and §4.27 the enrolled refusals of the list, detail and sample. |
 | 2026-12-26 | v1.261 | #1348 | §§3 and 4 describe navigation and saved samples in Pages. |
 | 2026-12-25 | v1.260 | #1348 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |

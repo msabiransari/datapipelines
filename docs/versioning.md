@@ -432,6 +432,7 @@ reach them through a port `application` implements — no module's SQL names ano
 | API version `(pipeline, pipeline_version)` → pipeline version (#786) | draft purge, version purge, discard, entity purge | `pipeline.version.pinned` | `referencing_api_versions`: `[{path, version, status, pipeline_version}]` (`path` is the route key: the bare path for GET, `METHOD path` for a mutation route, #1037) — DRAFT and RELEASED API versions, noncurrent and disabled entities included; DISCARDED protects nothing |
 | schedule target → the pipeline version it runs (#786) | draft purge, version purge, discard, entity purge | `pipeline.version.pinned` | `referencing_schedules`: `[{schedule, pipeline_version}]` — every non-deleted schedule, paused and blocked included; the schema-2 payload's exact `version`; a leftover schema-1 payload runs CURRENT (null while CURRENT is NULL, counted by the entity purge only) |
 | private page → exact pipeline pin | draft purge, version purge, discard, entity purge | `pipeline.version.pinned`. Check the exact version for version removal and every version for entity removal, including retained and staged page pins. Only visible page versions appear in `referencing_pages`. |
+| site exposure grant → exact pipeline pin (#1349) | draft purge, version purge, discard, entity purge | `pipeline.version.pinned`. The exact version for version removal, every version for entity removal. | `referencing_site_grants`: `[{site_id, grant_id}]`, only the current grants the caller may see. Every concealed reference, a site grant or a page pin, one or several, gives only `pins_hidden: true`, without an identity or a count; the key is omitted when nothing is concealed |
 | dashboard `parameter_set` → parameter-set release | draft purge, version purge, discard, entity purge | `parameter.in_use` | `pinned_by`: `[{dashboard, version, status}]`, `id`, `version` (absent for an entity purge) |
 | dashboard `visualizations[].visualization` → visualization | draft purge, version purge, discard, entity purge | `visualization.version.pinned` (L1a) | `pinned_by`: `["dashboard@version"]` |
 
@@ -1875,6 +1876,7 @@ re-opening it.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.55 | #1349 | §3.5.3 adds the site grant arrow to the reverse references of a pipeline version. |
 | 2026-12-26 | v1.54 | #1348 | §10 covers portable shapes and pages and staging along retained pins. |
 | 2026-12-25 | v1.53 | #1348 | §3.5.3 includes private page pins in pipeline lifecycle checks. |
 | 2026-12-17 | v1.52 | #1291 | §10.5: promotion receipts and acceptance audits report full lake comparison coverage. The receiver applies the remaining exposure deadline to each built-in query and before each extension reader call. |

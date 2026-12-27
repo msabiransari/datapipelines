@@ -1514,7 +1514,7 @@ there is no name there whose existence a 403 could leak.
 | `workspace.validation.name_invalid` | 400 | Workspace name fails `[a-z0-9_-]+`, 1–63 |
 | `workspace.validation.duplicate_name` | 409 | Workspace name exists (global namespace, soft-deleted included — house rule) |
 | `workspace.in_use` | 409 | Delete blocked: workspace still owns non-deleted pipelines, schedules, templates, datasources or ordinary or staged page or shape identities. Deactivation (D-R10) is the operation that needs no such check — it purges nothing |
-| `workspace.write.busy` | 409 | Workspace deletion exhausted the metadata writer wait before writing. Another change in this workspace is in progress. Nothing was written; try again in a moment. Details contain only `lock_wait_seconds`. |
+| `workspace.write.busy` | 409 | Workspace deletion, or on an installation enrolled for Pages also deactivation or reactivation, exhausted the metadata writer wait before writing. Another change in this workspace is in progress. Nothing was written; try again in a moment. Details contain only `lock_wait_seconds`. |
 
 ### 13.13 Versioning / draft-release lifecycle / promotion
 
@@ -2303,6 +2303,7 @@ Out of scope for v1.1, tracked for future:
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.137 | #1349 | §13 names every workspace change that answers `workspace.write.busy`. |
 | 2026-12-26 | v1.136 | #1348 | §13.13 identifies stale retained comparisons at promotion receive. |
 | 2026-12-25 | v1.135 | #1348 | §13 documents the private page reference projection and direct switch refusals. |
 | 2026-12-25 | v1.134 | #1348 | §13.12 covers locked workspace deletion and design counts. |
