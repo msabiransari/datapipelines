@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder
 import org.springframework.boot.resttestclient.TestRestTemplate
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
@@ -277,6 +278,9 @@ class AuthHttpBoundaryTest {
 
     @BeforeAll
     fun seed() {
+        // Boot picks Apache HttpClient where it finds it, and that one repeats a request answered 429 or 503 by itself. This
+        // suite counts requests, so it names a client that sends each one once.
+        restTemplate.restTemplate.requestFactory = ClientHttpRequestFactoryBuilder.jdk().build()
         // The shared container arrives migrated — but a TRUNCATE users CASCADE from an
         // earlier suite in this JVM takes `workspaces` with it (the FK cascade is by
         // constraint, not by data), and apiKeyService.issue writes api_keys.workspace_id
