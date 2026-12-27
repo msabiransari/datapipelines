@@ -18,6 +18,61 @@ class PostgresDesignRepositoryIntegrationTest {
     private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
 
     @Test
+    fun `static sizes publish once per deployment only for the still selected inputs`() {
+        transaction { db, store ->
+            val compiled = compile(PagesFixtures.staticPage())
+            store.saveDraft(page, compiled, null, actor)
+            val site = UUID.randomUUID()
+            db.createStatement().use {
+                it.executeUpdate("INSERT INTO sites VALUES ('$site', '$workspace', 'Staff', true, 1, '{}', '{}', NULL)")
+                it.executeUpdate("INSERT INTO site_routes VALUES ('$workspace', '$site', '${page.id}', 1, '/people', '/people', true)")
+            }
+            val asset = RenderAssets(null, null, "/_pages/runtime/${"a".repeat(64)}.js")
+            val current =
+                StaticSelection(
+                    site,
+                    page.id,
+                    1,
+                    "https://example.invalid",
+                    "/people",
+                    compiled.design.digest,
+                    emptySet(),
+                    asset,
+                    PagesPresentations.productionDefault(null),
+                    checkNotNull(compiled.plan),
+                )
+            val deployment = MeasurementDeployment("build-a", 1_000_000) { "fixture" }
+            val count = current.measure(Pages.renderer(), deployment) as MeasureResult.Fits
+            val exact = deployment.copy(maxResponseBytes = count.length)
+            val smaller = exact.copy(maxResponseBytes = count.length - 1)
+            val sizes = StaticSizes(db)
+            val key = current.key(exact)
+            val overflow = current.key(smaller)
+            val changed = exact.copy(fingerprint = PresentationFingerprint { "replacement" })
+            val staged = current.key(changed)
+            val locked = LockedSelection { _, _ -> current }
+            sizes.lookup(listOf(key, overflow, staged)) shouldBe emptyMap()
+            sizes.publish(key, changed, count, locked) shouldBe false
+            sizes.publish(key, exact, count) { _, _ -> current.copy(route = "/other") } shouldBe false
+            sizes.lookup(listOf(key, overflow, staged)) shouldBe emptyMap()
+            val measured = current.measure(Pages.renderer(), exact)
+            measured shouldBe count
+            repeat(2) { sizes.publish(key, exact, measured, locked) shouldBe true }
+            val tooLarge = current.measure(Pages.renderer(), smaller)
+            tooLarge shouldBe MeasureResult.Overflow
+            sizes.publish(overflow, smaller, tooLarge, locked) shouldBe true
+            sizes.lookup(listOf(key, overflow, staged)) shouldBe mapOf(key to count, overflow to tooLarge)
+            sizes.publish(staged, changed, count, locked) shouldBe true
+            sizes.lookup(listOf(key, staged)) shouldBe mapOf(key to count, staged to count)
+            db.createStatement().use {
+                it.executeUpdate("DELETE FROM site_routes WHERE site_id = '$site'") shouldBe 1
+                sizes.publish(staged, changed, count, locked) shouldBe false
+                sizes.lookup(listOf(key, overflow, staged)) shouldBe emptyMap()
+            }
+        }
+    }
+
+    @Test
     fun `each operational relation independently requires enrollment even with private designs present`() {
         transaction { db, store ->
             val shape = DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID())
