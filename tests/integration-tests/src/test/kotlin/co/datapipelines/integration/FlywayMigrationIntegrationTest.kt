@@ -2475,6 +2475,94 @@ class FlywayMigrationIntegrationTest {
         }
     }
 
+    @Test
+    fun `V81 holds exactly one sign-in account where a person is pinned and none where nobody is`() {
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            val wrong =
+                ACCOUNT_SHAPES.flatMap { shape ->
+                    val table = conn.isolatedCheck(shape.table, shape.constraint)
+                    shape.cases().mapNotNull { (label, columns, accepted) ->
+                        val refused = conn.refusal(insertInto(table, columns))
+                        val byCheck = refused.orEmpty().contains("\"${shape.constraint}\"")
+                        "${shape.constraint} $label".takeIf { if (accepted) refused != null else !byCheck }
+                    }
+                }
+            wrong shouldBe emptyList()
+            ACCOUNT_SHAPES.sumOf { it.cases().size } shouldBe ACCOUNT_CASES
+        }
+    }
+
+    /** One CHECK of [table], alone on a copy of its columns with no other constraint, so only it can refuse a row. */
+    private fun Connection.isolatedCheck(
+        table: String,
+        constraint: String,
+    ): String {
+        val copy = "account_$table"
+        createStatement().use { stmt ->
+            val definition =
+                stmt
+                    .executeQuery(
+                        "SELECT pg_get_constraintdef(oid) FROM pg_constraint " +
+                            "WHERE conrelid = 'public.$table'::regclass AND conname = '$constraint'",
+                    ).use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+                    .single()
+            stmt.execute("DROP TABLE IF EXISTS $copy")
+            stmt.execute("CREATE TEMP TABLE $copy AS SELECT * FROM public.$table WITH NO DATA")
+            stmt.execute("ALTER TABLE $copy ADD CONSTRAINT $constraint $definition")
+        }
+        commit()
+        return copy
+    }
+
+    private fun insertInto(
+        table: String,
+        columns: Map<String, String>,
+    ): String = "INSERT INTO $table (${columns.keys.joinToString()}) VALUES (${columns.values.joinToString()})"
+
+    /**
+     * One row shape of a V81 table whose CHECK decides the sign-in account (#1239 round 3): [person] is the shape's other
+     * columns when it pins a person's sign-in, [nobody] the shapes that pin no person. [bounded] says the CHECK also holds the
+     * lower bounds of the two epochs.
+     */
+    private class AccountShape(
+        val table: String,
+        val constraint: String,
+        val person: List<Map<String, String>>,
+        val nobody: List<Map<String, String>>,
+        val bounded: Boolean,
+    ) {
+        fun cases(): List<Triple<String, Map<String, String>, Boolean>> =
+            person.flatMapIndexed { i, base ->
+                listOf(
+                    Triple("person $i with a factor epoch", base + account("1", "NULL"), true),
+                    Triple("person $i with a revocation epoch", base + account("NULL", "0"), true),
+                    Triple("person $i with both", base + account("1", "0"), false),
+                    Triple("person $i with neither", base + account("NULL", "NULL"), false),
+                ) +
+                    if (bounded) {
+                        listOf(
+                            Triple("person $i with factor epoch 0", base + account("0", "NULL"), false),
+                            Triple("person $i with revocation epoch -1", base + account("NULL", "-1"), false),
+                        )
+                    } else {
+                        emptyList()
+                    }
+            } +
+                nobody.flatMapIndexed { i, base ->
+                    listOf(
+                        Triple("nobody $i with no account", base + account("NULL", "NULL"), true),
+                        Triple("nobody $i with a stray factor epoch", base + account("1", "NULL"), false),
+                        Triple("nobody $i with a stray revocation epoch", base + account("NULL", "0"), false),
+                    )
+                }
+
+        private fun account(
+            factor: String,
+            revocation: String,
+        ) = mapOf("factor_epoch" to factor, "revocation_epoch" to revocation)
+    }
+
     /** The three checks V81 rewrote, alone on a copy of the table: no older constraint can answer first. */
     private fun Connection.isolatedProofChecks(): String {
         createStatement().use { stmt ->
@@ -4613,6 +4701,67 @@ class FlywayMigrationIntegrationTest {
         }
 
     companion object {
+        private const val ID = "gen_random_uuid()"
+
+        /** Six cases for each of the three person shapes of a bounded check, four for the four others, three per shape of nobody. */
+        const val ACCOUNT_CASES = 3 * 6 + 4 * 4 + 3 * 3
+
+        private val ACCOUNT_SHAPES =
+            listOf(
+                AccountShape("oauth_system_ceremonies", "chk_oauth_system_ceremonies_account", listOf(emptyMap()), emptyList(), true),
+                AccountShape("oauth_codes", "chk_oauth_codes_account", listOf(emptyMap()), emptyList(), true),
+                AccountShape(
+                    "oauth_attempts",
+                    "chk_oauth_attempts_member",
+                    listOf(mapOf("member_id" to ID, "ceremony_id" to ID)),
+                    listOf(mapOf("member_id" to "NULL", "ceremony_id" to "NULL")),
+                    true,
+                ),
+                AccountShape(
+                    "oauth_families",
+                    "chk_oauth_families_kind",
+                    listOf(
+                        mapOf("kind" to "'code_child'", "ceremony_id" to ID, "generation" to "0"),
+                        mapOf(
+                            "kind" to "'consent'",
+                            "ceremony_id" to ID,
+                            "authority_id" to ID,
+                            "authorization_id" to ID,
+                            "authorization_revision" to "1",
+                            "backend_client_id" to ID,
+                            "generation" to "0",
+                        ),
+                    ),
+                    listOf(mapOf("kind" to "'service'", "generation" to "0")),
+                    false,
+                ),
+                AccountShape(
+                    "oauth_grants",
+                    "chk_oauth_grants_type",
+                    listOf(
+                        mapOf(
+                            "grant_type" to "'authorization_code'",
+                            "code_id" to ID,
+                            "principal_type" to "'human'",
+                            "ceremony_id" to ID,
+                            "entry_id" to ID,
+                            "provider_id" to ID,
+                        ),
+                        mapOf(
+                            "grant_type" to "'token_exchange'",
+                            "parent_grant_id" to ID,
+                            "principal_type" to "'human'",
+                            "ceremony_id" to ID,
+                            "entry_id" to ID,
+                            "provider_id" to ID,
+                            "client_kid" to "'kid'",
+                            "generation" to "1",
+                        ),
+                    ),
+                    listOf(mapOf("grant_type" to "'client_credentials'", "principal_type" to "'service'", "client_kid" to "'kid'")),
+                    false,
+                ),
+            )
         private const val PROOF_KIND = "chk_write_transitions_proof_kind"
         private const val PROOF_DIGEST = "chk_write_transitions_digest_len"
         private const val PROOF_EXPIRY = "chk_write_transitions_proof_expiry"
