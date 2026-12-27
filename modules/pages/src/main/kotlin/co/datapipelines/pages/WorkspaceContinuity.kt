@@ -147,6 +147,7 @@ data class WorkspaceReadPin internal constructor(
     val identity: WitnessIdentity,
     val epoch: Long,
     val ready: ContinuityPin?,
+    val position: UUID?,
 )
 
 /** Both witness probes run outside the participant snapshots, including on a verified empty history. */
@@ -182,9 +183,14 @@ class WorkspaceContinuity(
         if (pin(expected.scope.workspaceId) != expected) unavailable()
     }
 
+    /** Also used for a pending command. Only the exact admitted installation can return a position. */
+    fun observe(scope: ContinuityScope): WorkspacePrefix =
+        history(scope).also {
+            check(it.scope == scope && scope.installationId == installation && it.deployment.identity.installation == installation)
+        }
+
     private fun inspect(scope: ContinuityScope): WorkspaceReadPin {
-        val state = history(scope)
-        check(state.scope == scope && state.deployment.identity.installation == installation)
+        val state = observe(scope)
         val selected =
             when (state.state) {
                 WorkspacePrefix.State.UNUSED -> null
@@ -192,7 +198,7 @@ class WorkspaceContinuity(
                 WorkspacePrefix.State.PENDING -> unavailable()
                 WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> hold()
             }
-        return WorkspaceReadPin(scope, state.deployment.identity, state.deployment.fence, selected)
+        return WorkspaceReadPin(scope, state.deployment.identity, state.deployment.fence, selected, state.position)
     }
 
     private fun hold(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")

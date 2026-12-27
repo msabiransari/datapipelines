@@ -40,6 +40,12 @@ class WorkspaceJournal(
         effect: () -> Long?,
     ): WorkspaceReceipt = applyReservation(reservation, recovering = false, effect)
 
+    /** Read the durable reply by operation even if another change has already advanced the site. */
+    fun readback(
+        scope: ContinuityScope,
+        operation: UUID,
+    ): WorkspaceReceipt? = receipt(scope, operation)
+
     /** Compete on the same row as the writer. An absent receipt after taking the lock consumes the slot. */
     fun recover(reservation: WorkspaceReservation): WorkspaceReceipt =
         applyReservation(reservation, recovering = true) { error("Recovery cannot execute a writer") }
