@@ -14,13 +14,17 @@ import org.springframework.transaction.PlatformTransactionManager
  *
  * Production (`web`/`app`) wires a real AES-256-GCM [SecretSealer] and a Redis-backed
  * [AuthAdmissionLimiter]. Both optional providers fail closed if absent so an incomplete test
- * context can never store unencrypted seeds or skip rate limiting silently.
+ * context can never store unencrypted seeds or skip rate limiting silently. A context without a [ManagementMfaMode] bean
+ * requires MFA (#1417).
  */
 @Configuration
 @Import(MfaFactorResetHooksConfiguration::class)
 class MfaConfiguration {
     @Bean
-    fun mfaRepository(jdbc: NamedParameterJdbcTemplate): MfaRepository = MfaRepository(jdbc)
+    fun mfaRepository(
+        jdbc: NamedParameterJdbcTemplate,
+        mode: ObjectProvider<ManagementMfaMode>,
+    ): MfaRepository = MfaRepository(jdbc, mode.getIfAvailable() ?: ManagementMfaMode.REQUIRED)
 
     @Bean
     fun mfaSealer(secretSealer: ObjectProvider<SecretSealer>): MfaSealer = MfaSealer(secretSealer.getIfAvailable() ?: FAIL_CLOSED_SEALER)

@@ -16,7 +16,8 @@ import java.util.UUID
  * #1237: an unassured, reset-epoch, expired, tampered, or unavailable `dp_session` cookie must
  * NEVER bounce back to `/dashboard` (which would trap the visitor in a loop between `/dashboard`
  * and `/oauth2/authorization/{provider}`). Both the SecurityContext path and the cookie fallback
- * require full live MFA assurance, and a provider cookie its live directory binding (#1338 r6 S1).
+ * require the request filter's own live session rule ([LiveSessionAssurance]), and a provider cookie its live directory
+ * binding (#1338 r6 S1).
  */
 class OidcSignedInBounceFilter(
     private val jwtService: JwtService,
@@ -60,14 +61,11 @@ class OidcSignedInBounceFilter(
     private fun isAssuredCookie(jwt: String): Boolean =
         try {
             val claims = jwtService.validate(jwt)
-            val mfaAt = (claims[JwtService.MFA_AT_CLAIM] as? Number)?.toLong() ?: return false
-            val mfaEpoch = (claims[JwtService.MFA_EPOCH_CLAIM] as? Number)?.toInt() ?: return false
-            val nowEpoch = clock().epochSecond
-            val maxAge = authProperties.jwt.ttlHours * SECONDS_PER_HOUR
-            if (mfaEpoch < 1 || mfaAt > nowEpoch || (nowEpoch - mfaAt) > maxAge) return false
+            val assurance =
+                SessionAssuranceClaims.read(claims, clock().epochSecond, authProperties.jwt.ttlHours * SECONDS_PER_HOUR) ?: return false
             val userId = UUID.fromString(claims.subject)
-            val liveAccount = mfaRepository.readLiveSessionAuthority(userId)?.admits(mfaEpoch) ?: false
-            liveAccount && holdsLiveBinding(userId, claims)
+            val live = LiveSessionAssurance.check(mfaRepository, userId, assurance.mfaEpoch, assurance.revocationEpoch)
+            live is LiveSessionAuthorityOutcome.Valid && holdsLiveBinding(userId, claims)
         } catch (e: SessionExpiredException) {
             log.debug("Authorization request carries an expired session cookie; letting the login proceed", e)
             false
@@ -90,10 +88,6 @@ class OidcSignedInBounceFilter(
         val loginMethod = LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as String?)
         return LiveBindingPin.judge(userId, loginMethod, LiveBindingPin.fromClaims(claims), sharedLoginDirectory).admits
     }
-
-    /** A live person whose directory login still maps the account (#1337 D5), holding the factor this session names. */
-    private fun LiveSessionAuthority.admits(mfaEpoch: Int): Boolean =
-        isHuman && isActive && holdsDirectoryLogin && hasActiveFactor && factorEpoch == mfaEpoch
 
     companion object {
         const val AUTHORIZATION_PREFIX = "/oauth2/authorization/"
