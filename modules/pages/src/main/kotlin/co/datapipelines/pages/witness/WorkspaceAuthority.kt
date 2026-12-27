@@ -14,6 +14,7 @@ class WorkspaceAuthority private constructor(
     private val append: (WitnessHead, Long, WitnessKind, ByteArray) -> WitnessHead,
 ) {
     constructor(directory: DirectoryWitness) : this(directory::replay, directory::advance)
+    constructor(runtime: DirectoryRuntime) : this(runtime::replay, runtime::advance)
     constructor(database: PostgresWitness) : this(database::replay, database::advance)
 
     fun observe(scope: ContinuityScope): WorkspacePrefix = WorkspacePrefix.reconstruct(scope, replay)

@@ -39,7 +39,7 @@ class PostgresWitnessIntegrationTest {
                 val control = open(server, identity, operator)
                 val initial = control.provision(1L, byteArrayOf(1))
                 val scope = ContinuityScope(initial.identity.installation, UUID.randomUUID())
-                val authority = WorkspaceAuthority(control)
+                val authority = WorkspaceAuthority(open(server, identity, runtime))
                 val prior = authority.join(authority.observe(scope)).deployment
                 shouldThrow<IllegalStateException> {
                     WitnessReconstruction(control).rebuild(prior, 2L, operator) { error("interrupted") }

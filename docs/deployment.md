@@ -343,8 +343,46 @@ the independently recorded values in this directory example.
 On the original custodian host, keep the real path identical to the protected operator
 profile. Give the probe read access to the permanent `writer.lock`, `head`, and the
 digest-named records in that directory. It takes a shared lock, checks the selected
-record’s SHA-256 and both identities, and ignores orphan records. Keep all other
-principals out of that directory.
+record’s SHA-256 and both identities, and ignores orphan records. Keep other principals out of that directory
+except for the read-only runtime projection below.
+
+**Single-host transition service.** The witness must live outside the participant
+restore domains. Use a separate Linux writer account and a distinct serving account.
+Use a local filesystem supporting advisory locks, atomic rename and directory fsync.
+Provision a writer-owned setgid directory (2750) with a dedicated serving group,
+writer-owned permanent `writer.lock` and umask 0027 on all custody commands. Grant
+the serving group read-only access to the records and search on that directory.
+Give Web a read-only bind of the same canonical path. Keep the rollback fence,
+operator profile, custody login and mutation rights outside the serving account.
+The runtime uses the protected shared lock for readback and a Unix socket for
+ordinary membership, reservation and settlement only. A socket alone confers no
+custody rights. Under this model every serving process belongs to the same host.
+
+Compare the selected committed head against the independently protected head
+before opening the writer. In the protected copy of the five-field probe output
+add `witness_target` from the operator profile. Pass that absolute file name and the
+serving principal's host login name to the deployment supervisor. Run as the
+witness owner with umask 0177 for startup only if the publisher inherits an ACL
+granting the reader access to new regular files. Otherwise use umask 0027.
+Keep both the directory and its parent protected from rename by serving users.
+
+```bash
+umask 0027
+"$JAVA_HOME/bin/java" -cp "$PAGES_STORE_HOME/lib/*" \
+  co.datapipelines.pages.store.DirectoryWriter "$checked_head" "$runtime_user"
+```
+
+The service replays the protected prefix and checks both UUIDs, sequence, epoch
+and digest before binding `ordinary.sock`. Grant only the designated serving
+group socket write permission. The service checks Linux peer credentials on each
+connection and accepts a single bounded successor with the exact predecessor
+and fence. A lost acknowledgement requires independent readback. After an unclean
+shutdown, exclude all access, verify the writer has stopped, remove only its
+stale socket under custody and repeat the independent history comparison.
+Keep the verified installation closed if prefix, epoch, primary or lock identity
+is in doubt. Enable no traffic until both ordinary access and denied operator
+access have been proven as the actual serving account.
+
 
 For PostgreSQL, use a separate control database on a primary with independent durable
 storage. The schema owner installs the versioned bootstrap from the operator archive

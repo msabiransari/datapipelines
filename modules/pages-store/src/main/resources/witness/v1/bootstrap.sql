@@ -107,7 +107,7 @@ BEGIN
           FROM head h JOIN journal j USING (installation, digest)
          WHERE h.installation = deployment;
         IF prior.digest IS DISTINCT FROM expected OR prior.fence IS DISTINCT FROM prior_fence OR next_fence < prior.fence
-           OR prior.kind = 6 OR (transition IN (3,4) AND next_fence <> prior.fence) THEN
+           OR prior.kind = 6 OR (transition IN (2,3,4) AND next_fence <> prior.fence) THEN
             RAISE EXCEPTION 'stale predecessor' USING ERRCODE = '55000';
         END IF;
         next_sequence := prior.sequence + 1;
@@ -134,7 +134,7 @@ CREATE FUNCTION "${witnessSchema}".normal_transition(
     deployment uuid, backend uuid, expected bytea, epoch bigint, transition integer, evidence bytea
 ) RETURNS bytea LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $body$
 BEGIN
-    IF transition IS NULL OR transition NOT IN (3,4) THEN
+    IF transition IS NULL OR transition NOT IN (2,3,4) THEN
         RAISE EXCEPTION 'custody required' USING ERRCODE = '42501';
     END IF;
     RETURN append_checked(deployment, backend, expected, epoch, epoch, transition, evidence);

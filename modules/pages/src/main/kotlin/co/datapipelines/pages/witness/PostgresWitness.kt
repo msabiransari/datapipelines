@@ -118,7 +118,8 @@ class PostgresWitness(
     ): WitnessHead {
         val frame = WitnessFrames.encode(pin.identity, previous, fence, kind, evidence)
         val committed = WitnessFrames.decode(frame, pin.identity)
-        val normal = kind == WitnessKind.RESERVE || kind == WitnessKind.SETTLE
+        val ordinaryJoin = kind == WitnessKind.MEMBERSHIP && !pin.custodian
+        val normal = ordinaryJoin || kind == WitnessKind.RESERVE || kind == WitnessKind.SETTLE
         if (normal) require(previous?.fence == fence)
         val operation = if (normal) "normal_transition(?, ?, ?, ?, ?, ?)" else "custody_transition(?, ?, ?, ?, ?, ?, ?)"
         val args =
