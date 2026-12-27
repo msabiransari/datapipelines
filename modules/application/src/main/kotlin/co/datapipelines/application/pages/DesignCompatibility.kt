@@ -10,6 +10,7 @@ import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.OperationalInventory
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
@@ -22,6 +23,11 @@ import java.util.Locale
 class DesignCompatibility(
     private val fleet: PagesCapabilities,
 ) : DesignAdmission {
+    /** Deployment history must independently establish stock eligibility before this local check. */
+    fun verifyStock(jdbc: JdbcOperations) {
+        jdbc.execute(ConnectionCallback { db -> OperationalInventory.requireEmpty(db) })
+    }
+
     fun verifyRetained(
         jdbc: JdbcOperations,
         staged: PromotionStagedVersionRepository,

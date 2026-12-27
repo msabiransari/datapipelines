@@ -18,6 +18,44 @@ class PostgresDesignRepositoryIntegrationTest {
     private val directory by lazy { compile(PagesFixtures.DIRECTORY) }
 
     @Test
+    fun `each operational relation independently requires enrollment even with private designs present`() {
+        transaction { db, store ->
+            val shape = DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID())
+            store.saveDraft(shape, compile(PagesFixtures.STAFF_SUMMARY, shape.kind), null, actor)
+            store.saveDraft(page, directory, null, actor)
+            OperationalInventory.requireEmpty(db)
+            val site = UUID.randomUUID()
+            val assets = "encode(sha256('demo'::bytea), 'hex')"
+            val fixtures =
+                linkedMapOf(
+                    "site_content_stores" to
+                        "('$workspace', gen_random_uuid(), 'isolated', 'store', 1, 'a', 'b', 1, 0, NULL)",
+                    "sites" to "('$site', '$workspace', 'Directory', false, 1, '{}', '{}', NULL)",
+                    "site_origins" to "('$workspace', '$site', 'example.invalid')",
+                    "site_routes" to "('$workspace', '$site', '${page.id}', 1, '/people', '/people', false)",
+                    "site_editor_shapes" to "('$workspace', '$site', 'staff', '${shape.id}', 1)",
+                    "site_static_sizes" to "('$site', '${page.id}', 1, repeat('a', 64), 52, false)",
+                    "site_assets" to "('$site', $assets, 'text/css', 'demo', 4)",
+                    "site_release_assets" to "('$site', $assets, '${page.id}', 1, NULL)",
+                    "site_exposure_grants" to
+                        "('$workspace', '$site', gen_random_uuid(), '[]', NULL, '${shape.id}', 1, " +
+                        "'[]', NULL, '{}', 'anonymous', false, 1)",
+                    "site_continuity" to "('$workspace', gen_random_uuid(), 1, 0, NULL, NULL)",
+                    "site_operations" to "('$workspace', gen_random_uuid(), 1, 'CANCELLED', '{}', NULL)",
+                )
+            val present = mutableSetOf<String>()
+            fixtures.forEach { (table, values) ->
+                db.createStatement().use { it.executeUpdate("INSERT INTO $table VALUES $values") shouldBe 1 }
+                present.add(table)
+                OperationalInventory.populated(db) shouldBe present
+                OperationalInventory.requiresEnrollment(setOf(table)) shouldBe true
+                shouldThrow<IllegalStateException> { OperationalInventory.requireEmpty(db) }.message shouldBe
+                    "Pages operational rows require enrolled admission."
+            }
+        }
+    }
+
+    @Test
     fun `a committed revision replays and a recovery tombstone fences a delayed effect`() {
         transaction { db, _ ->
             val scope = ContinuityScope(UUID.randomUUID(), workspace)
@@ -45,27 +83,29 @@ class PostgresDesignRepositoryIntegrationTest {
     fun `a peer cannot cancel across an uncommitted effect and a rollback leaves the slot for recovery`() {
         val scope = ContinuityScope(UUID.randomUUID(), workspace)
         val first = reservation(MetadataMarker(scope, 0, 0, null))
-        transaction { db, _ ->
-            val writer = WorkspaceJournal(db)
-            writer.initialize(scope)
-            db.commit()
-            writer.write(first) { 11L }
-            DriverManager.getConnection(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password).use { peer ->
-                peer.autoCommit = false
-                try {
-                    peer.createStatement().use { it.execute("SET LOCAL lock_timeout = '250ms'") }
-                    val recovery = WorkspaceJournal(peer)
-                    recovery.observe(scope) shouldBe first.predecessor.markers.metadata
-                    shouldThrow<java.sql.SQLException> { recovery.recover(first) }.sqlState shouldBe "55P03"
-                    peer.rollback()
-                    db.rollback()
-                    val cancelled = recovery.recover(first)
-                    cancelled.outcome shouldBe OperationOutcome.CANCELLED
-                    peer.commit()
-                    writer.write(first) { error("Delayed writer") } shouldBe cancelled
-                    writer.observe(scope) shouldBe cancelled.metadata
-                } finally {
-                    peer.rollback()
+        migratedDatabase().use { database ->
+            transaction(database) { db, _ ->
+                val writer = WorkspaceJournal(db)
+                writer.initialize(scope)
+                db.commit()
+                writer.write(first) { 11L }
+                DriverManager.getConnection(database.jdbcUrl, MetadataLogins.RUNTIME, database.password).use { peer ->
+                    peer.autoCommit = false
+                    try {
+                        peer.createStatement().use { it.execute("SET LOCAL lock_timeout = '250ms'") }
+                        val recovery = WorkspaceJournal(peer)
+                        recovery.observe(scope) shouldBe first.predecessor.markers.metadata
+                        shouldThrow<java.sql.SQLException> { recovery.recover(first) }.sqlState shouldBe "55P03"
+                        peer.rollback()
+                        db.rollback()
+                        val cancelled = recovery.recover(first)
+                        cancelled.outcome shouldBe OperationOutcome.CANCELLED
+                        peer.commit()
+                        writer.write(first) { error("Delayed writer") } shouldBe cancelled
+                        writer.observe(scope) shouldBe cancelled.metadata
+                    } finally {
+                        peer.rollback()
+                    }
                 }
             }
         }
@@ -234,8 +274,11 @@ class PostgresDesignRepositoryIntegrationTest {
         return Pages.compiler().compile(PagesFixtures.bytes(body), context) as CompileResult.Compiled
     }
 
-    private fun transaction(checks: (Connection, PostgresDesignRepository) -> Unit) {
-        DriverManager.getConnection(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password).use { db ->
+    private fun transaction(
+        database: PostgreSQLContainer = postgres,
+        checks: (Connection, PostgresDesignRepository) -> Unit,
+    ) {
+        DriverManager.getConnection(database.jdbcUrl, MetadataLogins.RUNTIME, database.password).use { db ->
             db.autoCommit = false
             try {
                 db.prepareStatement("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Pages')").use {
@@ -279,7 +322,9 @@ class PostgresDesignRepositoryIntegrationTest {
                 }
             }
 
-        val postgres by lazy {
+        val postgres by lazy { migratedDatabase() }
+
+        fun migratedDatabase() =
             PostgreSQLContainer("postgres:16-alpine").withDatabaseName("datapipelines_pages").also { container ->
                 container.start()
                 MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
@@ -300,6 +345,5 @@ class PostgresDesignRepositoryIntegrationTest {
                     }
                 }
             }
-        }
     }
 }

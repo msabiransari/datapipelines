@@ -106,6 +106,7 @@ class PagesAdmissionConfiguration {
     ): DesignCompatibility {
         check(!startup.enrolled) { "DP_PAGES_ADMISSION_MODE enrolled requires the unavailable participant verifier." }
         val admission = DesignCompatibility(startup.verified())
+        admission.verifyStock(jdbc.jdbcOperations)
         admission.verifyRetained(jdbc.jdbcOperations, staged)
         return admission
     }
