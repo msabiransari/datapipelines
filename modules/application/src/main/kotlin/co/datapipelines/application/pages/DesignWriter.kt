@@ -171,8 +171,11 @@ class DesignWriter(
                     revision(value)
                 }
             } catch (rejection: DatapipelinesException) {
-                coordinator.recover(pending)
-                throw rejection
+                // A failure after the journal commit is not a failed change: recovery reads this operation's own receipt,
+                // and a committed one is answered as the success it is (its caller then audits it), never as the error.
+                val recovered = coordinator.recover(pending)
+                if (recovered.outcome != OperationOutcome.COMMITTED) throw rejection
+                recovered
             }
         if (receipt.outcome != OperationOutcome.COMMITTED) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")

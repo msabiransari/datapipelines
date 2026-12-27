@@ -34,6 +34,7 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Files
@@ -183,6 +184,25 @@ class DatasourceGrantFencePostgresTest {
         stock.around(datasource, member) { grants.grant(datasource, member, actor) } shouldBe true
         grants.isGranted(datasource, member) shouldBe true
         history.read().head shouldBe closed.deployment
+    }
+
+    @Test
+    fun `a grant whose settlement fails after its commit is recovered and answered as the committed success`() {
+        val fence = PagesDatasourceGrantFence(writer)
+        val before = committed(member)
+        fence.around(datasource, member) {
+            val granted = grants.grant(datasource, member, actor)
+            TransactionSynchronizationManager.registerSynchronization(
+                object : TransactionSynchronization {
+                    override fun afterCommit(): Unit =
+                        throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "injected after the journal commit")
+                },
+            )
+            granted
+        } shouldBe true
+        grants.isGranted(datasource, member) shouldBe true
+        committed(member) shouldBe before + 1
+        peer.observe(scope(member)).state shouldBe WorkspacePrefix.State.READY
     }
 
     private fun scope(workspace: UUID) = ContinuityScope(identity.installation, workspace)
