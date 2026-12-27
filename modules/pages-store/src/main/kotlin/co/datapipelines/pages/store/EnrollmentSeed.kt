@@ -21,15 +21,16 @@ internal class EnrollmentSeed private constructor(
         identity: WitnessIdentity,
         epoch: Long,
         attempt: EnrollmentAttempt,
-        fleet: PagesCapabilities,
+        fleet: () -> PagesCapabilities,
         derive: (ByteArray) -> java.io.InputStream,
     ): WitnessEntry {
         val observed = read()
         val id = if (observed == null) attempt.begin() else attempt.resume()
         val intended =
             if (observed == null) {
+                val approved = fleet()
                 val exchange = EnrollmentExchange(identity.installation, id, null)
-                val requirements = derive(exchange.request()).use { exchange.verify(it, fleet) }
+                val requirements = derive(exchange.request()).use { exchange.verify(it, approved) }
                 val bytes = attempt.prepare(id, requirements)
                 append(epoch, bytes)
                 bytes

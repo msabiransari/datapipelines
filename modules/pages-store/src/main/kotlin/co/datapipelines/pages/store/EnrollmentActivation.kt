@@ -42,7 +42,7 @@ internal class EnrollmentActivation(
     fun activate(
         current: RegistryPin,
         seed: EnrollmentSeed,
-        fleet: PagesCapabilities,
+        fleet: () -> PagesCapabilities,
         derive: (ByteArray) -> InputStream,
         distribute: (RegistryPin) -> List<Path>,
     ): WitnessHead {

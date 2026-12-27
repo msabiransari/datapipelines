@@ -164,12 +164,11 @@ internal class StoreOperator(
                 RegistryReader.pin(record)
             }
         val activation = EnrollmentActivation(registry, initial, backend.identity, authority.epoch, authority.admission)
-        val fleet = EnrollmentFleet.read(environment)
         val receipt =
             activation.activate(
                 pin,
                 backend.seed,
-                fleet,
+                { EnrollmentFleet.read(environment) },
                 { request ->
                     val channel = EnrollmentChannel(Path.of(environment.getValue("DP_PAGES_ENROLLMENT_SOCKET")))
                     channel.receive(request, Duration.ofSeconds(DERIVATION_SECONDS))

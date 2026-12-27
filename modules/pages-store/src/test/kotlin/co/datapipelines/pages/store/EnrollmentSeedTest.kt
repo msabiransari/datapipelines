@@ -35,19 +35,19 @@ class EnrollmentSeedTest {
     @Test
     fun `a failed scan leaves no head and a lost append acknowledgment needs neither scan nor second append`() {
         Files.createFile(Files.createDirectory(target).resolve("writer.lock"))
-        shouldThrow<IllegalArgumentException> { operator.commit(identity, 1L, attempt, fleet) { "bad frame".byteInputStream() } }
+        shouldThrow<IllegalArgumentException> { operator.commit(identity, 1L, attempt, { fleet }) { "bad frame".byteInputStream() } }
         backend.enrollmentHead() shouldBe null
         val id = attempt.resume()
         attempt.intent(id) shouldBe null
-        val first = operator.commit(identity, 1L, attempt, fleet) { answer(it).inputStream() }
+        val first = operator.commit(identity, 1L, attempt, { fleet }) { answer(it).inputStream() }
         first.head.sequence shouldBe 0L
         first.payload.contentEquals(attempt.intent(id)) shouldBe true
-        val retry = operator.commit(identity, 1L, attempt, fleet) { error("repeat derivation") }
+        val retry = operator.commit(identity, 1L, attempt, { error("reopened fleet") }) { error("repeat derivation") }
         retry.head shouldBe first.head
         backend.verifyPrefix() shouldBe first.head
-        shouldThrow<IllegalStateException> { operator.commit(identity, 2L, attempt, fleet) { error("stale fence") } }
+        shouldThrow<IllegalStateException> { operator.commit(identity, 2L, attempt, { fleet }) { error("stale fence") } }
         attempt.complete(id, first.payload)
-        shouldThrow<IllegalArgumentException> { operator.commit(identity, 1L, attempt, fleet) { error("lost sidecar") } }
+        shouldThrow<IllegalArgumentException> { operator.commit(identity, 1L, attempt, { fleet }) { error("lost sidecar") } }
         backend.read().head shouldBe first.head
         Files.notExists(record.resolveSibling("registry.attempt.json")) shouldBe true
     }
@@ -62,7 +62,7 @@ class EnrollmentSeedTest {
         val other = directory.resolve("other")
         val activation = EnrollmentActivation(record, pending, identity, 1L, 1L)
         shouldThrow<IllegalStateException> {
-            activation.activate(first, operator, fleet, { answer(it).inputStream() }) {
+            activation.activate(first, operator, { fleet }, { answer(it).inputStream() }) {
                 Files.copy(record, other)
                 listOf(peer, other)
             }
@@ -76,11 +76,11 @@ class EnrollmentSeedTest {
         val resumed = EnrollmentActivation(record, pending, identity, 1L, 1L)
         val alias = Files.createLink(directory.resolve("alias"), record)
         shouldThrow<IllegalStateException> {
-            resumed.activate(installed, operator, fleet, { error("unexpected scan") }) { listOf(alias) }
+            resumed.activate(installed, operator, { fleet }, { error("unexpected scan") }) { listOf(alias) }
         }
         Files.isRegularFile(interrupted) shouldBe true
         val result =
-            resumed.activate(installed, operator, fleet, { error("unexpected rescan") }) {
+            resumed.activate(installed, operator, { error("reopened fleet") }, { error("unexpected rescan") }) {
                 Files.copy(record, peer, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 listOf(peer, other)
             }
@@ -89,7 +89,7 @@ class EnrollmentSeedTest {
         RegistryReader.verified(other, installed).generation shouldBe 2L
         Files.notExists(interrupted) shouldBe true
         shouldThrow<IllegalArgumentException> {
-            resumed.activate(installed, operator, fleet, { error("unexpected scan") }) { error("unexpected distribution") }
+            resumed.activate(installed, operator, { fleet }, { error("unexpected scan") }) { error("unexpected distribution") }
         }
         backend.read().head shouldBe head
     }
