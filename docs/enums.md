@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.93 (living document — updated as enums evolve)
+**Status:** v1.94 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -1577,6 +1577,7 @@ The closed set of `datapipelines.scheduled_jobs.tick_failed` ([Observability §4
 | `parameter_evaluation_retention` | The parameter evaluations' retention |
 | `capture_retention` | The runtime capture detail's purge |
 | `mfa_retention` | The second-factor challenges' and authorizations' purge |
+| `provider_metadata_renewal` | The renewal of provider metadata before it expires (#1411) |
 | `result_retention` | The Redis result retention cleanup |
 | `oauth_retention` | The OAuth closure receipts and the expired OAuth evidence (#1239) |
 
@@ -1586,6 +1587,7 @@ The closed set of `datapipelines.scheduled_jobs.tick_failed` ([Observability §4
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.94 | 1239 round 2 (#1239, OAuth grants) | **§65** names the two purposes of a Business sign-in attempt and where the shapes of `oauth_internal` are listed. **§66** gains `provider_metadata_renewal` (#1411), missing since the two changes met. |
 | 2026-12-26 | v1.93 | 1239 (#1239, OAuth grants) | New **§65**: the states, causes, triggers and origins of the OAuth tables, with the stored-only `oauth_internal` proof kind. New **§66** `ScheduledJob`, with `oauth_retention`. §15 gains the OAuth audit events; §64 the protocol session states. |
 | 2026-12-24 | v1.92 | 1338 round 4 (#1338, browser entry approval) | New `client_entries_must_be_ended` (409). Internal writer and closure: `repair_client_not_fresh` replaces `repair_application_exists`, `closure_unproven` replaces `closure_not_recorded`. `entry_approvals_must_be_withdrawn` is now listed. |
 | 2026-12-24 | v1.91 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
