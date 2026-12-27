@@ -73,7 +73,7 @@ class PagesRecoverySweep(
     }
 
     /** One workspace's failure defers only that workspace; the rest of the batch and its sightings proceed. */
-    @Suppress("TooGenericExceptionCaught") // Witness backends throw checked IOException/SQLException (DesignWriter.kt:261-268); never Error.
+    @Suppress("TooGenericExceptionCaught") // Witness throws checked IOException/SQLException (DesignWriter.kt:261-268); never Error.
     private fun isolated(
         reader: WorkspaceContinuity,
         coordinator: WorkspaceSettlement,

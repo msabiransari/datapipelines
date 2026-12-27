@@ -134,9 +134,7 @@ class StatementTap(
         return T::class.java.cast(Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java), handler))
     }
 
-    private inline fun <reified T : Any> interceptingProxy(
-        crossinline around: (java.lang.reflect.Method, Array<out Any?>) -> Any?,
-    ): T {
+    private inline fun <reified T : Any> interceptingProxy(crossinline around: (java.lang.reflect.Method, Array<out Any?>) -> Any?): T {
         val handler = InvocationHandler { _, method, arguments -> around(method, arguments ?: emptyArray()) }
         return T::class.java.cast(Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java), handler))
     }
