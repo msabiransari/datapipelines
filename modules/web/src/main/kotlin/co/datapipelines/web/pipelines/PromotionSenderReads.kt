@@ -51,13 +51,14 @@ class PromotionSourceReads(
     private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     private val statementLimit: Duration? = null,
 ) {
-    /** Bounded source projection for every registered portable family in rank order. */
+    /** Bounded source projection for every registered portable family in rank order; [unread] ones stay empty. */
     fun projection(
         workspaceId: UUID,
         deadline: Deadline,
         progress: ReadProgress = ReadProgress.NONE,
+        unread: Set<FamilyKey> = emptySet(),
     ): PromotionStoredReleases.Projection =
-        storedReleases.projection(workspaceId, progress) { family, read -> bounded(family, deadline, read) }
+        storedReleases.projection(workspaceId, progress, unread) { family, read -> bounded(family, deadline, read) }
 
     /** The source of ONE press in [workspaceId], walked as [actor]. */
     fun forPress(

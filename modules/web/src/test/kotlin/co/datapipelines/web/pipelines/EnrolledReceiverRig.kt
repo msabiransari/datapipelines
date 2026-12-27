@@ -75,7 +75,7 @@ internal class EnrolledReceiverRig(
     private val named = NamedParameterJdbcTemplate(jdbc)
     private val manager = DataSourceTransactionManager(source)
     private val guard = enrolled?.guard ?: JdbcReleaseMutationGuard(jdbc, LOCK_SECONDS)
-    private val pipelines = PipelineRepository(named)
+    val pipelines = PipelineRepository(named)
     val writer = enrolled?.writer ?: DesignWriter(guard, TransactionTemplate(manager), jdbc, DesignFleetFence(jdbc, LOCK_SECONDS))
     private val rules = enrolled?.rules ?: DesignCompatibility(PagesCapabilities.verifyBuild(BUILD))
     val commands =
@@ -94,8 +94,8 @@ internal class EnrolledReceiverRig(
         )
     val shapes = design(BuiltInPromotableFamilies.SHAPE, DesignKind.SHAPE)
     val pages = design(BuiltInPromotableFamilies.PAGE, DesignKind.PAGE)
-    private val stagedVersions = PromotionStagedVersionRepository(named)
-    private val registry = registry()
+    val stagedVersions = PromotionStagedVersionRepository(named)
+    val registry = registry()
     private val receipts = PromotionReceiveRepository(named)
     private val ceiling = PostgresStatementCeiling(source)
 
