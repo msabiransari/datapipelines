@@ -4,8 +4,11 @@ import co.datapipelines.application.configuration.ConfigurationCaller
 import co.datapipelines.application.configuration.ConfigurationOperation
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.SystemSignInOpener
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import co.datapipelines.web.SharedPostgres
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -13,16 +16,21 @@ import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 /**
  * #1417, row R7 for [ConfigurationSessionAccess] on PostgreSQL: a super admin's session without MFA is admitted only while
  * MFA is not required, both by the plain read and by the read that holds the rows inside a writing transaction. The same
- * rule through the application's own wiring is `LocalMfaConfigurationE2eTest`.
+ * rule through the application's own wiring is `LocalMfaConfigurationE2eTest`. Each session names the sign-in record its
+ * sign-in left, opened by the production opener with the account it proved: no factor, the revocation epoch (#1239 round 3).
  */
 class ConfigurationSessionAccessIntegrationTest {
     private val dataSource = SharedPostgres.dataSource()
     private val writing = TransactionTemplate(DataSourceTransactionManager(dataSource))
+    private val signIns =
+        SystemSignInOpener(SystemCeremonyRepository(NamedParameterJdbcTemplate(dataSource)), "https://e2e.example", Duration.ofHours(8))
 
     @Test
     fun `a session without MFA is admitted only while MFA is not required`() {
@@ -49,6 +57,19 @@ class ConfigurationSessionAccessIntegrationTest {
                 denials(admin, ManagementMfaMode.NOT_REQUIRED) shouldBe BOTH_MFA
             }
         }
+    }
+
+    @Test
+    fun `a session without MFA that names no record, or a record of the other kind, is refused in both modes`() {
+        val admin = admin()
+        val unrecorded = admin.copy(ceremonyId = null, sessionExpiresAtMillis = null)
+        val relabelled = admin.copy(ceremonyId = verifiedRecord(admin.userId))
+
+        listOf(ManagementMfaMode.NOT_REQUIRED, ManagementMfaMode.REQUIRED).forEach { mode ->
+            withClue("$mode, no record") { denials(unrecorded, mode) shouldBe BOTH_MFA }
+            withClue("$mode, a record of a verified factor") { denials(relabelled, mode) shouldBe BOTH_MFA }
+        }
+        withClue("control: its own record") { denials(admin, ManagementMfaMode.NOT_REQUIRED) shouldBe NONE }
     }
 
     @Test
@@ -83,6 +104,7 @@ class ConfigurationSessionAccessIntegrationTest {
         val id = UUID.randomUUID()
         val email = "admin-$id@example.test"
         SharedPostgres.insertHumanUser(id = id, email = email, isAdmin = isAdmin)
+        val signIn = signIns.openWithoutFactor(id, LoginMethod.OIDC, null, revocationEpoch = 0, Instant.now())
         return AuthenticatedPrincipal(
             userId = id,
             email = email,
@@ -90,7 +112,21 @@ class ConfigurationSessionAccessIntegrationTest {
             authMethod = AuthMethod.OIDC,
             superAdmin = isAdmin,
             revocationEpoch = 0,
+            ceremonyId = signIn.id,
+            sessionExpiresAtMillis = signIn.expiresAtMillis,
         )
+    }
+
+    /** A live record of [member] that proved a verified factor at epoch 1, which a session without MFA never names. */
+    private fun verifiedRecord(member: UUID): UUID {
+        val id = UUID.randomUUID()
+        SharedPostgres.ownerJdbc.update(
+            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://e2e.example', 'oidc', 1, NOW(), NOW() + INTERVAL '8 hours')",
+            id,
+            member,
+        ) shouldBe 1
+        return id
     }
 
     private companion object {

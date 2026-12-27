@@ -409,6 +409,12 @@ class ApiKeyMintingTest {
                 statement.execute(
                     "DELETE FROM member_authenticators WHERE member_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
                 )
+                statement.execute(
+                    "DELETE FROM oauth_revocations WHERE subject_user_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
+                )
+                statement.execute(
+                    "DELETE FROM oauth_system_ceremonies WHERE member_id IN (SELECT id FROM users WHERE email IN ($mintUsers))",
+                )
                 statement.execute("DELETE FROM users WHERE email IN ($mintUsers) AND email <> '$ADMIN_EMAIL'")
                 // The bootstrap admin is the LocalAdminSeeder's row: keep the row, but a
                 // re-run needs the seed credential BACK and the forced change owed again.

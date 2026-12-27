@@ -64,10 +64,11 @@ import javax.sql.DataSource
 class WriteAdmissionStoreIntegrationTest {
     @BeforeEach
     fun cleanState() {
-        // #1286 (V73): the recovery and transition tables reference write_admissions and write_fences.
+        // #1286 (V73) and #1239 (V81): the recovery, transition and OAuth closure tables reference write_admissions and write_fences.
         SharedPostgres.ownerJdbc.execute(
-            "TRUNCATE TABLE write_hold_permits, write_restore_holds, write_recovery_work, write_transition_decisions, " +
-                "write_transition_fences, write_transitions, write_admission_fences, write_admissions, write_fences",
+            "TRUNCATE TABLE oauth_revocation_targets, oauth_write_provenance, write_hold_permits, write_restore_holds, " +
+                "write_recovery_work, write_transition_decisions, write_transition_fences, write_transitions, " +
+                "write_admission_fences, write_admissions, write_fences",
         )
         DriverManager.getConnection(writerScratch.jdbcUrl, writerScratch.username, writerScratch.password).use { conn ->
             conn.createStatement().use { stmt ->

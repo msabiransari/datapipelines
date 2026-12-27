@@ -228,6 +228,9 @@ class SystemRegistryBindingPinIntegrationTest {
                 loginMethod = LoginMethod.OIDC,
                 superAdmin = true,
                 mfaEpoch = 1,
+                ceremonyId =
+                    co.datapipelines.application.SharedPostgres
+                        .openSignIn(rig.bed.migrator, id),
                 bindingPin = checkNotNull(claimed.bindingPin) { "a federated claim returns its binding pin" },
             )
         bindingState(admin.bindingPin) shouldBe "ACTIVE"

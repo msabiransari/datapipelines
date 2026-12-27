@@ -12,6 +12,7 @@ import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.OauthSystemClientRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
@@ -44,12 +45,16 @@ class AuthRegistryConfiguration {
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
     ): SharedLoginDirectoryPort = SharedLoginDirectoryCoordinator(repository, transactionManager)
 
-    /** The entry registry (#1338): the public approval reader in both modes, the Business entry reader in Business mode. */
+    /**
+     * The entry registry (#1338): the public approval reader and the System client reader (#1239) in both modes, the
+     * Business entry reader in Business mode.
+     */
     @Bean
     fun entryRegistryRuntime(
         approvals: AuthEntryRepository,
         businessEntries: ObjectProvider<BusinessEntryRepository>,
-    ): EntryRegistryRuntime = EntryRegistryRuntime.create(approvals, businessEntries.getIfAvailable())
+        systemClients: OauthSystemClientRepository,
+    ): EntryRegistryRuntime = EntryRegistryRuntime.create(approvals, businessEntries.getIfAvailable(), systemClients)
 
     /** The request digest key, derived from the signing secret for this purpose only (R2-D9). */
     @Bean

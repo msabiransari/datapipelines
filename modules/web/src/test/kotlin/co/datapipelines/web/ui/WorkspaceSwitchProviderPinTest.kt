@@ -73,6 +73,27 @@ class WorkspaceSwitchProviderPinTest {
         claims[JwtService.AMR_CLAIM] shouldBe LoginMethod.PWD.amr
     }
 
+    @Test
+    fun `#1239 round 3 - a switch of a session without a code keeps its record, its account and its expiry`() {
+        val record = UUID.randomUUID()
+        val expires = (Instant.now().epochSecond + EXPIRES_IN_SECONDS) * MILLIS
+
+        val claims = claimsOf(switchAs(LoginMethod.PWD, pin = null, account = Account(record, revocationEpoch = 2, expires)))
+
+        claims[JwtService.SIGN_IN_CLAIM] shouldBe record.toString()
+        (claims[JwtService.REVOCATION_EPOCH_CLAIM] as Number).toInt() shouldBe 2
+        claims.containsKey(JwtService.MFA_EPOCH_CLAIM) shouldBe false
+        claims.containsKey(JwtService.MFA_AT_CLAIM) shouldBe false
+        (claims["exp"] as Number).toLong() shouldBe expires / MILLIS
+    }
+
+    /** A sign-in without a code: its record, the revocation epoch it was issued under, and its absolute expiry. */
+    private class Account(
+        val record: UUID,
+        val revocationEpoch: Int,
+        val expiresAtMillis: Long,
+    )
+
     /**
      * The token's claims, read from its JSON payload: this row checks the claims the switch wrote. The signature is a
      * separate check, made by `JwtAuthenticationFilter`.
@@ -87,6 +108,7 @@ class WorkspaceSwitchProviderPinTest {
         method: LoginMethod,
         pin: ProviderPin?,
         bindingPin: LoginBindingPin? = null,
+        account: Account? = null,
     ): String {
         val now = Instant.now().epochSecond
         val principal =
@@ -97,11 +119,14 @@ class WorkspaceSwitchProviderPinTest {
                 AuthMethod.OIDC,
                 loginMethod = method,
                 workspace = WorkspaceContext(UUID.randomUUID(), "acme"),
-                mfaAtEpochSeconds = now,
-                mfaEpoch = 1,
+                mfaAtEpochSeconds = now.takeIf { account == null },
+                mfaEpoch = 1.takeIf { account == null },
                 primaryAtEpochSeconds = now,
                 providerPin = pin,
                 bindingPin = bindingPin,
+                sessionExpiresAtMillis = account?.expiresAtMillis,
+                ceremonyId = account?.record,
+                revocationEpoch = account?.revocationEpoch,
             )
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
         val user =
@@ -115,5 +140,7 @@ class WorkspaceSwitchProviderPinTest {
 
     private companion object {
         const val JWS_PARTS = 3
+        const val EXPIRES_IN_SECONDS = 3_600L
+        const val MILLIS = 1_000L
     }
 }

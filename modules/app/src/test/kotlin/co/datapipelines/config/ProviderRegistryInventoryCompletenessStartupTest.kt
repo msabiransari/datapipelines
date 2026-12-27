@@ -289,7 +289,7 @@ internal class ProviderRegistryInventoryCompletenessStartupTest : SettledLossSta
         boot(url, business = true)
 
         phase(url) shouldBe "READY"
-        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
+        businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6", "7")
         val expectedOwner =
             when (source) {
                 DisputedSource.PERSON -> "business:$principal:$X_SUBJECT:QUARANTINED"

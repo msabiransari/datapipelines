@@ -88,13 +88,20 @@ internal class Rollout(
         return FleetServer(child).also { owned += it }
     }
 
-    /** [launch], then its first readiness and its subscription to the hints. */
+    /**
+     * [launch], then its first readiness and its subscription to the hints. A server may bring its own schema up to date, so the
+     * sign-in its session names is recorded once it is ready and before it is asked anything.
+     */
     fun start(
         release: RolloutRelease,
         site: FleetInstallation,
         properties: Map<String, String> = emptyMap(),
         environment: Map<String, String> = emptyMap(),
-    ): FleetServer = launch(release, site, properties, environment).awaitServing(release)
+    ): FleetServer =
+        launch(release, site, properties, environment)
+            .apply { awaitReady() }
+            .also { site.recordSession() }
+            .awaitServing(release)
 
     /** `scripts/dp-admin` over [release], run to its end. */
     fun command(

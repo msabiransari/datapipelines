@@ -40,6 +40,9 @@ internal object ReservedRoutes {
             "GET /oauth2/authorize" to oauth("oauth.authorize", "login"),
             "POST /oauth2/token" to oauth("oauth.token", "session_open"),
             "POST /oauth2/revoke" to oauth("oauth.revoke", "logout"),
+            "GET /.well-known/oauth-authorization-server" to oauth("oauth.discovery", "discovery"),
+            "GET /.well-known/oauth-protected-resource$SYSTEM/" to systemDiscovery("system.resource.metadata"),
+            "GET /.well-known/system-jwks.json" to systemDiscovery("system.resource.keys"),
             "GET /.well-known/oauth-protected-resource$BUSINESS/" to session("resource.metadata", "discovery"),
             "GET /.well-known/business-jwks.json" to session("resource.keys", "discovery"),
             "POST /internal/business/authorize" to privateBinding("service.authorize", "decision"),
@@ -149,6 +152,9 @@ internal object ReservedRoutes {
         action: String,
         preRole: String,
     ) = Binding("protocol", preRole, action, OAUTH, business = false)
+
+    /** Public System protocol documents; they name the System resource and carry no member permission. */
+    private fun systemDiscovery(action: String) = Binding("protocol", "discovery", action, SYSTEM_RESOURCE, business = false)
 
     private fun privateBinding(
         action: String,

@@ -130,7 +130,7 @@ layer 0 — no internal deps
 └───────────────┘    tests/integration-tests (contracts and System inventory)
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
-└───────────────┘               lake, web, app, tests/integration-tests — never a runtime edge (§5.23)
+└───────────────┘               lake, application, web, app, tests/integration-tests — never a runtime edge (§5.23)
 ┌───────────────┐
 │  js-rendered  │  the chart engine (JavaScript resources) ← application (the ChartEngine port's
 └───────────────┘                                            implementation and the chart guards, §5.24),
@@ -234,7 +234,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `parameters` | `typesystem`, `graph`, `pipeline-contract`, `templates`, `datasources`, `log-capture` |
 | `visualization` | `typesystem`, `pipeline-contract`, `templates`, `parameters` |
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
-| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
+| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization`, `log-capture` (test) |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
@@ -487,6 +487,7 @@ No repository: tempdb lives and dies with one execution and is never persisted (
 - `de.mkammerer:argon2-jvm`
 - `com.nimbusds:nimbus-jose-jwt` — the internal session JWT (HS256 issue/validate)
 - `org.springframework.boot:spring-boot-starter-security-oauth2-client` (Spring Security web/config + OAuth2 client + Jose, per [Auth §12.2](auth.md#122-dependencies) — which correctly lists no BouncyCastle; see the §5.4 removal note)
+- `org.springframework.security:spring-security-oauth2-authorization-server` (#1239, version from the Security BOM) — the endpoint filters, request converters and client-assertion decoder of the OAuth issuer. Boot's authorization-server starter is not used: it would auto-configure in-memory clients, a generated key and a default endpoint set
 - `org.springframework.boot:spring-boot-starter-jdbc` — for the user / key / audit repositories
 - `org.springframework.boot:spring-boot-starter-mail` plus `org.eclipse.angus:jakarta.mail` (BOM-managed) — the outbound notices ([Auth §5A.8](auth.md)); Boot 4's starter keeps the Angus implementation runtime-only, and `MailSender` classifies the relay's SMTP replies by its exception types
 
@@ -1497,6 +1498,7 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.NEXT | #1239 | **§5.7 `auth`:** gains `spring-security-oauth2-authorization-server`, versionless under the Security BOM, for the OAuth issuer's endpoint filters and converters. Boot's authorization-server starter stays absent. No module edge. |
 | 2026-12-24 | v1.NEXT | #834 | **§§5.7, 5.9, 5.10, 5.11, 6 and 11.1.** Spring Boot 4.1 dependency names. §5.7 `auth`: internal session JWTs now use `com.nimbusds:nimbus-jose-jwt` (HS256); the OAuth2 client starter is `spring-boot-starter-security-oauth2-client`; `spring-boot-starter-mail` with the BOM-managed `org.eclipse.angus:jakarta.mail` for the outbound notices. §5.9 `web`: `spring-boot-starter-webmvc`, plus `spring-boot-jackson2` to keep Boot's Jackson 2 `ObjectMapper`. §5.10 `app`: `spring-boot-starter-webmvc`, and `spring-boot-starter-flyway` beside the Flyway artifacts. §5.11 `tests/integration-tests`: the Testcontainers 2 module names. §6: the `spring-boot-starter-webmvc` catalog entry is BOM-managed, and the BOM-pin rule names its one exception, the qualified JDBC drivers held with `strictly`. §11.1: the frozen decision moves from Spring Boot 3.x to Spring Boot 4.x as the application framework. No module edge. |
 | 2026-12-16 | v1.NEXT | #1290 | **§§3, 3.1, 4.1, 4.2 and 5.27.** Add the test-only `promotion-test-family` module (`dependency-contract` only, `testOnlyModules`) consumed by `testImplementation` in `web` and `tests/integration-tests` for the rank-7 promotion extension proof. §§4.1, 4.2 and 5.11: `tests/integration-tests` also declares `web`, `auth`, `pipeline-contract` and `dependency-contract`, test-only. |
 | 2026-12-15 | v1.NEXT | #1286 | **§5.13:** `application/transition` — the transition service, final revalidation and bounded write recovery worker; `web` wires only the `WriteRecoveryRuntime` façade. No module edge. |

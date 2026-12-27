@@ -5,6 +5,8 @@ import co.datapipelines.application.business.BusinessTransitionAdapters
 import co.datapipelines.application.registry.RegistryTransitionApplier
 import co.datapipelines.application.registry.RegistryTransitionEligibility
 import co.datapipelines.application.registry.RegistryTransitionTargetResolver
+import co.datapipelines.application.transition.OauthClosing
+import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.Digest32
@@ -21,6 +23,7 @@ import co.datapipelines.authorization.TransitionView
 import co.datapipelines.authorization.VerifiedTransitionContext
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAuthorityContext
+import co.datapipelines.authorization.WriteScopeKind
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -37,10 +40,26 @@ class AuthorityTransitionAdapters internal constructor(
     private val registryApplier: RegistryTransitionApplier,
 ) {
     private val business = AtomicReference<BusinessTransitionAdapters?>(null)
+    private val systemWrites = AtomicReference<LiveWriteAuthority?>(null)
+    private val businessOauthWrites = AtomicReference<LiveWriteAuthority?>(null)
 
     /** Binds `#1292`'s adapters once, during assembly, before the first command. */
     internal fun bindBusiness(adapters: BusinessTransitionAdapters) {
         check(business.compareAndSet(null, adapters)) { "The Business adapters are bound once" }
+    }
+
+    /** Binds the authority of writes under System OAuth grants once, during assembly (#1239 §A.4); it needs no Business. */
+    fun bindSystemWrites(authority: LiveWriteAuthority) {
+        check(systemWrites.compareAndSet(null, authority)) { "The System write authority is bound once" }
+    }
+
+    /**
+     * Binds the authority of Business writes under OAuth grants once, during assembly and after Business itself (#1239 §A.4).
+     * [over] gets the authority #1292 delivered, which keeps every write without such a grant.
+     */
+    fun bindBusinessWrites(over: (LiveWriteAuthority) -> LiveWriteAuthority) {
+        val ordinary = checkNotNull(business.get()) { "Business is bound before its OAuth writes" }.liveAuthority
+        check(businessOauthWrites.compareAndSet(null, over(ordinary))) { "The Business OAuth write authority is bound once" }
     }
 
     /** Dynamically resolves the Business work source after Business binds to the shared transition service. */
@@ -104,30 +123,38 @@ class AuthorityTransitionAdapters internal constructor(
             }
         }
 
-    /** The live authority of a write: Business's when bound; with Business off no write is admitted through it. */
+    /**
+     * The live authority of a write, asked of the side its scope belongs to: a workspace or System write of the System
+     * adapter, a tenant or Business write of Business. A side that is not bound admits nothing.
+     */
     val liveAuthority: LiveWriteAuthority =
         object : LiveWriteAuthority {
             override fun requireCurrent(
                 command: WriteAdmissionCommand,
                 lockedEpochs: Map<Digest32, Long>,
             ): LiveAuthorityVerdict =
-                business.get()?.liveAuthority?.requireCurrent(command, lockedEpochs) ?: LiveAuthorityVerdict.Unavailable(NOT_OWNED)
+                ownerOf(command.authority)?.requireCurrent(command, lockedEpochs) ?: LiveAuthorityVerdict.Unavailable(NOT_OWNED)
 
             override fun requireDisclosureAllowed(
                 authority: WriteAuthorityContext,
                 decisionId: UUID,
             ): LiveAuthorityVerdict =
-                business.get()?.liveAuthority?.requireDisclosureAllowed(authority, decisionId)
-                    ?: LiveAuthorityVerdict.Unavailable(NOT_OWNED)
+                ownerOf(authority)?.requireDisclosureAllowed(authority, decisionId) ?: LiveAuthorityVerdict.Unavailable(NOT_OWNED)
 
             override fun invalidateOnClose(
                 transitionId: UUID,
                 advancedEpochs: Map<Digest32, Long>,
             ) {
-                // A registry command records its own close; Business records only the closes nobody else asked for.
-                if (registryResolver.isBusy()) return
+                // A registry command and a System OAuth closure record their own close; Business records what nobody else did.
+                if (registryResolver.isBusy() || OauthClosing.side() == OauthSide.SYSTEM) return
                 business.get()?.liveAuthority?.invalidateOnClose(transitionId, advancedEpochs)
             }
+        }
+
+    private fun ownerOf(authority: WriteAuthorityContext): LiveWriteAuthority? =
+        when (authority.scope) {
+            WriteScopeKind.SYSTEM, WriteScopeKind.WORKSPACE -> systemWrites.get()
+            WriteScopeKind.BUSINESS, WriteScopeKind.TENANT -> businessOauthWrites.get() ?: business.get()?.liveAuthority
         }
 
     private fun isRegistry(transition: TransitionView): Boolean = transition.targetRef.startsWith(REGISTRY_TARGET_PREFIX)

@@ -208,6 +208,24 @@ internal object SharedPostgres {
         container: PostgreSQLContainer,
         database: String,
     ): String = container.jdbcUrl.substringBeforeLast('/').substringBefore('?') + "/" + database
+
+    /** Records a live sign-in of [member] at factor epoch 1 and returns its id, as a completed sign-in leaves it (#1239). */
+    fun openSignIn(
+        jdbc: JdbcTemplate,
+        member: UUID,
+        epoch: Int = 1,
+    ): UUID {
+        val id = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO public.oauth_system_ceremonies " +
+                "(id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://dp.example', 'pwd', ?, NOW(), NOW() + INTERVAL '8 hours')",
+            id,
+            member,
+            epoch,
+        )
+        return id
+    }
 }
 
 /**

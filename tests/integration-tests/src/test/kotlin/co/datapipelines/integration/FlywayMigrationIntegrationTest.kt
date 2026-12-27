@@ -257,6 +257,8 @@ class FlywayMigrationIntegrationTest {
                 // auth_entry_approvals, auth_system_entries (metadata-db §4.96–§4.97).
                 "79|browser entry approval|true",
                 "80|system configuration|true",
+                // #1239 (V81) — OAuth clients, attempts, codes, grants, revocations and issuer keys (metadata-db §4.104).
+                "81|oauth grants|true",
                 // #1338 — the repeatable downgrade barrier of V79 (metadata-db §7.18; repeatables run in description order,
                 // so it comes first; BrowserEntryApprovalDowngradeBarrierIntegrationTest).
                 "R|browser entry approval downgrade barrier|true",
@@ -264,6 +266,8 @@ class FlywayMigrationIntegrationTest {
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
                 "R|execution commit outcome downgrade barrier|true",
+                // #1239 — the repeatable downgrade barrier of V81 (metadata-db §7.22).
+                "R|oauth grants downgrade barrier|true",
                 // #1037 — the repeatable downgrade barrier (version column NULL, shown as R): a binary that does not resolve it
                 // refuses to start on V65 metadata (metadata-db §7.4; PublishedMethodDowngradeBarrierIntegrationTest).
                 "R|published endpoint method downgrade barrier|true",
@@ -2012,6 +2016,8 @@ class FlywayMigrationIntegrationTest {
                 // #1337 (V78) — the login identity binding a provider challenge carries through MFA.
                 "auth_binding_id",
                 "auth_binding_revision",
+                // #1239 (V81) — the sign-in that asked for a step-up.
+                "ceremony_id",
             )
 
         val runtime = DriverManagerDataSource(postgres.jdbcUrl, MetadataLogins.RUNTIME, postgres.password)
@@ -2451,6 +2457,204 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
+    fun `V81 stores a private closure only as one of its nine exact shapes`() {
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            val probe = conn.isolatedProofChecks()
+            OauthInternalRow.EXACT.size shouldBe 9
+            OauthInternalRow.EXACT
+                .filter { (_, row) -> conn.refusal(row.insert()) != null || conn.refusal(row.insert(probe)) != null }
+                .keys shouldBe emptySet()
+
+            // A CHECK passes on NULL, so a refusal by the constraint alone proves that its expression is false.
+            val varied = OauthInternalRow.EXACT.flatMap { (label, row) -> variationsOf(label, row) } + sideVariations()
+            varied
+                .filterNot { (_, constraint, row) -> conn.refusal(row.insert(probe)).orEmpty().contains("\"$constraint\"") }
+                .map { it.first } shouldBe emptyList()
+            varied.filter { (_, _, row) -> conn.refusal(row.insert()) == null }.map { it.first } shouldBe emptyList()
+        }
+    }
+
+    @Test
+    fun `V81 holds exactly one sign-in account where a person is pinned and none where nobody is`() {
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            val wrong =
+                ACCOUNT_SHAPES.flatMap { shape ->
+                    val table = conn.isolatedCheck(shape.table, shape.constraint)
+                    shape.cases().mapNotNull { (label, columns, accepted) ->
+                        val refused = conn.refusal(insertInto(table, columns))
+                        val byCheck = refused.orEmpty().contains("\"${shape.constraint}\"")
+                        "${shape.constraint} $label".takeIf { if (accepted) refused != null else !byCheck }
+                    }
+                }
+            wrong shouldBe emptyList()
+            ACCOUNT_SHAPES.sumOf { it.cases().size } shouldBe ACCOUNT_CASES
+        }
+    }
+
+    /** One CHECK of [table], alone on a copy of its columns with no other constraint, so only it can refuse a row. */
+    private fun Connection.isolatedCheck(
+        table: String,
+        constraint: String,
+    ): String {
+        val copy = "account_$table"
+        createStatement().use { stmt ->
+            val definition =
+                stmt
+                    .executeQuery(
+                        "SELECT pg_get_constraintdef(oid) FROM pg_constraint " +
+                            "WHERE conrelid = 'public.$table'::regclass AND conname = '$constraint'",
+                    ).use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+                    .single()
+            stmt.execute("DROP TABLE IF EXISTS $copy")
+            stmt.execute("CREATE TEMP TABLE $copy AS SELECT * FROM public.$table WITH NO DATA")
+            stmt.execute("ALTER TABLE $copy ADD CONSTRAINT $constraint $definition")
+        }
+        commit()
+        return copy
+    }
+
+    private fun insertInto(
+        table: String,
+        columns: Map<String, String>,
+    ): String = "INSERT INTO $table (${columns.keys.joinToString()}) VALUES (${columns.values.joinToString()})"
+
+    /**
+     * One row shape of a V81 table whose CHECK decides the sign-in account (#1239 round 3): [person] is the shape's other
+     * columns when it pins a person's sign-in, [nobody] the shapes that pin no person. [bounded] says the CHECK also holds the
+     * lower bounds of the two epochs.
+     */
+    private class AccountShape(
+        val table: String,
+        val constraint: String,
+        val person: List<Map<String, String>>,
+        val nobody: List<Map<String, String>>,
+        val bounded: Boolean,
+    ) {
+        fun cases(): List<Triple<String, Map<String, String>, Boolean>> =
+            person.flatMapIndexed { i, base ->
+                listOf(
+                    Triple("person $i with a factor epoch", base + account("1", "NULL"), true),
+                    Triple("person $i with a revocation epoch", base + account("NULL", "0"), true),
+                    Triple("person $i with both", base + account("1", "0"), false),
+                    Triple("person $i with neither", base + account("NULL", "NULL"), false),
+                ) +
+                    if (bounded) {
+                        listOf(
+                            Triple("person $i with factor epoch 0", base + account("0", "NULL"), false),
+                            Triple("person $i with revocation epoch -1", base + account("NULL", "-1"), false),
+                        )
+                    } else {
+                        emptyList()
+                    }
+            } +
+                nobody.flatMapIndexed { i, base ->
+                    listOf(
+                        Triple("nobody $i with no account", base + account("NULL", "NULL"), true),
+                        Triple("nobody $i with a stray factor epoch", base + account("1", "NULL"), false),
+                        Triple("nobody $i with a stray revocation epoch", base + account("NULL", "0"), false),
+                    )
+                }
+
+        private fun account(
+            factor: String,
+            revocation: String,
+        ) = mapOf("factor_epoch" to factor, "revocation_epoch" to revocation)
+    }
+
+    /** The three checks V81 rewrote, alone on a copy of the table: no older constraint can answer first. */
+    private fun Connection.isolatedProofChecks(): String {
+        createStatement().use { stmt ->
+            stmt.execute("CREATE TEMP TABLE proof_checks (LIKE public.write_transitions)")
+            val definitions =
+                stmt
+                    .executeQuery(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint " +
+                            "WHERE conrelid = 'public.write_transitions'::regclass AND conname IN " +
+                            "('$PROOF_KIND', '$PROOF_DIGEST', '$PROOF_EXPIRY')",
+                    ).use { rs -> buildList { while (rs.next()) add(rs.getString(1) to rs.getString(2)) } }
+            definitions.size shouldBe 3
+            definitions.forEach { (name, check) -> stmt.execute("ALTER TABLE proof_checks ADD CONSTRAINT $name $check") }
+        }
+        commit()
+        return "proof_checks"
+    }
+
+    /** Why the database refuses [sql], or null when it takes it; nothing stays either way. */
+    private fun Connection.refusal(sql: String): String? =
+        try {
+            createStatement().use { it.executeUpdate(sql) shouldBe 1 }
+            null
+        } catch (e: SQLException) {
+            e.message.orEmpty()
+        } finally {
+            rollback()
+        }
+
+    /** What every shape refuses when exactly one thing of it changes. */
+    private fun variationsOf(
+        label: String,
+        row: OauthInternalRow,
+    ): List<Triple<String, String, OauthInternalRow>> {
+        val system = label.startsWith("system")
+        val other = if (system) "business" else "system"
+        val columns =
+            mapOf(
+                "other executor" to row.executedBy("oauth-closure-$other"),
+                "foreign executor" to row.executedBy("other-maintenance"),
+                "other scope" to row.withText("scope", other),
+                "other namespace" to row.withText("namespace", "$other:1").withText("authority_namespace", "$other:1"),
+                "unknown kind" to row.withText("target_ref", "oauth:synthetic"),
+                "unknown kind with an id" to row.withText("target_ref", "oauth:session:${OauthInternalRow.ID}"),
+                "text after the target" to row.with("target_ref", "'oauth:code_child:${OauthInternalRow.ID}' || chr(10)"),
+                "sid" to row.with("sid", "gen_random_uuid()"),
+                "actor" to row.withText("actor_id", "someone"),
+                "tenant" to row.withText("tenant_id", "t-1"),
+                "workspace" to row.withText("workspace_id", "ws-1"),
+                "human caller" to row.withText("caller_kind", "human"),
+                "client that is not the executor" to row.withText("client_id", "c"),
+                "null authority id" to row.with("authority_id", "NULL"),
+                "null authority kind" to row.with("authority_kind", "NULL"),
+                "null authority namespace" to row.with("authority_namespace", "NULL"),
+                "binding that only contains the key" to
+                    row.withText("authority_kind", "binding").withText("authority_id", "x|18:issuer-signing-key|y"),
+                "authority of another id" to
+                    row.with("authority_id", "replace(${row.authorityId()}, '${OauthInternalRow.ID}', '${OauthInternalRow.OTHER_ID}')"),
+            )
+        return columns.map { (name, varied) -> Triple("$label: $name", PROOF_KIND, varied) } +
+            Triple("$label: proof digest", PROOF_DIGEST, row.with("proof_digest", "sha256('proof')")) +
+            Triple("$label: proof expiry", PROOF_EXPIRY, row.with("proof_expires_at", "now() + INTERVAL '4 minutes'"))
+    }
+
+    /** What only one side or one kind can get wrong, and the row the first rehearsal stored. */
+    private fun sideVariations(): List<Triple<String, String, OauthInternalRow>> {
+        val id = OauthInternalRow.ID
+        val exact = OauthInternalRow.EXACT
+        val systemKey = exact.getValue("system signing key")
+        val businessKey = exact.getValue("business signing key")
+        return mapOf(
+            "business originating action" to OauthInternalRow.family("business", "origin_authority", "oauth-action"),
+            "synthetic target of a family" to
+                exact.getValue("system code child").withText("target_ref", "oauth:synthetic"),
+            "upper-case id" to
+                exact
+                    .getValue("system code child")
+                    .withText("target_ref", "oauth:code_child:${id.uppercase()}")
+                    .withText("authority_id", "oauth-family:${id.uppercase()}"),
+            "prefix of another kind" to exact.getValue("system service").withText("authority_id", "oauth-consent:$id"),
+            "system key with the business prefix" to systemKey.withText("target_ref", "oauth:signing_key:business-$id"),
+            "business key with the system prefix" to businessKey.withText("target_ref", "oauth:signing_key:system-$id"),
+            "system key with the business token type" to
+                systemKey.withText("authority_id", "18:issuer-signing-key|15:dp-business+jwt|43:system-$id"),
+            "business key with the system token type" to
+                businessKey.withText("authority_id", "18:issuer-signing-key|13:dp-system+jwt|45:business-$id"),
+            "key with a wrong length" to systemKey.withText("authority_id", "18:issuer-signing-key|13:dp-system+jwt|44:system-$id"),
+            "key removed as a grant" to systemKey.withText("action", "grant.remove").withText("authority_kind", "grant"),
+        ).map { (name, row) -> Triple(name, PROOF_KIND, row) }
+    }
+
+    @Test
     fun `V74 binds an execution to one stored content, refuses a foreign locator and leaves older rows unmarked`() {
         query(
             "SELECT is_nullable || '|' || column_default FROM information_schema.columns WHERE table_schema = 'public' " +
@@ -2730,6 +2934,25 @@ class FlywayMigrationIntegrationTest {
                 // #1338 (V79) — exact System entry approvals and System entry bindings (metadata-db §4.96–§4.97).
                 "auth_entry_approvals",
                 "auth_system_entries",
+                // #1239 (V81) — OAuth clients, attempts, codes, grants and issuer keys (metadata-db §4.104).
+                "oauth_assertion_ids",
+                "oauth_attempts",
+                "oauth_codes",
+                "oauth_families",
+                "oauth_grant_authorities",
+                "oauth_grants",
+                "oauth_issuer_key_commands",
+                "oauth_revocation_targets",
+                "oauth_revocations",
+                "oauth_signing_keys",
+                "oauth_system_admissions",
+                "oauth_system_ceremonies",
+                "oauth_system_clients",
+                "oauth_system_delegation_keys",
+                "oauth_system_origin_authorities",
+                "oauth_system_service_keys",
+                "oauth_system_services",
+                "oauth_write_provenance",
                 "system_config_audit",
                 "system_config_commands",
                 "system_config_instances",
@@ -2883,6 +3106,82 @@ class FlywayMigrationIntegrationTest {
         indexes shouldContainExactlyInAnyOrder
             listOf(
                 "api_keys.api_keys_pkey",
+                // #1239 (V81) — OAuth clients, attempts, codes, grants and issuer keys (metadata-db §4.104, §5).
+                "oauth_assertion_ids.idx_oauth_assertion_ids_expiry",
+                "oauth_assertion_ids.pk_oauth_assertion_ids",
+                "oauth_attempts.idx_oauth_attempts_challenge",
+                "oauth_attempts.idx_oauth_attempts_client",
+                "oauth_attempts.idx_oauth_attempts_expiry",
+                "oauth_attempts.idx_oauth_attempts_member",
+                "oauth_attempts.pk_oauth_attempts",
+                "oauth_attempts.uq_oauth_attempts_locator",
+                "oauth_codes.idx_oauth_codes_attempt",
+                "oauth_codes.idx_oauth_codes_ceremony",
+                "oauth_codes.idx_oauth_codes_client",
+                "oauth_codes.idx_oauth_codes_expiry",
+                "oauth_codes.idx_oauth_codes_family",
+                "oauth_codes.idx_oauth_codes_member",
+                "oauth_codes.pk_oauth_codes",
+                "oauth_codes.uq_oauth_codes_digest",
+                "oauth_codes.uq_oauth_codes_minted_family",
+                "oauth_families.idx_oauth_families_authority",
+                "oauth_families.idx_oauth_families_backend",
+                "oauth_families.idx_oauth_families_ceremony",
+                "oauth_families.idx_oauth_families_client",
+                "oauth_families.idx_oauth_families_subject",
+                "oauth_families.pk_oauth_families",
+                "oauth_families.uq_oauth_families_authorization",
+                "oauth_grant_authorities.idx_oauth_grant_authorities_authority",
+                "oauth_grant_authorities.pk_oauth_grant_authorities",
+                "oauth_grants.idx_oauth_grants_ceremony",
+                "oauth_grants.idx_oauth_grants_client",
+                "oauth_grants.idx_oauth_grants_expiry",
+                "oauth_grants.idx_oauth_grants_family",
+                "oauth_grants.idx_oauth_grants_parent",
+                "oauth_grants.idx_oauth_grants_signing_key",
+                "oauth_grants.idx_oauth_grants_subject",
+                "oauth_grants.pk_oauth_grants",
+                "oauth_grants.uq_oauth_grants_code",
+                "oauth_issuer_key_commands.idx_oauth_issuer_key_commands_pending",
+                "oauth_issuer_key_commands.pk_oauth_issuer_key_commands",
+                "oauth_issuer_key_commands.uq_oauth_issuer_key_commands_revocation",
+                "oauth_revocation_targets.idx_oauth_revocation_targets_target",
+                "oauth_revocation_targets.pk_oauth_revocation_targets",
+                "oauth_revocation_targets.uq_oauth_revocation_targets_transition",
+                "oauth_revocations.idx_oauth_revocations_ceremony",
+                "oauth_revocations.idx_oauth_revocations_due",
+                "oauth_revocations.idx_oauth_revocations_subject",
+                "oauth_revocations.pk_oauth_revocations",
+                "oauth_revocations.uq_oauth_revocations_command",
+                "oauth_signing_keys.pk_oauth_signing_keys",
+                "oauth_signing_keys.uq_oauth_signing_keys_kid",
+                "oauth_signing_keys.uq_oauth_signing_keys_one_signing",
+                "oauth_system_admissions.idx_oauth_system_admissions_subject",
+                "oauth_system_admissions.idx_oauth_system_admissions_workspace",
+                "oauth_system_admissions.pk_oauth_system_admissions",
+                "oauth_system_admissions.uq_oauth_system_admissions_live_system",
+                "oauth_system_admissions.uq_oauth_system_admissions_live_workspace",
+                "oauth_system_ceremonies.idx_oauth_system_ceremonies_expiry",
+                "oauth_system_ceremonies.idx_oauth_system_ceremonies_member",
+                "oauth_system_ceremonies.pk_oauth_system_ceremonies",
+                "oauth_system_ceremonies.uq_oauth_system_ceremonies_receipt",
+                "oauth_system_clients.idx_oauth_system_clients_owner",
+                "oauth_system_clients.pk_oauth_system_clients",
+                "oauth_system_clients.uq_oauth_system_clients_id_kind",
+                "oauth_system_delegation_keys.pk_oauth_system_delegation_keys",
+                "oauth_system_delegation_keys.uq_oauth_system_delegation_keys_kid",
+                "oauth_system_origin_authorities.idx_oauth_system_origin_authorities_client",
+                "oauth_system_origin_authorities.idx_oauth_system_origin_authorities_member",
+                "oauth_system_origin_authorities.pk_oauth_system_origin_authorities",
+                "oauth_system_origin_authorities.uq_oauth_system_origin_authorities_tuple",
+                "oauth_system_service_keys.pk_oauth_system_service_keys",
+                "oauth_system_service_keys.uq_oauth_system_service_keys_kid",
+                "oauth_system_services.pk_oauth_system_services",
+                "oauth_system_services.uq_oauth_system_services_client",
+                "oauth_system_services.uq_oauth_system_services_user",
+                "oauth_write_provenance.idx_oauth_write_provenance_grant",
+                "oauth_write_provenance.pk_oauth_write_provenance",
+                "users.uq_users_id_kind",
                 "system_config_audit.pk_system_config_audit",
                 "system_config_commands.pk_system_config_commands",
                 "system_config_instances.idx_system_config_instances_prune",
@@ -3526,6 +3825,8 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_challenges_authorized_epoch",
                 // #1337 (V78) — the binding pin: both columns null, or both set.
                 "chk_member_mfa_challenges_binding_pin",
+                // #1239 (V81) — only a step-up names a sign-in.
+                "chk_member_mfa_challenges_ceremony",
                 "chk_member_mfa_challenges_expiry",
                 "chk_member_mfa_challenges_login_method",
                 "chk_member_mfa_challenges_pending_seed",
@@ -3534,6 +3835,112 @@ class FlywayMigrationIntegrationTest {
                 "chk_member_mfa_challenges_purpose",
                 "chk_member_mfa_enroll_auth_expiry",
                 "chk_member_mfa_enroll_auth_via",
+                // #1239 (V81) — OAuth grants (metadata-db §4.104).
+                "chk_oauth_assertion_ids_digest",
+                "chk_oauth_assertion_ids_expiry",
+                "chk_oauth_attempts_digest",
+                "chk_oauth_attempts_expiry",
+                "chk_oauth_attempts_member",
+                "chk_oauth_attempts_pins",
+                "chk_oauth_attempts_purpose",
+                "chk_oauth_attempts_request",
+                "chk_oauth_attempts_revisions",
+                "chk_oauth_attempts_state",
+                // #1239 round 3 — a code holds exactly one account of its sign-in: a factor or a revocation epoch.
+                "chk_oauth_codes_account",
+                "chk_oauth_codes_digest",
+                "chk_oauth_codes_expiry",
+                "chk_oauth_codes_pins",
+                "chk_oauth_codes_purpose",
+                "chk_oauth_codes_request",
+                "chk_oauth_codes_revisions",
+                "chk_oauth_codes_state",
+                "chk_oauth_families_closed",
+                "chk_oauth_families_expiry",
+                "chk_oauth_families_kind",
+                "chk_oauth_families_revisions",
+                "chk_oauth_families_state",
+                "chk_oauth_grant_authorities_revision",
+                "chk_oauth_grants_audience",
+                "chk_oauth_grants_expiry",
+                "chk_oauth_grants_kid",
+                "chk_oauth_grants_pins",
+                "chk_oauth_grants_revisions",
+                "chk_oauth_grants_scope",
+                "chk_oauth_grants_state",
+                "chk_oauth_grants_type",
+                "chk_oauth_issuer_key_commands_action",
+                "chk_oauth_issuer_key_commands_digests",
+                "chk_oauth_issuer_key_commands_evidence",
+                "chk_oauth_issuer_key_commands_progress",
+                "chk_oauth_issuer_key_commands_revisions",
+                "chk_oauth_issuer_key_commands_state",
+                "chk_oauth_issuer_key_commands_text",
+                "chk_oauth_issuer_key_commands_type",
+                "chk_oauth_revocation_targets_id",
+                "chk_oauth_revocation_targets_kind",
+                "chk_oauth_revocation_targets_revision",
+                "chk_oauth_revocation_targets_settled",
+                "chk_oauth_revocations_attempts",
+                "chk_oauth_revocations_digests",
+                "chk_oauth_revocations_lease",
+                "chk_oauth_revocations_state",
+                "chk_oauth_revocations_text",
+                "chk_oauth_revocations_trigger",
+                "chk_oauth_signing_keys_kid",
+                "chk_oauth_signing_keys_material",
+                "chk_oauth_signing_keys_public",
+                "chk_oauth_signing_keys_retired",
+                "chk_oauth_signing_keys_revisions",
+                "chk_oauth_signing_keys_rotated",
+                "chk_oauth_signing_keys_state",
+                "chk_oauth_signing_keys_type",
+                "chk_oauth_system_admissions_ended",
+                "chk_oauth_system_admissions_revision",
+                "chk_oauth_system_admissions_scope",
+                "chk_oauth_system_admissions_state",
+                // #1239 round 3 — a sign-in record holds exactly one account: a factor or a revocation epoch.
+                "chk_oauth_system_ceremonies_account",
+                "chk_oauth_system_ceremonies_closed",
+                "chk_oauth_system_ceremonies_expiry",
+                "chk_oauth_system_ceremonies_method",
+                "chk_oauth_system_ceremonies_origin",
+                "chk_oauth_system_ceremonies_revisions",
+                "chk_oauth_system_ceremonies_state",
+                "chk_oauth_system_clients_label",
+                "chk_oauth_system_clients_origin",
+                "chk_oauth_system_clients_owner_kind",
+                "chk_oauth_system_clients_profile",
+                "chk_oauth_system_clients_redirects",
+                "chk_oauth_system_clients_resource",
+                "chk_oauth_system_clients_revisions",
+                "chk_oauth_system_clients_revoked",
+                "chk_oauth_system_clients_state",
+                "chk_oauth_system_delegation_keys_jwk",
+                "chk_oauth_system_delegation_keys_kid",
+                "chk_oauth_system_delegation_keys_kind",
+                "chk_oauth_system_delegation_keys_retired",
+                "chk_oauth_system_delegation_keys_revision",
+                "chk_oauth_system_delegation_keys_state",
+                "chk_oauth_system_delegation_keys_validity",
+                "chk_oauth_system_origin_authorities_action",
+                "chk_oauth_system_origin_authorities_ended",
+                "chk_oauth_system_origin_authorities_expiry",
+                "chk_oauth_system_origin_authorities_pins",
+                "chk_oauth_system_origin_authorities_revisions",
+                "chk_oauth_system_origin_authorities_state",
+                "chk_oauth_system_service_keys_jwk",
+                "chk_oauth_system_service_keys_kid",
+                "chk_oauth_system_service_keys_kind",
+                "chk_oauth_system_service_keys_retired",
+                "chk_oauth_system_service_keys_revision",
+                "chk_oauth_system_service_keys_state",
+                "chk_oauth_system_service_keys_validity",
+                "chk_oauth_system_services_kinds",
+                "chk_oauth_system_services_revision",
+                "chk_oauth_system_services_revoked",
+                "chk_oauth_system_services_state",
+                "chk_oauth_write_provenance_digest",
                 // #376 (V48) — the evaluation history's state machine, closed lists and the outcomes bound (§4.37/§4.38).
                 "chk_parameter_evaluation_queries_codes",
                 "chk_parameter_evaluation_queries_outcome",
@@ -4294,6 +4701,71 @@ class FlywayMigrationIntegrationTest {
         }
 
     companion object {
+        private const val ID = "gen_random_uuid()"
+
+        /** Six cases for each of the three person shapes of a bounded check, four for the four others, three per shape of nobody. */
+        const val ACCOUNT_CASES = 3 * 6 + 4 * 4 + 3 * 3
+
+        private val ACCOUNT_SHAPES =
+            listOf(
+                AccountShape("oauth_system_ceremonies", "chk_oauth_system_ceremonies_account", listOf(emptyMap()), emptyList(), true),
+                AccountShape("oauth_codes", "chk_oauth_codes_account", listOf(emptyMap()), emptyList(), true),
+                AccountShape(
+                    "oauth_attempts",
+                    "chk_oauth_attempts_member",
+                    listOf(mapOf("member_id" to ID, "ceremony_id" to ID)),
+                    listOf(mapOf("member_id" to "NULL", "ceremony_id" to "NULL")),
+                    true,
+                ),
+                AccountShape(
+                    "oauth_families",
+                    "chk_oauth_families_kind",
+                    listOf(
+                        mapOf("kind" to "'code_child'", "ceremony_id" to ID, "generation" to "0"),
+                        mapOf(
+                            "kind" to "'consent'",
+                            "ceremony_id" to ID,
+                            "authority_id" to ID,
+                            "authorization_id" to ID,
+                            "authorization_revision" to "1",
+                            "backend_client_id" to ID,
+                            "generation" to "0",
+                        ),
+                    ),
+                    listOf(mapOf("kind" to "'service'", "generation" to "0")),
+                    false,
+                ),
+                AccountShape(
+                    "oauth_grants",
+                    "chk_oauth_grants_type",
+                    listOf(
+                        mapOf(
+                            "grant_type" to "'authorization_code'",
+                            "code_id" to ID,
+                            "principal_type" to "'human'",
+                            "ceremony_id" to ID,
+                            "entry_id" to ID,
+                            "provider_id" to ID,
+                        ),
+                        mapOf(
+                            "grant_type" to "'token_exchange'",
+                            "parent_grant_id" to ID,
+                            "principal_type" to "'human'",
+                            "ceremony_id" to ID,
+                            "entry_id" to ID,
+                            "provider_id" to ID,
+                            "client_kid" to "'kid'",
+                            "generation" to "1",
+                        ),
+                    ),
+                    listOf(mapOf("grant_type" to "'client_credentials'", "principal_type" to "'service'", "client_kid" to "'kid'")),
+                    false,
+                ),
+            )
+        private const val PROOF_KIND = "chk_write_transitions_proof_kind"
+        private const val PROOF_DIGEST = "chk_write_transitions_digest_len"
+        private const val PROOF_EXPIRY = "chk_write_transitions_proof_expiry"
+
         private val V75_TABLES =
             listOf(
                 "result_restore_state",

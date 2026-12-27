@@ -45,8 +45,37 @@ internal class RecordingDataSource(
         return statements.toList()
     }
 
+    private val label = ThreadLocal<String?>()
+
+    @Volatile private var labels = false
+
+    /** Runs [block] with every connection its thread takes named [name], so an observer can tell one request from another. */
+    fun <T> labelled(
+        name: String,
+        block: () -> T,
+    ): T {
+        labels = true
+        label.set(name)
+        return try {
+            block()
+        } finally {
+            label.remove()
+        }
+    }
+
+    /** Pooled connections keep their name, so once names are in use every borrower sets its own. */
+    private fun named(connection: Connection): Connection {
+        if (labels) {
+            connection.prepareStatement("SELECT set_config('application_name', ?, false)").use {
+                it.setString(1, label.get().orEmpty())
+                it.execute()
+            }
+        }
+        return connection
+    }
+
     override fun getConnection(): Connection {
-        val connection = super.getConnection()
+        val connection = named(super.getConnection())
         return proxy(connection, Connection::class.java) { method, args, result ->
             if (result is Statement && method.name in STATEMENT_FACTORIES) {
                 watched(connection, result, args?.firstOrNull() as? String)

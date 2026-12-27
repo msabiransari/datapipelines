@@ -630,11 +630,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
 
     /**
      * #1337 D5: session use checks directory ownership the way issuance does. A password session minted before the upgrade
-     * for a disputed person stops on its next request; the same kind of session of an undisputed person on the same held
-     * installation keeps working; a directory identity disabled through another replica ends it there too.
+     * for a disputed person stops on its next request. An undisputed person on the same held installation proves again once,
+     * because the older cookie names no recorded sign-in (#1239), and the new session works on every replica; a directory
+     * identity disabled through another replica ends it there too.
      */
     @Test
-    fun `a password session issued before the upgrade ends for a disputed person and survives for an undisputed one`() {
+    fun `a password session issued before the upgrade ends for a disputed person and asks an undisputed one for fresh proof`() {
         val db = v77("reconcile_session_use_1337")
         val twin = db.legacyUser("twin@example.test", "local", "twin@example.test")
         val upperTwin = db.legacyUser("Twin@Example.test", "local", "Twin@Example.test")
@@ -650,6 +651,8 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
         db.reconcile()
         db.disposition(twin) shouldBe "CONFLICT_DUPLICATE_EMAIL"
         db.readiness() shouldBe "HELD:inventory_conflicts_outstanding"
+        db.migratePublic("81")
+        val renewed = LegacySessions.password(settled, "settled@example.test", E2eSession.openSignIn(db.jdbc, settled))
 
         db.replica().use { first ->
             db.replica().use { second ->
@@ -662,9 +665,12 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                         db.sessionEndedAudits(person) shouldBe 1
                     }
                 }
-                // Control: the undisputed person's pre-upgrade session works on both replicas of the held installation.
+                val unrecorded = first.useSession(sessions.getValue(settled))
+                unrecorded.principal shouldBe null
+                unrecorded.error?.code shouldBe "auth.mfa_required"
+                // Control: the undisputed person's new session works on both replicas of the held installation.
                 listOf(first, second).forEach { replica ->
-                    val kept = replica.useSession(sessions.getValue(settled))
+                    val kept = replica.useSession(renewed)
                     kept.principal?.userId shouldBe settled
                     kept.error shouldBe null
                     kept.cookieCleared shouldBe false
@@ -678,7 +684,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
                 ) shouldBe 1
                 db.jdbc.queryForObject("SELECT is_active::text FROM public.users WHERE id = ?", String::class.java, settled) shouldBe
                     "true"
-                val ended = second.useSession(sessions.getValue(settled))
+                val ended = second.useSession(renewed)
                 ended.principal shouldBe null
                 ended.error?.code shouldBe "auth.session.invalid"
                 ended.cookieCleared shouldBe true
@@ -873,6 +879,7 @@ class SharedLoginDirectoryReconciliationIntegrationTest {
             listOf(plain, twin).map(db::disposition) shouldBe List(2) { "CONFLICT_DUPLICATE_EMAIL" }
             listOf(plain, twin).map(db.secondConnection()::identityOf) shouldBe listOf(null, null)
         }
+        db.migratePublic("81")
         db.jdbc.update("INSERT INTO public.workspaces (id, name, display_name) VALUES (gen_random_uuid(), 'twin-add', 'Add')")
         val principal = AuthenticatedPrincipal(admin, "ws-admin@example.test", "Admin", AuthMethod.OIDC, superAdmin = true)
         db.replica().use { replica ->

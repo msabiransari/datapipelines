@@ -277,6 +277,44 @@ class LocalLoginE2eTest : SharedTwoProviderOidcE2eBase() {
     }
 
     /**
+     * #1239 §A.1: a logout ends the recorded sign-in, not only this browser's cookie. A copy of the cookie is refused
+     * from then on, another device of the same person keeps working, and a retry that never saw the first reply gets the
+     * same clearing redirect and joins the one receipt and the one `auth.logout` row.
+     */
+    @Test
+    fun `a logout ends every copy of its session once, a retry joins it, and another device stays signed in`() {
+        seedLocalUsers()
+        val userId = userIdOf(LOCAL_EMAIL)
+        val session = postLogin(LOCAL_EMAIL, LOCAL_PASSWORD).sessionCookie()
+        val otherDevice = postLogin(LOCAL_EMAIL, LOCAL_PASSWORD).sessionCookie()
+        val dashboard = renderDashboard(session)
+        val auditsBefore = countOf("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.logout'")
+        val receiptsBefore = countOf("SELECT COUNT(*) FROM oauth_revocations WHERE subject_user_id = '$userId'")
+
+        repeat(2) {
+            val logout = postLogout(dashboard.csrf, dashboard.cookies, fetchSite = "same-origin")
+
+            logout.statusCode shouldBe 302
+            logout.headers.getValue("Location") shouldBe "/login"
+            clearsSession(logout) shouldBe true
+        }
+
+        countOf("SELECT COUNT(*) FROM audit_log WHERE event = 'auth.logout'") shouldBe auditsBefore + 1
+        countOf("SELECT COUNT(*) FROM oauth_revocations WHERE subject_user_id = '$userId'") shouldBe receiptsBefore + 1
+        val copy = me(session)
+        copy.statusCode shouldBe 401
+        copy.jsonPath().getString("error.code") shouldBe "auth.session.invalid"
+        me(otherDevice).statusCode shouldBe 200
+    }
+
+    private fun me(session: String): io.restassured.response.Response =
+        given()
+            .port(port)
+            .cookies(mapOf("dp_session" to session))
+            .`when`()
+            .get("/api/v1/auth/me")
+
+    /**
      * What the #802 reorder adds: a logout whose `dp_session` is already invalid passes
      * the session filter's rejection (`dp_session rejected … path=/logout`, cookie
      * cleared) before `LogoutFilter` ends it anonymously — the row stays the anonymous
@@ -542,6 +580,16 @@ class LocalLoginE2eTest : SharedTwoProviderOidcE2eBase() {
                         rs.getString(1) to rs.getString(2)
                     }
                 }
+        }
+
+    private fun countOf(sql: String): Int =
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(sql).use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            }
         }
 
     private fun columnOf(

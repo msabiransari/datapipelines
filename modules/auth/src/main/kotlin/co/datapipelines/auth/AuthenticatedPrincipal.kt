@@ -143,6 +143,11 @@ data class AuthenticatedPrincipal(
     /** #1337: the shared login directory credential a provider session came from; checked and copied like [providerPin]. */
     val bindingPin: LoginBindingPin? = null,
     /**
+     * #1239: the server-side sign-in (`sign_in`) this session belongs to, live on every request. Null for a session issued
+     * before sign-ins were recorded: it keeps ordinary management, and no OAuth credential can be derived from it.
+     */
+    val ceremonyId: UUID? = null,
+    /**
      * #1417: set only on a session that verified no authenticator ([JwtService.REVOCATION_EPOCH_CLAIM]). Judged by
      * [LiveSessionAssurance], copied unchanged by a reissue, and never MFA proof.
      */

@@ -166,6 +166,7 @@ internal class BusinessScenario(
         providerId: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
         sourceRevision: Long = 1L,
         linkId: UUID = UUID.randomUUID(),
+        issuer: String = "https://idp.example",
     ): UUID {
         val attemptId = UUID.randomUUID()
         val receiptId = "receipt-$linkId"
@@ -177,7 +178,7 @@ internal class BusinessScenario(
                     principalId = principalId,
                     providerId = providerId,
                     providerRevision = 1L,
-                    issuer = "https://idp.example",
+                    issuer = issuer,
                     subject = subject,
                     verifiedEmail = email,
                     sourceRevision = sourceRevision,

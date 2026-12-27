@@ -969,7 +969,16 @@ The version byte (§7.1) makes rotation **lazy-safe**: there is no big-bang re-e
 
    - **Management MFA active seeds (`public.member_authenticators.secret_sealed`) and setups in progress (`public.member_mfa_challenges.pending_secret_sealed`):** run `dp-admin mfa-rewrap --batch-size 100` on any replica, repeating until one run exits `0` with `remaining=0 pending=0` ([Deployment §5.1](deployment.md#51-what-the-app-requires-to-start)). Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment; then it rewraps active seeds; then it counts, in one snapshot, every active seed and every setup still open on an older key. A setup still open stays in `pending` until it completes (the next run rewraps its seed) or expires and is closed by a later run; never edit rows by hand to clear a count.
 
-   While either SQL query reports any row on the version being removed, or `dp-admin mfa-rewrap` reports `remaining` or `pending` above `0`, removing that version's key makes those rows undecryptable (and can lock out a member whose setup finishes on the old key). Only when both SQL queries report no row on that version AND a `dp-admin mfa-rewrap` run taken after every replica uses the newer version as current prints `remaining=0 pending=0` may that version's entry be deleted from `encryption-keys` and the deployment restarted.
+   - **Issuer signing keys (`public.oauth_signing_keys`, and `business_auth.oauth_signing_keys` when Business is installed, #1239):** at most one sealed private key per side. A reported row is cleared by rotating that key ([Metadata DB §8.9](metadata-db.md#89-issuer-signing-keys-1239)); the replacement is sealed with the current version.
+
+     ```sql
+     SELECT encryption_key_version, count(*)
+     FROM public.oauth_signing_keys
+     WHERE private_key_sealed IS NOT NULL
+     GROUP BY 1 ORDER BY 1;
+     ```
+
+   While any of these SQL queries reports any row on the version being removed, or `dp-admin mfa-rewrap` reports `remaining` or `pending` above `0`, removing that version's key makes those rows undecryptable (and can lock out a member whose setup finishes on the old key). Only when every SQL query reports no row on that version AND a `dp-admin mfa-rewrap` run taken after every replica uses the newer version as current prints `remaining=0 pending=0` may that version's entry be deleted from `encryption-keys` and the deployment restarted.
 
    **Worked removal — version 2 retired in favour of version 3.** Add version 3 as step 2 adds version 2 (on multiple replicas, pinned to `encryption-key-current: 2` until every replica holds version 3), set `encryption-key-current: 3` and roll every replica, then run the checklist above for version 2 until it is clear. The final configuration keeps version 1 and drops only version 2:
 

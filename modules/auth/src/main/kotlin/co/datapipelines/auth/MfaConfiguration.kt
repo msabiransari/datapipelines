@@ -1,5 +1,9 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SignInResumption
+import co.datapipelines.auth.oauth.SystemAttemptRepository
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInResumption
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.context.annotation.Bean
@@ -7,6 +11,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
+import java.time.Duration
 
 /**
  * Bean wiring for management member MFA (#1237, dp-auth-spec §§3–8) — a sibling of
@@ -50,6 +55,9 @@ class MfaConfiguration {
         sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
         invitationRepository: WorkspaceInvitationRepository,
         authCache: AuthCache,
+        jdbc: NamedParameterJdbcTemplate,
+        authProperties: AuthProperties,
+        resumption: SignInResumption,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -63,6 +71,13 @@ class MfaConfiguration {
             sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
             userRepository = userRepository,
             invitations = LoginInvitationConsumer(invitationRepository, authCache, auditLogger),
+            resumption = resumption,
+            signIns =
+                SystemSignInOpener(
+                    SystemCeremonyRepository(jdbc),
+                    authProperties.baseUrl?.takeIf { it.isNotBlank() } ?: SystemSignInOpener.NO_ORIGIN,
+                    Duration.ofHours(authProperties.jwt.ttlHours),
+                ),
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference
@@ -80,6 +95,7 @@ class MfaConfiguration {
         authProperties: AuthProperties,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         resetHooks: ObjectProvider<MfaFactorResetHook>,
+        resumption: SignInResumption,
     ): MfaService =
         MfaService(
             repository = mfaRepository,
@@ -94,7 +110,15 @@ class MfaConfiguration {
             authProperties = authProperties,
             transactionManager = transactionManager,
             resetHooks = resetHooks.orderedStream().toList(),
+            resumption = resumption,
         )
+
+    /** Only an enabled issuer has attempts a login could continue (#1239 §A.1). */
+    @Bean
+    fun signInResumption(
+        jdbc: NamedParameterJdbcTemplate,
+        authProperties: AuthProperties,
+    ): SignInResumption = if (authProperties.oauth.enabled) SystemSignInResumption(SystemAttemptRepository(jdbc)) else SignInResumption.None
 
     private companion object {
         private val FAIL_CLOSED_SEALER =

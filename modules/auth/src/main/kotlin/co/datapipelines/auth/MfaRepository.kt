@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.sql.ResultSet
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Instant
 import java.util.UUID
 
@@ -39,8 +40,17 @@ class MfaRepository(
      * exactly `users.email`, the same predicate sign-in completion checks at issuance. A disputed legacy human (no identity),
      * a disabled identity or an address the directory no longer maps to ends every session — password or provider — on the
      * next request on every replica.
+     *
+     * [ceremonyId] is the sign-in the session names (#1239): it must be LIVE, unexpired on this server's clock, of the same
+     * member and recorded with the account the session presents, [factorEpoch] or [revocationEpoch], compared as stored. A
+     * session that names none holds none. Whether the presented account is still good is not decided here.
      */
-    fun readLiveSessionAuthority(userId: UUID): LiveSessionAuthority? =
+    fun readLiveSessionAuthority(
+        userId: UUID,
+        ceremonyId: UUID?,
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
+    ): LiveSessionAuthority? =
         jdbc
             .query(
                 """
@@ -58,12 +68,25 @@ class MfaRepository(
                               AND i.local_account_id = u.id
                               AND i.state = 'ACTIVE'
                               AND i.normalized_email = u.email
-                       ) AS directory_login
+                       ) AS directory_login,
+                       EXISTS (
+                           SELECT 1
+                             FROM public.oauth_system_ceremonies c
+                            WHERE c.id = CAST(:ceremonyId AS uuid)
+                              AND c.member_id = u.id
+                              AND c.state = 'LIVE'
+                              AND c.expires_at > pg_catalog.clock_timestamp()
+                              AND c.factor_epoch IS NOT DISTINCT FROM CAST(:factorEpoch AS integer)
+                              AND c.revocation_epoch IS NOT DISTINCT FROM CAST(:revocationEpoch AS integer)
+                       ) AS sign_in_live
                   FROM public.users u
                   LEFT JOIN public.member_authenticators a ON a.member_id = u.id
                  WHERE u.id = :userId
                 """.trimIndent(),
-                MapSqlParameterSource("userId", userId),
+                MapSqlParameterSource("userId", userId)
+                    .addValue("ceremonyId", ceremonyId, Types.OTHER)
+                    .addValue("factorEpoch", factorEpoch, Types.INTEGER)
+                    .addValue("revocationEpoch", revocationEpoch, Types.INTEGER),
                 AUTHORITY_MAPPER,
             ).firstOrNull()
 
@@ -71,9 +94,15 @@ class MfaRepository(
      * [readLiveSessionAuthority] inside a writing transaction (#1293 round 2, R2-D7): the directory identity, the user row and
      * then the factor row are held `FOR SHARE` first, so a disable, a demotion or a factor change still in flight is waited for
      * and then read as committed. The identity comes first because every directory writer locks it before the account (#1337).
+     * The sign-in comes last (#1239), so a logout still in flight is waited for too.
      */
-    fun readLiveSessionAuthorityForShare(userId: UUID): LiveSessionAuthority? {
-        val params = MapSqlParameterSource("userId", userId)
+    fun readLiveSessionAuthorityForShare(
+        userId: UUID,
+        ceremonyId: UUID?,
+        factorEpoch: Int?,
+        revocationEpoch: Int?,
+    ): LiveSessionAuthority? {
+        val params = MapSqlParameterSource("userId", userId).addValue("ceremonyId", ceremonyId, Types.OTHER)
         jdbc.queryForList(
             "SELECT id FROM public.auth_identities WHERE side = 'system' AND local_account_id = :userId ORDER BY id FOR SHARE",
             params,
@@ -85,7 +114,10 @@ class MfaRepository(
             params,
             UUID::class.java,
         )
-        return readLiveSessionAuthority(userId)
+        if (ceremonyId != null) {
+            jdbc.queryForList("SELECT id FROM public.oauth_system_ceremonies WHERE id = :ceremonyId FOR SHARE", params, UUID::class.java)
+        }
+        return readLiveSessionAuthority(userId, ceremonyId, factorEpoch, revocationEpoch)
     }
 
     /** Clears the pending notice flag and returns true for exactly one completing sign-in. */
@@ -108,6 +140,24 @@ class MfaRepository(
                        last_accepted_step, enrolled_at, reset_at, created_at, updated_at
                   FROM public.member_authenticators
                  WHERE member_id = :memberId
+                """.trimIndent(),
+                MapSqlParameterSource("memberId", memberId),
+                AUTHENTICATOR_MAPPER,
+            ).firstOrNull()
+
+    /**
+     * The factor row held `FOR SHARE`, for a sign-in that records the member's revocation epoch (#1239): a reset, bootstrap
+     * or replacement of a member who has a row waits until that sign-in has committed, and then ends it.
+     */
+    fun findAuthenticatorForShare(memberId: UUID): MemberAuthenticator? =
+        jdbc
+            .query(
+                """
+                SELECT member_id, status, epoch, secret_sealed, encryption_key_version,
+                       last_accepted_step, enrolled_at, reset_at, created_at, updated_at
+                  FROM public.member_authenticators
+                 WHERE member_id = :memberId
+                   FOR SHARE
                 """.trimIndent(),
                 MapSqlParameterSource("memberId", memberId),
                 AUTHENTICATOR_MAPPER,
@@ -401,6 +451,7 @@ class MfaRepository(
         expiresAt: Instant,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        ceremonyId: UUID? = null,
     ) {
         jdbc.update(
             """
@@ -409,13 +460,13 @@ class MfaRepository(
                 primary_authenticated_at, return_to, handoff_id,
                 pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                 failed_attempts, max_attempts, expires_at, created_at,
-                provider_id, provider_revision, auth_binding_id, auth_binding_revision
+                provider_id, provider_revision, auth_binding_id, auth_binding_revision, ceremony_id
             ) VALUES (
                 :id, :tokenDigest, :memberId, :purpose, :loginMethod, :provider,
                 :primaryAt, :returnTo, :handoffId,
                 :pendingSealed, :pendingKeyVersion, :authorizedFactorEpoch,
                 0, :maxAttempts, :expiresAt, :createdAt,
-                :providerId, :providerRevision, :authBindingId, :authBindingRevision
+                :providerId, :providerRevision, :authBindingId, :authBindingRevision, :ceremonyId
             )
             """.trimIndent(),
             MapSqlParameterSource()
@@ -437,7 +488,8 @@ class MfaRepository(
                 .addValue("providerId", providerPin?.id)
                 .addValue("providerRevision", providerPin?.revision)
                 .addValue("authBindingId", bindingPin?.id)
-                .addValue("authBindingRevision", bindingPin?.revision),
+                .addValue("authBindingRevision", bindingPin?.revision)
+                .addValue("ceremonyId", ceremonyId, Types.OTHER),
         )
     }
 
@@ -449,7 +501,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision, ceremony_id
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                 """.trimIndent(),
@@ -465,7 +517,7 @@ class MfaRepository(
                        primary_authenticated_at, return_to, handoff_id, enrollment_auth_id,
                        pending_secret_sealed, pending_encryption_key_version, authorized_factor_epoch,
                        failed_attempts, max_attempts, expires_at, consumed_at, created_at,
-                       provider_id, provider_revision, auth_binding_id, auth_binding_revision
+                       provider_id, provider_revision, auth_binding_id, auth_binding_revision, ceremony_id
                   FROM public.member_mfa_challenges
                  WHERE token_digest = :tokenDigest
                    FOR UPDATE
@@ -831,6 +883,7 @@ class MfaRepository(
                     factorStatus = rs.getString("factor_status")?.let(MfaFactorStatus::fromWire),
                     factorEpoch = rs.getObject("factor_epoch")?.let { (it as Number).toInt() },
                     holdsDirectoryLogin = rs.getBoolean("directory_login"),
+                    holdsSignIn = rs.getBoolean("sign_in_live"),
                     factorEverReset = rs.getBoolean("factor_ever_reset"),
                 )
             }
@@ -892,6 +945,7 @@ class MfaRepository(
                             rs.getObject("auth_binding_id", UUID::class.java),
                             rs.getObject("auth_binding_revision") as Number?,
                         ),
+                    ceremonyId = rs.getObject("ceremony_id", UUID::class.java),
                 )
             }
     }

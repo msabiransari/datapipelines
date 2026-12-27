@@ -562,13 +562,227 @@
       "access": "read",
       "input_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "resume",
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+          },
+          {
+            "title": "ordinary",
+            "type": "object",
+            "properties": {
+              "response_type": {
+                "const": "code"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "redirect_uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "code_challenge_method": {
+                "const": "S256"
+              },
+              "code_challenge": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "workspace_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "provider_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "response_type",
+              "client_id",
+              "redirect_uri",
+              "state",
+              "code_challenge_method",
+              "code_challenge",
+              "resource"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "pickup",
+            "type": "object",
+            "properties": {
+              "response_type": {
+                "const": "code"
+              },
+              "purpose": {
+                "const": "system_delegation_pickup"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "redirect_uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "code_challenge_method": {
+                "const": "S256"
+              },
+              "code_challenge": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "workspace_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "backend_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "resource_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,9}$"
+              },
+              "channel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96
+              }
+            },
+            "required": [
+              "response_type",
+              "purpose",
+              "client_id",
+              "redirect_uri",
+              "state",
+              "code_challenge_method",
+              "code_challenge",
+              "resource",
+              "workspace_id",
+              "backend_id",
+              "kid",
+              "resource_id",
+              "operation_id",
+              "version",
+              "channel",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "output_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "code",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 43,
+                "maxLength": 128
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "iss": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "code",
+              "state",
+              "iss"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "error",
+            "type": "object",
+            "properties": {
+              "error": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "iss": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "error",
+              "state",
+              "iss"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "limits": {
         "max_bytes": 16384,
@@ -610,7 +824,9 @@
       "policy_version": 1,
       "action": "oauth.token",
       "caller_kinds": [
-        "human"
+        "human",
+        "service",
+        "delegated"
       ],
       "channels": [
         "protocol"
@@ -621,13 +837,256 @@
       "access": "write",
       "input_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "code",
+            "type": "object",
+            "properties": {
+              "grant_type": {
+                "const": "authorization_code"
+              },
+              "code": {
+                "type": "string",
+                "minLength": 43,
+                "maxLength": 128
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "redirect_uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "code_verifier": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._~-]{43,128}$"
+              }
+            },
+            "required": [
+              "grant_type",
+              "code",
+              "client_id",
+              "redirect_uri",
+              "resource",
+              "code_verifier"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "pickup",
+            "type": "object",
+            "properties": {
+              "grant_type": {
+                "const": "authorization_code"
+              },
+              "purpose": {
+                "const": "system_delegation_pickup"
+              },
+              "code": {
+                "type": "string",
+                "minLength": 43,
+                "maxLength": 128
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "redirect_uri": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "code_verifier": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._~-]{43,128}$"
+              }
+            },
+            "required": [
+              "grant_type",
+              "purpose",
+              "code",
+              "client_id",
+              "redirect_uri",
+              "resource",
+              "code_verifier"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "service",
+            "type": "object",
+            "properties": {
+              "grant_type": {
+                "const": "client_credentials"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "client_assertion_type": {
+                "const": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+              },
+              "client_assertion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "workspace_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "grant_type",
+              "client_assertion_type",
+              "client_assertion",
+              "resource"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "exchange",
+            "type": "object",
+            "properties": {
+              "grant_type": {
+                "const": "urn:ietf:params:oauth:grant-type:token-exchange"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "client_assertion_type": {
+                "const": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+              },
+              "client_assertion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "subject_token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "subject_token_type": {
+                "const": "urn:ietf:params:oauth:token-type:access_token"
+              },
+              "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "workspace_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "required": [
+              "grant_type",
+              "client_assertion_type",
+              "client_assertion",
+              "subject_token",
+              "subject_token_type",
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "output_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "bearer",
+            "type": "object",
+            "properties": {
+              "access_token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "token_type": {
+                "const": "Bearer"
+              },
+              "expires_in": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 900
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "issued_token_type": {
+                "const": "urn:ietf:params:oauth:token-type:access_token"
+              }
+            },
+            "required": [
+              "access_token",
+              "token_type",
+              "expires_in",
+              "scope"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "pickup",
+            "type": "object",
+            "properties": {
+              "subject_token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "expires_at": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "subject_token",
+              "expires_at",
+              "generation"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "limits": {
         "max_bytes": 16384,
@@ -668,7 +1127,9 @@
       "policy_version": 1,
       "action": "oauth.revoke",
       "caller_kinds": [
-        "human"
+        "human",
+        "service",
+        "delegated"
       ],
       "channels": [
         "protocol"
@@ -679,8 +1140,65 @@
       "access": "write",
       "input_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "public_client",
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "token_type_hint": {
+                "const": "access_token"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "token",
+              "client_id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "confidential_client",
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "token_type_hint": {
+                "const": "access_token"
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "client_assertion_type": {
+                "const": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+              },
+              "client_assertion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              }
+            },
+            "required": [
+              "token",
+              "client_assertion_type",
+              "client_assertion"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "output_schema": {
         "type": "object",
@@ -691,7 +1209,7 @@
         "max_bytes": 16384,
         "timeout_ms": 2000
       },
-      "retry": "never",
+      "retry": "idempotent",
       "errors": [
         "application.invalid_input",
         "application.invalid_token",
@@ -796,12 +1314,52 @@
       "access": "read",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resource": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "client_id",
+          "resource"
+        ],
         "additionalProperties": false
       },
       "output_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "provider_id",
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "providers"
+        ],
         "additionalProperties": false
       },
       "limits": {
@@ -860,8 +1418,151 @@
       },
       "output_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "active",
+            "type": "object",
+            "properties": {
+              "state": {
+                "const": "ACTIVE"
+              },
+              "context_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "page_proof": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "session_bearer": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "expires_at": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "selected": {
+                "type": "object",
+                "oneOf": [
+                  {
+                    "title": "tenant",
+                    "type": "object",
+                    "properties": {
+                      "principal_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "assignment_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "role": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "scope": {
+                        "const": "tenant"
+                      },
+                      "tenant_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "principal_id",
+                      "assignment_id",
+                      "role",
+                      "scope",
+                      "tenant_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "title": "business",
+                    "type": "object",
+                    "properties": {
+                      "principal_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "assignment_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "role": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "scope": {
+                        "const": "business"
+                      }
+                    },
+                    "required": [
+                      "principal_id",
+                      "assignment_id",
+                      "role",
+                      "scope"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "context_revision",
+              "page_proof",
+              "session_bearer",
+              "expires_at",
+              "selected"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "restricted",
+            "type": "object",
+            "properties": {
+              "state": {
+                "enum": [
+                  "UNBOUND",
+                  "NO_ACCESS",
+                  "CHOOSING"
+                ]
+              },
+              "context_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "page_proof": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "session_bearer": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "expires_at": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "state",
+              "context_revision",
+              "page_proof",
+              "session_bearer",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "limits": {
         "max_bytes": 16384,
@@ -1437,8 +2138,72 @@
       "access": "read",
       "input_schema": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "title": "code",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "iss": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "provider",
+              "state",
+              "code"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "title": "error",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "error": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "iss": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "provider",
+              "state",
+              "error"
+            ],
+            "additionalProperties": false
+          }
+        ]
       },
       "output_schema": {
         "type": "object",
@@ -5070,6 +5835,183 @@
         "timeout_ms": 2000
       },
       "retry": "idempotent",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "oauth.discovery",
+      "version": 1,
+      "method": "GET",
+      "route": "/.well-known/oauth-authorization-server",
+      "resource_id": "dp.oauth.issuer",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.oauth.issuer.oauth.discovery",
+      "policy_version": 1,
+      "action": "oauth.discovery",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "system.resource.metadata",
+      "version": 1,
+      "method": "GET",
+      "route": "/.well-known/oauth-protected-resource/api/system/v1/",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test/api/system/v1/",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.system.api.system.resource.metadata",
+      "policy_version": 1,
+      "action": "system.resource.metadata",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
+      "errors": [
+        "application.invalid_input",
+        "application.invalid_token",
+        "application.not_allowed",
+        "application.not_found",
+        "application.context_changed",
+        "application.conflict",
+        "application.too_large",
+        "application.rate_limited",
+        "application.internal",
+        "application.unavailable",
+        "result.expired"
+      ],
+      "audit": [
+        "correlation_id",
+        "operation_id",
+        "decision_id",
+        "outcome"
+      ]
+    },
+    {
+      "operation_id": "system.resource.keys",
+      "version": 1,
+      "method": "GET",
+      "route": "/.well-known/system-jwks.json",
+      "resource_id": "dp.system.api",
+      "resource_version": 1,
+      "audience": "https://auth.example.test",
+      "workspace_id": null,
+      "purpose": "protocol",
+      "policy_kind": "setup",
+      "policy_id": "dp.purpose.dp.system.api.system.resource.keys",
+      "policy_version": 1,
+      "action": "system.resource.keys",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "pre_role": "discovery",
+      "internal_edge": "none",
+      "access": "read",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "limits": {
+        "max_bytes": 16384,
+        "timeout_ms": 2000
+      },
+      "retry": "read",
       "errors": [
         "application.invalid_input",
         "application.invalid_token",

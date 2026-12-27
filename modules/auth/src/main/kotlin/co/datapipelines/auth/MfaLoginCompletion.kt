@@ -1,5 +1,8 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.OauthPaths
+import co.datapipelines.auth.oauth.SignInPin
+import co.datapipelines.auth.oauth.SignInResumption
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
@@ -21,12 +24,14 @@ class MfaLoginCompletion(
     private val jwtService: JwtService,
     private val auditLogger: AuditLogger,
     transactionManager: PlatformTransactionManager,
+    private val signIns: SystemSignInOpener,
     private val mailNotices: MailNotices = MailNotices.NONE,
     private val consentReturnEnabled: Boolean = false,
     private val signInGate: ProviderSignInGate? = null,
     private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
     private val userRepository: UserRepository? = null,
     private val invitations: LoginInvitationConsumer? = null,
+    private val resumption: SignInResumption = SignInResumption.None,
 ) {
     private val tx = TransactionTemplate(transactionManager)
 
@@ -73,7 +78,7 @@ class MfaLoginCompletion(
         val proved = underLiveIdentity(user, challenge) { live -> live.also { invitations?.consume(it) } }
         val workspace = workspaceService.workspaceForLogin(proved, proved.email, challenge.loginMethod)?.name
         return underLiveIdentity(proved, challenge) { live ->
-            issueLogin(live, challenge, assurance, sourceIp, userAgent, workspace)
+            issueLogin(live, challenge, assurance, now, sourceIp, userAgent, workspace)
         }
     }
 
@@ -166,10 +171,13 @@ class MfaLoginCompletion(
         user: User,
         challenge: MfaChallenge,
         assurance: SessionAssuranceClaims,
+        now: Instant,
         sourceIp: String?,
         userAgent: String?,
         activeWorkspace: String?,
     ): CompletedSession {
+        // First, so a sign-in that can no longer be recorded writes nothing: no notice, last login or success audit.
+        val signIn = openSignIn(user, challenge, assurance, now)
         sendPendingNotice(user, activeWorkspace)
         userService.updateLastLogin(user.id)
         auditLogger.log(
@@ -197,13 +205,37 @@ class MfaLoginCompletion(
                 providerRevision = challenge.providerPin?.revision,
                 bindingId = challenge.bindingPin?.id,
                 bindingRevision = challenge.bindingPin?.revision,
+                expiresAtMillis = signIn.expiresAtMillis,
+                ceremonyId = signIn.id,
                 revocationEpoch = assurance.revocationEpoch,
             )
+        // The waiting request continues under exactly the account the record and the cookie carry.
+        val resumes = resumption.complete(challenge.id, SignInPin(user.id, signIn.id, assurance.mfaEpoch, assurance.revocationEpoch))
         return CompletedSession(
             jwt = jwt,
             activeWorkspace = activeWorkspace,
-            returnTo = allowlistedReturnTo(challenge.returnTo),
+            returnTo = if (resumes) OauthPaths.AUTHORIZE else allowlistedReturnTo(challenge.returnTo),
         )
+    }
+
+    /**
+     * Records the sign-in with what it proved (#1239). A sign-in that verified no authenticator holds the member's factor row,
+     * so a reset or replacement in flight waits for it and then ends it, and is refused when one has committed since its
+     * primary step read [SessionAssuranceClaims.revocationEpoch] (#1417 D7a): no record, no session.
+     */
+    private fun openSignIn(
+        user: User,
+        challenge: MfaChallenge,
+        assurance: SessionAssuranceClaims,
+        now: Instant,
+    ): SessionSignIn {
+        assurance.mfaEpoch?.let { return signIns.open(user.id, challenge.loginMethod, challenge.providerPin, it, now) }
+        val revocationEpoch = requireNotNull(assurance.revocationEpoch) { "a session without MFA carries its revocation epoch" }
+        val stored = repository.findAuthenticatorForShare(user.id)
+        if (!MemberAuthenticator.unrevokedSince(stored?.epoch, stored?.resetAt != null, revocationEpoch)) {
+            throw SessionInvalidException("The authenticator of this account was reset or replaced during the sign-in")
+        }
+        return signIns.openWithoutFactor(user.id, challenge.loginMethod, challenge.providerPin, revocationEpoch, now)
     }
 
     private fun sendPendingNotice(
@@ -218,6 +250,23 @@ class MfaLoginCompletion(
         }
     }
 
+    /**
+     * The sign-in of a session whose member just replaced their factor: the replaced factor's sign-ins are closed, so the
+     * session continues under a new one at [factorEpoch] (#1239 §A.4).
+     */
+    fun signInAfterReplacement(
+        user: User,
+        loginMethod: LoginMethod,
+        providerPin: ProviderPin?,
+        factorEpoch: Int,
+        now: Instant,
+    ): SessionSignIn =
+        requireNotNull(tx.execute { signIns.open(user.id, loginMethod, providerPin, factorEpoch, now) }) { "an opened sign-in is returned" }
+
+    /**
+     * Reissues the session after a verified code. [signIn] is the sign-in it stays under: a same-factor step-up passes the
+     * one it already has, so neither the sign-in nor its absolute expiry changes (#1239).
+     */
     @Suppress("LongParameterList")
     fun rotateAssuredSession(
         user: User,
@@ -229,6 +278,7 @@ class MfaLoginCompletion(
         returnTo: String,
         providerPin: ProviderPin? = null,
         bindingPin: LoginBindingPin? = null,
+        signIn: SessionSignIn? = null,
     ): CompletedSession {
         val jwt =
             jwtService.issue(
@@ -242,6 +292,8 @@ class MfaLoginCompletion(
                 providerRevision = providerPin?.revision,
                 bindingId = bindingPin?.id,
                 bindingRevision = bindingPin?.revision,
+                expiresAtMillis = signIn?.expiresAtMillis,
+                ceremonyId = signIn?.id,
             )
         return CompletedSession(
             jwt = jwt,

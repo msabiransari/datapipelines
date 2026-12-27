@@ -1,5 +1,10 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.ManagementSession
+import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.SignInAccount
+import co.datapipelines.auth.oauth.SignInPin
+import co.datapipelines.auth.oauth.SignOutEvidence
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -55,6 +60,34 @@ class JwtAuthenticationFilter(
         }
         authenticateBusinessIfEligible(request, hadSystemCredential)
         filterChain.doFilter(request, response)
+    }
+
+    /**
+     * The same judgement for a route whose chain does not run this filter, made when its handler asks (#1239 §A.1): the same
+     * rules, the same clearing of a rejected cookie, and an unreadable authority keeps it.
+     */
+    fun judge(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): ManagementSession {
+        val jwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        if (jwt.isNullOrBlank()) return ManagementSession.Absent
+        authenticate(jwt, request, response)
+        if (request.getAttribute(AuthAttributes.AUTH_ERROR) is AuthorizationUnavailableException) return ManagementSession.Unavailable
+        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+        return principal?.signIn()?.let(ManagementSession::Present) ?: ManagementSession.Absent
+    }
+
+    /**
+     * The sign-in this session presents, with the account its cookie carries copied as it is: a verified factor epoch, or
+     * the revocation epoch of a sign-in without an authenticator step (#1239 round 3). A session that names no record, or
+     * carries neither account, presents none.
+     */
+    private fun AuthenticatedPrincipal.signIn(): PresentedSignIn? {
+        val ceremony = ceremonyId ?: return null
+        val method = loginMethod ?: return null
+        if (!SignInAccount.isValid(mfaEpoch, revocationEpoch)) return null
+        return PresentedSignIn(SignInPin(userId, ceremony, mfaEpoch, revocationEpoch), method, providerPin, bindingPin)
     }
 
     private fun authenticateBusinessIfEligible(
@@ -133,11 +166,15 @@ class JwtAuthenticationFilter(
         try {
             val claims = jwtService.validate(jwt)
             userId = UUID.fromString(claims.subject)
+            val signIn = JwtService.signInOf(claims)
+            recordSignOutEvidence(request, userId, signIn)
             val assurance = requireAssuranceClaims(claims)
-            val authority = requireLiveAuthority(userId, assurance, request)
+            val authority = requireLiveAuthority(userId, assurance, signIn, request)
             val pin = requireLiveProviderPin(claims)
             val bindingPin = requireLiveBindingPin(userId, claims)
-            val principal = buildPrincipal(userId, claims, authority, assurance).copy(providerPin = pin, bindingPin = bindingPin)
+            val principal =
+                buildPrincipal(userId, claims, authority, assurance)
+                    .copy(providerPin = pin, bindingPin = bindingPin, ceremonyId = signIn)
             SecurityContextHolder.getContext().authentication =
                 UsernamePasswordAuthenticationToken(principal, null, emptyList())
         } catch (e: SessionExpiredException) {
@@ -155,6 +192,20 @@ class JwtAuthenticationFilter(
         }
     }
 
+    /**
+     * #1239: on `POST /logout` the authentic cookie's sign-in is kept before any liveness rule can refuse it, so a repeated
+     * logout of a closed sign-in still joins its receipt. No other route reads it, and it authenticates nothing.
+     */
+    private fun recordSignOutEvidence(
+        request: HttpServletRequest,
+        userId: UUID,
+        signIn: UUID?,
+    ) {
+        if (signIn != null && SystemSignOutFilter.isLogout(request)) {
+            request.setAttribute(SystemSignOutFilter.EVIDENCE_ATTR, SignOutEvidence(signIn, userId))
+        }
+    }
+
     private fun requireAssuranceClaims(claims: SessionClaims): SessionAssuranceClaims =
         SessionAssuranceClaims.read(claims, clock().epochSecond, authProperties.jwt.ttlHours * SECONDS_PER_HOUR)
             ?: throw MfaRequiredException("Session lacks valid MFA assurance claims")
@@ -162,11 +213,12 @@ class JwtAuthenticationFilter(
     private fun requireLiveAuthority(
         userId: UUID,
         assurance: SessionAssuranceClaims,
+        signIn: UUID?,
         request: HttpServletRequest,
     ): LiveSessionAuthority {
         // A user the store no longer has is not live (PrincipalLiveness, auth.md §9): the same
         // `auth.principal_deactivated` a deactivated person's session answers, cookie cleared.
-        val outcome = LiveSessionAssurance.check(mfaRepository, userId, assurance.mfaEpoch, assurance.revocationEpoch)
+        val outcome = LiveSessionAssurance.check(mfaRepository, userId, assurance.mfaEpoch, assurance.revocationEpoch, signIn)
         if (outcome is LiveSessionAuthorityOutcome.Valid) return outcome.authority
         val problem: AuthException =
             when (outcome) {
@@ -187,6 +239,14 @@ class JwtAuthenticationFilter(
 
                 LiveSessionAuthorityOutcome.MfaInvalid -> {
                     MfaRequiredException("Session MFA assurance is no longer valid")
+                }
+
+                LiveSessionAuthorityOutcome.SignInMissing -> {
+                    MfaRequiredException("The session names no recorded sign-in")
+                }
+
+                LiveSessionAuthorityOutcome.SignInEnded -> {
+                    SessionInvalidException("The sign-in of this session has ended")
                 }
             }
         throw problem
@@ -263,7 +323,10 @@ class JwtAuthenticationFilter(
         userId: UUID? = null,
     ) {
         SecurityContextHolder.clearContext()
-        response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+        // A logout that carries a sign-in clears its cookie only once that sign-in's end is committed ([SystemSignOutFilter]).
+        if (request.getAttribute(SystemSignOutFilter.EVIDENCE_ATTR) == null) {
+            response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
+        }
         request.setAttribute(AuthAttributes.AUTH_ERROR, cause)
         log.info(
             "dp_session rejected reason={} code={} user_id={} path={} client={} cause={}",
