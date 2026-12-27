@@ -2,8 +2,9 @@ package co.datapipelines.auth.business
 
 /**
  * The one statement that closes Business sessions and everything issued from them (#1239, Business V7): the session
- * bearers, the page proof, the unspent evidence it was opened with, and the grant families with their tokens. It is a single statement so no caller can close the
- * session and leave a credential of it live, and no reader can observe one without the other.
+ * bearers, the page proof, the unspent evidence it was opened with, and the grant families with their tokens. It is a single
+ * statement so no caller can close the session and leave a credential of it live, and no reader can observe one without the
+ * other.
  */
 internal object BusinessSessionClosing {
     /** Every state a session can still be used in. A closing statement that lists fewer leaves a session behind. */
