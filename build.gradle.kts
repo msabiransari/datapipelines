@@ -350,6 +350,7 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
     // identity-statement filter. `typesystem` supplies the supported presentation locale registry at startup.
     ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
+    ":modules:pages-store" to setOf(":modules:pages", ":modules:application"),
     // #1290 — test-only `web`, `auth`, `pipeline-contract` and `dependency-contract` (module-structure §5.11): the extension
     // proof composes the booted application's own promotion planner and receiver, whose constructors name those modules' types.
     ":tests:integration-tests" to setOf(
@@ -464,8 +465,20 @@ val verifyModuleDependencies = tasks.register("verifyModuleDependencies") {
         .sorted()
     val allowed = allowedInternalDependencies
 
+    // Check the resolved graph too. An otherwise approved direct edge may hide a serving-to-custody path.
+    val server = project(":modules:app")
+    val operatorPaths =
+        listOf("compileClasspath", "runtimeClasspath").associateWith { name ->
+            server.configurations.getByName(name).incoming.resolutionResult.allComponents
+                .mapNotNull { (it.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier)?.projectPath }
+                .filter { it == ":modules:pages-store" }
+        }
+
     doLast {
         val violations = mutableListOf<String>()
+        operatorPaths.forEach { (classpath, forbidden) ->
+            forbidden.forEach { violations += ":modules:app $classpath resolves forbidden operator dependency $it" }
+        }
         violations += nonTestEdgesIntoTestOnly
         declared.forEach { (modulePath, deps) ->
             val row = allowed[modulePath]

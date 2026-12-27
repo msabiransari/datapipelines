@@ -376,6 +376,7 @@ class ArchitectureGuardTest {
                 "styles",
                 "components",
                 "pages",
+                "pages-store",
             )
 
         /**

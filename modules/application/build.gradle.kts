@@ -91,3 +91,20 @@ dependencies {
     testImplementation(project(path = ":modules:js-rendered", configuration = "jsRenderedTestData"))
     testRuntimeOnly(libs.graalvm.js.isolate.community)
 }
+
+// The operator needs the exact v1 SQL, never the Application jar or its enrollment process.
+val settlementBundle = layout.buildDirectory.dir("pages-store-settlement")
+val stageSettlement by tasks.registering(Sync::class) {
+    from("src/main/resources") {
+        include("write-settlement/v1/install.sql", "write-settlement/v1/verify.sql", "write-settlement/v1/SHA256SUMS")
+    }
+    into(settlementBundle)
+}
+val settlementResources = configurations.create("settlementResources") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+}
+artifacts.add(settlementResources.name, settlementBundle) {
+    type = "directory"
+    builtBy(stageSettlement)
+}

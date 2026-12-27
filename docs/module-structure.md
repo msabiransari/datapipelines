@@ -58,6 +58,7 @@ datapipelines/
 │   ├── components/                      # the DP Pages packaged component catalog and renderer, layer 2, #1347 (§5.29)
 │   ├── pipeline-contract/               # [Pipeline Contract spec]
 │   ├── pages/                           # DP Pages: designs, compiler, shared ports, route reservations, layer 3, #1347 (§5.30)
+│   ├── pages-store/                     # Pages operator process and protected profile (#1349)
 │   ├── templates/                       # [Templates spec]
 │   ├── datasources/                     # [Datasources spec]
 │   ├── staging/                         # [Staging spec]
@@ -94,6 +95,7 @@ datapipelines/
 | `styles` | the DP Pages records (this spec, §5.28) | The DP Pages stylesheets (#1347): the status sheet and one sheet per theme preset and accent, generated from typed theme tokens, each with its SHA-256 and CSP hash source. No internal and no external dependency. | — (no persistence) |
 | `components` | the DP Pages records (this spec, §5.29) | The DP Pages component catalog (#1347): the closed set of FreeMarker component, layout and part templates on its own classpath-only engine, passive-HTML and PNG checks on jsoup and the JDK, the bounded UTF-8 writer, and the document, fragment and status renderer that takes its locale and direction from an isolated `SitePresentation`. | — (no persistence) |
 | `pages` | the DP Pages records (this spec, §5.30) | DP Pages domain (#1347): page and shape designs, the one compiler behind validate, save, receive and release, the source-reader and authority ports with their stock refusing implementations, the production route reservations and their matcher, the live and saved-sample renderers and the Pages error codes. Spring-free. | — (no persistence in P1) |
+| `pages-store` | Pages deployment custody | Standalone operator. Only the SQL settlement package crosses from Application. |
 | `pipeline-contract` | [pipeline-contract.md](pipeline-contract.md) | Pipeline JSON model, validation, ExecutionContext type. | `PipelineRepository` → `pipelines`, `pipeline_versions` |
 | `templates` | [templates.md](templates.md) | Freemarker integration, library macros, template registry, versioning. | `TemplateRepository` → `templates`, `template_versions` |
 | `datasources` | [datasources.md](datasources.md) | Connection registry, HikariCP pools, dialect adapters, credential encryption. | `DatasourceRepository` → `datasources` |
@@ -211,6 +213,11 @@ layer 9
 │     app      │  ← web, datasources, typesystem
 └──────────────┘
 
+layer 9 — deployment operator, outside the server
+┌──────────────┐
+│ pages-store  │  ← pages, application (write-settlement resources only)
+└──────────────┘
+
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
 │ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
@@ -256,6 +263,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `pages`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
+| `pages-store` | `pages`, `application` |
 | `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |
 
