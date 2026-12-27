@@ -1,8 +1,7 @@
 package co.datapipelines.web.pages
 
 import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
+import co.datapipelines.logcapture.SnapshotListAppender
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.datasource.DelegatingDataSource
 import java.lang.reflect.InvocationHandler
@@ -209,16 +208,18 @@ internal class RecoveryLogCapture(
     vararg classes: Class<*>,
 ) : AutoCloseable {
     private val loggers: List<Logger> = classes.map { LoggerFactory.getLogger(it) as Logger }
-    private val appender = ListAppender<ILoggingEvent>()
+    private val appender = SnapshotListAppender()
+    private var offset = 0
 
     init {
-        appender.start()
         loggers.forEach { it.addAppender(appender) }
     }
 
-    fun messages(): List<String> = appender.list.map { it.formattedMessage }
+    fun messages(): List<String> = appender.messages().drop(offset)
 
-    fun clear() = appender.list.clear()
+    fun clear() {
+        offset = appender.events().size
+    }
 
     override fun close() {
         loggers.forEach { it.detachAppender(appender) }
