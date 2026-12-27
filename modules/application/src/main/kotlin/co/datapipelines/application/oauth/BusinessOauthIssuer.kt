@@ -32,7 +32,7 @@ class BusinessOauthIssuer internal constructor(
     private val links = LinkSignIns(parts, reader)
     private val proofs = BusinessSignInProofs(parts, evidence, people, reader, links)
 
-    internal val business: OauthBackend = BusinessOauthRuntime(parts, people, selections, BusinessNativeGrant(parts, writer, mint))
+    internal val business: BusinessOauthBackend = BusinessOauthRuntime(parts, people, selections, BusinessNativeGrant(parts, writer, mint))
 
     /** The protocol routes of both sides. */
     val oauth: OauthBackend = SidedOauthBackend(system, business, systemResource)

@@ -69,10 +69,10 @@ class BusinessProtocolRoutesTest {
     private lateinit var backend: ScriptedSignIn
 
     @Autowired
-    private lateinit var issuer: OauthProtocolRoutesTest.ScriptedBackend
+    private lateinit var issuer: ScriptedBackend
 
     @Autowired
-    private lateinit var limiter: OauthProtocolRoutesTest.ScriptedLimiter
+    private lateinit var limiter: ScriptedLimiter
 
     @BeforeEach
     fun reset() {

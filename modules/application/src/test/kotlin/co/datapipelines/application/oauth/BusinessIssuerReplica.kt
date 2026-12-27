@@ -7,11 +7,12 @@ import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.BusinessUpstream
 import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.ClientEndpoint
 import co.datapipelines.auth.oauth.IssuerEndpoints
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
@@ -107,12 +108,12 @@ internal object NoSystemIssuer : OauthBackend {
 
     override fun authorize(
         request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
+        session: ManagementSessionReader,
     ): AuthorizeOutcome = error("the System issuer was asked")
 
     override fun resume(
         locator: String?,
-        signIn: PresentedSignIn?,
+        session: ManagementSessionReader,
     ): AuthorizeOutcome = error("the System issuer was asked")
 
     override fun token(
@@ -122,6 +123,7 @@ internal object NoSystemIssuer : OauthBackend {
 
     override fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
         correlationId: String,
     ): RevokeOutcome = error("the System issuer was asked")
 }

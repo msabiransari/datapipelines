@@ -3,15 +3,22 @@ package co.datapipelines.application.oauth
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
-import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.OauthSideBackend
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import java.util.UUID
+
+/** The Business half of the issuer. A management session means nothing to it, so it is never given one to read. */
+internal interface BusinessOauthBackend : OauthSideBackend {
+    fun authorize(request: AuthorizeRequest): AuthorizeOutcome
+}
 
 /**
  * One issuer over two sides that never read each other (#1239 §A.1). Exactly the System resource belongs to System; a request
@@ -20,7 +27,7 @@ import java.util.UUID
  */
 internal class SidedOauthBackend(
     private val system: OauthBackend,
-    private val business: OauthBackend,
+    private val business: BusinessOauthBackend,
     private val systemResource: String,
 ) : OauthBackend {
     override fun clientBudget(
@@ -35,13 +42,13 @@ internal class SidedOauthBackend(
 
     override fun authorize(
         request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = sideOf(request.resource).authorize(request, signIn)
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome = if (request.resource == systemResource) system.authorize(request, session) else business.authorize(request)
 
     override fun resume(
         locator: String?,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = system.resume(locator, signIn)
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome = system.resume(locator, session)
 
     override fun token(
         request: TokenRequest,
@@ -50,12 +57,13 @@ internal class SidedOauthBackend(
 
     override fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
         correlationId: String,
     ): RevokeOutcome {
-        val known = { side: OauthBackend -> side.clientBudget(request.clientId, request.assertion, ClientEndpoint.REVOKE) }
+        val known = { side: OauthSideBackend -> side.clientBudget(request.clientId, request.assertion, ClientEndpoint.REVOKE) }
         return when (known(system)) {
             is ClientBudget.Registered -> {
-                system.revoke(request, correlationId)
+                system.revoke(request, charge, correlationId)
             }
 
             ClientBudget.Unavailable -> {
@@ -63,10 +71,10 @@ internal class SidedOauthBackend(
             }
 
             ClientBudget.Unknown -> {
-                business.revoke(request, correlationId)
+                business.revoke(request, charge, correlationId)
             }
         }
     }
 
-    private fun sideOf(resource: String): OauthBackend = if (resource == systemResource) system else business
+    private fun sideOf(resource: String): OauthSideBackend = if (resource == systemResource) system else business
 }

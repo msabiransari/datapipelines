@@ -20,7 +20,6 @@ import org.springframework.core.env.Environment
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.access.intercept.AuthorizationFilter
-import org.springframework.security.web.authentication.logout.LogoutFilter
 import org.springframework.security.web.util.matcher.OrRequestMatcher
 
 /**
@@ -53,7 +52,10 @@ class OauthHttpConfiguration(
         addresses: ClientAddressResolver,
     ): OauthBudgets = OauthBudgets(limiter, authProperties.oauth, addresses::clientAddressOf)
 
-    /** `GET /oauth2/authorize`: the one protocol route that reads the management session, and only to know who is signed in. */
+    /**
+     * `GET /oauth2/authorize`: the one protocol route that may read the management session, and only to know who is signed in.
+     * No filter of this chain reads it: the System side asks for it after it verified the client and the return.
+     */
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE + AUTHORIZE_ORDER)
     fun oauthAuthorizeChain(
@@ -67,8 +69,7 @@ class OauthHttpConfiguration(
         http
             .protocolChain(door(endpoints, OauthDiscovery(endpoints, sides), budgets))
             .securityMatcher(OauthRoute.AUTHORIZE)
-            .addFilterBefore(filters.jwt, LogoutFilter::class.java)
-            .addFilterBefore(OauthEndpoints(backend, budgets, answers).authorize(), AuthorizationFilter::class.java)
+            .addFilterBefore(OauthEndpoints(backend, budgets, answers).authorize(filters.jwt::judge), AuthorizationFilter::class.java)
         return http.build()
     }
 

@@ -1,21 +1,20 @@
 package co.datapipelines.auth.oauth.web
 
-import co.datapipelines.auth.AuthAdmissionLimiter
 import co.datapipelines.auth.AuthAdmissionLimiter.Decision
+import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.MetadataLogins
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.SharedPostgres
 import co.datapipelines.auth.TestMfaSupport
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
-import co.datapipelines.auth.oauth.ClientEndpoint
 import co.datapipelines.auth.oauth.IssuerKeyFactory
 import co.datapipelines.auth.oauth.IssuerSigningKeyRepository
 import co.datapipelines.auth.oauth.IssuerSigningKeys
-import co.datapipelines.auth.oauth.OauthBackend
+import co.datapipelines.auth.oauth.ManagementSession
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthSide
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
@@ -29,6 +28,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.spyk
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -70,6 +70,12 @@ class OauthProtocolRoutesTest {
 
     @Autowired
     private lateinit var limiter: ScriptedLimiter
+
+    @Autowired
+    private lateinit var store: MfaRepository
+
+    @Autowired
+    private lateinit var jwt: JwtService
 
     @BeforeEach
     fun reset() {
@@ -118,13 +124,17 @@ class OauthProtocolRoutesTest {
 
     @Test
     fun `a code answer leaves by redirect with its state and issuer`() {
-        backend.onAuthorize = { _, _ -> AuthorizeOutcome.Code("$RETURN?a=1", "the-code", "s &#=1") }
+        val sessions = CopyOnWriteArrayList<ManagementSession>()
+        backend.onAuthorize = { _, session ->
+            sessions += session.read()
+            AuthorizeOutcome.Code("$RETURN?a=1", "the-code", "s &#=1")
+        }
         val answer = get("/oauth2/authorize?" + ordinary())
         answer.statusCode() shouldBe 302
         answer.header("Location") shouldBe "$RETURN?a=1&code=the-code&state=s%20%26%23%3D1&iss=https%3A%2F%2Fdp.example.com"
         answer.header("Cache-Control").orEmpty() shouldContain "no-store"
         answer.header("Referrer-Policy") shouldBe "no-referrer"
-        backend.signIns.single() shouldBe null
+        sessions shouldContainExactly listOf(ManagementSession.Absent)
         limiter.charged shouldContainExactly listOf("oauth-ip" to 10)
     }
 
@@ -156,6 +166,52 @@ class OauthProtocolRoutesTest {
         val other = get("/oauth2/authorize", "Cookie" to "__Host-dp_oauth_attempt=${"B".repeat(43)}")
         other.statusCode() shouldBe 302
         other.header("Location").orEmpty() shouldContain "/dashboard"
+    }
+
+    @Test
+    fun `the route itself never reads, judges or clears a management session`() {
+        val sessions = ScriptedSessions(store, jwt)
+        backend.onAuthorize = { request, _ ->
+            if (request.resource == BUSINESS) AuthorizeOutcome.UpstreamRequired(PROVIDER, LOCATOR, 600) else INVALID_SIDE
+        }
+        val queries =
+            listOf(
+                "?" + form(authorizeForm() + ("resource" to BUSINESS)),
+                "?" + form(authorizeForm() + ("resource" to "https://nobody.example.test/")),
+                "?" + ordinary() + "&prompt=login",
+                "",
+            )
+        val expected = queries.map { answerOf(get("/oauth2/authorize$it")) }
+        expected.map { it.first } shouldContainExactly listOf(302, 400, 400, 302)
+        listOf(sessions::live, sessions::over, sessions::impaired).forEach { become ->
+            become()
+            queries.map { answerOf(get("/oauth2/authorize$it", "Cookie" to sessions.cookie)) } shouldContainExactly expected
+            sessions.verifyReads(0)
+        }
+    }
+
+    /** Everything of an answer that could depend on who is signed in. */
+    private fun answerOf(response: HttpResponse<String>) =
+        Triple(response.statusCode(), response.header("Location"), response.body() to response.headers().allValues("Set-Cookie"))
+
+    @Test
+    fun `a session is judged once when it is asked for, cleared only when it is over`() {
+        val sessions = ScriptedSessions(store, jwt)
+        val read = CopyOnWriteArrayList<ManagementSession>()
+        backend.onAuthorize = { _, session ->
+            read += session.read()
+            INVALID_SIDE
+        }
+        val cleared =
+            listOf(sessions::live, sessions::over, sessions::impaired).map { become ->
+                become()
+                val answer = get("/oauth2/authorize?" + ordinary(), "Cookie" to sessions.cookie)
+                sessions.verifyReads(1)
+                answer.headers().allValues("Set-Cookie").filter { it.startsWith("dp_session=;") }.size
+            }
+        cleared shouldContainExactly listOf(0, 1, 0)
+        (read[0] as ManagementSession.Present).signIn.pin.ceremonyId shouldBe sessions.signIn
+        read.drop(1) shouldContainExactly listOf(ManagementSession.Absent, ManagementSession.Unavailable)
     }
 
     private fun nothing(): AuthorizeOutcome = AuthorizeOutcome.NothingToResume
@@ -347,18 +403,56 @@ class OauthProtocolRoutesTest {
     }
 
     @Test
-    fun `a revocation pays both budgets and says nothing about the token`() {
+    fun `a revocation pays with its address, tells its registered page the answer and says nothing about the token`() {
         backend.payer = ClientBudget.Registered(CLIENT, ORIGIN)
         val answer = post("/oauth2/revoke", revokeForm(), "Origin" to ORIGIN)
         answer.statusCode() shouldBe 200
         json(answer) shouldContainExactly emptyMap()
         answer.header("Access-Control-Allow-Origin") shouldBe ORIGIN
-        limiter.charged shouldContainExactly listOf("oauth-ip" to 10, "oauth-client" to 60)
+        answer.headers().allValues("Vary") shouldContainExactly listOf("Origin")
+        limiter.charged shouldContainExactly listOf("oauth-ip" to 10)
 
         limiter.reset()
         backend.reset()
         post("/oauth2/revoke", revokeForm()).statusCode() shouldBe 200
         limiter.charged shouldContainExactly listOf("oauth-ip" to 10)
+    }
+
+    @Test
+    fun `the client of a revocation pays once and only when the issuer finds something to end`() {
+        backend.payer = ClientBudget.Registered(CLIENT, ORIGIN)
+        backend.onRevoke = { charge ->
+            when (val paid = List(2) { charge.charge(CLIENT) }.first()) {
+                Decision.Allowed -> RevokeOutcome.Done
+                is Decision.Exhausted -> RevokeOutcome.Refused(OauthError.RATE_LIMITED, paid.retryAfterSeconds)
+                is Decision.Unavailable -> RevokeOutcome.Refused(OauthError.TEMPORARILY_UNAVAILABLE)
+            }
+        }
+        post("/oauth2/revoke", revokeForm()).statusCode() shouldBe 200
+        limiter.charged shouldContainExactly listOf("oauth-ip" to 10, "oauth-client" to 60)
+
+        limiter.decide = { bucket -> if (bucket == "oauth-client") Decision.Exhausted(23) else Decision.Allowed }
+        val limited = post("/oauth2/revoke", revokeForm(), "Origin" to ORIGIN)
+        limited.statusCode() shouldBe 429
+        limited.header("Retry-After") shouldBe "23"
+        limited.header("Access-Control-Allow-Origin") shouldBe ORIGIN
+        json(limited) shouldContainExactly mapOf("error" to "rate_limited")
+        limiter.decide = { bucket -> if (bucket == "oauth-client") Decision.Unavailable("down") else Decision.Allowed }
+        json(post("/oauth2/revoke", revokeForm())) shouldContainExactly mapOf("error" to "temporarily_unavailable")
+    }
+
+    @Test
+    fun `a revocation that cannot be charged to its address or whose payer cannot be read ends nothing`() {
+        backend.payer = ClientBudget.Registered(CLIENT, ORIGIN)
+        limiter.decide = { bucket -> if (bucket == "oauth-ip") Decision.Unavailable("down") else Decision.Allowed }
+        post("/oauth2/revoke", revokeForm()).statusCode() shouldBe 503
+        backend.payerReads.get() shouldBe 0
+
+        limiter.reset()
+        backend.payer = ClientBudget.Unavailable
+        post("/oauth2/revoke", revokeForm()).statusCode() shouldBe 503
+        limiter.charged shouldContainExactly listOf("oauth-ip" to 10)
+        backend.calls.shouldBeEmpty()
     }
 
     @Test
@@ -368,6 +462,7 @@ class OauthProtocolRoutesTest {
         answer.statusCode() shouldBe 400
         answer.header("Access-Control-Allow-Origin") shouldBe null
         backend.calls.filterIsInstance<RevokeRequest>().shouldBeEmpty()
+        limiter.charged shouldContainExactly listOf("oauth-ip" to 10)
 
         json(post("/oauth2/revoke", revokeForm() + ("token_type_hint" to "refresh_token"))) shouldContainExactly
             mapOf("error" to "unsupported_token_type")
@@ -516,90 +611,6 @@ class OauthProtocolRoutesTest {
 
     private fun revokeForm() = mapOf("token" to "a.b.c", "client_id" to CLIENT.toString())
 
-    /** Records what reaches it and answers as scripted. */
-    class ScriptedBackend : OauthBackend {
-        val calls = CopyOnWriteArrayList<Any>()
-        val signIns = CopyOnWriteArrayList<PresentedSignIn?>()
-
-        @Volatile lateinit var payer: ClientBudget
-
-        @Volatile lateinit var onAuthorize: (AuthorizeRequest, PresentedSignIn?) -> AuthorizeOutcome
-
-        @Volatile lateinit var onResume: (String?, PresentedSignIn?) -> AuthorizeOutcome
-
-        @Volatile lateinit var onToken: (TokenRequest) -> TokenOutcome
-
-        init {
-            reset()
-        }
-
-        fun reset() {
-            calls.clear()
-            signIns.clear()
-            payer = ClientBudget.Unknown
-            onAuthorize = { _, _ -> AuthorizeOutcome.Local(OauthError.INVALID_REQUEST) }
-            onResume = { _, _ -> AuthorizeOutcome.NothingToResume }
-            onToken = { TokenOutcome.Issued(CLIENT, "header.claims.signature", 900, "workspace") }
-        }
-
-        override fun clientBudget(
-            clientId: UUID?,
-            assertion: String?,
-            endpoint: ClientEndpoint,
-        ): ClientBudget = payer
-
-        override fun authorize(
-            request: AuthorizeRequest,
-            signIn: PresentedSignIn?,
-        ): AuthorizeOutcome {
-            calls += request
-            signIns.add(signIn)
-            return onAuthorize(request, signIn)
-        }
-
-        override fun resume(
-            locator: String?,
-            signIn: PresentedSignIn?,
-        ): AuthorizeOutcome = onResume(locator, signIn)
-
-        override fun token(
-            request: TokenRequest,
-            correlationId: String,
-        ): TokenOutcome {
-            calls += request
-            return onToken(request)
-        }
-
-        override fun revoke(
-            request: RevokeRequest,
-            correlationId: String,
-        ): RevokeOutcome {
-            calls += request
-            return RevokeOutcome.Done
-        }
-    }
-
-    /** Records each charge by bucket and limit, and decides as scripted. */
-    class ScriptedLimiter : AuthAdmissionLimiter {
-        val charged = CopyOnWriteArrayList<Pair<String, Int>>()
-
-        @Volatile var decide: (String) -> Decision = { Decision.Allowed }
-
-        fun reset() {
-            charged.clear()
-            decide = { Decision.Allowed }
-        }
-
-        override fun tryAcquire(
-            bucket: String,
-            key: String,
-            limitPerMinute: Int,
-        ): Decision {
-            charged += bucket to limitPerMinute
-            return decide(bucket)
-        }
-    }
-
     @TestConfiguration
     class Issuer {
         @Bean
@@ -608,6 +619,10 @@ class OauthProtocolRoutesTest {
         @Bean
         @Primary
         fun scriptedLimiter() = ScriptedLimiter()
+
+        @Bean
+        @Primary
+        fun spiedMfaRepository(jdbc: NamedParameterJdbcTemplate): MfaRepository = spyk(MfaRepository(jdbc))
 
         @Bean(OauthHttpConfiguration.SYSTEM_KEYS)
         fun systemIssuerSigningKeys(jdbc: NamedParameterJdbcTemplate): IssuerSigningKeys =
@@ -625,7 +640,10 @@ class OauthProtocolRoutesTest {
         const val TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
         val SELECTORS = listOf("workspace_id", "backend_id", "kid", "resource_id", "operation_id", "version", "channel", "action")
         val LOCATOR = "L".repeat(43)
-        val CLIENT: UUID = UUID.fromString("5f0c1c1e-52a5-4c0f-9a51-0c6d2f6b7a11")
+        const val BUSINESS = "https://dp.example.com/api/business/v1/"
+        const val PROVIDER = "https://idp.example.test/authorize?x=1"
+        val INVALID_SIDE = AuthorizeOutcome.Local(OauthError.INVALID_TARGET)
+        val CLIENT: UUID = ScriptedBackend.CLIENT
         val MAPPER = ObjectMapper()
 
         val HTTP: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build()

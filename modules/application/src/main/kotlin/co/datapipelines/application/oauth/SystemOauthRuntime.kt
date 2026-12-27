@@ -4,10 +4,11 @@ import co.datapipelines.auth.OauthSystemClientRow
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
@@ -63,13 +64,13 @@ internal class SystemOauthRuntime(
 
     override fun authorize(
         request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = request.pickup?.let { pickups.authorize(request, it, signIn) } ?: authorization.authorize(request, signIn)
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome = request.pickup?.let { pickups.authorize(request, it, session) } ?: authorization.authorize(request, session)
 
     override fun resume(
         locator: String?,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = authorization.resume(locator, signIn)
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome = authorization.resume(locator, session)
 
     override fun token(
         request: TokenRequest,
@@ -100,8 +101,9 @@ internal class SystemOauthRuntime(
 
     override fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
         correlationId: String,
-    ): RevokeOutcome = revocation.revoke(request, correlationId)
+    ): RevokeOutcome = revocation.revoke(request, charge, correlationId)
 
     private companion object {
         val PUBLIC_KINDS = setOf("browser", "native")

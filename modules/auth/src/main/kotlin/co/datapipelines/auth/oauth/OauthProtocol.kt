@@ -1,5 +1,6 @@
 package co.datapipelines.auth.oauth
 
+import co.datapipelines.auth.AuthAdmissionLimiter
 import co.datapipelines.auth.LoginBindingPin
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ProviderPin
@@ -175,6 +176,32 @@ data class PresentedSignIn(
     val bindingPin: LoginBindingPin?,
 )
 
+/** What the management cookie of a request turned out to be. */
+sealed interface ManagementSession {
+    data class Present(
+        val signIn: PresentedSignIn,
+    ) : ManagementSession
+
+    /** None was presented, or the one that was presented is over and its cookie is cleared. */
+    data object Absent : ManagementSession
+
+    /** Nobody can say now; the cookie stays. */
+    data object Unavailable : ManagementSession
+}
+
+/**
+ * Reads, judges and where it is over clears the management session of one request (#1239 §A.1). Nothing of it happens before
+ * [read]: a System step calls it once, after it verified the client, the resource and the return, and no Business step has it.
+ */
+fun interface ManagementSessionReader {
+    fun read(): ManagementSession
+}
+
+/** Charges the allowance of the client a request authenticated, at most once per request. */
+fun interface ClientCharge {
+    fun charge(clientId: UUID): AuthAdmissionLimiter.Decision
+}
+
 /** A syntactically valid authorization request. Nothing in it is trusted yet. */
 data class AuthorizeRequest(
     val clientId: UUID,
@@ -339,6 +366,7 @@ sealed interface RevokeOutcome {
 
     data class Refused(
         val error: OauthError,
+        val retryAfterSeconds: Long? = null,
     ) : RevokeOutcome
 }
 
@@ -359,8 +387,8 @@ sealed interface ClientBudget {
 /** The two routes a client authenticates at; each is the only audience of an assertion presented to it. */
 enum class ClientEndpoint { TOKEN, REVOKE }
 
-/** The issuer behind the protocol routes; `application` implements it, one half per side (#1239 §A.1 to §A.4). */
-interface OauthBackend {
+/** What either side of the issuer answers without a management session (#1239 §A.1 to §A.4). */
+interface OauthSideBackend {
     /** Names the payer before any work: a public client by its registration, a confidential one only by a valid [assertion]. */
     fun clientBudget(
         clientId: UUID?,
@@ -368,24 +396,29 @@ interface OauthBackend {
         endpoint: ClientEndpoint,
     ): ClientBudget
 
-    fun authorize(
-        request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome
-
-    /** Continues the attempt whose [locator] this browser holds, for the sign-in that completed its login. */
-    fun resume(
-        locator: String?,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome
-
     fun token(
         request: TokenRequest,
         correlationId: String,
     ): TokenOutcome
 
+    /** Asks [charge] once for a revocation that still has something of the client's own to end, before it ends anything. */
     fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
         correlationId: String,
     ): RevokeOutcome
+}
+
+/** The issuer behind the protocol routes; `application` implements it, one half per side. */
+interface OauthBackend : OauthSideBackend {
+    fun authorize(
+        request: AuthorizeRequest,
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome
+
+    /** Continues the attempt whose [locator] this browser holds, for the sign-in that completed its login. */
+    fun resume(
+        locator: String?,
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome
 }

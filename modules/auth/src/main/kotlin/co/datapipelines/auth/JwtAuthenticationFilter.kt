@@ -1,5 +1,8 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.ManagementSession
+import co.datapipelines.auth.oauth.PresentedSignIn
+import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.SignOutEvidence
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
@@ -56,6 +59,29 @@ class JwtAuthenticationFilter(
         }
         authenticateBusinessIfEligible(request, hadSystemCredential)
         filterChain.doFilter(request, response)
+    }
+
+    /**
+     * The same judgement for a route whose chain does not run this filter, made when its handler asks (#1239 §A.1): the same
+     * rules, the same clearing of a rejected cookie, and an unreadable authority keeps it.
+     */
+    fun judge(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+    ): ManagementSession {
+        val jwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        if (jwt.isNullOrBlank()) return ManagementSession.Absent
+        authenticate(jwt, request, response)
+        if (request.getAttribute(AuthAttributes.AUTH_ERROR) is AuthorizationUnavailableException) return ManagementSession.Unavailable
+        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+        return principal?.signIn()?.let(ManagementSession::Present) ?: ManagementSession.Absent
+    }
+
+    private fun AuthenticatedPrincipal.signIn(): PresentedSignIn? {
+        val ceremony = ceremonyId ?: return null
+        val epoch = mfaEpoch ?: return null
+        val method = loginMethod ?: return null
+        return PresentedSignIn(SignInPin(userId, ceremony, epoch), method, providerPin, bindingPin)
     }
 
     private fun authenticateBusinessIfEligible(

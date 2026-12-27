@@ -4,6 +4,8 @@ import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.DelegationSelectors
+import co.datapipelines.auth.oauth.ManagementSession
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.NewSystemAttempt
 import co.datapipelines.auth.oauth.NewSystemCode
 import co.datapipelines.auth.oauth.OauthError
@@ -40,7 +42,7 @@ internal class SystemPickupFlow(
     fun authorize(
         request: AuthorizeRequest,
         asked: DelegationSelectors,
-        signIn: PresentedSignIn?,
+        session: ManagementSessionReader,
     ): AuthorizeOutcome {
         val read =
             parts.transactions.read {
@@ -64,10 +66,18 @@ internal class SystemPickupFlow(
                 }
             }
         val step =
-            if (signIn == null) {
-                Step.Refused(DENIED, "pickup_without_sign_in")
-            } else {
-                parts.gated { active, clearance -> issue(active, clearance, request, verified, signIn) }
+            when (val presented = session.read()) {
+                ManagementSession.Unavailable -> {
+                    Step.Done(AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE))
+                }
+
+                ManagementSession.Absent -> {
+                    Step.Refused(DENIED, "pickup_without_sign_in")
+                }
+
+                is ManagementSession.Present -> {
+                    parts.gated { active, clearance -> issue(active, clearance, request, verified, presented.signIn) }
+                }
             }
         return when (step) {
             is Step.Done -> {

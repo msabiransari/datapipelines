@@ -1,5 +1,7 @@
 package co.datapipelines.application.oauth
 
+import co.datapipelines.auth.AuthAdmissionLimiter.Decision
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthTrigger
 import co.datapipelines.auth.oauth.RevokeOutcome
@@ -9,8 +11,8 @@ import java.util.UUID
 
 /**
  * RFC 7009 for the tokens of one side (#1239 §A.4). The client is authenticated first. An unknown, foreign, expired or already ended
- * token then answers exactly like a revoked one; only a closure of the client's own token that cannot finish yet is told
- * apart, so the client knows to repeat it.
+ * token then answers exactly like a revoked one and costs its client nothing; only a closure of the client's own token that
+ * cannot finish yet, or that the client's allowance does not cover now, is told apart, so the client knows to repeat it.
  */
 internal class OauthRevocationFlow(
     private val transactions: OauthTransactions,
@@ -19,39 +21,50 @@ internal class OauthRevocationFlow(
 ) {
     fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
+        correlationId: String,
+    ): RevokeOutcome =
+        when (val owned = transactions.run { Owned(ownedGrant(request, authenticate(request))) }) {
+            is Step.Refused -> refused(owned)
+            is Step.Unavailable -> LATER
+            is Step.Done -> owned.value.grant?.let { end(it, charge, correlationId) } ?: RevokeOutcome.Done
+        }
+
+    /** Only a grant with something left to end costs its client: a retry of a settled revocation always gets its answer. */
+    private fun end(
+        grant: OwnedGrantRef,
+        charge: ClientCharge,
         correlationId: String,
     ): RevokeOutcome {
-        val owned = transactions.run { Owned(ownedGrant(request, authenticate(request))) }
-        val step =
-            when (owned) {
-                is Step.Refused -> {
-                    owned
-                }
-
-                is Step.Unavailable -> {
-                    owned
-                }
-
-                is Step.Done -> {
-                    val grant = owned.value.grant ?: return RevokeOutcome.Done
-                    if (grant.delegated) return RevokeOutcome.Refused(OauthError.UNSUPPORTED_TOKEN_TYPE)
-                    ending.end(OauthTrigger.TOKEN_REVOKE, grant.id, grant.familyId, correlationId)
-                }
-            }
-        return when (step) {
-            is Step.Done -> {
-                RevokeOutcome.Done
-            }
-
-            is Step.Unavailable -> {
-                RevokeOutcome.Refused(OauthError.TEMPORARILY_UNAVAILABLE)
-            }
-
-            is Step.Refused -> {
-                SystemOauthParts.noteRefusal("revoke", step.error, step.reason)
-                RevokeOutcome.Refused(step.error)
-            }
+        if (grant.delegated) return RevokeOutcome.Refused(OauthError.UNSUPPORTED_TOKEN_TYPE)
+        return when (val over = ending.over(grant.familyId)) {
+            is Step.Refused -> refused(over)
+            is Step.Unavailable -> LATER
+            is Step.Done -> if (over.value) RevokeOutcome.Done else endPaid(grant, charge, correlationId)
         }
+    }
+
+    private fun endPaid(
+        grant: OwnedGrantRef,
+        charge: ClientCharge,
+        correlationId: String,
+    ): RevokeOutcome =
+        when (val paid = charge.charge(grant.clientId)) {
+            is Decision.Exhausted -> RevokeOutcome.Refused(OauthError.RATE_LIMITED, paid.retryAfterSeconds)
+            is Decision.Unavailable -> LATER
+            Decision.Allowed -> answer(ending.end(OauthTrigger.TOKEN_REVOKE, grant.id, grant.familyId, correlationId))
+        }
+
+    private fun answer(step: Step<Unit>): RevokeOutcome =
+        when (step) {
+            is Step.Done -> RevokeOutcome.Done
+            is Step.Unavailable -> LATER
+            is Step.Refused -> refused(step)
+        }
+
+    private fun refused(step: Step.Refused): RevokeOutcome {
+        SystemOauthParts.noteRefusal("revoke", step.error, step.reason)
+        return RevokeOutcome.Refused(step.error)
     }
 
     private class Owned(
@@ -78,6 +91,7 @@ internal class OauthRevocationFlow(
     ): OwnedGrantRef? = side.grantOf(request.token)?.takeIf { it.clientId == clientId }
 
     private companion object {
+        val LATER = RevokeOutcome.Refused(OauthError.TEMPORARILY_UNAVAILABLE)
         val PUBLIC_KINDS = setOf("browser", "native")
     }
 }

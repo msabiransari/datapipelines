@@ -3,6 +3,8 @@ package co.datapipelines.application.oauth
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
+import co.datapipelines.auth.oauth.ManagementSession
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.NewSystemAttempt
 import co.datapipelines.auth.oauth.NewSystemCode
 import co.datapipelines.auth.oauth.OauthError
@@ -27,8 +29,9 @@ import java.util.UUID
  * `GET /oauth2/authorize` for an ordinary System sign-in (#1239 §A.1).
  *
  * The registration, the return and the resource are checked first; until they hold, every answer stays on this server. From
- * then on a refusal goes to that verified return. A live management session gets its code at once; without one the verified
- * request waits in an attempt, bound to this browser, until the same login completes its second factor.
+ * then on a refusal goes to that verified return, and only then is the management session of the browser read: whoever sends
+ * an unverified request learns nothing about it and changes nothing in it. A live session gets its code at once; without one
+ * the verified request waits in an attempt, bound to this browser, until the same login completes its second factor.
  */
 internal class SystemAuthorizationFlow(
     private val parts: SystemOauthParts,
@@ -36,27 +39,28 @@ internal class SystemAuthorizationFlow(
 ) {
     fun authorize(
         request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
+        session: ManagementSessionReader,
     ): AuthorizeOutcome {
         val client =
             when (val read = clientOf(request.clientId, request.resource, request.redirectUri)) {
                 is Step.Done -> read.value
                 is Step.Refused -> return local(read)
-                is Step.Unavailable -> return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
+                is Step.Unavailable -> return LATER
             }
+        val shape = parts.transactions.read { requireShape(request, client) }
         val step =
-            when (val shape = parts.transactions.read { requireShape(request, client) }) {
-                is Step.Refused -> {
-                    shape
-                }
+            shape.then {
+                when (val presented = session.read()) {
+                    ManagementSession.Unavailable -> {
+                        Step.Done(LATER)
+                    }
 
-                is Step.Unavailable -> {
-                    shape
-                }
+                    ManagementSession.Absent -> {
+                        parts.gated { _, clearance -> beginLogin(request, client, clearance) }
+                    }
 
-                is Step.Done -> {
-                    parts.gated { active, clearance ->
-                        if (signIn == null) beginLogin(request, client, clearance) else issueNow(active, clearance, request, client, signIn)
+                    is ManagementSession.Present -> {
+                        parts.gated { active, clearance -> issueNow(active, clearance, request, client, presented.signIn) }
                     }
                 }
             }
@@ -66,31 +70,51 @@ internal class SystemAuthorizationFlow(
     /** Continues after a login. Anything but this browser's own pending attempt for this very sign-in leaves no trace. */
     fun resume(
         locator: String?,
-        signIn: PresentedSignIn?,
+        session: ManagementSessionReader,
     ): AuthorizeOutcome {
-        if (locator == null || signIn == null) return AuthorizeOutcome.NothingToResume
-        val found = parts.transactions.read { Found(parts.attempts.findByLocator(OpaqueSecrets.locatorDigest(locator))) }
-        if (found is Step.Unavailable) return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
-        val attempt =
-            (found as? Step.Done)?.value?.attempt?.takeIf {
-                it.pending && it.purpose == OauthPurpose.ORDINARY && it.signIn == signIn.pin
-            } ?: return AuthorizeOutcome.NothingToResume
-        return resume(attempt, signIn)
+        if (locator == null) return AuthorizeOutcome.NothingToResume
+        return when (val found = parts.transactions.read { Found(parts.attempts.findByLocator(OpaqueSecrets.locatorDigest(locator))) }) {
+            is Step.Unavailable -> LATER
+            is Step.Refused -> AuthorizeOutcome.NothingToResume
+            is Step.Done -> found.value.attempt?.takeIf(::continues)?.let { resume(it, session) } ?: AuthorizeOutcome.NothingToResume
+        }
     }
+
+    private fun continues(attempt: SystemAttempt): Boolean =
+        attempt.pending && attempt.purpose == OauthPurpose.ORDINARY && attempt.signIn != null
 
     private class Found(
         val attempt: SystemAttempt?,
     )
 
+    /** The stored request must still stand by itself before the session that would complete it is read. */
     private fun resume(
+        attempt: SystemAttempt,
+        session: ManagementSessionReader,
+    ): AuthorizeOutcome =
+        when (val read = clientOf(attempt.clientId, attempt.resource, attempt.redirectUri)) {
+            is Step.Refused -> {
+                local(read)
+            }
+
+            is Step.Unavailable -> {
+                LATER
+            }
+
+            is Step.Done -> {
+                when (val presented = session.read()) {
+                    ManagementSession.Unavailable -> LATER
+                    ManagementSession.Absent -> AuthorizeOutcome.NothingToResume
+                    is ManagementSession.Present -> resumeFor(attempt, presented.signIn)
+                }
+            }
+        }
+
+    private fun resumeFor(
         attempt: SystemAttempt,
         signIn: PresentedSignIn,
     ): AuthorizeOutcome {
-        when (val read = clientOf(attempt.clientId, attempt.resource, attempt.redirectUri)) {
-            is Step.Done -> Unit
-            is Step.Refused -> return local(read)
-            is Step.Unavailable -> return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
-        }
+        if (attempt.signIn != signIn.pin) return AuthorizeOutcome.NothingToResume
         val state = parts.sealer.open(attempt.stateSealed, attemptContext(attempt.id))
         val pins = SystemFlowPinsCodec.decode(attempt.pinsJson)
         val step =
@@ -323,5 +347,8 @@ internal class SystemAuthorizationFlow(
         fun attemptContext(id: UUID): String = "oauth-attempt-state:$id"
 
         private const val OPERATION = "authorize"
+
+        /** Nothing is verified yet, or nobody can say who is signed in: the answer stays here and the browser may repeat. */
+        private val LATER = AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
     }
 }

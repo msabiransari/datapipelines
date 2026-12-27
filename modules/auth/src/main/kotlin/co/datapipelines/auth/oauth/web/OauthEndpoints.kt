@@ -1,30 +1,28 @@
 package co.datapipelines.auth.oauth.web
 
-import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.AuthErrorWriter
-import co.datapipelines.auth.AuthenticatedPrincipal
-import co.datapipelines.auth.AuthorizationUnavailableException
 import co.datapipelines.auth.oauth.AttemptCookie
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.ClientEndpoint
+import co.datapipelines.auth.oauth.ManagementSession
+import co.datapipelines.auth.oauth.ManagementSessionReader
 import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OauthPaths
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
-import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import jakarta.servlet.Filter
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.MDC
 import org.springframework.security.authentication.AbstractAuthenticationToken
 import org.springframework.security.authentication.AuthenticationManager
 import org.springframework.security.core.authority.AuthorityUtils
-import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.oauth2.core.AuthorizationGrantType
 import org.springframework.security.oauth2.core.OAuth2AccessToken
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException
@@ -99,7 +97,17 @@ class OauthEndpoints(
         val resumed: Boolean,
     )
 
-    fun authorize(): Filter =
+    /** [judge] reads the management session of a request; it is only handed on, and the System side decides when to use it. */
+    fun authorize(judge: (HttpServletRequest, HttpServletResponse) -> ManagementSession): Filter {
+        val endpoint = authorizeEndpoint()
+        return Filter { request, response, chain ->
+            val reader = ManagementSessionReader { judge(request as HttpServletRequest, response as HttpServletResponse) }
+            request.setAttribute(SESSION, reader)
+            endpoint.doFilter(request, response, chain)
+        }
+    }
+
+    private fun authorizeEndpoint(): Filter =
         OAuth2AuthorizationEndpointFilter(
             AuthenticationManager { asked ->
                 val exchange = asked.asExchange()
@@ -120,21 +128,8 @@ class OauthEndpoints(
         http: HttpServletRequest,
         request: AuthorizeRequest?,
     ): AuthorizeOutcome {
-        if (http.getAttribute(AuthAttributes.AUTH_ERROR) is AuthorizationUnavailableException) {
-            return AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
-        }
-        val signIn = presentedSignIn()
-        return if (request == null) backend.resume(AttemptCookie.read(http), signIn) else backend.authorize(request, signIn)
-    }
-
-    /** The management session the login chain's own filter verified on this request, or null when there is none. */
-    private fun presentedSignIn(): PresentedSignIn? {
-        val principal = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal ?: return null
-        val ceremony = principal.ceremonyId
-        val epoch = principal.mfaEpoch
-        val method = principal.loginMethod
-        if (ceremony == null || epoch == null || method == null) return null
-        return PresentedSignIn(SignInPin(principal.userId, ceremony, epoch), method, principal.providerPin, principal.bindingPin)
+        val session = http.getAttribute(SESSION) as ManagementSessionReader
+        return if (request == null) backend.resume(AttemptCookie.read(http), session) else backend.authorize(request, session)
     }
 
     fun token(): Filter =
@@ -206,9 +201,10 @@ class OauthEndpoints(
             AuthenticationManager { asked ->
                 val exchange = asked.asExchange()
                 val request = exchange.value as RevokeRequest
-                chargeRevoke(exchange.request, request)
-                when (val outcome = backend.revoke(request, correlationId())) {
-                    is RevokeOutcome.Refused -> throw OauthRefusal(outcome.error)
+                nameRevoker(exchange.request, request)
+                val charge = ClientCharge { client -> budgets.askClient(exchange.request, client) }
+                when (val outcome = backend.revoke(request, charge, correlationId())) {
+                    is RevokeOutcome.Refused -> throw OauthRefusal(outcome.error, outcome.retryAfterSeconds)
                     RevokeOutcome.Done -> exchange
                 }
             },
@@ -222,15 +218,18 @@ class OauthEndpoints(
             setAuthenticationFailureHandler(failure())
         }
 
-    /** The address already paid at the door; a client the store knows pays its own budget as well. */
-    private fun chargeRevoke(
+    /**
+     * The address already paid at the door. A client the store knows may read the answer from its registered origin only; its
+     * own allowance is charged later, by the side that finds something of the client's to end.
+     */
+    private fun nameRevoker(
         http: HttpServletRequest,
         request: RevokeRequest,
     ) {
         val payer = backend.clientBudget(request.clientId, request.assertion, ClientEndpoint.REVOKE)
         if (payer is ClientBudget.Unavailable) refuseRequest(OauthError.TEMPORARILY_UNAVAILABLE)
         if (payer !is ClientBudget.Registered) return
-        named(http, payer)
+        OauthBrowserOrigin.remember(http, payer)
         val origin = OauthForms.originOf(http)
         if (origin != null && origin != payer.origin) refuseRequest()
     }
@@ -261,6 +260,8 @@ class OauthEndpoints(
     private fun correlationId(): String = MDC.get(MDC_CORRELATION)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
 
     private companion object {
+        /** The request attribute that carries the reader of this request's management session. */
+        const val SESSION = "co.datapipelines.auth.oauth.session"
         const val ISSUED_TYPE = "issued_token_type"
         const val MDC_CORRELATION = AuthErrorWriter.MDC_KEY
     }

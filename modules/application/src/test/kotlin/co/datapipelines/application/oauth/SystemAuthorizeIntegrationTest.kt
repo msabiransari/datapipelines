@@ -3,8 +3,10 @@ package co.datapipelines.application.oauth
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.oauth.AuthorizeOutcome
+import co.datapipelines.auth.oauth.ManagementSession
 import co.datapipelines.auth.oauth.OauthError
 import co.datapipelines.auth.oauth.OpaqueSecrets
+import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.SignInPin
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.authorization.ClientSideVerdict
@@ -209,6 +211,127 @@ class SystemAuthorizeIntegrationTest {
         }
     }
 
+    @Test
+    fun `the management session is read once, and only for a request that is verified and well formed`() {
+        SystemOauthWorld().use { world ->
+            val signIn = world.signIn()
+            val other = world.client("mcp_browser", "browser", SystemOauthWorld.ORIGIN, listOf(SystemOauthWorld.REDIRECT))
+            val unread =
+                listOf(
+                    world.authorizeRequest(clientId = UUID.randomUUID()) to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
+                    world.authorizeRequest(clientId = world.service) to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
+                    world.authorizeRequest(redirect = "${SystemOauthWorld.REDIRECT}/") to AuthorizeOutcome.Local(OauthError.INVALID_REQUEST),
+                    world.authorizeRequest(resource = BUSINESS) to AuthorizeOutcome.Local(OauthError.INVALID_TARGET),
+                    world.authorizeRequest(scope = "system") to returned(OauthError.INVALID_SCOPE),
+                    world.authorizeRequest(clientId = other, workspaceId = world.workspace) to returned(OauthError.INVALID_REQUEST),
+                )
+            unread.forEach { (request, answer) ->
+                sessions(signIn).forEach { session ->
+                    world.replicaA.backend.authorize(request, session) shouldBe answer
+                    session.reads shouldBe 0
+                }
+            }
+            world.assertNothingWritten()
+
+            val (present, absent, unavailable) = sessions(signIn)
+            world.replicaA.backend
+                .authorize(world.authorizeRequest(), present)
+                .shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            world.replicaA.backend
+                .authorize(world.authorizeRequest(), absent)
+                .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
+            world.replicaA.backend.authorize(world.authorizeRequest(), unavailable) shouldBe LATER
+            listOf(present, absent, unavailable).map { it.reads } shouldBe listOf(1, 1, 1)
+            world.count("oauth_attempts") shouldBe 2
+        }
+    }
+
+    @Test
+    fun `a pickup reads the management session once, after its client, its return and its selectors`() {
+        SystemDelegationWorld().use { world ->
+            val base = world.base
+            val other = base.client("mcp_browser", "browser", SystemOauthWorld.ORIGIN, listOf(SystemOauthWorld.REDIRECT))
+            val before = base.count("oauth_attempts")
+            val unread =
+                listOf(
+                    world.pickupRequest().copy(clientId = UUID.randomUUID()) to OauthError.INVALID_REQUEST,
+                    world.pickupRequest().copy(redirectUri = "${SystemOauthWorld.REDIRECT}/") to OauthError.INVALID_REQUEST,
+                    world.pickupRequest().copy(clientId = other) to OauthError.INVALID_TARGET,
+                    world.pickupRequest { it.copy(channel = "FAX") } to OauthError.INVALID_REQUEST,
+                )
+            unread.forEach { (request, error) ->
+                sessions(world.signIn).forEach { session ->
+                    base.replicaA.backend.authorize(request, session) shouldBe AuthorizeOutcome.Local(error)
+                    session.reads shouldBe 0
+                }
+            }
+            val (present, absent, unavailable) = sessions(world.signIn)
+            val reasons =
+                reasonsDuring {
+                    base.replicaA.backend.authorize(world.pickupRequest(), absent) shouldBe returned(OauthError.ACCESS_DENIED)
+                }
+            reasons shouldBe listOf("pickup_without_sign_in")
+            base.replicaA.backend.authorize(world.pickupRequest(), unavailable) shouldBe LATER
+            base.count("oauth_attempts") shouldBe before
+            val code =
+                base.replicaA.backend
+                    .authorize(world.pickupRequest(), present)
+                    .shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            world.token(world.redemption(code.code)).shouldBeInstanceOf<TokenOutcome.Subject>()
+            listOf(present, absent, unavailable).map { it.reads } shouldBe listOf(1, 1, 1)
+        }
+    }
+
+    @Test
+    fun `a continued attempt reads the management session once, and only while its own request still stands`() {
+        SystemDelegationWorld().use { delegation ->
+            val world = delegation.base
+            val signIn = world.signIn()
+            val unbound = world.waiting()
+            val completed = world.waiting().also { world.completeLogin(it, signIn.pin) }
+            world.replicaB.backend.resume(completed, signIn).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            val pickup = world.waiting().also { world.completeLogin(it, signIn.pin) }
+            delegation.pickupCode()
+            world.owner.update(
+                "UPDATE public.oauth_attempts SET purpose = 'system_delegation_pickup', selectors_json = (SELECT selectors_json FROM " +
+                    "public.oauth_attempts WHERE purpose = 'system_delegation_pickup' LIMIT 1), workspace_id = ? WHERE locator_digest = ?",
+                world.workspace,
+                OpaqueSecrets.locatorDigest(pickup),
+            ) shouldBe 1
+            listOf(null, OpaqueSecrets.generate(), unbound, completed, pickup).forEach { locator ->
+                sessions(signIn).forEach { session ->
+                    world.replicaB.backend.resume(locator, session) shouldBe AuthorizeOutcome.NothingToResume
+                    session.reads shouldBe 0
+                }
+            }
+
+            val bound = world.waiting().also { world.completeLogin(it, signIn.pin) }
+            world.owner.update("UPDATE public.oauth_system_clients SET state = 'DISABLED' WHERE id = ?", world.browser)
+            sessions(signIn).forEach { session ->
+                world.replicaB.backend.resume(bound, session) shouldBe AuthorizeOutcome.Local(OauthError.INVALID_REQUEST)
+                session.reads shouldBe 0
+            }
+            world.owner.update("UPDATE public.oauth_system_clients SET state = 'ACTIVE' WHERE id = ?", world.browser)
+            val (present, absent, unavailable) = sessions(signIn)
+            val stranger = CountingSession(world.signIn())
+            world.replicaB.backend.resume(bound, absent) shouldBe AuthorizeOutcome.NothingToResume
+            world.replicaB.backend.resume(bound, unavailable) shouldBe LATER
+            world.replicaB.backend.resume(bound, stranger) shouldBe AuthorizeOutcome.NothingToResume
+            world.replicaB.backend.resume(bound, present).shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            listOf(present, absent, unavailable, stranger).map { it.reads } shouldBe listOf(1, 1, 1, 1)
+        }
+    }
+
+    /** What a browser may present: a live sign-in, none, and one that nobody can judge now. */
+    private fun sessions(signIn: PresentedSignIn) =
+        listOf(CountingSession(signIn), CountingSession(null), CountingSession(ManagementSession.Unavailable))
+
+    private fun SystemOauthWorld.waiting(): String =
+        replicaA.backend
+            .authorize(authorizeRequest(), null)
+            .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
+            .locator
+
     private fun returned(error: OauthError) = AuthorizeOutcome.Return(SystemOauthWorld.REDIRECT, error, SystemOauthWorld.STATE)
 
     private fun SystemOauthWorld.assertNothingWritten() {
@@ -223,5 +346,10 @@ class SystemAuthorizeIntegrationTest {
         val challenge = UUID.randomUUID()
         replicaB.parts.attempts.bindLogin(OpaqueSecrets.locatorDigest(locator), challenge) shouldBe true
         replicaB.parts.attempts.completeLogin(challenge, pin) shouldBe true
+    }
+
+    private companion object {
+        const val BUSINESS = "https://dp.example.test/api/business/v1/"
+        val LATER = AuthorizeOutcome.Local(OauthError.TEMPORARILY_UNAVAILABLE)
     }
 }

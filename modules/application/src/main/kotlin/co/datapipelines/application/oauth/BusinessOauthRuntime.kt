@@ -3,10 +3,9 @@ package co.datapipelines.application.oauth
 import co.datapipelines.auth.oauth.AuthorizeOutcome
 import co.datapipelines.auth.oauth.AuthorizeRequest
 import co.datapipelines.auth.oauth.ClientBudget
+import co.datapipelines.auth.oauth.ClientCharge
 import co.datapipelines.auth.oauth.ClientEndpoint
-import co.datapipelines.auth.oauth.OauthBackend
 import co.datapipelines.auth.oauth.OauthError
-import co.datapipelines.auth.oauth.PresentedSignIn
 import co.datapipelines.auth.oauth.RevokeOutcome
 import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
@@ -19,7 +18,7 @@ internal class BusinessOauthRuntime(
     people: BusinessPeople,
     selections: BusinessSelections,
     native: BusinessNativeGrant,
-) : OauthBackend {
+) : BusinessOauthBackend {
     private val ending = OauthFamilyEnd(parts.transactions, parts.families, parts::closer)
     private val mint = BusinessMint(parts)
     private val services = BusinessServiceExchange(parts, mint)
@@ -65,18 +64,9 @@ internal class BusinessOauthRuntime(
         return parts.confidentialClient(assertion, audience)?.let { ClientBudget.Registered(it.clientId, null) }
     }
 
-    /** A management session means nothing to a Business application; the person signs in at the application's own provider. */
-    override fun authorize(
-        request: AuthorizeRequest,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome =
+    /** The person signs in at the application's own provider, whoever is signed in to management in the same browser. */
+    override fun authorize(request: AuthorizeRequest): AuthorizeOutcome =
         if (request.pickup == null) authorization.authorize(request) else AuthorizeOutcome.Local(OauthError.INVALID_TARGET)
-
-    /** Business never continues a management login. */
-    override fun resume(
-        locator: String?,
-        signIn: PresentedSignIn?,
-    ): AuthorizeOutcome = AuthorizeOutcome.NothingToResume
 
     override fun token(
         request: TokenRequest,
@@ -111,8 +101,9 @@ internal class BusinessOauthRuntime(
 
     override fun revoke(
         request: RevokeRequest,
+        charge: ClientCharge,
         correlationId: String,
-    ): RevokeOutcome = revocation.revoke(request, correlationId)
+    ): RevokeOutcome = revocation.revoke(request, charge, correlationId)
 
     private companion object {
         const val CONFIDENTIAL = "confidential"

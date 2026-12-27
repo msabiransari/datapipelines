@@ -109,6 +109,9 @@ internal class OauthFamilyEnd(
             if (family.over) Step.Done(Unit) else close(trigger, cause, family.row, correlationId)
         }
 
+    /** Whether nothing of the family can take effect any more, so that there is nothing left to end. */
+    fun over(familyId: UUID): Step<Boolean> = transactions.read { state(familyId).over }
+
     private fun close(
         trigger: OauthTrigger,
         cause: UUID,
