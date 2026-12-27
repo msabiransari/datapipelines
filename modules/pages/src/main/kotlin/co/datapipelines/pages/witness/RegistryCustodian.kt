@@ -1,0 +1,112 @@
+package co.datapipelines.pages.witness
+
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import java.util.HexFormat
+
+/** Authoritative generation and exact bytes are both pinned outside participant backups. */
+data class RegistryPin(
+    val generation: Long,
+    val digest: String,
+) {
+    init {
+        require(generation > 0 && DIGEST.matches(digest))
+    }
+}
+
+/** Read-only admission cannot open a deployment writer. */
+object RegistryReader {
+    /** The caller still verifies the independently durable enrollment marker and actual witness. */
+    fun verified(
+        file: Path,
+        expected: RegistryPin,
+    ): EnrollmentRecord {
+        val bytes = readRegistry(file)
+        val record = RegistryCodec.decode(bytes)
+        check(record.generation == expected.generation && digestOf(bytes) == expected.digest)
+        return record
+    }
+}
+
+/** Operator-only atomic publication. The host must retain its installation-wide lock through peer verification. */
+class RegistryCustodian(
+    private val file: Path,
+) {
+    init {
+        require(file.isAbsolute && file.parent != null && file.normalize() == file)
+        require(file.parent.toRealPath() == file.parent)
+    }
+
+    /** Caller has proved virgin deployment history and pinned identity under exclusive custody. */
+    fun first(record: EnrollmentRecord): RegistryPin {
+        check(record.phase == EnrollmentPhase.ENROLLING && record.generation == 1L)
+        check(record.bindings.isEmpty() && record.history.isEmpty() && !record.mixedRouting)
+        return replace(null, record)
+    }
+
+    /** Compare the expected generation and exact predecessor immediately before replacement. */
+    fun update(
+        expected: RegistryPin,
+        change: (EnrollmentRecord) -> EnrollmentRecord,
+    ): RegistryPin {
+        val before = RegistryReader.verified(file, expected)
+        val replacement = change(before)
+        before.requireSuccessor(replacement)
+        return replace(expected, replacement)
+    }
+
+    private fun replace(
+        expected: RegistryPin?,
+        replacement: EnrollmentRecord,
+    ): RegistryPin {
+        val bytes = RegistryCodec.encode(replacement)
+        val decoded = RegistryCodec.decode(bytes)
+        check(RegistryCodec.encode(decoded).contentEquals(bytes))
+        val next = RegistryPin(replacement.generation, digestOf(bytes))
+        val mode = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+        val pending = Files.createTempFile(file.parent, ".registry-", ".tmp", mode)
+        try {
+            FileChannel.open(pending, WRITE, NOFOLLOW_LINKS).use { channel ->
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) check(channel.write(buffer) > 0)
+                channel.force(true)
+            }
+            compare(expected)
+            Files.move(pending, file, ATOMIC_MOVE, REPLACE_EXISTING)
+            FileChannel.open(file.parent, READ, NOFOLLOW_LINKS).use { it.force(true) }
+            RegistryReader.verified(file, next)
+            return next
+        } finally {
+            Files.deleteIfExists(pending)
+        }
+    }
+
+    private fun compare(expected: RegistryPin?) {
+        if (expected == null) {
+            check(Files.notExists(file, NOFOLLOW_LINKS))
+        } else {
+            RegistryReader.verified(file, expected)
+        }
+    }
+}
+
+private fun digestOf(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+private const val REGISTRY_LIMIT = 1_048_576
+
+private fun readRegistry(file: Path): ByteArray {
+    require(file.isAbsolute && file.toRealPath() == file)
+    require(Files.isRegularFile(file, NOFOLLOW_LINKS))
+    return Files.newInputStream(file, READ, NOFOLLOW_LINKS).use {
+        it.readNBytes(REGISTRY_LIMIT + 1).also { raw -> require(raw.size in 1..REGISTRY_LIMIT) }
+    }
+}
