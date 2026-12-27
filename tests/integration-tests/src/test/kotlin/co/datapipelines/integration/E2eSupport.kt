@@ -225,21 +225,17 @@ object E2eSession {
         if (seedAuthenticator && includeMfaClaims) {
             seedInKnownMetadataDbs(userId, mfaEpoch)
         }
-        val unverified = revocationEpoch?.takeUnless { includeMfaClaims }
-        val records = recordSignIn ?: (includeMfaClaims || unverified != null)
-        val recorded = signIn ?: if (records) openSignIn(userId, SignInAccount(mfaEpoch, unverified), loginMethod, expiresAt) else null
+        val recorded =
+            signIn ?: accountToRecord(includeMfaClaims, mfaEpoch, revocationEpoch, recordSignIn)?.let {
+                openSignIn(userId, it, loginMethod, expiresAt)
+            }
         val signInClaim = recorded?.let { ""","sign_in":"$it"""" }.orEmpty()
         val header = b64("""{"alg":"HS256","typ":"JWT"}""")
         val active = workspace?.let { ""","active_workspace":"$it"""" }.orEmpty()
         val amr = loginMethod?.let { ""","amr":"$it"""" }.orEmpty()
         val pin = providerPin?.let { (id, revision) -> ""","provider_id":"$id","provider_rev":$revision""" }.orEmpty()
         val binding = bindingPin?.let { (id, revision) -> ""","binding_id":"$id","binding_rev":$revision""" }.orEmpty()
-        val mfaClaims =
-            if (includeMfaClaims) {
-                ""","mfa_at":$effectiveMfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$effectivePrimaryAt"""
-            } else {
-                revocationEpoch?.let { ""","revocation_epoch":$it,"primary_at":$effectivePrimaryAt""" }.orEmpty()
-            }
+        val mfaClaims = assuranceClaims(includeMfaClaims, effectiveMfaAt, mfaEpoch, effectivePrimaryAt, revocationEpoch)
         val payload =
             b64(
                 """{"sub":"$userId","email":"$email","name":"E2E User","iss":"datapipelines",""" +
@@ -253,6 +249,35 @@ object E2eSession {
             }
         return "$header.$payload.$signature"
     }
+
+    /**
+     * The account [jwt] records its sign-in with, or null when it records none: a factor epoch with MFA claims, a revocation
+     * epoch without them, and nothing for a cookie with neither unless [recordSignIn] asks for one.
+     */
+    private fun accountToRecord(
+        includeMfaClaims: Boolean,
+        mfaEpoch: Int,
+        revocationEpoch: Int?,
+        recordSignIn: Boolean?,
+    ): SignInAccount? {
+        val unverified = revocationEpoch?.takeUnless { includeMfaClaims }
+        val records = recordSignIn ?: (includeMfaClaims || unverified != null)
+        return if (records) SignInAccount(mfaEpoch, unverified) else null
+    }
+
+    /** The assurance claims of [jwt]: MFA at [mfaEpoch], or the [revocationEpoch] of a sign-in without a code, or none. */
+    private fun assuranceClaims(
+        includeMfaClaims: Boolean,
+        mfaAt: Long,
+        mfaEpoch: Int,
+        primaryAt: Long,
+        revocationEpoch: Int?,
+    ): String =
+        if (includeMfaClaims) {
+            ""","mfa_at":$mfaAt,"mfa_epoch":$mfaEpoch,"primary_at":$primaryAt"""
+        } else {
+            revocationEpoch?.let { ""","revocation_epoch":$it,"primary_at":$primaryAt""" }.orEmpty()
+        }
 
     private fun seedInKnownMetadataDbs(
         userId: String,

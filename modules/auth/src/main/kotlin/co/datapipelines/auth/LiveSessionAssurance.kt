@@ -75,20 +75,7 @@ object LiveSessionAssurance {
         ceremonyId: UUID?,
         read: (MfaRepository) -> LiveSessionAuthority?,
     ): LiveSessionAuthorityOutcome {
-        val factorHolds: (LiveSessionAuthority) -> Boolean =
-            when {
-                tokenEpoch != null && tokenEpoch >= 1 -> {
-                    { it.hasActiveFactor && it.factorEpoch == tokenEpoch }
-                }
-
-                tokenEpoch == null && revocationEpoch != null && mfaRepository.mode == ManagementMfaMode.NOT_REQUIRED -> {
-                    { it.unrevokedSince(revocationEpoch) }
-                }
-
-                else -> {
-                    return LiveSessionAuthorityOutcome.MfaInvalid
-                }
-            }
+        val factorHolds = accountRule(mfaRepository, tokenEpoch, revocationEpoch) ?: return LiveSessionAuthorityOutcome.MfaInvalid
         val authority = read(mfaRepository) ?: return LiveSessionAuthorityOutcome.UserMissing
         return when {
             !authority.isHuman -> LiveSessionAuthorityOutcome.NotHuman
@@ -100,4 +87,28 @@ object LiveSessionAssurance {
             else -> LiveSessionAuthorityOutcome.Valid(authority)
         }
     }
+
+    /**
+     * What the presented account requires of the live state: a verified factor epoch the active factor still has, or, where
+     * this application's mode does not require an authenticator, a revocation epoch nothing has revoked since. Null when
+     * the account is neither, which no live state satisfies.
+     */
+    private fun accountRule(
+        mfaRepository: MfaRepository,
+        tokenEpoch: Int?,
+        revocationEpoch: Int?,
+    ): ((LiveSessionAuthority) -> Boolean)? =
+        when {
+            tokenEpoch != null && tokenEpoch >= 1 -> {
+                { it.hasActiveFactor && it.factorEpoch == tokenEpoch }
+            }
+
+            tokenEpoch == null && revocationEpoch != null && mfaRepository.mode == ManagementMfaMode.NOT_REQUIRED -> {
+                { it.unrevokedSince(revocationEpoch) }
+            }
+
+            else -> {
+                null
+            }
+        }
 }

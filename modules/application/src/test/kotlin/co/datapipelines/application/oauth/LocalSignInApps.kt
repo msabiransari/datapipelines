@@ -45,17 +45,17 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.mockk.every
 import io.mockk.mockk
 import jakarta.servlet.http.Cookie
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.mock.web.MockFilterChain
+import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.mock.web.MockHttpServletResponse
 import java.security.SecureRandom
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
-import org.springframework.jdbc.datasource.DataSourceTransactionManager
-import org.springframework.mock.web.MockFilterChain
-import org.springframework.mock.web.MockHttpServletRequest
-import org.springframework.mock.web.MockHttpServletResponse
 
 /**
  * #1239 round 3: two management applications of one installation, on one database and one signing key, each with a fixed
@@ -72,6 +72,7 @@ internal class LocalSignInApps(
     private val props = AuthProperties()
     private val audit = AuditLogger(named, ObjectMapper())
     val sealer = MfaSealer(PlainSeedSealer)
+
     /** A forced change that succeeds and clears the flag, as the shipped one does: what follows it is under test, not it. */
     private val passwords =
         mockk<LocalPasswordService> {
@@ -81,7 +82,10 @@ internal class LocalSignInApps(
             }
         }
     private val hasher =
-        mockk<SecretHasher> { every { verify(any(), any()) } answers { firstArg<String>() == PASSWORD_HASH && secondArg<String>() == PASSWORD } }
+        mockk<SecretHasher> {
+            every { verify(any(), any()) } answers
+                { firstArg<String>() == PASSWORD_HASH && secondArg<String>() == PASSWORD }
+        }
     val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(SECRET_BYTES).also(SecureRandom()::nextBytes))), props)
     val users = UserRepository(named)
     val ceremonies = SystemCeremonyRepository(named)
@@ -204,7 +208,11 @@ internal class LocalSignInApps(
     /** A local password member who belongs to the world's workspace and is admitted to its browser client. */
     fun member(): UUID {
         val id = SharedPostgres.insertHumanUser(world.owner, email = "local-${UUID.randomUUID()}@example.test", provider = "local")
-        world.owner.update("INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'author')", world.workspace, id)
+        world.owner.update(
+            "INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'author')",
+            world.workspace,
+            id,
+        )
         world.admit(world.browser, id, world.workspace, listOf(SystemOauthWorld.action(SystemOauthWorld.READ)))
         return id
     }

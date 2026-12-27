@@ -137,6 +137,7 @@ class SystemDelegationIntegrationTest {
             val base = world.base
             val record = world.signIn.pin.ceremonyId
             base.count("oauth_system_ceremonies", "id = '$record' AND factor_epoch IS NULL AND revocation_epoch = 1") shouldBe 1
+
             fun family() =
                 base.owner.queryForMap(
                     "SELECT generation, subject_token_id, state, expires_at FROM public.oauth_families WHERE id = ?",
@@ -147,14 +148,14 @@ class SystemDelegationIntegrationTest {
             reasonsDuring {
                 world.authorizeAtRequiring().shouldBeInstanceOf<AuthorizeOutcome.Return>().error shouldBe OauthError.ACCESS_DENIED
             } shouldBe listOf("pickup_without_sign_in")
-            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP'") shouldBe 0
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP_PURPOSE'") shouldBe 0
             val code = world.pickupCode()
-            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP' AND revocation_epoch = 1") shouldBe 1
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP_PURPOSE' AND revocation_epoch = 1") shouldBe 1
 
             reasonsDuring {
                 world.requiring.backend.token(world.redemption(code), "corr-1239") shouldBe SystemDelegationWorld.REFUSED
             } shouldBe listOf("sign_in_not_live")
-            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP' AND state = 'ISSUED'") shouldBe 1
+            base.count("oauth_codes", "ceremony_id = '$record' AND purpose = '$PICKUP_PURPOSE' AND state = 'ISSUED'") shouldBe 1
             family() shouldBe opened
             val subject = world.token(world.redemption(code)).shouldBeInstanceOf<TokenOutcome.Subject>()
             val picked = family()
@@ -167,10 +168,15 @@ class SystemDelegationIntegrationTest {
             val delegated = world.exchange(subject.subjectToken).shouldBeInstanceOf<TokenOutcome.Issued>().accessToken
             base.count("oauth_grants", "ceremony_id = '$record' AND grant_type = 'token_exchange' AND revocation_epoch = 1") shouldBe 1
             listOf("oauth_codes", "oauth_families", "oauth_grants").forEach { table ->
-                withClue(table) { base.count(table, "ceremony_id = '$record' AND (factor_epoch IS NOT NULL OR revocation_epoch <> 1)") shouldBe 0 }
+                withClue(table) {
+                    base.count(table, "ceremony_id = '$record' AND (factor_epoch IS NOT NULL OR revocation_epoch <> 1)") shouldBe
+                        0
+                }
             }
 
-            SystemGrantVerification(world.requiring.parts).verify(delegated, SystemOauthWorld.RESOURCE, world.target(), SystemDelegationWorld.ACTION) shouldBe
+            SystemGrantVerification(
+                world.requiring.parts,
+            ).verify(delegated, SystemOauthWorld.RESOURCE, world.target(), SystemDelegationWorld.ACTION) shouldBe
                 SystemGrantVerdict.Refused("sign_in_not_live")
             world.verify(delegated).shouldBeInstanceOf<SystemGrantVerdict.Active>()
             world.claims(delegated).subject shouldBe base.member.toString()
@@ -181,8 +187,6 @@ class SystemDelegationIntegrationTest {
             family()["expires_at"] shouldBe opened["expires_at"]
         }
     }
-
-    private val PICKUP = "system_delegation_pickup"
 
     private fun exchangeOf(
         world: SystemDelegationWorld,
@@ -272,6 +276,8 @@ class SystemDelegationIntegrationTest {
     private fun AuthorizeOutcome.error(): OauthError? = (this as? AuthorizeOutcome.Return)?.error
 
     private companion object {
+        const val PICKUP_PURPOSE = "system_delegation_pickup"
+
         /** One changed part of the confirmed operation at a time. */
         val OTHER_TARGETS: List<Pair<String, (SystemUseTarget) -> SystemUseTarget>> =
             listOf(

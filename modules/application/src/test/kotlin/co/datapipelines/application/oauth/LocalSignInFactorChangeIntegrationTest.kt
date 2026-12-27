@@ -79,10 +79,19 @@ class LocalSignInFactorChangeIntegrationTest {
     fun `a sign-in and grant made after a reset and before its delayed settlement stay usable after it`() {
         val member = apps.member()
         val held = checks.holdings(member)
-        apps.local.mfa.recoverMember(member, null, ADMIN).shouldNotBeNull()
+        apps.local.mfa
+            .recoverMember(member, null, ADMIN)
+            .shouldNotBeNull()
         checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
 
-        val later = apps.local.presented(apps.local.signInWithoutCode(member).shouldNotBeNull().jwt).shouldNotBeNull()
+        val later =
+            apps.local
+                .presented(
+                    apps.local
+                        .signInWithoutCode(member)
+                        .shouldNotBeNull()
+                        .jwt,
+                ).shouldNotBeNull()
         later.pin.revocationEpoch shouldBe 1
         val grant = checks.grant(apps.local, later)
         checks.settle()
@@ -110,7 +119,9 @@ class LocalSignInFactorChangeIntegrationTest {
                 .admit("local-sign-in-${UUID.randomUUID()}", extraFences = setOf(fence))
                 .shouldBeInstanceOf<WriteAdmissionOutcome.Admitted>()
 
-        apps.local.mfa.recoverMember(member, null, ADMIN).shouldNotBeNull()
+        apps.local.mfa
+            .recoverMember(member, null, ADMIN)
+            .shouldNotBeNull()
         checks.settle()
         checks.verify(apps.local, held.grant).shouldBeInstanceOf<SystemGrantVerdict.Refused>()
         checks.receipts(member) shouldBe listOf("factor_reset 0 PENDING")

@@ -127,7 +127,14 @@ class ExecutionStreamAuthority(
         // is, the same cut a fresh request would meet at the credential filter. What reaches
         // here is the standing itself.
         if (liveness.check(subscriber.userId, pin = null) != null) return false
-        val session = LiveSessionAssurance.check(mfaRepository, subscriber.userId, subscriber.mfaEpoch, subscriber.revocationEpoch, subscriber.ceremonyId)
+        val session =
+            LiveSessionAssurance.check(
+                mfaRepository,
+                subscriber.userId,
+                subscriber.mfaEpoch,
+                subscriber.revocationEpoch,
+                subscriber.ceremonyId,
+            )
         if (session !is LiveSessionAuthorityOutcome.Valid) {
             return false
         }

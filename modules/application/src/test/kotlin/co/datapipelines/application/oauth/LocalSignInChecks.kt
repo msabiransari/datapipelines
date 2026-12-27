@@ -37,7 +37,8 @@ internal class LocalSignInChecks(
     ) {
         /**
          * Everything above is closed with [cause] (a reset or a replacement) by the factor change that retired [retired], under
-         * the member's one settled receipt of that change, whose trigger is a factor reset either way. What the record's own rows hold is read by the record, so a later sign-in is not counted.
+         * the member's one settled receipt of that change, whose trigger is a factor reset either way. What the record's own
+         * rows hold is read by the record, so a later sign-in is not counted.
          */
         fun ended(
             retired: Int,
@@ -63,7 +64,11 @@ internal class LocalSignInChecks(
                 .shouldBeInstanceOf<AuthorizeOutcome.LoginRequired>()
         val session = apps.local.signInWithoutCode(member, waiting.locator).shouldNotBeNull()
         val presented = apps.local.presented(session.jwt).shouldNotBeNull()
-        val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, presented)), CORRELATION))
+        val grant =
+            world.bearer(
+                apps.local.replica.backend
+                    .token(world.codeRequest(code(apps.local, presented)), CORRELATION),
+            )
         code(apps.local, presented)
         attemptState(waiting.locator) shouldBe "PENDING"
         return Holdings(member, presented.pin.ceremonyId, grant, waiting.locator, session.jwt)
@@ -90,7 +95,9 @@ internal class LocalSignInChecks(
 
     /** One turn of the closure worker over the System receipts. */
     fun settle() {
-        world.fixture.assembly.oauthMaintenance(listOf(OauthRevocationRepository(world.fixture.jdbc, OauthSide.SYSTEM))).runOnce()
+        world.fixture.assembly
+            .oauthMaintenance(listOf(OauthRevocationRepository(world.fixture.jdbc, OauthSide.SYSTEM)))
+            .runOnce()
     }
 
     /** A member signed in with MFA at epoch 1, admitted by both applications: the untouched control of every cross-mode step. */
@@ -98,7 +105,11 @@ internal class LocalSignInChecks(
         val member: UUID = apps.member().also { apps.factor(it, epoch = 1) }
         private val signIn =
             PresentedSignIn(SignInPin(member, SharedPostgres.openSignIn(world.owner, member), 1), LoginMethod.PWD, null, null)
-        private val grant = world.bearer(apps.local.replica.backend.token(world.codeRequest(code(apps.local, signIn)), CORRELATION))
+        private val grant =
+            world.bearer(
+                apps.local.replica.backend
+                    .token(world.codeRequest(code(apps.local, signIn)), CORRELATION),
+            )
 
         fun admittedByBoth() =
             apps.both.forEach { withClue("sibling at ${it.mode}") { verify(it, grant).shouldBeInstanceOf<SystemGrantVerdict.Active>() } }
@@ -107,7 +118,11 @@ internal class LocalSignInChecks(
     fun code(
         at: LocalSignInApps.App,
         signIn: PresentedSignIn,
-    ): String = at.replica.backend.authorize(world.authorizeRequest(), signIn).shouldBeInstanceOf<AuthorizeOutcome.Code>().code
+    ): String =
+        at.replica.backend
+            .authorize(world.authorizeRequest(), signIn)
+            .shouldBeInstanceOf<AuthorizeOutcome.Code>()
+            .code
 
     fun grant(
         at: LocalSignInApps.App,
