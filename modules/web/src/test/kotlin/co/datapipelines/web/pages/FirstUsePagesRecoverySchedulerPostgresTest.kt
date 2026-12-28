@@ -4,14 +4,18 @@ import co.datapipelines.application.pages.PagesRecoveryReport
 import co.datapipelines.application.pages.PagesRecoverySweep
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WorkspacePrefix.State
+import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.config.PagesRecoveryScheduler
+import co.datapipelines.web.config.PagesRecoverySchedulingConfiguration
 import co.datapipelines.web.release.JdbcReleaseMutationGuard
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeUnique
+import io.kotest.matchers.longs.shouldBeInRange
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import org.junit.jupiter.api.AfterEach
@@ -21,11 +25,15 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Path
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.system.measureNanoTime
 
 /**
  * #1431: a first use that stops at any seam of its single writer. Each case first asserts what is durable, then that
@@ -126,6 +134,80 @@ class FirstUsePagesRecoverySchedulerPostgresTest {
         rig.committed(zero) shouldBe 1L
         rig.outcomes(zero) shouldBe listOf("COMMITTED")
         name(zero) shouldBe "After"
+    }
+
+    /**
+     * Another session holds the row lock of a recorded first use: the production scheduler's sweep gives up on it at its own
+     * statement bound, finishes the sibling in the same tick, and finishes this one later under the operation it recorded.
+     */
+    @Test
+    fun `a first use whose row is locked is cancelled at the statement bound and its sibling recovers in the same tick`() {
+        val sibling = UUID.randomUUID().also(::insert)
+        val operation = rig.interrupted(workspace, WitnessKind.MEMBERSHIP)
+        val beside = rig.interrupted(sibling, WitnessKind.RESERVE)
+        val tap = StatementTap(source)
+        val bounds = ReleaseBounds()
+        val age = PagesRecoverySchedulingConfiguration.minimumAge(bounds).toNanos()
+        val production =
+            PagesRecoverySchedulingConfiguration.scheduler(
+                rig.rules,
+                DataSourceTransactionManager(tap),
+                NamedParameterJdbcTemplate(tap),
+                bounds,
+                clock = { now },
+                onReport = reports::add,
+            )
+        production.sweep()
+        reports.single() shouldBe PagesRecoveryReport(true, 2, 2, 0, 0)
+        now += age
+
+        val elapsed = lockedOut(production)
+        elapsed shouldBeInRange 4_000L..9_000L
+        reports.last() shouldBe PagesRecoveryReport(true, 2, 0, 1, 1)
+        rig.committed(sibling) shouldBe 1L
+        rig.witnessed(sibling) shouldBe listOf(beside to "CANCELLED")
+        val stopped = rig.peer.observe(rig.scope(workspace))
+        stopped.state shouldBe State.PENDING
+        stopped.pending?.operationId shouldBe operation
+        rig.rows("site_operations", workspace) shouldBe 0
+        recordedOperation() shouldBe operation
+        tap.executedStatements().filter { it.sqlState != null }.map { it.sqlState } shouldBe listOf("57014")
+
+        repeat(2) {
+            production.sweep()
+            now += age
+        }
+        reports.last() shouldBe PagesRecoveryReport(true, 2, 0, 1, 0)
+        settledUnder(operation, applied = false)
+        val recorded = tap.executedStatements()
+        for (part in listOf("first_use_clean", "FOR UPDATE", "INSERT INTO site_operations", "UPDATE site_continuity")) {
+            withClue(part) { recorded.any { part in it.sql } shouldBe true }
+        }
+        for (statement in recorded) {
+            withClue(statement) { (statement.queryTimeout to statement.networkTimeout) shouldBe (5 to 10_000) }
+        }
+    }
+
+    /** One sweep of [production] on its own thread while this one holds the workspace's marker row; its duration in ms. */
+    private fun lockedOut(production: PagesRecoveryScheduler): Long {
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            return source.connection.use { holder ->
+                holder.autoCommit = false
+                try {
+                    holder.prepareStatement("SELECT 1 FROM site_continuity WHERE workspace_id = ? FOR UPDATE").use { lock ->
+                        lock.setObject(1, workspace)
+                        lock.executeQuery().use { it.next() shouldBe true }
+                    }
+                    val sweep = worker.submit<Long> { Duration.ofNanos(measureNanoTime { production.sweep() }).toMillis() }
+                    sweep.get(LOCKED_SECONDS, TimeUnit.SECONDS)
+                } finally {
+                    holder.rollback()
+                }
+            }
+        } finally {
+            worker.shutdownNow()
+        }
     }
 
     /** Runs the first use into [crash], checks what its caller saw, and answers the operation it recorded, if it got that far. */
@@ -287,6 +369,7 @@ class FirstUsePagesRecoverySchedulerPostgresTest {
         val AGE: Duration = Duration.ofSeconds(30)
         const val SITE_REVISION = 7L
         const val CASES = 34
+        const val LOCKED_SECONDS = 25L
 
         @JvmStatic
         fun crashes(): List<Crash> {

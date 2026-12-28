@@ -6,6 +6,8 @@ import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.WorkspaceSettlement
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
@@ -32,6 +34,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.support.TransactionCallback
 import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -238,6 +241,37 @@ class EnrolledWriterRig(
     /** A reservation the other replica has taken and not finished. */
     fun pending(workspace: UUID) = replica.reserve(other.pin(workspace), UUID.randomUUID()) {}
 
+    /** A first use of [workspace] whose witness failed just before [step]; answers the operation it recorded. */
+    fun interrupted(
+        workspace: UUID,
+        step: WitnessKind,
+    ): UUID {
+        witness.beforeAppend = { if (it == step) throw IOException("no witness") }
+        val stopped = runCatching { writer.mutate(DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID()), {}) { "unreachable" } }
+        witness.beforeAppend = {}
+        check(stopped.isFailure)
+        return checkNotNull(recorded(workspace)) { "the first use was not recorded" }
+    }
+
+    /** The operation of the recorded first use of [workspace]; null when there is no row or the marker is confirmed. */
+    fun recorded(workspace: UUID): UUID? =
+        jdbc
+            .queryForList("SELECT first_use_operation_id FROM site_continuity WHERE workspace_id = ?", UUID::class.java, workspace)
+            .singleOrNull()
+
+    /** What the sweep of any peer does with an aged first use of [workspace]. */
+    fun resume(workspace: UUID): WorkspaceReceipt = replica.resume(peer.observe(scope(workspace)), checkNotNull(recorded(workspace)))
+
+    /** Another process's writer: the same journal and database, its own lock guard and no seam but [transactions]. */
+    fun second(transactions: TransactionOperations): DesignWriter =
+        DesignWriter(
+            JdbcReleaseMutationGuard(jdbc, 4),
+            transactions,
+            jdbc,
+            DesignFleetFence(jdbc, 4),
+            DesignCompatibility(fleet, other, peer),
+        )
+
     /** The other replica resolves the reservation it left open. */
     fun recover(reservation: WorkspaceReservation): WorkspaceReceipt = replica.recover(reservation)
 
@@ -260,6 +294,18 @@ class EnrolledWriterRig(
             }
         }
         return settled
+    }
+
+    /** How many entries of [kind] the journal holds about [workspace]. */
+    fun entries(
+        workspace: UUID,
+        kind: WitnessKind,
+    ): Int {
+        var found = 0
+        history.replay { entry ->
+            if (entry.kind == kind && WitnessCoordinates.document(entry.payload)["workspace_id"] == workspace.toString()) found++
+        }
+        return found
     }
 
     fun rows(

@@ -5,6 +5,7 @@ import co.datapipelines.application.promotion.DesignReceiveFence
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
+import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.SharedPostgres
@@ -114,6 +115,57 @@ class PromotionContinuityPostgresTest {
         rig.count("pages") shouldBe 1L
         rig.count("shapes") shouldBe 0L
         rig.count("promotion_staged_version") shouldBe 0L
+    }
+
+    /** #1431: the record of an interrupted first use refuses like a reservation does, before any design row is read. */
+    @Test
+    fun `a recorded first use refuses the inventory, a lookup and a fresh page step with 503 and saves other families`() {
+        for (step in listOf(WitnessKind.MEMBERSHIP, WitnessKind.RESERVE)) {
+            val round = EnrolledReceiverRig(source, enrolled)
+            enrolled.interrupted(round.workspace, step)
+            val head = enrolled.head()
+            val push = round.designStep(EnrolledReceiverRig.page())
+            source.clear()
+            refusal { round.receiver.applyPush(push, round.peer) } shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            refusal { round.inventory.inventoryOf(round.workspaceName) } shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            refusal { lookup(push, round) } shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            source.designStatements() shouldBe emptyList()
+            round.receiver.applyPush(round.pipelineStep("shared/first_use_${tag()}"), round.peer)
+            round.count("pipelines") shouldBe 1L
+            round.count("site_operations") shouldBe 0L
+            enrolled.head() shouldBe head
+
+            enrolled.resume(round.workspace)
+            round.receiver.applyPush(push, round.peer)
+            enrolled.outcomes(round.workspace) shouldBe listOf("CANCELLED", "COMMITTED")
+            round.count("pages") shouldBe 1L
+        }
+    }
+
+    /** A receipt written before the server was enrolled answers its own retry, whatever the witness says about the workspace. */
+    @Test
+    fun `an exact retry of a page step saved before enrollment returns its receipt and touches no design row`() {
+        val stock = EnrolledReceiverRig(source, null)
+        val saved = stock.designStep(EnrolledReceiverRig.page(), stamp = stock.stamp())
+        val receipt = stock.receiver.applyPush(saved, stock.peer)
+        val same = EnrolledReceiverRig(source, enrolled, stock.workspace)
+        val head = enrolled.head()
+
+        fun retried() {
+            source.clear()
+            same.receiver.applyPush(saved, stock.peer) shouldBe receipt
+            source.designStatements() shouldBe emptyList()
+        }
+        retried()
+        enrolled.head() shouldBe head
+        enrolled.interrupted(same.workspace, WitnessKind.MEMBERSHIP)
+        retried()
+        refusal { same.receiver.applyPush(same.designStep(EnrolledReceiverRig.page(), step = 2), same.peer) } shouldBe
+            PagesErrorCodes.PAGE_UNAVAILABLE
+        enrolled.head() shouldBe head
+        same.count("promotion_receipt") shouldBe 1L
+        same.count("pages") shouldBe 1L
+        same.count("site_operations") shouldBe 0L
     }
 
     @Test
@@ -246,8 +298,11 @@ class PromotionContinuityPostgresTest {
 
     private fun refusal(call: () -> Any): String = shouldThrow<DatapipelinesException> { call() }.code
 
-    private fun lookup(step: PromotionWire.PushStep): PromotionWire.InventoryLookup =
-        rig.inventory.inventoryWithReceipt(rig.workspaceName, UUID.fromString(step.operationId), step.stepId, rig.peer)
+    private fun lookup(
+        step: PromotionWire.PushStep,
+        at: EnrolledReceiverRig = rig,
+    ): PromotionWire.InventoryLookup =
+        at.inventory.inventoryWithReceipt(at.workspaceName, UUID.fromString(step.operationId), step.stepId, at.peer)
 
     private fun bothRefuse(
         step: PromotionWire.PushStep,

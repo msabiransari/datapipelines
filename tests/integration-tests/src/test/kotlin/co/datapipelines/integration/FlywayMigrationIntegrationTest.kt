@@ -251,6 +251,7 @@ class FlywayMigrationIntegrationTest {
                 "77|provider registry|true",
                 "82|page and shape designs|true",
                 "83|site continuity|true",
+                "84|site first use|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -3550,6 +3551,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_site_assets_bytes",
                 "chk_site_content_stores_generation",
                 "chk_site_continuity_binding",
+                "chk_site_continuity_first_use",
                 "chk_site_continuity_marker",
                 "chk_site_exposure_grants_revision",
                 "chk_site_operations_revision",

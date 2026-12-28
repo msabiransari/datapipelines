@@ -1,5 +1,6 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.pages.PagesDatasourceGrantFence
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
 import co.datapipelines.datasources.CredentialKind
@@ -7,14 +8,19 @@ import co.datapipelines.datasources.Datasource
 import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.DatasourceWriteGuarding
 import co.datapipelines.datasources.LakeHttpBounds
 import co.datapipelines.datasources.MANAGED_DIALECT_KEY
 import co.datapipelines.datasources.ManagedLakeSync
 import co.datapipelines.lake.LakeBootCheck
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.definitions.LakeApplyRepository
+import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.SharedPostgres
+import co.datapipelines.web.pages.EnrolledWriterRig
+import co.datapipelines.web.release.GuardRows
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
@@ -23,13 +29,20 @@ import io.kotest.matchers.string.shouldStartWith
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.spyk
 import io.mockk.verify
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.beans.factory.support.StaticListableBeanFactory
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.util.unit.DataSize
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.nio.file.Path
 import java.util.UUID
 
 /**
@@ -323,6 +336,60 @@ class ManagedLakeDatasourceRegistrarTest {
     }
 
     /**
+     * #1431: the repair over the real fence, grants and lock guard. A first use that was recorded before the plan is one
+     * deferred member; one recorded after the plan is dropped by the locked recheck; the healthy sibling is granted by both
+     * passes' bulk repair, and the two are granted once after their recovery.
+     */
+    @Test
+    fun `an interrupted first use is skipped before and after planning while its sibling is granted, and granted after recovery`(
+        @TempDir root: Path,
+    ) {
+        val source = SharedPostgres.dataSource()
+        val jdbc = JdbcTemplate(source)
+        val transaction = TransactionTemplate(DataSourceTransactionManager(source))
+        val rig = EnrolledWriterRig(root, jdbc, transaction)
+        val (early, late, sibling) = List(3) { UUID.randomUUID() }
+        for (id in listOf(early, late, sibling)) {
+            jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Lake')", id, "ml-$id") shouldBe 1
+        }
+        GuardRows().use { rows ->
+            val name = rows.datasource("lake")
+            val named = NamedParameterJdbcTemplate(jdbc)
+            val real = DatasourceGrantRepository(named, DatasourceWriteGuarding(named, transaction, rig.guard))
+            val fixture = Fixture(true, ManagedLakeSync.UNCHANGED, fence = PagesDatasourceGrantFence(rig.writer), name = name, actor = rows.user)
+            every { fixture.grants.ungranted(name) } returns emptyList()
+            every { fixture.grants.grantToEveryWorkspace(name, rows.user, emptySet(), any()) } returns 0
+            fixture.registrar.register()
+            rig.interrupted(early, WitnessKind.MEMBERSHIP)
+
+            // Only this test's workspaces: the shared database holds every other suite's.
+            var planned: () -> Unit = {}
+            val tick = spyk(real)
+            every { tick.ungranted(name) } answers { real.ungranted(name).filter { it in setOf(early, late, sibling) } }
+            every { tick.grantToEveryWorkspace(name, rows.user, any(), any()) } answers {
+                planned()
+                real.grantToEveryWorkspace(name, rows.user, thirdArg(), arg(3))
+            }
+            planned = { rig.interrupted(late, WitnessKind.RESERVE) }
+            fixture.registrar.regrant(tick)
+            planned = {}
+            rows.grantees(name) shouldBe setOf(sibling)
+            val head = rig.head()
+            fixture.registrar.regrant(tick)
+            rows.grantees(name) shouldBe setOf(sibling)
+            rig.head() shouldBe head
+            for (id in listOf(early, late)) rig.outcomes(id) shouldBe emptyList()
+
+            for (id in listOf(early, late)) rig.resume(id)
+            repeat(2) { fixture.registrar.regrant(tick) }
+            rows.grantees(name) shouldBe setOf(early, late, sibling)
+            for (id in listOf(early, late)) rig.outcomes(id) shouldBe listOf("CANCELLED", "COMMITTED")
+            rig.outcomes(sibling) shouldBe emptyList()
+            rig.probe.insideTransaction shouldBe 0
+        }
+    }
+
+    /**
      * #1349 A2: a pass whose budget runs out after its first member defers the rest, and the next pass starts after that
      * member, so a slow or refusing first member never starves the others.
      */
@@ -412,6 +479,8 @@ class ManagedLakeDatasourceRegistrarTest {
         sync: ManagedLakeSync,
         reads: LakeProperties.Reads = LakeProperties.Reads(),
         fence: DatasourceGrantFence = DatasourceGrantFence.NONE,
+        name: String = LakeProperties.DEFAULT_NAME,
+        actor: UUID = this@ManagedLakeDatasourceRegistrarTest.actor,
     ) {
         val synced = slot<Datasource>()
         val registry = mockk<DatasourceRegistry> { every { syncManagedLake(capture(synced), actor) } returns sync }
@@ -422,7 +491,7 @@ class ManagedLakeDatasourceRegistrarTest {
             mockk<UserService> {
                 every { provisionSystemActor() } returns mockk<User> { every { id } returns actor }
             }
-        private val properties = LakeProperties(enabled = enabled, storage = storage(), reads = reads)
+        private val properties = LakeProperties(enabled = enabled, name = name, storage = storage(), reads = reads)
         val registrar =
             ManagedLakeDatasourceRegistrar(
                 lakeProperties = providerOf(properties),
