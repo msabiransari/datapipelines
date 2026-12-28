@@ -3,7 +3,10 @@
   const root = document.getElementById('configuration-editor');
   if (!root) return;
   const get = id => root.querySelector('#' + id);
-  const { prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show } = window.ConfigurationFields;
+  const {
+    prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show,
+    runningValue, renderValue, fleetSummary
+  } = window.ConfigurationFields;
   const { sameHead } = window.ConfigurationClient;
   const COLLAPSE_AFTER = 5;
   const cards = new Map();
@@ -61,6 +64,7 @@
     add(setting, 'code', d.key);
     const category = add(line, 'td');
     const via = add(line, 'td');
+    const valueCell = add(line, 'td', null, 'cfg-value-cell');
     const action = add(line, 'td');
     const link = add(action, 'a', d.ui_editable ? 'Edit' : 'View');
     link.href = '#panel';
@@ -90,7 +94,10 @@
     const fleet = add(el, 'details');
     const summary = add(fleet, 'summary');
     const readings = add(fleet, 'div');
-    const row = { line, settingLabel: label, category, via, link, marker, el, title, help, current, editor, fleet, summary, readings, d, edits: 0 };
+    const row = {
+      line, settingLabel: label, category, via, valueCell, link, marker, el, title, help, current, editor, fleet, summary,
+      readings, d, edits: 0, valueSearch: null
+    };
     link.onclick = event => {
       event.preventDefault();
       open(row);
@@ -133,16 +140,27 @@
     if (row.marker.textContent !== text) row.marker.textContent = text;
   }
 
+  function showValue(row, status) {
+    const result = runningValue(row.d, status);
+    row.valueSearch = result.search;
+    const signature = JSON.stringify(result);
+    if (row.valueShown === signature) return;
+    row.valueShown = signature;
+    renderValue(row.valueCell, result);
+  }
+
   function filter() {
     const search = get('query').value.trim().toLowerCase();
     const category = get('category').value;
     const via = get('via').value;
+    const valueQuery = get('value-filter').value.trim().toLowerCase();
     const mode = get('visibility').value;
     let count = 0;
-    for (const { d, line, attention, text } of cards.values()) {
+    for (const { d, line, attention, text, valueSearch } of cards.values()) {
       line.hidden = Boolean(mode === 'editable' && !d.ui_editable || mode === 'readonly' && d.ui_editable ||
         mode === 'attention' && !attention || via && via !== d.change_via ||
-        category && d.category !== category || !text.includes(search));
+        category && d.category !== category || !text.includes(search) ||
+        valueQuery && (valueSearch == null || !valueSearch.includes(valueQuery)));
       if (!line.hidden) count++;
     }
     get('empty').hidden = count !== 0;
@@ -202,6 +220,7 @@
       words(origin.input_kind) + (origin.alias ? ' ' + origin.alias : '') :
       (d.owner === 'database' ? 'Its value is not shown.' : 'Not stored here.') + ' Changed through ' + words(d.change_via) + '.';
     if (row.current.textContent !== text) row.current.textContent = text;
+    showValue(row, state.status);
     report(row, d.key, state.status);
     mark(row);
   }
@@ -246,7 +265,7 @@
     }
     choices('category', categories, name => name);
     choices('via', paths, words);
-    fleet('Saved revision ' + state.values.revision + '. Only servers that report are listed.');
+    fleet(fleetSummary(state.values, state.status));
     filter();
     buttons();
     if (changed) history(false);
@@ -388,8 +407,11 @@
   }
 
   function unknown() {
-    fleet('Unknown. The last refresh failed.');
-    for (const item of cards.values()) report(item, item.d.key, null);
+    fleet('Unknown. The last refresh failed. Answering server and current values are unavailable.');
+    for (const item of cards.values()) {
+      showValue(item, null);
+      report(item, item.d.key, null);
+    }
     filter();
   }
 
@@ -564,9 +586,10 @@
   get('retry').onclick = () => submit();
   get('history').onclick = () => state && history(false);
   get('more').onclick = () => history(true);
-  get('query').oninput = get('category').onchange = get('via').onchange = get('visibility').onchange = filter;
+  get('query').oninput = get('category').onchange = get('via').onchange =
+    get('value-filter').oninput = get('visibility').onchange = filter;
   get('clear').onclick = () => {
-    get('query').value = get('category').value = get('via').value = '';
+    get('query').value = get('category').value = get('via').value = get('value-filter').value = '';
     get('visibility').value = 'all';
     filter();
     get('query').focus();

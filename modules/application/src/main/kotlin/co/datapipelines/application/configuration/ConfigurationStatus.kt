@@ -30,9 +30,15 @@ class ConfigurationInstance(
 fun interface ConfigurationInstances {
     fun read(): Reading
 
+    fun read(
+        servingBoot: UUID?,
+        provenanceKeys: Set<String>,
+    ): Reading = read()
+
     class Reading(
         val state: ConfigurationState?,
         val instances: List<ConfigurationInstance>,
+        val managedProvenance: Map<String, ManagedValueProvenance> = emptyMap(),
     )
 }
 
@@ -40,22 +46,53 @@ fun interface ConfigurationInstances {
 class ConfigurationStatus(
     private val instances: ConfigurationInstances,
     private val pollSeconds: Int,
+    private val runningValues: RunningValueRegistry,
     private val servingBoot: () -> UUID?,
 ) {
+    constructor(
+        instances: ConfigurationInstances,
+        pollSeconds: Int,
+        servingBoot: () -> UUID?,
+    ) : this(instances, pollSeconds, RunningValueRegistry.EMPTY, servingBoot)
+
     /**
      * The payload of the status answer. A storage failure is thrown on, and an installation without a whole head throws
      * [ConfigurationUnavailableException]: neither may look like an installation where nobody reports.
      */
     fun read(): JsonNode {
-        val found = instances.read()
+        val boot = servingBoot()
+        val found = instances.read(boot, runningValues.managedProvenanceKeys())
         val head = found.state?.completedHead() ?: throw ConfigurationUnavailableException(ConfigurationReason.INVALID_STATE)
         val payload = json.objectNode()
         payload.put("generation", head.id.generation.toString()).put("revision", head.id.revision)
-        payload.put("poll_seconds", pollSeconds).put("serving_boot_id", servingBoot()?.toString())
+        payload.put("poll_seconds", pollSeconds).put("serving_boot_id", boot?.toString())
         val rows = payload.putArray("instances")
         found.instances.forEach { rows.add(row(head, it)) }
+        val serving = matchedServing(head, boot, found.instances)
+        val evaluated = runningValues.evaluate(head, serving, found.managedProvenance)
+        val running = payload.putObject("running_values")
+        evaluated.forEach { (key, value) -> running.set<JsonNode>(key, runningRow(value)) }
         return payload
     }
+
+    private fun matchedServing(
+        head: ConfigurationRevision,
+        boot: UUID?,
+        instances: List<ConfigurationInstance>,
+    ): ConfigurationInstance? {
+        if (boot == null) return null
+        val matches = instances.filter { it.generation == head.id.generation && it.boot == boot }
+        return matches.singleOrNull()?.takeIf { !it.expired && it.sampledAt != null }
+    }
+
+    private fun runningRow(value: EvaluatedRunningValue): ObjectNode =
+        json.objectNode().apply {
+            put("state", value.state)
+            if (value is EvaluatedRunningValue.Value) {
+                set<JsonNode>("value", value.value)
+                put("origin", value.origin.wire)
+            }
+        }
 
     private fun row(
         head: ConfigurationRevision,

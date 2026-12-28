@@ -223,6 +223,16 @@ class ConfigurationEditorBrowserTest {
         injected { editor -> ConfigurationEditorFailureChecks.refusalsKeepTheirRecovery(editor) }
     }
 
+    @Test
+    fun runningValuesAndServerSwitching() {
+        ConfigurationEditorHost().use { host -> ConfigurationEditorValuesChecks.serverSwitchingAndPrivacy(host) }
+    }
+
+    @Test
+    fun isolatedLiveSaveProof() {
+        ConfigurationEditorHost().use { host -> ConfigurationEditorValuesChecks.isolatedLiveSaveProof(host) }
+    }
+
     private fun hostile(route: com.microsoft.playwright.Route) {
         val body =
             route

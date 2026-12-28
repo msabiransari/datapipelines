@@ -262,6 +262,170 @@ class ConfigurationObservationsIntegrationTest {
         days().shown() shouldBe listOf("applied", null, num(14), "database")
     }
 
+    @Test
+    fun `managed running value provenance maps import kinds and skips failed attempts`() {
+        val approvedStatus = approvedStatusFor(boot.id)
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        observations.report(boot, 2, head) { good } shouldBe RECORDED
+
+        val importCases =
+            listOf(
+                "packaged_default" to "default",
+                "environment" to "explicit",
+                "file" to "unknown",
+                "profile" to "unknown",
+                "release_seed" to "unknown",
+                "unknown" to "unknown",
+            )
+        for ((kind, expectedOrigin) in importCases) {
+            setImportInputKind(kind)
+            approvedStatus.read()["running_values"][DAYS].let {
+                Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+            } shouldBe Triple("value", 14, expectedOrigin)
+        }
+        setImportInputKind("packaged_default")
+        build.save(head, edit(0))
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "default"
+    }
+
+    @Test
+    fun `managed running value provenance tracks applied revision, save, reset, restore and repair`() {
+        val approvedStatus = approvedStatusFor(boot.id)
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        observations.report(boot, 2, head) { good } shouldBe RECORDED
+        setImportInputKind("packaged_default")
+
+        // Pending boot at applied_revision=1 keeps 14 and revision 1's origin while head is revision 2.
+        build.save(head, edit(7)).payload()
+        approvedStatus.read()["running_values"][DAYS].let {
+            Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+        } shouldBe Triple("value", 14, "default")
+
+        observations.report(boot, 3, fixture.head()) { readDays(7) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS].let {
+            Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+        } shouldBe Triple("value", 7, "explicit")
+
+        // Reset returning to 14, edit to 9, restore revision 1 (14), and host repair all prove explicit.
+        build.save(fixture.head(), reset(DAYS)).payload()
+        observations.report(boot, 4, fixture.head()) { good } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "explicit"
+
+        build.save(fixture.head(), edit(9)).payload()
+        build.save(fixture.head(), restore(1)).payload()
+        observations.report(boot, 5, fixture.head()) { good } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "explicit"
+
+        build.repair(fixture.head(), edit(11)).payload()
+        observations.report(boot, 6, fixture.head()) { readDays(11) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS].let {
+            Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+        } shouldBe Triple("value", 11, "explicit")
+    }
+
+    @Test
+    fun `managed running value provenance skips define upgrades and yields unknown on replacement, missing audit or rotation`() {
+        val approvedStatus = approvedStatusFor(boot.id)
+        observations.register(boot, emptyMap()) shouldBe RECORDED
+        setImportInputKind("packaged_default")
+        build.save(head, edit(11)).payload()
+        observations.report(boot, 2, fixture.head()) { readDays(11) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "explicit"
+
+        appendSyntheticUpgrade("define", 11)
+        observations.report(boot, 3, fixture.head()) { readDays(11) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "explicit"
+
+        appendSyntheticUpgrade("set", 11)
+        observations.report(boot, 4, fixture.head()) { readDays(11) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "unknown"
+
+        build.save(fixture.head(), edit(15)).payload()
+        observations.report(boot, 5, fixture.head()) { readDays(15) } shouldBe RECORDED
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "explicit"
+        owner.update(
+            "DELETE FROM public.system_config_audit WHERE generation = ? AND revision = ? AND outcome = 'success'",
+            FIRST,
+            fixture.head().revision,
+        ) shouldBe 1
+        approvedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "unknown"
+
+        fixture.generation = SECOND
+        build.rotate(fixture.head()).payload()
+        val rotatedBoot = ConfigurationBoot(SECOND, UUID.fromString("00000000-0000-4000-9000-000000000009"))
+        val rotatedStatus = approvedStatusFor(rotatedBoot.id)
+        observations.register(rotatedBoot, emptyMap()) shouldBe RECORDED
+        observations.report(rotatedBoot, 2, fixture.head()) { readDays(15) } shouldBe RECORDED
+        rotatedStatus.read()["running_values"][DAYS]["origin"].textValue() shouldBe "unknown"
+
+        val restarted = fixture.build().start()
+        restarted.save(fixture.head(), edit(16)).payload()
+        observations.report(rotatedBoot, 3, fixture.head()) { readDays(16) } shouldBe RECORDED
+        rotatedStatus.read()["running_values"][DAYS].let {
+            Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+        } shouldBe Triple("value", 16, "explicit")
+    }
+
+    private fun approvedStatusFor(bootId: UUID): ConfigurationStatus {
+        val approved =
+            RunningValueRegistry(
+                listOf(
+                    RunningValueApproval(
+                        DAYS,
+                        ReviewedSettingIdentity(1, SettingType.INTEGER, "days", SettingOwner.DATABASE, ChangeVia.CONFIGURATION),
+                        RunningValueDecision.VALUE,
+                        "Managed test window",
+                        OriginProof.MANAGED_PROVENANCE,
+                    ),
+                ),
+            )
+        return ConfigurationStatus(MetadataConfigurationStatus(dataSource, transactions) { now }, POLL, approved) { bootId }
+    }
+
+    private fun readDays(days: Int): Map<String, SettingReading> = mapOf(DAYS to SettingReading(SettingReading.Result.READ, num(days)))
+
+    private fun setImportInputKind(kind: String) {
+        owner.update(
+            """
+            UPDATE public.system_config_revisions
+            SET origins_json = jsonb_set(origins_json, ARRAY[?, 'input_kind'], to_jsonb(?::text))
+            WHERE generation = ? AND revision = 1
+            """.trimIndent(),
+            DAYS,
+            kind,
+            FIRST,
+        ) shouldBe 1
+    }
+
+    private fun appendSyntheticUpgrade(
+        changeAction: String,
+        value: Int,
+    ) {
+        val rev = fixture.head().revision
+        owner.update(
+            """
+            INSERT INTO public.system_config_revisions
+                (generation, revision, versions_json, minimum_reader_version, values_json, origins_json, exact_numbers_json,
+                 parent_generation, parent_revision, actor, action, saved_at)
+            SELECT generation, revision + 1, versions_json, minimum_reader_version, values_json, origins_json, exact_numbers_json,
+                   generation, revision, 'system:upgrade', 'upgrade', saved_at
+            FROM public.system_config_revisions WHERE generation = ? AND revision = ?
+            """.trimIndent(),
+            FIRST,
+            rev,
+        ) shouldBe 1
+        owner.update(
+            """
+            INSERT INTO public.system_config_audit (actor, action, generation, revision, changes_json, outcome, correlation_id)
+            VALUES ('system:upgrade', 'upgrade', ?, ?, ?::jsonb, 'success', gen_random_uuid())
+            """.trimIndent(),
+            FIRST,
+            rev + 1,
+            """[{"key":"$DAYS","action":"$changeAction","before":{"version":1,"value":$value},"after":{"version":1,"value":$value}}]""",
+        ) shouldBe 1
+        owner.update("UPDATE public.system_config_state SET head_revision = ? WHERE singleton_key = 1", rev + 1) shouldBe 1
+    }
+
     /** The good 14 of the first revision, taken at [start], and then a second revision. Answers what must stay. */
     private fun goodThenHead(): List<String?> {
         observations.register(boot, emptyMap()) shouldBe RECORDED

@@ -325,6 +325,8 @@ internal class ConfigurationEditorHost : AutoCloseable {
         listOf("system_config_revisions", "system_config_commands", "system_config_settings")
             .map { count("SELECT count(*) FROM public.$it") }
 
+    fun successfulSaveAudits(): Int = count("SELECT count(*) FROM public.system_config_audit WHERE action = 'save' AND outcome = 'success'")
+
     private fun count(query: String): Int {
         var number = 0
         jdbc { db ->

@@ -3,6 +3,7 @@ package co.datapipelines.browser
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
 import io.kotest.matchers.shouldBe
+import java.util.regex.Pattern
 
 /** Compare the table with a fresh catalog response, before opening a detail. */
 internal class ConfigurationEditorTableChecks(
@@ -46,7 +47,15 @@ internal class ConfigurationEditorTableChecks(
         query.press("Enter")
         assertThat(query).isFocused()
         assertThat(page.locator("#settings th .dt-sort :is(input, select)")).hasCount(0)
-        assertThat(page.locator("#settings th > .dt-sort")).hasCount(4)
+        assertThat(page.locator("#settings th > .dt-sort")).hasCount(5)
+        checkValueColumn()
+        checkViewports(rows, query)
+    }
+
+    private fun checkViewports(
+        rows: com.microsoft.playwright.Locator,
+        query: com.microsoft.playwright.Locator,
+    ) {
         for (width in listOf(1280, 390)) {
             page.setViewportSize(width, 800)
             rows.last().scrollIntoViewIfNeeded()
@@ -141,8 +150,26 @@ internal class ConfigurationEditorTableChecks(
         assertThat(page.locator("#query")).hasValue("redis")
         assertThat(page.locator("#query")).isFocused()
         page.locator("#settings .dt-viewport").evaluate("n => n.scrollTop") shouldBe before
-        assertThat(page.locator("#settings .dt-sort")).hasCount(4)
+        assertThat(page.locator("#settings .dt-sort")).hasCount(5)
         page.click("#clear")
+    }
+
+    private fun checkValueColumn() {
+        val valueHeader = page.locator("#settings th").nth(3)
+        assertThat(valueHeader).containsText("Value")
+        assertThat(valueHeader).not().hasClass(Pattern.compile(".*\\bnum\\b.*"))
+        assertThat(valueHeader).not().hasAttribute("data-type", Pattern.compile(".+"))
+        assertThat(page.locator("#entries td[data-sort-value]")).hasCount(0)
+        val valueFilter = page.locator("#value-filter")
+        valueFilter.fill("  14 DAYS  ")
+        assertThat(page.locator("#entries tr[data-key='datapipelines.ui.actively-developed-days']")).isVisible()
+        assertThat(page.locator("#entries tr[data-key='spring.datasource.url']")).isHidden()
+        valueFilter.fill("masked")
+        assertThat(page.locator("#entries tr:visible")).hasCount(0)
+        valueFilter.fill("source unknown")
+        assertThat(page.locator("#entries tr:visible")).hasCount(0)
+        page.click("#clear")
+        assertThat(valueFilter).hasValue("")
     }
 
     private fun exerciseHeader() {

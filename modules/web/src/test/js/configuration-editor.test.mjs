@@ -273,6 +273,7 @@ async function editor(answer = () => undefined) {
       requested.push([options.method + ' ' + path, options]);
       const custom = await answer(options.method + ' ' + path, options, data);
       if (custom?.error) return {ok: false, status: custom.status, headers: {get: () => null}, json: async () => custom};
+      if (custom?.data) return {ok: true, status: 200, headers: {get: () => '"' + data.head.revision + '"'}, json: async () => ({data: custom.data})};
       const change = options.body && JSON.parse(options.body).changes[0];
       const name = path.startsWith('history/') ? 'detail' : path;
       const reply = options.method === 'PUT' ? {...sample('receipt'), revision: data.head.revision + 1} :
@@ -1130,3 +1131,223 @@ for (const scenario of ['clean', 'dirty', 'both', 'obsolete']) {
     assert.equal(sent('PUT').length, 0);
   });
 }
+
+test('value cells render all five states, handle malformed rows and missing maps, and filter only visible value and unit', async () => {
+  const page = await editor();
+  const {ids, data, client, sent} = page;
+  const rowByKey = key => ids.entries.children.find(tr => tr.dataset.key === key);
+  const valueCellOf = key => rowByKey(key).children[3];
+
+  // Default fixture omits running_values (older server) -> every row renders Unknown.
+  for (const key of ['test.window-days', 'test.window-note', 'test.unfamiliar', 'test.limits', 'test.credential']) {
+    assert.equal(valueCellOf(key).textContent, 'Unknown');
+  }
+
+  // Provide all five states, including zero, false, empty string and origins.
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-a',
+    instances: [{
+      generation: data.head.generation,
+      boot_id: 'boot-a',
+      instance_id: 'server-a',
+      observed_at: '2026-12-27T10:00:00Z',
+      settings: {}
+    }],
+    running_values: {
+      'test.window-days': {state: 'value', value: 14, origin: 'default'},
+      'test.unfamiliar': {state: 'value', value: false, origin: 'explicit'},
+      'test.window-note': {state: 'value', value: '', origin: 'unknown'},
+      'test.limits': {state: 'set'},
+      'test.credential': {state: 'masked'},
+    }
+  };
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /Saved revision 4\. Values from server-a \(boot-a\) observed at 2026-12-27T10:00:00Z\./);
+  assert.equal(valueCellOf('test.window-days').textContent, '14 days  · Default');
+  assert.equal(valueCellOf('test.unfamiliar').textContent, 'false  · Explicit');
+  assert.equal(valueCellOf('test.window-note').textContent, 'Empty text  · Source unknown');
+  assert.equal(valueCellOf('test.limits').textContent, 'Set');
+  assert.equal(valueCellOf('test.credential').textContent, 'Masked');
+
+  // Verify zero hidden attributes, tooltips or aria-labels on Value cells.
+  for (const tr of ids.entries.children) {
+    const td = tr.children[3];
+    assert.deepEqual(td.dataset, {});
+    assert.equal(td.getAttribute('title'), undefined);
+    assert.equal(td.getAttribute('aria-label'), undefined);
+  }
+
+  // Value filter matches visible value and unit only, trims whitespace, ignores origin and status labels, and issues zero requests.
+  const requestsBefore = sent('GET').length;
+  const visibleKeys = () => ids.entries.children.filter(tr => !tr.hidden).map(tr => tr.dataset.key);
+
+  ids['value-filter'].value = '   ';
+  ids['value-filter'].oninput();
+  assert.equal(visibleKeys().length, 5);
+
+  ids['value-filter'].value = '  14 DAYS  ';
+  ids['value-filter'].oninput();
+  assert.deepEqual(visibleKeys(), ['test.window-days']);
+
+  ids['value-filter'].value = 'FALSE';
+  ids['value-filter'].oninput();
+  assert.deepEqual(visibleKeys(), ['test.unfamiliar']);
+
+  for (const ignored of ['default', 'explicit', 'source unknown', 'masked', 'set', 'not set', 'unknown']) {
+    ids['value-filter'].value = ignored;
+    ids['value-filter'].oninput();
+    assert.deepEqual(visibleKeys(), [], `query "${ignored}" must not match origin or status labels`);
+  }
+  assert.equal(sent('GET').length, requestsBefore);
+
+  // Clear filters resets value-filter as well.
+  ids.clear.onclick();
+  assert.equal(ids['value-filter'].value, '');
+  assert.equal(visibleKeys().length, 5);
+
+  // Malformed entries (e.g. masked carrying value, invalid origin, unknown state, non-scalar) fail closed to Unknown.
+  data.status.running_values = {
+    'test.window-days': {state: 'masked', value: 14},
+    'test.unfamiliar': {state: 'value', value: false, origin: 'bogus'},
+    'test.window-note': {state: 'bogus'},
+    'test.limits': {state: 'value', value: {nested: 1}, origin: 'default'},
+    'test.credential': {state: 'not_set'},
+  };
+  await client.refresh();
+  assert.equal(valueCellOf('test.window-days').textContent, 'Unknown');
+  assert.equal(valueCellOf('test.unfamiliar').textContent, 'Unknown');
+  assert.equal(valueCellOf('test.window-note').textContent, 'Unknown');
+  assert.equal(valueCellOf('test.limits').textContent, 'Unknown');
+  assert.equal(valueCellOf('test.credential').textContent, 'Not set');
+});
+
+test('alternating servers replace values and server identity at constant revision, and stale/ambiguous/failed polls clear labels', async () => {
+  let failStatus = false;
+  let mixedCatalog = false;
+  const page = await editor((route, _, d) => {
+    if (failStatus && route === 'GET status') return DOWN;
+    if (mixedCatalog && route === 'GET catalog') return {data: {...d.catalog, ...d.head, revision: 999}};
+  });
+  const {ids, data, client, days} = page;
+  const valueCellOf = key => ids.entries.children.find(tr => tr.dataset.key === key).children[3];
+
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-a',
+    instances: [{generation: data.head.generation, boot_id: 'boot-a', instance_id: 'server-a', observed_at: '2026-12-27T10:00:00Z', settings: {}}],
+    running_values: {'test.window-days': {state: 'value', value: 14, origin: 'default'}}
+  };
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /server-a \(boot-a\) observed at 2026-12-27T10:00:00Z/);
+  assert.equal(valueCellOf('test.window-days').textContent, '14 days  · Default');
+
+  // Typing a draft and previewing leaves the live Value cell unchanged.
+  days.type('7');
+  await days.preview.onclick();
+  assert.equal(valueCellOf('test.window-days').textContent, '14 days  · Default');
+
+  // Alternating response from server-b at the SAME revision replaces both value and server identity.
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-b',
+    instances: [{generation: data.head.generation, boot_id: 'boot-b', instance_id: 'server-b', observed_at: '2026-12-27T10:05:00Z', settings: {}}],
+    running_values: {'test.window-days': {state: 'value', value: 21, origin: 'explicit'}}
+  };
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /server-b \(boot-b\) observed at 2026-12-27T10:05:00Z/);
+  assert.equal(valueCellOf('test.window-days').textContent, '21 days  · Explicit');
+
+  // Unique stale server explains its readings are unavailable.
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-b',
+    instances: [{
+      generation: data.head.generation, boot_id: 'boot-b', instance_id: 'server-b', observed_at: '2026-12-27T10:05:00Z',
+      settings: {'test.window-days': {status: 'unknown', reason_code: 'expired'}}
+    }],
+    running_values: {'test.window-days': {state: 'unknown'}}
+  };
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /server-b \(boot-b\) last observed at 2026-12-27T10:05:00Z is stale; its readings are unavailable/);
+
+  // Ambiguous identity clears the previous server label and explains why.
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-b',
+    instances: [
+      {generation: data.head.generation, boot_id: 'boot-b', instance_id: 'server-b', observed_at: '2026-12-27T10:05:00Z', settings: {}},
+      {generation: data.head.generation, boot_id: 'boot-b', instance_id: 'server-b2', observed_at: '2026-12-27T10:05:00Z', settings: {}}
+    ],
+    running_values: {'test.window-days': {state: 'unknown'}}
+  };
+  await client.refresh();
+  assert.doesNotMatch(ids.fleet.textContent, /server-b/);
+  assert.match(ids.fleet.textContent, /identity is ambiguous/);
+
+  // Missing identity clears previous server label and explains why.
+  data.status = {poll_seconds: 5, serving_boot_id: null, instances: [], running_values: {'test.window-days': {state: 'unknown'}}};
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /identity is unavailable/);
+
+  // Restore value, set value-filter to match, then trigger mixed-head exhaustion -> clears values and filter matches.
+  data.status = {
+    poll_seconds: 5,
+    serving_boot_id: 'boot-a',
+    instances: [{generation: data.head.generation, boot_id: 'boot-a', instance_id: 'server-a', observed_at: '2026-12-27T10:06:00Z', settings: {}}],
+    running_values: {'test.window-days': {state: 'value', value: 14, origin: 'default'}}
+  };
+  await client.refresh();
+  ids['value-filter'].value = '14';
+  ids['value-filter'].oninput();
+  assert.equal(ids.entries.children.filter(tr => !tr.hidden).length, 1);
+
+  mixedCatalog = true;
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /^Unknown\./);
+  assert.doesNotMatch(ids.fleet.textContent, /server-a/);
+  assert.equal(valueCellOf('test.window-days').textContent, 'Unknown');
+  assert.equal(ids.entries.children.filter(tr => !tr.hidden).length, 0);
+  mixedCatalog = false;
+
+  // Failed status refresh (503) also clears values and server identity.
+  await client.refresh();
+  assert.equal(ids.entries.children.filter(tr => !tr.hidden).length, 1);
+  failStatus = true;
+  await client.refresh();
+  assert.match(ids.fleet.textContent, /^Unknown\./);
+  assert.equal(valueCellOf('test.window-days').textContent, 'Unknown');
+  assert.equal(ids.entries.children.filter(tr => !tr.hidden).length, 0);
+});
+
+test('two different hidden masked markers produce identical rendered DOM and filter outcomes', async () => {
+  async function runWith(marker) {
+    const page = await editor();
+    const {ids, data, client} = page;
+    data.status = {
+      poll_seconds: 5,
+      serving_boot_id: 'boot-a',
+      instances: [{generation: data.head.generation, boot_id: 'boot-a', instance_id: 'server-a', observed_at: '2026-12-27T10:00:00Z', settings: {}}],
+      running_values: {
+        'test.window-days': {state: 'value', value: 14, origin: 'default'},
+        'test.credential': {state: 'masked'},
+      }
+    };
+    await client.refresh();
+    const rendered = ids.entries.children.map(tr => [tr.dataset.key, tr.children[3].textContent, tr.children[3].dataset]);
+    const queryResults = {};
+    for (const q of [marker, '14 days']) {
+      ids['value-filter'].value = q;
+      ids['value-filter'].oninput();
+      queryResults[q] = ids.entries.children.filter(tr => !tr.hidden).map(tr => tr.dataset.key);
+    }
+    return {rendered, queryResults};
+  }
+  const a = await runWith('hidden-marker-alpha');
+  const b = await runWith('hidden-marker-beta');
+  assert.deepEqual(a.rendered, b.rendered);
+  assert.deepEqual(a.queryResults['hidden-marker-alpha'], []);
+  assert.deepEqual(b.queryResults['hidden-marker-beta'], []);
+  assert.deepEqual(a.queryResults['14 days'], ['test.window-days']);
+  assert.deepEqual(b.queryResults['14 days'], ['test.window-days']);
+});

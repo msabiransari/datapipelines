@@ -106,5 +106,15 @@
                 }
             }
         }
-    ]
+    ],
+    "running_values": {
+        "test.window-days": {
+            "state": "value",
+            "value": 7,
+            "origin": "explicit"
+        },
+        "test.window-note": {
+            "state": "masked"
+        }
+    }
 }
