@@ -39,8 +39,9 @@ class FirstUsePagesRecoverySweepPostgresTest {
 
     @Test
     fun `a first use that advanced between two sightings starts a new age while its unchanged twin is recovered`() {
-        val (first, second, advancing, unchanged) = List(4) { rig.base.workspace() }.sortedBy(UUID::toString)
-        listOf(first, second).forEach { rig.base.change(it, null) }
+        val workspaces = List(4) { rig.base.workspace() }.sortedBy(UUID::toString)
+        workspaces.take(2).forEach { rig.base.change(it, null) }
+        val (advancing, unchanged) = workspaces.drop(2)
         val operations = listOf(advancing, unchanged).associateWith { rig.stopped(it, Stopped.RECORDED) }
         val sweep = rig.sweep(batch = 2)
         sweep.tick() shouldBe report(scanned = 2)

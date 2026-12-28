@@ -154,7 +154,11 @@ internal class EnrolledReceiverRig(
             "$actor@example.invalid",
             actor.toString(),
         ) shouldBe 1
-        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Receiver') ON CONFLICT DO NOTHING", workspace, workspaceName)
+        jdbc.update(
+            "INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Receiver') ON CONFLICT DO NOTHING",
+            workspace,
+            workspaceName,
+        )
     }
 
     /** One step carrying [design] alone, exactly as a sender would serialize it. */

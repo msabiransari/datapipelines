@@ -155,14 +155,22 @@ class SeamedWitness(
         kind: WitnessKind,
         body: ByteArray,
     ): WitnessHead {
+        ordered(kind, body)
+        beforeAppend(kind)
+        outage?.let { throw it() }
+        return history.advance(expected, fence, kind, body).also { afterAppend(kind) }
+    }
+
+    /** No append runs inside a metadata transaction, and a membership only follows its committed record. */
+    private fun ordered(
+        kind: WitnessKind,
+        body: ByteArray,
+    ) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) throw AssertionError("an append inside a metadata transaction")
         if (kind == WitnessKind.MEMBERSHIP) {
             val workspace = UUID.fromString(WitnessCoordinates.document(body)["workspace_id"] as String)
             if (recorded(workspace) != 1) throw AssertionError("a membership is witnessed before its record is committed")
         }
-        beforeAppend(kind)
-        outage?.let { throw it() }
-        return history.advance(expected, fence, kind, body).also { afterAppend(kind) }
     }
 }
 

@@ -211,13 +211,7 @@ fun classifyContinuity(
         }
 
         WorkspacePrefix.State.READY -> {
-            when {
-                local == null -> ContinuityState.DIVERGED
-                prefix.unwritten() && local.resumable(prefix) -> ContinuityState.JOINED
-                prefix.markers?.content != observedContent -> ContinuityState.DIVERGED
-                prefix.markers?.metadata == local -> ContinuityState.MEMBER
-                else -> ContinuityState.DIVERGED
-            }
+            prefix.settledState(local, observedContent)
         }
 
         WorkspacePrefix.State.PENDING -> {
@@ -235,6 +229,18 @@ fun classifyContinuity(
         }
     }
 }
+
+private fun WorkspacePrefix.settledState(
+    local: MetadataMarker?,
+    observedContent: ContentMarker?,
+): ContinuityState =
+    when {
+        local == null -> ContinuityState.DIVERGED
+        unwritten() && local.resumable(this) -> ContinuityState.JOINED
+        markers?.content != observedContent -> ContinuityState.DIVERGED
+        markers?.metadata == local -> ContinuityState.MEMBER
+        else -> ContinuityState.DIVERGED
+    }
 
 /** A clean record of the current fence, still at zero. A confirmed marker, a foreign fence or any other row never resumes. */
 private fun MetadataMarker?.resumable(prefix: WorkspacePrefix): Boolean {

@@ -18,7 +18,8 @@ import java.util.UUID
  *
  * Each scanned workspace contributes at most 1 to ([awaiting], [recovered], [deferred]) per tick:
  * - [awaiting] when `PENDING` or an interrupted first use is newly sighted or younger than `minimumAge`;
- * - [recovered] only when `coordinator.recover` (or `resume`, which ends in it) returns normally after `WorkspaceAuthority.settle`'s `observe` confirmed `READY`;
+ * - [recovered] only when `coordinator.recover` (or `resume`, which ends in it) returns normally after
+ *   `WorkspaceAuthority.settle`'s `observe` confirmed `READY`;
  * - [deferred] when any witness or metadata step throws `Exception` (clearing that workspace from `seen`, including when `SETTLE`'s
  *   `append` succeeded durably and its post-append `observe` threw);
  * - `Idle` (`0, 0, 0`) when `observe` succeeds and sees `READY` or `HELD`, or metadata that no recovery may touch.
@@ -37,8 +38,8 @@ data class PagesRecoveryReport(
  * always has that long (production: twice its lock budget, and at least one tick interval) to finish. Recovery competes
  * on the marker row with any late writer and the late writer loses (WorkspaceSettlement.recover); held and ready
  * workspaces are untouched. A first use that stopped before its reservation (#1431) is finished the same way, once its record
- * was seen unchanged for that long: every step it takes starts a new age. Each tick reads one bounded batch of joined workspaces in identifier order and continues
- * from there on the next tick.
+ * was seen unchanged for that long: every step it takes starts a new age. Each tick reads one bounded batch of joined
+ * workspaces in identifier order and continues from there on the next tick.
  */
 class PagesRecoverySweep(
     compatibility: DesignCompatibility,

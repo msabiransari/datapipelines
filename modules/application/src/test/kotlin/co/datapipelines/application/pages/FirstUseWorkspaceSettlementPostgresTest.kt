@@ -97,15 +97,16 @@ class FirstUseWorkspaceSettlementPostgresTest {
     fun `an initializer that is still running refuses the other one at every step and commits itself`(at: Stopped) {
         val other = mutableListOf<String>()
         val attempt = { other += refused { rig.base.change(workspace, null) } }
-        rig.beforeAppend = { _, kind ->
-            if ((at == Stopped.RECORDED && kind == WitnessKind.MEMBERSHIP) || (at == Stopped.JOINED && kind == WitnessKind.RESERVE)) attempt()
-        }
+        val before = mapOf(Stopped.RECORDED to WitnessKind.MEMBERSHIP, Stopped.JOINED to WitnessKind.RESERVE)
+        rig.beforeAppend = { _, kind -> if (before[at] == kind) attempt() }
         rig.afterAppend = { _, kind -> if (at == Stopped.RESERVED && kind == WitnessKind.RESERVE) attempt() }
         rig.change(workspace) shouldBe "done"
         other shouldBe listOf(PagesErrorCodes.PAGE_UNAVAILABLE)
         rig.marker(workspace) shouldBe (1L to 1L)
         rig.attempted(workspace, WitnessKind.MEMBERSHIP) shouldBe 1
-        rig.base.change(workspace, null).metadata.committedSequence shouldBe 2L
+        rig.base
+            .change(workspace, null)
+            .metadata.committedSequence shouldBe 2L
     }
 
     @ParameterizedTest

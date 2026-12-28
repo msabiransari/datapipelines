@@ -270,7 +270,8 @@ internal class FirstUseMigrationRig : AutoCloseable {
         fun firstUseColumns(): Int =
             checkNotNull(
                 migrator.queryForObject(
-                    "SELECT count(*) FROM information_schema.columns WHERE table_name = 'site_continuity' AND column_name LIKE 'first_use%'",
+                    "SELECT count(*) FROM information_schema.columns " +
+                        "WHERE table_name = 'site_continuity' AND column_name LIKE 'first_use%'",
                     Int::class.java,
                 ),
             )
@@ -286,9 +287,11 @@ internal class FirstUseMigrationRig : AutoCloseable {
             mapOf(
                 "workspaces" to "SELECT to_jsonb(w)::text AS line FROM workspaces w WHERE name IN ('demo', 'joined')",
                 "pipelines" to
-                    "SELECT to_jsonb(p)::text || to_jsonb(v)::text AS line FROM pipelines p JOIN pipeline_versions v ON v.pipeline_id = p.id",
+                    "SELECT to_jsonb(p)::text || to_jsonb(v)::text AS line FROM pipelines p " +
+                    "JOIN pipeline_versions v ON v.pipeline_id = p.id",
                 "templates" to
-                    "SELECT to_jsonb(t)::text || to_jsonb(v)::text AS line FROM templates t JOIN template_versions v ON v.template_id = t.id",
+                    "SELECT to_jsonb(t)::text || to_jsonb(v)::text AS line FROM templates t " +
+                    "JOIN template_versions v ON v.template_id = t.id",
                 "site_continuity" to
                     "SELECT ROW(workspace_id, installation_id, committed_sequence, metadata_epoch, binding_id, binding_generation)::text " +
                     "AS line FROM site_continuity",

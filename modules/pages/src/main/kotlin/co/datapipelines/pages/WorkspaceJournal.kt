@@ -30,7 +30,8 @@ data class ReceiptRow(
         val revised = siteRevision == null || (outcome == OperationOutcome.COMMITTED && siteRevision > 0)
         val store = participant()
         val stored = store != null || (binding == null && generation == null)
-        if (outcome == null || metadataEpoch == null || !owned || !revised || !stored) return null
+        val sound = owned && revised && stored
+        if (outcome == null || metadataEpoch == null || !sound) return null
         return WorkspaceReceipt(operationId, MetadataMarker(scope, sequence, metadataEpoch, store), outcome, siteRevision)
     }
 

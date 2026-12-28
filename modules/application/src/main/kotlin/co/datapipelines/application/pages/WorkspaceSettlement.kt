@@ -157,9 +157,8 @@ class WorkspaceSettlement(
 
     /**
      * Records the intent (S1) and carries it to a reservation (S2, S3a). A failure of the recording transaction, a lost
-     * commit reply included, propagates as it is. After it, a witness failure answers what the workspace now shows.
+     * commit reply included, propagates as it is.
      */
-    @Suppress("TooGenericExceptionCaught") // The witness backends throw IOException and SQLException unwrapped.
     private fun firstUse(
         expected: WorkspaceReadPin,
         before: WorkspacePrefix,
@@ -178,14 +177,23 @@ class WorkspaceSettlement(
             continuity.revalidate(expected)
             throw unavailable()
         }
-        return try {
+        return carried(before, operation, prepare)
+    }
+
+    /** S2 and S3a of the recorded [operation]; a witness failure answers what the workspace now shows. */
+    @Suppress("TooGenericExceptionCaught") // The witness backends throw IOException and SQLException unwrapped.
+    private fun carried(
+        before: WorkspacePrefix,
+        operation: UUID,
+        prepare: (Connection) -> Unit,
+    ): WorkspaceReservation =
+        try {
             advance(before, operation, prepare).also { pending(it) }
         } catch (refusal: DatapipelinesException) {
             throw refusal
         } catch (_: Exception) {
-            throw interruption(scope, operation)
+            throw interruption(before.scope, operation)
         }
-    }
 
     private fun advance(
         start: WorkspacePrefix,
@@ -220,11 +228,20 @@ class WorkspaceSettlement(
             val after = continuity.observe(start.scope)
             if (after.stamp() != current.stamp() || after.deployment == current.deployment) throw failure
             if (attempt++ == MAX_HEAD_ATTEMPTS) throw unavailable()
-            local { db ->
-                prepare(db)
-                if (WorkspaceJournal(db).observe(start.scope)?.firstUse?.operationId != operation) throw unavailable()
-            }
+            readmitted(start.scope, operation, prepare)
             current = after
+        }
+    }
+
+    /** The writer is admitted again, over the record of its own [operation]. */
+    private fun readmitted(
+        scope: ContinuityScope,
+        operation: UUID,
+        prepare: (Connection) -> Unit,
+    ) {
+        local { db ->
+            prepare(db)
+            if (WorkspaceJournal(db).observe(scope)?.firstUse?.operationId != operation) throw unavailable()
         }
     }
 

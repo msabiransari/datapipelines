@@ -167,8 +167,7 @@ class FirstUsePlatformWriterGuardPostgresTest {
     private fun deleted(): Boolean =
         jdbc.queryForObject("SELECT is_deleted FROM workspaces WHERE id = ?", Boolean::class.javaObjectType, workspace) == true
 
-    private fun superAdmin() =
-        AuthenticatedPrincipal(UUID.randomUUID(), "root@example.invalid", "Root", AuthMethod.OIDC, superAdmin = true)
+    private fun superAdmin() = AuthenticatedPrincipal(UUID.randomUUID(), "root@example.invalid", "Root", AuthMethod.OIDC, superAdmin = true)
 
     /** The production service over the real workspace table and lock guard; no case here gives the workspace a design. */
     private fun service(): WorkspaceService =

@@ -200,7 +200,9 @@ class ConfirmedWorkspaceSettlementPostgresTest {
     fun `L2 an unreadable serving receipt is final`(look: Int) {
         plant(At.OBSERVE, look) { rig.breakAdmission() }
         refused(observations = look)
-        rig.rejection.suppressed.single().let { it is IllegalArgumentException } shouldBe true
+        rig.rejection.suppressed
+            .single()
+            .let { it is IllegalArgumentException } shouldBe true
         next(2L, swept = 1)
     }
 
@@ -396,7 +398,13 @@ class ConfirmedWorkspaceSettlementPostgresTest {
     }
 
     private fun attempt(): Result<Long> {
-        rig.beforeTransaction = { rig.prefix(workspace).pending?.let { reservation = it }.also { if (reservation != null) stopTracking() } }
+        rig.beforeTransaction = {
+            rig
+                .prefix(workspace)
+                .pending
+                ?.let { reservation = it }
+                .also { if (reservation != null) stopTracking() }
+        }
         return rig.lost { rig.site(workspace) }
     }
 

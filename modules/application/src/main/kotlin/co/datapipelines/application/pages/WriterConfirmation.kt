@@ -57,8 +57,7 @@ internal class WriterConfirmation(
     ) {
         val scope get() = reservation.target.metadata.scope
 
-        fun pendingIn(prefix: WorkspacePrefix): Boolean =
-            prefix.state == WorkspacePrefix.State.PENDING && prefix.pending == reservation
+        fun pendingIn(prefix: WorkspacePrefix): Boolean = prefix.state == WorkspacePrefix.State.PENDING && prefix.pending == reservation
     }
 
     /** Where the settling lines end: settled here, or a prefix in which the reservation is no longer pending. */

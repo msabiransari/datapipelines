@@ -356,7 +356,8 @@ class ManagedLakeDatasourceRegistrarTest {
             val name = rows.datasource("lake")
             val named = NamedParameterJdbcTemplate(jdbc)
             val real = DatasourceGrantRepository(named, DatasourceWriteGuarding(named, transaction, rig.guard))
-            val fixture = Fixture(true, ManagedLakeSync.UNCHANGED, fence = PagesDatasourceGrantFence(rig.writer), name = name, actor = rows.user)
+            val fixture =
+                Fixture(true, ManagedLakeSync.UNCHANGED, fence = PagesDatasourceGrantFence(rig.writer), name = name, actor = rows.user)
             every { fixture.grants.ungranted(name) } returns emptyList()
             every { fixture.grants.grantToEveryWorkspace(name, rows.user, emptySet(), any()) } returns 0
             fixture.registrar.register()

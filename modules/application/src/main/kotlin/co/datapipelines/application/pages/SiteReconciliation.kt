@@ -65,7 +65,8 @@ interface RecoveryEvidence {
  * evidence must match this installation, the site's workspace and its current held generation, unconsumed or pending
  * for this very request (409 page.recovery_hold otherwise); a stale site revision gives 409 page.conflict. The pending
  * record is journaled, every site and the metadata participant of the workspace are checked under the marker lock in
- * the effect transaction (a first-use record refuses there and before journaling), the evidence is consumed and the Pages hold is released last. It opens no content connection.
+ * the effect transaction (a first-use record refuses there and before journaling), the evidence is consumed and the Pages
+ * hold is released last. It opens no content connection.
  *
  * The format-1 witness journal has no reservation while held, so the release keeps the markers the hold recorded and
  * the site revision is checked, not advanced (handback, Deviations).

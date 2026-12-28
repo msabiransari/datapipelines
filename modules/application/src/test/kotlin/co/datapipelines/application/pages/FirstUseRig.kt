@@ -55,7 +55,11 @@ internal class FirstUseRig(
 
     private val authority = WorkspaceAuthority(base.witness.replay, ::append)
     val continuity =
-        WorkspaceContinuity(installation, { scope -> beforeObserve(scope.workspaceId).let { base.witness.peer.observe(scope) } }, base::captured)
+        WorkspaceContinuity(
+            installation,
+            { scope -> beforeObserve(scope.workspaceId).let { base.witness.peer.observe(scope) } },
+            base::captured,
+        )
     val settlement = WorkspaceSettlement(continuity, authority, transactions, base.jdbc)
     private val rules = DesignCompatibility(base.fleet, continuity, authority)
     private val writer = DesignWriter(MetadataWriterGuard.NONE, transactions, base.jdbc, DesignFleetFence(base.jdbc, BUDGET), rules)
@@ -90,8 +94,7 @@ internal class FirstUseRig(
             "done"
         }
 
-    fun sweep(batch: Int = BATCH) =
-        PagesRecoverySweep(rules, transactions, base.jdbc, Duration.ofSeconds(AGE), batch, clock = { now })
+    fun sweep(batch: Int = BATCH) = PagesRecoverySweep(rules, transactions, base.jdbc, Duration.ofSeconds(AGE), batch, clock = { now })
 
     /** The next tick of [sweep], [seconds] later. */
     fun tick(

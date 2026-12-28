@@ -29,6 +29,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Path
+import java.sql.Connection
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -195,10 +196,7 @@ class FirstUsePagesRecoverySchedulerPostgresTest {
             return source.connection.use { holder ->
                 holder.autoCommit = false
                 try {
-                    holder.prepareStatement("SELECT 1 FROM site_continuity WHERE workspace_id = ? FOR UPDATE").use { lock ->
-                        lock.setObject(1, workspace)
-                        lock.executeQuery().use { it.next() shouldBe true }
-                    }
+                    holdMarker(holder)
                     val sweep = worker.submit<Long> { Duration.ofNanos(measureNanoTime { production.sweep() }).toMillis() }
                     sweep.get(LOCKED_SECONDS, TimeUnit.SECONDS)
                 } finally {
@@ -207,6 +205,13 @@ class FirstUsePagesRecoverySchedulerPostgresTest {
             }
         } finally {
             worker.shutdownNow()
+        }
+    }
+
+    private fun holdMarker(holder: Connection) {
+        holder.prepareStatement("SELECT 1 FROM site_continuity WHERE workspace_id = ? FOR UPDATE").use { lock ->
+            lock.setObject(1, workspace)
+            lock.executeQuery().use { it.next() shouldBe true }
         }
     }
 
@@ -263,7 +268,8 @@ class FirstUsePagesRecoverySchedulerPostgresTest {
         prefix.state shouldBe left.state
         val rows =
             jdbc.query(
-                "SELECT committed_sequence, metadata_epoch, first_use_fence, first_use_operation_id FROM site_continuity WHERE workspace_id = ?",
+                "SELECT committed_sequence, metadata_epoch, first_use_fence, first_use_operation_id FROM site_continuity " +
+                    "WHERE workspace_id = ?",
                 { row, _ ->
                     val record = row.getObject(3, Long::class.javaObjectType)?.let { it to row.getObject(4, UUID::class.java) }
                     (row.getLong(1) to row.getLong(2)) to record
