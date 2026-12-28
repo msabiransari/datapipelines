@@ -242,10 +242,33 @@ private fun WorkspacePrefix.settledState(
         else -> ContinuityState.DIVERGED
     }
 
-/** A clean record of the current fence, still at zero. A confirmed marker, a foreign fence or any other row never resumes. */
-private fun MetadataMarker?.resumable(prefix: WorkspacePrefix): Boolean {
+/**
+ * The one decision about the record of a first use that may still take its next witness step (#1431), shared by the sweep's
+ * visit and every head retry of a writer or of the sweep: an intended (unused) or joined (still unwritten at zero) workspace
+ * over a clean record of the current fence and scope, still at zero, of [operation] when one is given. Null otherwise: no
+ * append is made for the record, whatever changed in it.
+ */
+fun interruptedFirstUse(
+    prefix: WorkspacePrefix,
+    local: MetadataMarker?,
+    operation: UUID? = null,
+): FirstUseIntent? {
+    val active = prefix.state == WorkspacePrefix.State.UNUSED || prefix.state == WorkspacePrefix.State.READY
+    if (!active || !local.resumable(prefix, operation)) return null
+    val state = classifyContinuity(prefix, mapOf(prefix.scope.workspaceId to local))
+    return local?.firstUse?.takeIf { state == ContinuityState.INTENDED || state == ContinuityState.JOINED }
+}
+
+/**
+ * A clean record of the current fence, still at zero, of [operation] when one is given. A confirmed marker, a foreign fence
+ * or operation, or any other row never resumes.
+ */
+private fun MetadataMarker?.resumable(
+    prefix: WorkspacePrefix,
+    operation: UUID? = null,
+): Boolean {
     val intent = this?.firstUse ?: return false
-    val current = intent.fence == prefix.deployment.fence
+    val current = intent.fence == prefix.deployment.fence && (operation == null || intent.operationId == operation)
     return current && intent.clean && scope == prefix.scope && committedSequence == 0L && epoch == 0L && store == null
 }
 
@@ -260,8 +283,8 @@ private fun WorkspaceReservation.recoverable(
     if (predecessor.markers.content != null || target.content != null) return false
     if (rows.isEmpty()) {
         val before = predecessor.markers.metadata
-        val recorded = before.committedSequence == 0L && before.epoch == 0L && local?.firstUse?.operationId == operationId
-        return local == before || (recorded && local.resumable(prefix))
+        val zero = before.committedSequence == 0L && before.epoch == 0L
+        return local == before || (zero && local.resumable(prefix, operationId))
     }
     val receipt = rows.singleOrNull()?.strict(target.metadata.scope) ?: return false
     val expected = if (receipt.outcome == OperationOutcome.CANCELLED) cancelledMarker() else target.metadata

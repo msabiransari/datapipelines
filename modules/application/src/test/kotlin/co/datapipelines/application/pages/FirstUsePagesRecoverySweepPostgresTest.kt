@@ -149,6 +149,56 @@ class FirstUsePagesRecoverySweepPostgresTest {
     }
 
     @ParameterizedTest
+    @EnumSource(WitnessKind::class, names = ["MEMBERSHIP", "RESERVE"])
+    fun `a moved head over a changed fence defers the first use once while its sibling is recovered`(kind: WitnessKind) {
+        defersUnder(kind) { rig.refence(it, fence = 2) }
+    }
+
+    @ParameterizedTest
+    @EnumSource(WitnessKind::class, names = ["MEMBERSHIP", "RESERVE"])
+    fun `a moved head over a workspace that became dirty under the same operation defers it once`(kind: WitnessKind) {
+        defersUnder(kind) { rig.dirty(it) }
+    }
+
+    /**
+     * On the aged tick, at the first [kind] append of the target, another workspace moves the head and another process makes
+     * [change] to the target's record, its operation kept: the target is deferred after that one attempt and stays where the
+     * change left it, and its healthy sibling is recovered in the same tick.
+     */
+    private fun defersUnder(
+        kind: WitnessKind,
+        change: (UUID) -> Unit,
+    ) {
+        val target = rig.base.workspace()
+        val healthy = rig.base.workspace()
+        val operation = rig.stopped(target, Stopped.RECORDED)
+        val sibling = rig.stopped(healthy, Stopped.RECORDED)
+        val sweep = rig.sweep()
+        sweep.tick() shouldBe report(scanned = 2, awaiting = 2)
+        var before: List<Any?> = emptyList()
+        var injected: List<Any?> = emptyList()
+        rig.beforeAppend = { id, attempted ->
+            if (id == target && attempted == kind && rig.attempted(target, kind) == 1) {
+                before = rig.position(target)
+                rig.move()
+                change(target)
+                injected = rig.position(target)
+            }
+        }
+
+        rig.tick(sweep) shouldBe report(scanned = 2, recovered = 1, deferred = 1)
+
+        injected shouldNotBe before
+        rig.attempted(target, kind) shouldBe 1
+        rig.attempted(target, WitnessKind.RESERVE) shouldBe if (kind == WitnessKind.RESERVE) 1 else 0
+        rig.position(target) shouldBe injected
+        rig.recorded(target) shouldBe operation
+        rig.receipts(target) shouldBe emptyList()
+        cancelled(healthy, sibling)
+        rig.effects shouldBe 0
+    }
+
+    @ParameterizedTest
     @EnumSource(Stopped::class)
     fun `a hold before the sweep's recovery is admitted leaves the record and defers once`(from: Stopped) {
         val id = rig.base.workspace()

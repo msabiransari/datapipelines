@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
@@ -164,6 +165,41 @@ internal class FirstUseRig(
             ),
         )
 
+    /** Sites that [dirty] planted, removed by the owner on [close] (the application may not delete one) for the next suite. */
+    private val planted = mutableListOf<UUID>()
+
+    /** Another process moves the record of [id] to [fence] on its own connection; the recorded operation stays. */
+    fun refence(
+        id: UUID,
+        fence: Long,
+    ) {
+        check(base.jdbc.update("UPDATE site_continuity SET first_use_fence = ? WHERE workspace_id = ?", fence, id) == 1)
+    }
+
+    /** Another process gives [id] a site on its own connection: the record keeps its operation and fence and is no longer clean. */
+    fun dirty(id: UUID) {
+        val site = UUID.randomUUID().also { planted += it }
+        val inserted =
+            base.jdbc.update(
+                "INSERT INTO public.sites (id, workspace_id, name, revision, policies_json, branding_json) " +
+                    "VALUES (?, ?, 'planted', 1, '{}'::jsonb, '{}'::jsonb)",
+                site,
+                id,
+            )
+        check(inserted == 1)
+    }
+
+    /**
+     * Where [id] stands in both stores: everything witnessed about it, every stored column of its metadata row, and that row
+     * as the journal reads it, whose cleanliness no column stores.
+     */
+    fun position(id: UUID): List<Any?> =
+        listOf(
+            base.prefix(id).stamp(),
+            base.jdbc.queryForMap("SELECT * FROM site_continuity WHERE workspace_id = ?", id),
+            base.jdbc.execute(ConnectionCallback { db -> listOfNotNull(WorkspaceJournal(db).observe(scope(id))) }),
+        )
+
     /** Status and operation of every receipt of [id], oldest first. */
     fun receipts(id: UUID): List<Pair<String, UUID>> = base.receipts(id).map { it.status to it.operation }
 
@@ -175,7 +211,13 @@ internal class FirstUseRig(
         transactions.beforeCommit = {}
     }
 
-    override fun close() = base.close()
+    override fun close() {
+        try {
+            planted.forEach { SharedPostgres.ownerJdbc.update("DELETE FROM public.sites WHERE id = ?", it) }
+        } finally {
+            base.close()
+        }
+    }
 
     /** This process's transactions, with a seam before each one and one inside it after its last statement. */
     class Seamed(

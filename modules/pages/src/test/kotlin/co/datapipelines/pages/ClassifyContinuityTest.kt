@@ -169,6 +169,35 @@ class ClassifyContinuityTest {
     }
 
     @Test
+    fun `a head retry takes its next step only over the whole clean zero record of its own operation, fence and scope`() {
+        val unused = authority.observe(scope)
+        val joined = authority.join(unused)
+        for (prefix in listOf(unused, joined)) {
+            withClue(prefix.state) {
+                interruptedFirstUse(prefix, record, operation) shouldBe record.firstUse
+                // The sweep's visit asks for any operation; the record names the one it resumes.
+                interruptedFirstUse(prefix, record) shouldBe record.firstUse
+                val refused =
+                    damaged +
+                        mapOf(
+                            "no marker" to null,
+                            "a confirmed marker" to confirmed,
+                            "another operation" to record.copy(firstUse = FirstUseIntent(FENCE, UUID.randomUUID(), clean = true)),
+                            "another workspace" to record.copy(scope = scope.copy(workspaceId = UUID.randomUUID())),
+                        )
+                for ((clue, marker) in refused) withClue(clue) { interruptedFirstUse(prefix, marker, operation) shouldBe null }
+            }
+        }
+        // Settled, pending or held history is never asked for a first use, whatever the record says.
+        val pending = reserved(joined)
+        val settled = authority.settle(pending, WorkspaceReceipt(operation, target.metadata, OperationOutcome.COMMITTED), target)
+        val held = authority.close(settled)
+        for (prefix in listOf(pending, settled, held)) {
+            withClue(prefix.state) { interruptedFirstUse(prefix, record, operation) shouldBe null }
+        }
+    }
+
+    @Test
     fun `only the states a peer may start over are admitted`() {
         ContinuityState.entries.filterNot { it.starts } shouldBe
             listOf(ContinuityState.UNWITNESSED, ContinuityState.DIVERGED, ContinuityState.CONTRADICTED)

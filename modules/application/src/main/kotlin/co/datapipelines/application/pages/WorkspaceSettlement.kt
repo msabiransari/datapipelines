@@ -10,6 +10,7 @@ import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReadPin
 import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.interruptedFirstUse
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
@@ -228,20 +229,24 @@ class WorkspaceSettlement(
             val after = continuity.observe(start.scope)
             if (after.stamp() != current.stamp() || after.deployment == current.deployment) throw failure
             if (attempt++ == MAX_HEAD_ATTEMPTS) throw unavailable()
-            readmitted(start.scope, operation, prepare)
+            readmitted(after, operation, prepare)
             current = after
         }
     }
 
-    /** The writer is admitted again, over the record of its own [operation]. */
+    /**
+     * The writer is admitted again, over the whole current record of its own [operation] at the re-observed [after]: the
+     * decision of the sweep's visit ([interruptedFirstUse]), so a changed fence, a dirty workspace or any other change of the
+     * record stops the first use before another append.
+     */
     private fun readmitted(
-        scope: ContinuityScope,
+        after: WorkspacePrefix,
         operation: UUID,
         prepare: (Connection) -> Unit,
     ) {
         local { db ->
             prepare(db)
-            if (WorkspaceJournal(db).observe(scope)?.firstUse?.operationId != operation) throw unavailable()
+            if (interruptedFirstUse(after, WorkspaceJournal(db).observe(after.scope), operation) == null) throw unavailable()
         }
     }
 

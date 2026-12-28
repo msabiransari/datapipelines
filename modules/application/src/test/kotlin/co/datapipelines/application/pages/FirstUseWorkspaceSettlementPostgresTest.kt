@@ -134,6 +134,45 @@ class FirstUseWorkspaceSettlementPostgresTest {
         rig.effects shouldBe 0
     }
 
+    @ParameterizedTest
+    @EnumSource(WitnessKind::class, names = ["MEMBERSHIP", "RESERVE"])
+    fun `a moved head over a changed fence stops the first use before another append`(kind: WitnessKind) {
+        stopsUnder(kind) { rig.refence(workspace, fence = 2) }
+    }
+
+    @ParameterizedTest
+    @EnumSource(WitnessKind::class, names = ["MEMBERSHIP", "RESERVE"])
+    fun `a moved head over a workspace that became dirty under the same operation stops the first use`(kind: WitnessKind) {
+        stopsUnder(kind) { rig.dirty(workspace) }
+    }
+
+    /**
+     * At the first [kind] append another workspace moves the head and another process makes [change] to this record, its
+     * operation kept: the writer answers 503 after that one attempt, and both stores stay where the change left them.
+     */
+    private fun stopsUnder(
+        kind: WitnessKind,
+        change: () -> Unit,
+    ) {
+        var before: List<Any?> = emptyList()
+        var injected: List<Any?> = emptyList()
+        rig.beforeAppend = { id, attempted ->
+            if (id == workspace && attempted == kind && rig.attempted(workspace, kind) == 1) {
+                before = rig.position(workspace)
+                rig.move()
+                change()
+                injected = rig.position(workspace)
+            }
+        }
+        refused { rig.change(workspace) } shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        injected shouldNotBe before
+        rig.attempted(workspace, kind) shouldBe 1
+        rig.attempted(workspace, WitnessKind.RESERVE) shouldBe if (kind == WitnessKind.RESERVE) 1 else 0
+        rig.position(workspace) shouldBe injected
+        rig.receipts(workspace) shouldBe emptyList()
+        rig.effects shouldBe 0
+    }
+
     /** Where a hold lands in a running first use whose effect it must stop. */
     enum class Early { RECORDING, MEMBERSHIP, RESERVE, ADMITTED, WRITING }
 

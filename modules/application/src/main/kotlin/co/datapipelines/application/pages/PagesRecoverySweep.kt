@@ -1,11 +1,10 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.pages.ContinuityScope
-import co.datapipelines.pages.ContinuityState
 import co.datapipelines.pages.FirstUseIntent
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
-import co.datapipelines.pages.classifyContinuity
+import co.datapipelines.pages.interruptedFirstUse
 import co.datapipelines.pages.witness.WorkspacePrefix
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -125,9 +124,7 @@ class PagesRecoverySweep(
         val written = prefix.markers?.metadata?.let { it.committedSequence > 0 || it.epoch > 0 || it.store != null } ?: false
         if (written) return null
         val read = ConnectionCallback { db -> listOfNotNull(WorkspaceJournal(db).observe(prefix.scope)) }
-        val local = checkNotNull(jdbc.execute(read)).singleOrNull()
-        val state = classifyContinuity(prefix, mapOf(prefix.scope.workspaceId to local))
-        return local?.firstUse?.takeIf { state == ContinuityState.INTENDED || state == ContinuityState.JOINED }
+        return interruptedFirstUse(prefix, checkNotNull(jdbc.execute(read)).singleOrNull())
     }
 
     /** Acts only on a [sight] that an earlier tick already saw, unchanged, at least [minimumAge] ago. */
