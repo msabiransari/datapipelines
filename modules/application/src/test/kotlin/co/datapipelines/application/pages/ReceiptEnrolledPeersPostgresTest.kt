@@ -59,6 +59,7 @@ class ReceiptEnrolledPeersPostgresTest {
         COMMITTED(OperationOutcome.COMMITTED),
         REFUSED(OperationOutcome.REFUSED),
         CANCELLED(OperationOutcome.CANCELLED),
+        CANCELLED_FIRST_USE(OperationOutcome.CANCELLED, first = true),
         SAME_MARKER_COMMITTED(OperationOutcome.COMMITTED, same = true),
         SAME_MARKER_REFUSED(OperationOutcome.REFUSED, same = true),
         SAME_MARKER_CANCELLED(OperationOutcome.CANCELLED, same = true),
@@ -94,6 +95,7 @@ class ReceiptEnrolledPeersPostgresTest {
         OTHER_EPOCH(Slot.SAME_MARKER_COMMITTED, { json("metadata_epoch", "7") }),
         STORE_IN_THE_RECEIPT(Slot.SAME_MARKER_COMMITTED, { json("binding_id", "\"${UUID.randomUUID()}\"") }),
         NO_EPOCH(Slot.COMMITTED, { json("metadata_epoch", "null") }),
+        NO_EPOCH_WHERE_ZERO_IS_DUE(Slot.CANCELLED_FIRST_USE, { json("metadata_epoch", "null") }),
         FOREIGN_RECEIPT(Slot.COMMITTED, { json("installation_id", "\"${UUID.randomUUID()}\"") }),
         MARKER_BEHIND_ITS_RECEIPT(Slot.COMMITTED, { marker("committed_sequence = 2, metadata_epoch = 2") }),
         MARKER_AHEAD_OF_ITS_RECEIPT(Slot.COMMITTED, { marker("committed_sequence = 4, metadata_epoch = 4") }),
@@ -224,15 +226,7 @@ class ReceiptEnrolledPeersPostgresTest {
 
     /** Two settled changes, then a reservation of sequence 3 whose metadata is left as [slot] says; or a first use at 1. */
     private fun pending(slot: Slot): WorkspaceReservation {
-        if (slot.first) {
-            rig.killed(active) { rig.prefix().state == WorkspacePrefix.State.PENDING }
-            return checkNotNull(rig.prefix().pending)
-        }
-        active.write("One")
-        active.write("Two")
-        val before = checkNotNull(rig.prefix().markers).metadata
-        val target = before.copy(committedSequence = 3L, epoch = if (slot.same) before.epoch else before.epoch + 1)
-        val reserved = rig.authority.reserve(rig.prefix(), UUID.randomUUID(), ParticipantMarkers(target, null))
+        val reserved = if (slot.first) firstUse() else third(slot.same)
         if (slot.written == OperationOutcome.CANCELLED) {
             rig.journal { it.recover(reserved, 1L) }
         } else if (slot.written != null) {
@@ -240,6 +234,19 @@ class ReceiptEnrolledPeersPostgresTest {
             Damage(rig, reserved).receipt("status = '${slot.written}'")
         }
         return reserved
+    }
+
+    private fun firstUse(): WorkspaceReservation {
+        rig.killed(active) { rig.prefix().state == WorkspacePrefix.State.PENDING }
+        return checkNotNull(rig.prefix().pending)
+    }
+
+    private fun third(sameEpoch: Boolean): WorkspaceReservation {
+        active.write("One")
+        active.write("Two")
+        val before = checkNotNull(rig.prefix().markers).metadata
+        val target = before.copy(committedSequence = 3L, epoch = if (sameEpoch) before.epoch else before.epoch + 1)
+        return rig.authority.reserve(rig.prefix(), UUID.randomUUID(), ParticipantMarkers(target, null))
     }
 
     /** The running peer keeps serving the sibling; a start is refused; [SWEEPS] sweeps change nothing in either store. */

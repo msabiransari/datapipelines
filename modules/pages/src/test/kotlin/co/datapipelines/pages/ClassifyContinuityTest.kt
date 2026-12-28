@@ -131,6 +131,8 @@ class ClassifyContinuityTest {
         for ((clue, row) in refused) {
             withClue(clue) { classify(pending, target.metadata, row) shouldBe ContinuityState.CONTRADICTED }
         }
+        // An absent epoch is not zero, not even where zero is the epoch that is due.
+        classify(pending, cancelled, receipt(status = "CANCELLED", epoch = null)) shouldBe ContinuityState.CONTRADICTED
         classify(pending, target.metadata, committed, receipt(operationId = UUID.randomUUID())) shouldBe ContinuityState.CONTRADICTED
         // A receipt over a marker it did not write: the row, the predecessor and the record are each contradicted by it.
         classify(pending, cancelled, committed) shouldBe ContinuityState.CONTRADICTED
