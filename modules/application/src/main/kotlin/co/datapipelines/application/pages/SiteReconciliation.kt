@@ -5,6 +5,7 @@ import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
@@ -64,7 +65,7 @@ interface RecoveryEvidence {
  * evidence must match this installation, the site's workspace and its current held generation, unconsumed or pending
  * for this very request (409 page.recovery_hold otherwise); a stale site revision gives 409 page.conflict. The pending
  * record is journaled, every site and the metadata participant of the workspace are checked under the marker lock in
- * the effect transaction, the evidence is consumed and the Pages hold is released last. It opens no content connection.
+ * the effect transaction (a first-use record refuses there and before journaling), the evidence is consumed and the Pages hold is released last. It opens no content connection.
  *
  * The format-1 witness journal has no reservation while held, so the release keeps the markers the hold recorded and
  * the site revision is checked, not advanced (handback, Deviations).
@@ -98,6 +99,8 @@ class SiteReconciliation(
         // Consumed evidence is only the interrupted request's own: its pending record names the consuming operation.
         val interrupted = evidence.pending(evidenceId)
         refuseUnless(report.consumedBy == null || report.consumedBy == interrupted) { recoveryHold() }
+        // Before anything is journaled: an interrupted first use is no reconcilable marker, whatever the evidence says.
+        refuseUnless(!checkNotNull(jdbc.execute(ConnectionCallback { db -> firstUse(db, scope) }))) { recoveryHold() }
         val operation = evidence.begin(report, siteId, expectedRevision, interrupted ?: UUID.randomUUID())
         refuseUnless(interrupted == null || operation == interrupted) { recoveryHold() }
         verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held)
@@ -147,6 +150,7 @@ class SiteReconciliation(
                 jdbc.execute(
                     ConnectionCallback { db ->
                         lockMarker(db, workspaceId, held)
+                        refuseUnless(!firstUse(db, held.scope)) { recoveryHold() }
                         val revisions = siteRevisions(db, workspaceId)
                         val locked = revisions[siteId] ?: throw notFound()
                         refuseUnless(locked == expectedRevision) { conflict() }
@@ -158,6 +162,12 @@ class SiteReconciliation(
             },
         )
     }
+
+    /** The workspace's marker is the record of a first use that never committed (#1431); only the sweep finishes one. */
+    private fun firstUse(
+        db: Connection,
+        scope: ContinuityScope,
+    ): Boolean = WorkspaceJournal(db).observe(scope)?.firstUse != null
 
     private fun lockMarker(
         db: Connection,

@@ -5,6 +5,7 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.PagesRecoveryReport
 import co.datapipelines.application.pages.PagesRecoverySweep
 import co.datapipelines.application.pages.WorkspaceSettlement
+import co.datapipelines.pages.ContinuityHold
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
@@ -37,8 +38,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -54,9 +53,8 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 
 /**
- * A3 (original line 295): the Web scheduler calls Application's bounded sweep after a writer died at each of its crash
- * points, and the inline fence stands on its own while no sweep runs. A death is an [Error]: the writer resolves its
- * reservation after any exception, so only a process that stops leaves one behind.
+ * A3 (original line 295): the Web scheduler calls Application's bounded sweep, and the inline fence stands on its own while no
+ * sweep runs. Every crash point of a single writer's first use is in [FirstUsePagesRecoverySchedulerPostgresTest].
  */
 class PagesRecoverySchedulerPostgresTest {
     @TempDir
@@ -82,51 +80,57 @@ class PagesRecoverySchedulerPostgresTest {
         rig.probe.insideTransaction shouldBe 0
     }
 
-    /** The writer's transactions in order; the reservation is taken between INITIALIZE and WRITE, the settlement after READBACK. */
-    enum class Death(
-        val left: State,
-        val swept: State,
-        val outcomes: List<String>,
-        val applied: Boolean,
-    ) {
-        /** Membership is witnessed and its marker is not: no reservation to sweep, and a joined scope is never initialized again. */
-        BEFORE_INITIALIZE(State.READY, State.READY, emptyList(), false),
-        AFTER_INITIALIZE(State.READY, State.READY, emptyList(), false),
-        AFTER_RESERVE(State.PENDING, State.READY, listOf("CANCELLED"), false),
-        INSIDE_EFFECT(State.PENDING, State.READY, listOf("CANCELLED"), false),
-        AFTER_COMMIT(State.PENDING, State.READY, listOf("COMMITTED"), true),
-        BEFORE_SETTLE(State.PENDING, State.READY, listOf("COMMITTED"), true),
-        AFTER_SETTLE(State.READY, State.READY, listOf("COMMITTED"), true),
-    }
-
-    @ParameterizedTest
-    @EnumSource(Death::class)
-    fun `the scheduler recovers what a first use left at each crash point and nothing else`(death: Death) {
-        shouldThrow<Killed> { first(death) }
+    /**
+     * B1 (red on `da3f37989`, a permanent 409): the writer loses the workspace lock at its first metadata transaction after
+     * the witness joined. The refusal is the ordinary busy answer, and the workspace is not lost.
+     */
+    @Test
+    fun `B1 a first use that times out on the workspace lock after joining leaves the workspace writable`() {
+        source.connection.use { holder ->
+            holder.autoCommit = false
+            var held = false
+            rig.transactions.before = {
+                if (!held && rig.state(workspace) != State.UNUSED) {
+                    held = true
+                    holder.prepareStatement("SELECT 1 FROM workspaces WHERE id = ? FOR NO KEY UPDATE").use {
+                        it.setObject(1, workspace)
+                        it.executeQuery().next() shouldBe true
+                    }
+                }
+            }
+            val outcome = AtomicReference<Throwable?>()
+            val writing = Thread { outcome.set(runCatching { write("After") }.exceptionOrNull()) }
+            writing.start()
+            try {
+                awaitWorkspaceLock(writing)
+                writing.join(WORKER_DEADLINE_MILLIS)
+                (outcome.get() as? DatapipelinesException)?.code shouldBe PagesErrorCodes.SHAPE_RELEASE_BUSY
+            } finally {
+                holder.rollback()
+                writing.join(WORKER_CLEANUP_JOIN_MILLIS)
+            }
+        }
         rig.transactions.before = {}
-        rig.transactions.after = {}
-        rig.state(workspace) shouldBe death.left
-        // No sweep has run: admission alone decides, before anything is read or reserved.
-        val refusal = if (death.left == State.PENDING) PagesErrorCodes.PAGE_UNAVAILABLE else null
-        admission(if (death == Death.BEFORE_INITIALIZE) PagesErrorCodes.PAGE_RECOVERY_HOLD else refusal)
-
-        scheduler.sweep()
-        withClue("one sighting never recovers") { rig.state(workspace) shouldBe death.left }
-        now += AGE.toNanos()
-        scheduler.sweep()
-        rig.state(workspace) shouldBe death.swept
-        rig.outcomes(workspace) shouldBe death.outcomes
-        (name() == "After") shouldBe death.applied
-        if (death == Death.BEFORE_INITIALIZE) {
-            admission(PagesErrorCodes.PAGE_RECOVERY_HOLD)
-            return
+        name() shouldBe "Before"
+        repeat(2) {
+            scheduler.sweep()
+            now += AGE.toNanos()
         }
         admission(null)
-        val settled = rig.committed(workspace)
-        settled shouldBe death.outcomes.size.toLong()
         write("Next")
         name() shouldBe "Next"
-        rig.committed(workspace) shouldBe settled + 1
+    }
+
+    /** Polls on its own connection until some backend waits for the held workspace row; never a sleep for the other thread. */
+    private fun awaitWorkspaceLock(writing: Thread) {
+        val waiting =
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' " +
+                "AND query LIKE '%FROM workspaces WHERE id%FOR NO KEY UPDATE%'"
+        val deadline = System.nanoTime() + Duration.ofMillis(WORKER_DEADLINE_MILLIS).toNanos()
+        while (jdbc.queryForObject(waiting, Int::class.java) == 0) {
+            check(writing.isAlive && System.nanoTime() < deadline) { "the writer never waited for the workspace row" }
+            Thread.onSpinWait()
+        }
     }
 
     @Test
@@ -162,11 +166,15 @@ class PagesRecoverySchedulerPostgresTest {
     }
 
     @Test
-    fun `A2a 101-row multi-batch CANCEL and REPLAY sweep bounds all 12 statements while shared jdbc stays unbounded`() {
+    fun `A2a 101-row multi-batch CANCEL and REPLAY sweep bounds all 111 statements while shared jdbc stays unbounded`() {
         val harness = SchedulerTestHarness(root, source, jdbc, transaction)
         harness.seedIdleRows(99)
         val (cancelWs, cancelRes) = harness.seedAndReserve()
         val (replayWs, replayRes) = harness.seedAndReserve()
+        withClue("a first use is written only under the fence that recorded it") {
+            shouldThrow<ContinuityHold> { harness.commitMetadataWithoutSettle(replayRes, expectedFence = null) }
+        }
+        harness.receiptCount(replayWs) shouldBe 0
         harness.commitMetadataWithoutSettle(replayRes)
         val preSweepHead = harness.head()
 
@@ -188,7 +196,7 @@ class PagesRecoverySchedulerPostgresTest {
         reports.sumOf { it.deferred } shouldBe 0
 
         val recorded = harness.tap.executedStatements()
-        assertTwelveStatementInventory(recorded)
+        assertSweepStatementInventory(recorded)
         assertEffectiveBounds(recorded)
 
         harness.tap.clear()
@@ -454,14 +462,20 @@ class PagesRecoverySchedulerPostgresTest {
         return harness.tap.executedStatements()
     }
 
-    private fun assertTwelveStatementInventory(recorded: List<ExecutedStatement>) {
-        withClue("recorded sweep statements: $recorded") {
-            recorded shouldHaveSize 12
-            recorded.count { it.sql.contains("ORDER BY workspace_id LIMIT ?") && !it.sql.contains("AND workspace_id > ?") } shouldBe 1
-            recorded.count { it.sql.contains("AND workspace_id > ?") } shouldBe 1
-            recorded.count { it.sql.contains("FROM site_continuity") && it.sql.contains("FOR UPDATE") } shouldBe 2
-            recorded.count { it.sql.contains("SELECT committed_sequence") && !it.sql.contains("FOR UPDATE") } shouldBe 2
-            recorded.count { it.sql.contains("FROM site_operations") } shouldBe 4
+    /**
+     * 99 idle rows cost one marker read each, and the two reservations their locked recovery and their readback. The marker reads
+     * name `site_operations` too, inside the cleanliness probe of a first-use record; those subqueries are not receipt reads.
+     */
+    private fun assertSweepStatementInventory(recorded: List<ExecutedStatement>) {
+        withClue("recorded sweep statements: ${recorded.groupingBy { it.sql }.eachCount()}") {
+            recorded shouldHaveSize 111
+            val scans = recorded.filter { it.sql.startsWith("SELECT workspace_id FROM site_continuity") }
+            scans.count { !it.sql.contains("AND workspace_id > ?") } shouldBe 1
+            scans.count { it.sql.contains("AND workspace_id > ?") } shouldBe 1
+            val markers = recorded.filter { it.sql.contains("NOT EXISTS") }
+            markers.count { it.sql.contains("FOR UPDATE") } shouldBe 2
+            markers.count { !it.sql.contains("FOR UPDATE") } shouldBe 101
+            recorded.count { it.sql.contains("FROM public.site_operations") && !it.sql.contains("NOT EXISTS") } shouldBe 4
             recorded.count { it.sql.contains("INSERT INTO site_operations") } shouldBe 1
             recorded.count { it.sql.contains("UPDATE site_continuity") } shouldBe 1
         }
@@ -475,29 +489,6 @@ class PagesRecoverySchedulerPostgresTest {
                 item.sqlState shouldBe null
             }
         }
-    }
-
-    /** One first use that stops at [death]. */
-    private fun first(death: Death) {
-        var opened = 0
-        var closed = 0
-        val stop = { at: Death -> if (death == at) throw Killed() }
-        rig.transactions.before = {
-            when (++opened) {
-                INITIALIZE -> stop(Death.BEFORE_INITIALIZE)
-                WRITE -> stop(Death.AFTER_RESERVE)
-            }
-        }
-        rig.transactions.after = {
-            when (++closed) {
-                INITIALIZE -> stop(Death.AFTER_INITIALIZE)
-                WRITE -> stop(Death.AFTER_COMMIT)
-                READBACK -> stop(Death.BEFORE_SETTLE)
-            }
-        }
-        write("After") { stop(Death.INSIDE_EFFECT) }
-        opened shouldBe READBACK
-        stop(Death.AFTER_SETTLE)
     }
 
     /** Runs [pause] after the member's reservation and before its write transaction: the preview is the first one. */
@@ -532,13 +523,9 @@ class PagesRecoverySchedulerPostgresTest {
         rig.head() shouldBe head
     }
 
-    private fun write(
-        name: String,
-        then: () -> Unit = {},
-    ) {
+    private fun write(name: String) {
         rig.writer.mutate(address(), {}) {
             jdbc.update("UPDATE workspaces SET display_name = ? WHERE id = ?", name, workspace) shouldBe 1
-            then()
         }
     }
 
@@ -546,14 +533,8 @@ class PagesRecoverySchedulerPostgresTest {
 
     private fun name(): String? = jdbc.queryForObject("SELECT display_name FROM workspaces WHERE id = ?", String::class.java, workspace)
 
-    /** The process stopped here. */
-    private class Killed : Error("the writer's process stopped")
-
     private companion object {
         val AGE: Duration = Duration.ofSeconds(30)
-        const val INITIALIZE = 2
-        const val WRITE = 3
-        const val READBACK = 4
         const val HELD_BACK = 3
         const val EXPECTED_QUERY_TIMEOUT = 5
         const val EXPECTED_NETWORK_TIMEOUT = 10_000
@@ -676,9 +657,12 @@ private class SchedulerTestHarness(
 
     fun settle(reservation: WorkspaceReservation) = baseSettlement.write(reservation, {}) { null }
 
-    fun commitMetadataWithoutSettle(reservation: WorkspaceReservation) {
+    fun commitMetadataWithoutSettle(
+        reservation: WorkspaceReservation,
+        expectedFence: Long? = 1L,
+    ) {
         adminTransaction.execute {
-            adminJdbc.execute(ConnectionCallback { db -> WorkspaceJournal(db).write(reservation) { null } })
+            adminJdbc.execute(ConnectionCallback { db -> WorkspaceJournal(db).write(reservation, expectedFence) { null } })
         }
     }
 

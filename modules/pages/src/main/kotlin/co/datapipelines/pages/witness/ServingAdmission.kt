@@ -6,6 +6,14 @@ import co.datapipelines.pages.PagesCapabilities
 import java.nio.file.Path
 import java.util.UUID
 
+/**
+ * A verified history moved between two reads that had to see the same head. Nothing else is wrong, so this is the only witness
+ * failure a caller may answer by reading again.
+ */
+class WitnessHeadChangedException(
+    cause: Throwable? = null,
+) : IllegalStateException("Witness head changed", cause)
+
 /** The read-only peer copy never carries operator authority. Its independent pin comes from deployment custody. */
 class ServingAdmission(
     private val registry: Path,
@@ -31,7 +39,7 @@ class ServingAdmission(
         val released = inspect(fleet)
         participants(record, released)
         RegistryReader.verified(registry, expected)
-        check(inspect(fleet) == released)
+        if (inspect(fleet) != released) throw WitnessHeadChangedException()
         return released
     }
 
@@ -54,7 +62,9 @@ class ServingAdmission(
         expected: WitnessHead,
     ): WorkspacePrefix =
         WorkspacePrefix.reconstruct(scope, replay).also {
-            check(it.deployment == expected && it.state != WorkspacePrefix.State.RETIRED)
+            val active = it.state != WorkspacePrefix.State.RETIRED
+            check(active && it.deployment.fence == expected.fence && it.deployment.identity == expected.identity)
+            if (it.deployment != expected) throw WitnessHeadChangedException()
         }
 
     private fun inspect(fleet: PagesCapabilities): WitnessHead {

@@ -1,8 +1,10 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
+import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReadPin
@@ -25,7 +27,17 @@ class WorkspaceSettlement(
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
 ) {
-    /** The independent membership entry is durable before sequence zero is written. Never initialize a joined scope. */
+    private val local =
+        object : LocalTransactions {
+            override fun <T : Any> run(work: (Connection) -> T): T = local(work)
+        }
+    private val confirmation = WriterConfirmation(continuity, authority, local, jdbc)
+
+    /**
+     * A member reserves its next sequence. A nonmember's first use is recorded in the metadata under the workspace lock of
+     * [prepare] before the witness learns of it (#1431), so whatever stops afterwards is an interruption that the sweep
+     * finishes, never a membership without a marker.
+     */
     fun reserve(
         expected: WorkspaceReadPin,
         operation: UUID,
@@ -35,17 +47,18 @@ class WorkspaceSettlement(
         continuity.revalidate(expected)
         val before = continuity.observe(expected.scope)
         requireCurrent(expected, before)
-        val member = if (expected.ready == null) initialize(before, prepare) else before
-        val marker = checkNotNull(member.markers).metadata
-        check(marker.store == null)
-        val next =
-            marker.copy(
-                committedSequence = Math.incrementExact(marker.committedSequence),
-                epoch = Math.incrementExact(marker.epoch),
-            )
-        val reservation = authority.reserve(member, operation, ParticipantMarkers(next, null))
+        if (expected.ready == null) return firstUse(expected, before, operation, prepare)
+        val reservation = authority.reserve(before, operation, next(before))
         pending(reservation)
         return reservation
+    }
+
+    /** The next sequence of a metadata-only member. */
+    private fun next(member: WorkspacePrefix): ParticipantMarkers {
+        val marker = checkNotNull(member.markers).metadata
+        check(marker.store == null)
+        val sequence = Math.incrementExact(marker.committedSequence)
+        return ParticipantMarkers(marker.copy(committedSequence = sequence, epoch = Math.incrementExact(marker.epoch)), null)
     }
 
     /** Acquire the ordinary workspace guard before the marker. The effect must use the supplied connection. */
@@ -55,11 +68,11 @@ class WorkspaceSettlement(
         effect: (Connection) -> Long?,
     ): WorkspaceReceipt {
         outside()
-        pending(reservation)
+        val fence = pending(reservation).deployment.fence
         val receipt =
             local { db ->
                 guard(db)
-                WorkspaceJournal(db).write(reservation) { effect(db) }
+                WorkspaceJournal(db).write(reservation, fence) { effect(db) }
             }
         return finish(reservation, receipt)
     }
@@ -76,13 +89,13 @@ class WorkspaceSettlement(
         effect: (Connection) -> Unit,
     ): List<WorkspaceReceipt> {
         outside()
-        reservations.forEach { pending(it) }
+        val admitted = reservations.map { it to pending(it).deployment.fence }
         val receipts =
             local { db ->
                 guard(db)
-                val written = nested(WorkspaceJournal(db), reservations, 0) { effect(db) }
+                val written = nested(WorkspaceJournal(db), admitted, 0) { effect(db) }
                 if (written.size != reservations.size || written.any { it.outcome != OperationOutcome.COMMITTED }) {
-                    throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Reservation superseded")
+                    throw superseded()
                 }
                 written
             }
@@ -91,7 +104,7 @@ class WorkspaceSettlement(
 
     private fun nested(
         journal: WorkspaceJournal,
-        reservations: List<WorkspaceReservation>,
+        reservations: List<Pair<WorkspaceReservation, Long>>,
         index: Int,
         effect: () -> Unit,
     ): List<WorkspaceReceipt> {
@@ -100,8 +113,9 @@ class WorkspaceSettlement(
             return emptyList()
         }
         var inner = emptyList<WorkspaceReceipt>()
+        val (reservation, fence) = reservations[index]
         val receipt =
-            journal.write(reservations[index]) {
+            journal.write(reservation, fence) {
                 inner = nested(journal, reservations, index + 1, effect)
                 null
             }
@@ -111,24 +125,133 @@ class WorkspaceSettlement(
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
     fun recover(reservation: WorkspaceReservation): WorkspaceReceipt {
         outside()
-        pending(reservation)
-        val observed = local { db -> WorkspaceJournal(db).recover(reservation) }
+        val fence = pending(reservation).deployment.fence
+        val observed = local { db -> WorkspaceJournal(db).recover(reservation, fence) }
         return finish(reservation, observed)
     }
 
-    private fun initialize(
-        before: WorkspacePrefix,
-        prepare: (Connection) -> Unit,
-    ): WorkspacePrefix {
-        val member = authority.join(before)
-        local { db ->
-            prepare(db)
-            WorkspaceJournal(db).initialize(member.scope)
-        }
-        val verified = continuity.pin(member.scope.workspaceId)
-        requireCurrent(verified, member)
-        return member
+    /**
+     * The writer's own answer after its write threw: whether this reservation's effect is committed in both stores. The sweep
+     * never asks; it calls [recover]. A failure that proves nothing leaves as thrown ([WriterConfirmation]).
+     */
+    fun proveOrRecover(
+        reservation: WorkspaceReservation,
+        effectRan: Boolean,
+        expectedRevision: Long?,
+    ): Confirmation {
+        outside()
+        return confirmation.prove(WriterConfirmation.Claim(reservation, effectRan, expectedRevision))
     }
+
+    /**
+     * The sweep's completion of an interrupted first use: membership if it is missing, the reservation of sequence 1 under
+     * the recorded [operation], and its recovery. The effect never ran, so this always ends in a cancellation.
+     */
+    fun resume(
+        interrupted: WorkspacePrefix,
+        operation: UUID,
+    ): WorkspaceReceipt {
+        outside()
+        return recover(advance(interrupted, operation) {})
+    }
+
+    /**
+     * Records the intent (S1) and carries it to a reservation (S2, S3a). A failure of the recording transaction, a lost
+     * commit reply included, propagates as it is. After it, a witness failure answers what the workspace now shows.
+     */
+    @Suppress("TooGenericExceptionCaught") // The witness backends throw IOException and SQLException unwrapped.
+    private fun firstUse(
+        expected: WorkspaceReadPin,
+        before: WorkspacePrefix,
+        operation: UUID,
+        prepare: (Connection) -> Unit,
+    ): WorkspaceReservation {
+        val scope = expected.scope
+        val recorded =
+            local { db ->
+                prepare(db)
+                val vacant = ServingParticipants.captured(db, scope.installationId, scope.workspaceId).isEmpty()
+                if (vacant) WorkspaceJournal(db).initializeFirstUse(scope, before.deployment.fence, operation)
+                vacant
+            }
+        if (!recorded) {
+            continuity.revalidate(expected)
+            throw unavailable()
+        }
+        return try {
+            advance(before, operation, prepare).also { pending(it) }
+        } catch (refusal: DatapipelinesException) {
+            throw refusal
+        } catch (_: Exception) {
+            throw interruption(scope, operation)
+        }
+    }
+
+    private fun advance(
+        start: WorkspacePrefix,
+        operation: UUID,
+        prepare: (Connection) -> Unit,
+    ): WorkspaceReservation {
+        val unused = start.state == WorkspacePrefix.State.UNUSED
+        val member = if (unused) overHeads(start, operation, prepare, authority::join) else start
+        return overHeads(member, operation, prepare) { authority.reserve(it, operation, next(it)) }
+    }
+
+    /**
+     * One witness append of a first use over a head that other workspaces may move. It is tried again only while nothing of
+     * this workspace changed in either store, after [prepare] admitted the writer again within its budget.
+     */
+    @Suppress("TooGenericExceptionCaught") // Each witness backend reports a stale head with its own type.
+    private fun <T : Any> overHeads(
+        start: WorkspacePrefix,
+        operation: UUID,
+        prepare: (Connection) -> Unit,
+        append: (WorkspacePrefix) -> T,
+    ): T {
+        var current = start
+        var attempt = 1
+        while (true) {
+            val failure =
+                try {
+                    return append(current)
+                } catch (failure: Exception) {
+                    failure
+                }
+            val after = continuity.observe(start.scope)
+            if (after.stamp() != current.stamp() || after.deployment == current.deployment) throw failure
+            if (attempt++ == MAX_HEAD_ATTEMPTS) throw unavailable()
+            local { db ->
+                prepare(db)
+                if (WorkspaceJournal(db).observe(start.scope)?.firstUse?.operationId != operation) throw unavailable()
+            }
+            current = after
+        }
+    }
+
+    /**
+     * The answer to a first use whose witness step failed: held, cancelled by a recovery, or unavailable. A reservation that
+     * landed without its reply is resolved once here, because nobody else will use it.
+     */
+    @Suppress("TooGenericExceptionCaught") // An unreadable store leaves the record or the reservation to the sweep.
+    private fun interruption(
+        scope: ContinuityScope,
+        operation: UUID,
+    ): DatapipelinesException {
+        try {
+            val after = continuity.observe(scope)
+            val landed = after.pending?.takeIf { it.operationId == operation }
+            when {
+                after.state == WorkspacePrefix.State.HELD -> return held()
+                landed != null -> recover(landed)
+                local { db -> listOfNotNull(WorkspaceJournal(db).readback(scope, operation)) }.any { it.cancelled } -> return superseded()
+            }
+        } catch (unreadable: Exception) {
+            return unavailable().apply { addSuppressed(unreadable) }
+        }
+        return unavailable()
+    }
+
+    private val WorkspaceReceipt.cancelled get() = outcome == OperationOutcome.CANCELLED
 
     private fun requireCurrent(
         expected: WorkspaceReadPin,
@@ -144,9 +267,9 @@ class WorkspaceSettlement(
         val markers = reservation.target
         check(markers.content == null && reservation.predecessor.markers.content == null)
         val current = continuity.observe(markers.metadata.scope)
-        if (current.state == WorkspacePrefix.State.HELD) throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Admission held")
+        if (current.state == WorkspacePrefix.State.HELD) throw held()
         if (current.pending != reservation || current.state != WorkspacePrefix.State.PENDING) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Reservation superseded")
+            throw superseded()
         }
         return current
     }
@@ -157,16 +280,10 @@ class WorkspaceSettlement(
     ): WorkspaceReceipt {
         outside()
         val control = pending(reservation)
-        val actual =
-            local { db ->
-                val journal = WorkspaceJournal(db)
-                check(journal.observe(control.scope) == receipt.metadata)
-                checkNotNull(journal.readback(control.scope, reservation.operationId))
-            }
-        check(actual == receipt)
-        val complete = authority.settle(control, actual, ParticipantMarkers(actual.metadata, null))
-        check(complete.state == WorkspacePrefix.State.READY && complete.markers?.metadata == actual.metadata)
-        return actual
+        local { db -> WorkspaceJournal(db).requireCommitted(reservation, receipt) }
+        val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, null))
+        check(complete.state == WorkspacePrefix.State.READY && complete.markers?.metadata == receipt.metadata)
+        return receipt
     }
 
     private fun <T : Any> local(work: (Connection) -> T): T =
@@ -179,5 +296,16 @@ class WorkspaceSettlement(
     private fun outside() {
         check(!TransactionSynchronizationManager.isActualTransactionActive())
         check(!TransactionSynchronizationManager.isSynchronizationActive())
+    }
+
+    private fun held() = DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Admission held")
+
+    private fun superseded() = DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Reservation superseded")
+
+    private fun unavailable() = DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
+
+    companion object {
+        /** How often one step reads a head that keeps moving under it: a first-use append and a writer's confirmation. */
+        const val MAX_HEAD_ATTEMPTS = 3
     }
 }
