@@ -7,6 +7,7 @@ import org.springframework.boot.context.properties.source.ConfigurationPropertyN
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources
 import org.springframework.boot.origin.Origin
 import org.springframework.boot.origin.OriginLookup
+import org.springframework.boot.origin.OriginTrackedResource
 import org.springframework.boot.origin.PropertySourceOrigin
 import org.springframework.boot.origin.TextResourceOrigin
 import org.springframework.core.env.CommandLinePropertySource
@@ -18,11 +19,23 @@ import org.springframework.core.io.ClassPathResource
 import org.springframework.core.io.Resource
 import org.springframework.util.PropertyPlaceholderHelper
 import org.springframework.util.SystemPropertyUtils
+import java.net.URL
+import java.nio.file.Path
+import java.nio.file.Paths
 
 /**
  * Startup-captured provenance for the 18 reviewed deployment settings (#1430).
  * Only the closed set of reviewed keys (plus the deprecated executor global concurrency alias) is inspected, once at
  * startup. Never re-resolves arbitrary placeholders or enumerates environment variables at poll time.
+ *
+ * A packaged file proves `default` only from the running application's own artifact root: the one place
+ * `co.datapipelines.DatapipelinesApplication` is loaded from. In a JAR that is the entry prefix the application class
+ * shares with its shipped resources (a Spring Boot fat JAR's `BOOT-INF/classes`, a nested or a plain JAR). In an
+ * exploded run it is the classes directory and the resources directory the build pairs with it: Gradle's
+ * `build/resources/main` beside `build/classes/<language>/main`, IntelliJ's `out/production/resources` beside
+ * `out/production/classes`, or the classes directory itself when it holds the resources. Nothing else is packaged:
+ * an external file or an operator classpath directory is `explicit`, a dependency JAR, a second application or an
+ * unresolvable resource is `unknown`, and a resource's file name alone never decides.
  */
 class DeploymentRunningValueProvenance internal constructor(
     private val entries: Map<String, Slot>,
@@ -54,9 +67,34 @@ class DeploymentRunningValueProvenance internal constructor(
         UNKNOWN,
     }
 
+    /** The running application's own artifact: the one place its entry class is loaded from. */
+    private sealed interface AppArtifactRoot {
+        /** Whether [url] is one of the packaged resource files inside this root. */
+        fun isPackaged(url: URL): Boolean
+
+        /** A JAR. Its entries share one URL prefix, whichever launcher or nesting produced it. */
+        class Jar(
+            private val rootPrefix: String,
+        ) : AppArtifactRoot {
+            override fun isPackaged(url: URL): Boolean = PACKAGED_RESOURCES.any { url.toExternalForm() == rootPrefix + it }
+        }
+
+        /** An exploded run: the classes directory and the resources directory the build pairs with it, if any. */
+        class Exploded(
+            private val ownDirectories: List<Path>,
+        ) : AppArtifactRoot {
+            override fun isPackaged(url: URL): Boolean {
+                if (url.protocol != "file") return false
+                val path = runCatching { Paths.get(url.toURI()).normalize() }.getOrNull() ?: return false
+                return ownDirectories.any { dir -> PACKAGED_RESOURCES.any { path == dir.resolve(it).normalize() } }
+            }
+        }
+    }
+
     companion object {
         internal const val DEPRECATED_GLOBAL_CONCURRENCY_KEY = "datapipelines.executor.max-concurrent-executions-global"
 
+        private const val APP_ANCHOR_CLASS = "co/datapipelines/DatapipelinesApplication.class"
         private const val CONFIGURATION_PROPERTIES_SOURCE = "configurationProperties"
         private const val MAX_PLACEHOLDER_LOOKUPS = 16
 
@@ -98,19 +136,77 @@ class DeploymentRunningValueProvenance internal constructor(
                 false,
             )
 
-        fun capture(environment: ConfigurableEnvironment): DeploymentRunningValueProvenance {
-            val packagedUrls = packagedResourceUrls()
+        /** Captures the origin of every reviewed deployment key; [classLoader] loads the application and its configuration. */
+        fun capture(
+            environment: ConfigurableEnvironment,
+            classLoader: ClassLoader? = defaultClassLoader(),
+        ): DeploymentRunningValueProvenance {
+            val appRoot = establishAppRoot(classLoader)
             val captured =
                 ProductionRunningValues.DEPLOYMENT_KEYS.associateWith { key ->
-                    captureOne(environment, key, packagedUrls)
+                    captureOne(environment, key, appRoot)
                 }
             return DeploymentRunningValueProvenance(captured)
+        }
+
+        /** The context class loader at capture (the launcher's in a packaged run), else the one this class runs on. */
+        private fun defaultClassLoader(): ClassLoader? =
+            Thread.currentThread().contextClassLoader ?: DeploymentRunningValueProvenance::class.java.classLoader
+
+        /** The application's own artifact root, or null unless [classLoader] loads the application from exactly one place. */
+        private fun establishAppRoot(classLoader: ClassLoader?): AppArtifactRoot? {
+            val loader = classLoader ?: return null
+            val anchors =
+                loader
+                    .getResources(APP_ANCHOR_CLASS)
+                    .asSequence()
+                    .distinctBy { it.toExternalForm() }
+                    .toList()
+            val anchor = anchors.singleOrNull() ?: return null
+            if (!anchor.toExternalForm().endsWith(APP_ANCHOR_CLASS)) return null
+            return when (anchor.protocol) {
+                "jar" -> AppArtifactRoot.Jar(anchor.toExternalForm().removeSuffix(APP_ANCHOR_CLASS))
+                "file" -> explodedRoot(anchor)
+                else -> null
+            }
+        }
+
+        /** The directories of an exploded application: the anchor's classes directory and the resources paired with it. */
+        private fun explodedRoot(anchor: URL): AppArtifactRoot? {
+            val classesDir =
+                runCatching { Paths.get(anchor.toURI()).normalize() }
+                    .getOrNull()
+                    ?.parent
+                    ?.parent
+                    ?.parent ?: return null
+            val gradle =
+                classesDir.fileName.toString() == "main" && classesDir.parent
+                    ?.parent
+                    ?.fileName
+                    ?.toString() == "classes"
+            val intellij = classesDir.fileName.toString() == "classes" && classesDir.parent?.fileName?.toString() == "production"
+            val resources =
+                when {
+                    gradle -> {
+                        classesDir.parent.parent.parent
+                            .resolve("resources/main")
+                    }
+
+                    intellij -> {
+                        classesDir.parent.resolve("resources")
+                    }
+
+                    else -> {
+                        null
+                    }
+                }
+            return AppArtifactRoot.Exploded(listOfNotNull(classesDir, resources))
         }
 
         private fun captureOne(
             environment: ConfigurableEnvironment,
             key: String,
-            packagedUrls: Set<String>,
+            appRoot: AppArtifactRoot?,
         ): Slot {
             if (key == ProductionRunningValues.MAX_CONCURRENT_PER_INSTANCE && isDeprecatedGlobalAliasSet(environment)) {
                 return Slot.Fixed(RunningValueOrigin.EXPLICIT)
@@ -120,7 +216,7 @@ class DeploymentRunningValueProvenance internal constructor(
                 val defaultVal = CONSUMER_DEFAULTS[key] ?: return Slot.Fixed(RunningValueOrigin.UNKNOWN)
                 return Slot.ConsumerDefault(defaultVal)
             }
-            return Slot.Fixed(classifyEntry(environment, entry, packagedUrls))
+            return Slot.Fixed(classifyEntry(environment, entry, appRoot))
         }
 
         private fun isDeprecatedGlobalAliasSet(environment: ConfigurableEnvironment): Boolean {
@@ -140,20 +236,20 @@ class DeploymentRunningValueProvenance internal constructor(
         private fun classifyEntry(
             environment: ConfigurableEnvironment,
             entry: ConfigurationProperty,
-            packagedUrls: Set<String>,
+            appRoot: AppArtifactRoot?,
         ): RunningValueOrigin {
             val propertyOrigin = entry.origin as? PropertySourceOrigin ?: return RunningValueOrigin.UNKNOWN
-            return when (classifySource(propertyOrigin.propertySource, propertyOrigin.origin, packagedUrls)) {
+            return when (classifySource(propertyOrigin.propertySource, propertyOrigin.origin, appRoot)) {
                 SourceClass.EXPLICIT -> RunningValueOrigin.EXPLICIT
                 SourceClass.UNKNOWN -> RunningValueOrigin.UNKNOWN
-                SourceClass.PACKAGED -> classifyPackagedValue(environment, entry.value, packagedUrls)
+                SourceClass.PACKAGED -> classifyPackagedValue(environment, entry.value, appRoot)
             }
         }
 
         private fun classifyPackagedValue(
             environment: ConfigurableEnvironment,
             raw: Any?,
-            packagedUrls: Set<String>,
+            appRoot: AppArtifactRoot?,
         ): RunningValueOrigin {
             if (raw !is String || SystemPropertyUtils.PLACEHOLDER_PREFIX !in raw) return RunningValueOrigin.DEFAULT
             var lookups = 0
@@ -170,7 +266,7 @@ class DeploymentRunningValueProvenance internal constructor(
                             null
                         } else {
                             val (source, text) = hit
-                            when (classifySource(source, originOf(source, name), packagedUrls)) {
+                            when (classifySource(source, originOf(source, name), appRoot)) {
                                 SourceClass.EXPLICIT -> sawExplicit = true
                                 SourceClass.PACKAGED -> Unit
                                 SourceClass.UNKNOWN -> sawUnknown = true
@@ -198,7 +294,7 @@ class DeploymentRunningValueProvenance internal constructor(
         private fun classifySource(
             source: PropertySource<*>,
             origin: Origin?,
-            packagedUrls: Set<String>,
+            appRoot: AppArtifactRoot?,
         ): SourceClass {
             val textOrigin = unwrapTextOrigin(origin)
             return when {
@@ -215,15 +311,7 @@ class DeploymentRunningValueProvenance internal constructor(
                 }
 
                 textOrigin != null -> {
-                    if (isPackagedResource(
-                            textOrigin.resource,
-                            packagedUrls,
-                        )
-                    ) {
-                        SourceClass.PACKAGED
-                    } else {
-                        SourceClass.EXPLICIT
-                    }
+                    classifyResource(textOrigin.resource, appRoot)
                 }
 
                 else -> {
@@ -239,36 +327,35 @@ class DeploymentRunningValueProvenance internal constructor(
                 else -> null
             }
 
-        private fun isPackagedResource(
-            resource: Resource?,
-            packagedUrls: Set<String>,
-        ): Boolean {
-            if (resource == null) return false
-            val url = runCatching { resource.url.toExternalForm() }.getOrNull()
-            if (url != null && url in packagedUrls) return true
-            if (resource is ClassPathResource) {
-                val path = resource.path.removePrefix("/").removePrefix("BOOT-INF/classes/")
-                return path in PACKAGED_RESOURCES
-            }
-            return false
-        }
+        /**
+         * Classifies by where the resource is, never by what it is called. A file outside the application's root is an
+         * operator's external file; anything else the root does not own, or that cannot be resolved, proves nothing.
+         */
+        private fun classifyResource(
+            rawResource: Resource?,
+            appRoot: AppArtifactRoot?,
+        ): SourceClass {
+            var tracked = rawResource
+            while (tracked is OriginTrackedResource) tracked = tracked.resource
+            val resource = tracked
+            val url = if (resource == null) null else runCatching { resource.url }.getOrNull()
+            return when {
+                resource == null || url == null -> {
+                    SourceClass.UNKNOWN
+                }
 
-        private fun packagedResourceUrls(): Set<String> {
-            val loaders =
-                listOfNotNull(
-                    DeploymentRunningValueProvenance::class.java.classLoader,
-                    Thread.currentThread().contextClassLoader,
-                ).distinct()
-            return loaders
-                .flatMap { loader ->
-                    PACKAGED_RESOURCES.flatMap { name ->
-                        loader
-                            .getResources(name)
-                            .asSequence()
-                            .map { it.toExternalForm() }
-                            .toList()
-                    }
-                }.toSet()
+                appRoot != null && appRoot.isPackaged(url) -> {
+                    SourceClass.PACKAGED
+                }
+
+                url.protocol == "file" && (appRoot != null || resource !is ClassPathResource) -> {
+                    SourceClass.EXPLICIT
+                }
+
+                else -> {
+                    SourceClass.UNKNOWN
+                }
+            }
         }
     }
 }

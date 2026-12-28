@@ -7,11 +7,14 @@ import co.datapipelines.browser.ConfigurationEditorPage.Companion.STORES
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.UNAVAILABLE
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.WINDOW_METRIC
 import co.datapipelines.browser.ConfigurationEditorPage.Companion.json
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import com.microsoft.playwright.Locator
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Request
+import com.microsoft.playwright.Response
 import com.microsoft.playwright.Route
 import com.microsoft.playwright.assertions.LocatorAssertions.HasTextOptions
 import com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat
@@ -21,16 +24,42 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
+import java.util.function.Consumer
 
 /** Browser checks for #1430 running values, server identity switching, privacy indistinguishability and live save proof. */
 internal object ConfigurationEditorValuesChecks {
     private const val MAX_PARALLEL = "datapipelines.executor.max-parallel-nodes"
     private const val QUERY_TIMEOUT = "datapipelines.executor.node-query-timeout-seconds"
     private const val DB_URL = "spring.datasource.url"
+    private const val DEPRECATED_GLOBAL = "datapipelines.executor.max-concurrent-executions-global"
+    private const val POLL_SECONDS = "datapipelines.configuration.poll-seconds"
+    private const val RETENTION_SECONDS = "datapipelines.configuration.retention-seconds"
+    private const val VISIBLE_CONTROL = "14 days"
     private const val FLEET_WAIT = 60_000.0
     private const val CSP_INIT =
         "window.__cspViolations = []; " +
             "document.addEventListener('securitypolicyviolation', e => window.__cspViolations.push(e.violatedDirective));"
+
+    /** Two synthetic, clearly non-credential probes, delivered only through routed status replies. */
+    private val HIDDEN_MARKERS = listOf("hidden-probe-alpha-1430", "hidden-probe-beta-1430")
+
+    /** What the settings table shows a reader or an assistive technology: cells, every attribute, names and live text. */
+    private const val TABLE_SNAPSHOT = """() => {
+        const attributes = el => [...el.attributes].map(a => a.name + '=' + a.value);
+        const text = el => el.innerText.replace(/\s+/g, ' ').trim();
+        const filter = document.querySelector('#value-filter');
+        return {
+            rows: [...document.querySelectorAll('#entries tr[data-key]')].map(tr => ({
+                key: tr.dataset.key, hidden: tr.hidden, cells: [...tr.children].map(text),
+                attributes: [tr, ...tr.querySelectorAll('*')].flatMap(attributes),
+                action: tr.querySelector('td:last-child a')?.getAttribute('aria-label') ?? null
+            })),
+            fleet: text(document.querySelector('#fleet')), count: text(document.querySelector('#count')),
+            notice: text(document.querySelector('#notice')), valueFilter: [filter.getAttribute('aria-label'), attributes(filter)]
+        };
+    }"""
+    private const val ROW_ORDER = "rows => rows.map(row => row.dataset.key)"
 
     fun serverSwitchingAndPrivacy(host: ConfigurationEditorHost) {
         val serverA = host.start().packaged()
@@ -96,6 +125,8 @@ internal object ConfigurationEditorValuesChecks {
                 "DELAY" -> heldDelayed += route
                 "OLD_SERVER" -> route.fulfill(json(withoutRunningValues(statusA)))
                 "FAIL" -> route.fulfill(json(UNAVAILABLE, status = 503))
+                "HIDDEN_A" -> route.fulfill(json(marked(statusA, HIDDEN_MARKERS[0])))
+                "HIDDEN_B" -> route.fulfill(json(marked(statusA, HIDDEN_MARKERS[1])))
                 else -> route.resume()
             }
         }
@@ -136,7 +167,7 @@ internal object ConfigurationEditorValuesChecks {
 
         mode = "A"
         editor.refresh()
-        assertIndistinguishableAndClean(host, page, editor, errors)
+        assertIndistinguishableAndClean(host, page, editor, { mode = it }, requests, errors)
     }
 
     private fun assertFilterAndSort(
@@ -170,17 +201,41 @@ internal object ConfigurationEditorValuesChecks {
         host: ConfigurationEditorHost,
         page: Page,
         editor: ConfigurationEditorPage,
+        route: (String) -> Unit,
+        requests: List<String>,
         errors: List<String>,
     ) {
         assertThat(valueCell(page, DB_URL)).hasText("Masked")
-        for (hidden in listOf("hidden-probe-alpha-1430", "hidden-probe-beta-1430")) {
-            page.fill("#value-filter", hidden)
-            assertThat(page.locator("#entries tr:visible")).hasCount(0)
+        assertThat(page.locator("#panel")).isHidden()
+        val snapshotA = hiddenMarkerSnapshot(page, editor, route, "HIDDEN_A", HIDDEN_MARKERS[0])
+        val snapshotB = hiddenMarkerSnapshot(page, editor, route, "HIDDEN_B", HIDDEN_MARKERS[1])
+        withClue("two status replies that differ only in hidden markers must leave the same table") { snapshotA shouldBe snapshotB }
+        for (marker in HIDDEN_MARKERS) {
+            withClue("$marker must reach none of the page, its names, its addresses or its stores") {
+                (marker in snapshotA.table.toString()) shouldBe false
+                (marker in snapshotB.table.toString()) shouldBe false
+                (marker in page.locator("#configuration-editor").innerHTML()) shouldBe false
+                (marker in requests.joinToString()) shouldBe false
+                (marker in page.evaluate(STORES).toString()) shouldBe false
+                (marker in page.url()) shouldBe false
+            }
+            for (snapshot in listOf(snapshotA, snapshotB)) {
+                snapshot.filters
+                    .getValue(marker)
+                    .first
+                    .shouldBeEmpty()
+                snapshot.filters.getValue(marker).second shouldStartWith "0 of "
+            }
         }
-        page.fill("#value-filter", "14 days")
-        assertThat(page.locator("#entries tr[data-key='$ACTIVITY']")).isVisible()
-        page.click("#clear")
+        for (snapshot in listOf(snapshotA, snapshotB)) {
+            withClue("the visible control stays findable") {
+                snapshot.filters.getValue(VISIBLE_CONTROL).first shouldBe listOf(ACTIVITY)
+                snapshot.filters.getValue(VISIBLE_CONTROL).second shouldStartWith "1 of "
+            }
+        }
 
+        route("A")
+        editor.refresh()
         page.evaluate("() => window.__cspViolations") shouldBe emptyList<Any>()
         errors.shouldBeEmpty()
         page.evaluate(STORES).toString() shouldNotContain "45 seconds"
@@ -191,6 +246,129 @@ internal object ConfigurationEditorValuesChecks {
         assertThat(page.locator("#configuration-editor")).hasText(EXPIRED)
         assertThat(page.locator("#settings")).hasCount(0)
     }
+
+    private data class TableSnapshot(
+        val rows: List<Any?>,
+        val fleet: String,
+        val count: String,
+        val notice: String,
+        val valueFilter: List<Any?>,
+    )
+
+    private data class MarkerSnapshot(
+        val table: TableSnapshot,
+        val ascending: List<String>,
+        val descending: List<String>,
+        val filters: Map<String, Pair<List<String>, String>>,
+    )
+
+    /** Routes one status reply carrying [marker], proves Chromium received it, and records all the page shows. */
+    private fun hiddenMarkerSnapshot(
+        page: Page,
+        editor: ConfigurationEditorPage,
+        route: (String) -> Unit,
+        mode: String,
+        marker: String,
+    ): MarkerSnapshot {
+        val delivered = mutableListOf<Response>()
+        val note = Consumer<Response> { if (it.url().endsWith("/configuration/status")) delivered += it }
+        page.onResponse(note)
+        route(mode)
+        editor.refresh()
+        page.waitForCondition { delivered.any { marker in it.text() } }
+        page.offResponse(note)
+        page.waitForTimeout(SETTLE)
+        assertThat(valueCell(page, DB_URL)).hasText("Masked")
+        val shown = page.locator("#configuration-editor").innerHTML()
+        withClue("neither probe may appear anywhere in the editor") { HIDDEN_MARKERS.none { it in shown } shouldBe true }
+
+        val header = page.locator("#settings th").nth(3)
+        header.locator(".dt-sort").click()
+        val ascending = rowOrder(page)
+        header.locator(".dt-sort").click()
+        val descending = rowOrder(page)
+        header.locator(".dt-sort").click()
+        assertThat(header).hasAttribute("aria-sort", "none")
+        val filters = HIDDEN_MARKERS.plus(VISIBLE_CONTROL).associateWith { filterOutcome(page, it) }
+        page.click("#clear")
+        @Suppress("UNCHECKED_CAST")
+        val table = page.evaluate(TABLE_SNAPSHOT) as Map<String, Any?>
+        return MarkerSnapshot(
+            TableSnapshot(
+                table["rows"] as List<Any?>,
+                table["fleet"].toString(),
+                table["count"].toString(),
+                table["notice"].toString(),
+                table["valueFilter"] as List<Any?>,
+            ),
+            ascending,
+            descending,
+            filters,
+        )
+    }
+
+    /** The keys of the rows a selector finds, in the order the table shows them. */
+    private fun rowOrder(
+        page: Page,
+        rows: String = "#entries tr[data-key]",
+    ): List<String> = (page.locator(rows).evaluateAll(ROW_ORDER) as List<*>).map { it.toString() }
+
+    /** The keys still listed under [query] in the Value filter, with the count the page prints. */
+    private fun filterOutcome(
+        page: Page,
+        query: String,
+    ): Pair<List<String>, String> {
+        page.fill("#value-filter", query)
+        val keys = rowOrder(page, "#entries tr[data-key]:visible")
+        return keys to page.locator("#count").innerText()
+    }
+
+    /** [status] carrying [marker] in every hidden carrier a status reply has. Nothing visible changes. */
+    private fun marked(
+        status: String,
+        marker: String,
+    ): String {
+        val doc: JsonObject = JsonParser.parseString(status).asJsonObject
+        val data = doc.getAsJsonObject("data")
+        val servingBoot = data["serving_boot_id"].asString
+        val serving = data.getAsJsonArray("instances").first { it.asJsonObject["boot_id"].asString == servingBoot }.asJsonObject
+        val settings = serving["settings"]?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject().also { serving.add("settings", it) }
+        settings.add(DB_URL, reading(marker, "no_sample", null))
+        settings.add(POLL_SECONDS, reading(marker, "expired", "DATAPIPELINES_CONFIGURATION_POLL_SECONDS"))
+        val running = data.getAsJsonObject("running_values")
+        running.add(DEPRECATED_GLOBAL, row("state" to "masked", "hidden" to marker, "value" to marker))
+        running.add(POLL_SECONDS, row("state" to "unknown"))
+        running.add(RETENTION_SECONDS, row("state" to "unrecognized_state", "value" to marker))
+        running.add("datapipelines.unreviewed.hidden", row("state" to "value", "value" to marker, "origin" to "explicit"))
+        return doc.toString()
+    }
+
+    /** An instance reading whose status withholds a value, carrying [marker] where a leak would show it. */
+    private fun reading(
+        marker: String,
+        reason: String,
+        alias: String?,
+    ): JsonObject =
+        JsonObject().apply {
+            addProperty("status", "unknown")
+            addProperty("reason_code", reason)
+            addProperty("actual", marker)
+            addProperty("source", "unknown")
+            add(
+                "startup_input",
+                JsonObject().apply {
+                    addProperty("state", "observed")
+                    addProperty("input_kind", "environment")
+                    add("alias", if (alias == null) JsonNull.INSTANCE else JsonPrimitive(alias))
+                    addProperty("value", marker)
+                },
+            )
+        }
+
+    private fun row(vararg fields: Pair<String, String>): JsonObject =
+        JsonObject().apply {
+            fields.forEach { (name, value) -> addProperty(name, value) }
+        }
 
     /**
      * Isolated live save proof (#1430 Gates, steps 1–4) over two real disposable shipped servers, private DB and real

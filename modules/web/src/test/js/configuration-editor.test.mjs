@@ -1320,34 +1320,84 @@ test('alternating servers replace values and server identity at constant revisio
   assert.equal(ids.entries.children.filter(tr => !tr.hidden).length, 0);
 });
 
+/** The text of a snapshot node, as the harness's own textContent joins it. */
+const textOf = node => node.text + node.children.map(textOf).join(' ');
+
+/** Everything of a node the page could let a reader or assistive technology see. */
+const domSnapshot = node => ({tag: node.tag, text: node.text, attributes: {...node.attributes}, dataset: {...node.dataset},
+  hidden: node.hidden, children: node.children.map(domSnapshot)});
+
+/** The Value column's sort key for each row, and the row order ascending and descending by it (text, natural ties). */
+const valueSortOrders = rows => {
+  const keys = rows.map((tr, index) => ({index, key: tr.children[3].textContent.replace(/\s+/g, ' ').trim()}));
+  const compare = (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'}) || a.index - b.index;
+  return {keys: rows.map(tr => [tr.children[3].textContent, tr.dataset.key]),
+    ascending: keys.slice().sort((a, b) => compare(a.key, b.key)).map(entry => entry.index),
+    descending: keys.slice().sort((a, b) => compare(b.key, a.key)).map(entry => entry.index)};
+};
+
 test('two different hidden masked markers produce identical rendered DOM and filter outcomes', async () => {
+  const ALPHA = 'hidden-marker-alpha', BETA = 'hidden-marker-beta';
+  /** Delivers [marker] through every carrier of hidden data one reply can carry, beside a visible control. */
   async function runWith(marker) {
     const page = await editor();
     const {ids, data, client} = page;
     data.status = {
       poll_seconds: 5,
       serving_boot_id: 'boot-a',
-      instances: [{generation: data.head.generation, boot_id: 'boot-a', instance_id: 'server-a', observed_at: '2026-12-27T10:00:00Z', settings: {}}],
+      instances: [{generation: data.head.generation, boot_id: 'boot-a', instance_id: 'server-a', observed_at: '2026-12-27T10:00:00Z', settings: {
+        // An instance reading of a key whose Value is masked, and of one whose Value is unknown.
+        'test.credential': {status: 'unknown', reason_code: 'no_sample', actual: marker, source: 'unknown',
+          startup_input: {state: 'observed', input_kind: 'environment', alias: null, value: marker}},
+        'test.window-note': {status: 'unknown', reason_code: 'expired', actual: marker, source: 'unknown',
+          startup_input: {state: 'observed', input_kind: 'environment', alias: 'TEST_NOTE', value: marker}}
+      }}],
       running_values: {
         'test.window-days': {state: 'value', value: 14, origin: 'default'},
         'test.credential': {state: 'masked'},
+        'test.limits': {state: 'masked', hidden: marker, value: marker},
+        'test.window-note': {state: 'unknown'},
+        'test.unfamiliar': {state: 'unrecognized', value: marker, origin: marker},
+        'test.uncatalogued-hidden': {state: 'value', value: marker, origin: 'explicit'}
       }
     };
     await client.refresh();
-    const rendered = ids.entries.children.map(tr => [tr.dataset.key, tr.children[3].textContent, tr.children[3].dataset]);
-    const queryResults = {};
-    for (const q of [marker, '14 days']) {
+    const rows = ids.entries.children;
+    const table = {
+      rows: rows.map(domSnapshot),
+      fleet: ids.fleet.textContent, count: ids.count.textContent, notice: ids.notice.textContent,
+      actionNames: rows.map(tr => tr.children[4].find('a')[0].attributes['aria-label']),
+      filterLabel: ids['value-filter'].attributes['aria-label'],
+      sort: valueSortOrders(rows)
+    };
+    const queries = {};
+    for (const q of [ALPHA, BETA, '14 days']) {
       ids['value-filter'].value = q;
       ids['value-filter'].oninput();
-      queryResults[q] = ids.entries.children.filter(tr => !tr.hidden).map(tr => tr.dataset.key);
+      queries[q] = {keys: rows.filter(tr => !tr.hidden).map(tr => tr.dataset.key), count: ids.count.textContent};
     }
-    return {rendered, queryResults};
+    return {table, queries};
   }
-  const a = await runWith('hidden-marker-alpha');
-  const b = await runWith('hidden-marker-beta');
-  assert.deepEqual(a.rendered, b.rendered);
-  assert.deepEqual(a.queryResults['hidden-marker-alpha'], []);
-  assert.deepEqual(b.queryResults['hidden-marker-beta'], []);
-  assert.deepEqual(a.queryResults['14 days'], ['test.window-days']);
-  assert.deepEqual(b.queryResults['14 days'], ['test.window-days']);
+  const a = await runWith(ALPHA), b = await runWith(BETA);
+  // Every carrier withholds its marker and renders its closed state; the control keeps its value.
+  const valueCells = run => Object.fromEntries(run.table.rows.map(row => [row.dataset.key, textOf(row.children[3])]));
+  assert.deepEqual(valueCells(a), {
+    'test.window-days': '14 days  · Default', 'test.window-note': 'Unknown', 'test.unfamiliar': 'Unknown',
+    'test.limits': 'Unknown', 'test.credential': 'Masked'
+  });
+  assert.deepEqual(valueCells(b), valueCells(a));
+  // Two replies that differ only in hidden markers render the same table, names and sort orders.
+  assert.deepEqual(a.table, b.table);
+  for (const marker of [ALPHA, BETA]) {
+    assert.equal(JSON.stringify([a.table, b.table]).includes(marker), false, `${marker} must not reach the table, its attributes or names`);
+    assert.deepEqual(a.queries[marker].keys, [], `${marker} must match no row`);
+    assert.deepEqual(b.queries[marker].keys, [], `${marker} must match no row`);
+    assert.equal(a.queries[marker].count, '0 of 5 settings');
+    assert.equal(b.queries[marker].count, '0 of 5 settings');
+  }
+  // The positive control stays visible and findable.
+  for (const run of [a, b]) {
+    assert.deepEqual(run.queries['14 days'].keys, ['test.window-days']);
+    assert.equal(run.queries['14 days'].count, '1 of 5 settings');
+  }
 });
