@@ -329,6 +329,14 @@ class RunningValueWiringTest {
                 DeploymentRunningValueProvenance.capture(unresolvable, empty).originFor(MAX_PARALLEL, 4) shouldBe RunningValueOrigin.UNKNOWN
             }
         }
+
+        // The packaged file itself proves nothing once it is captured without the loader that holds the application.
+        loader(appJar).use { classLoader ->
+            val packaged = configDataEnvironment(classLoader, emptyMap(), emptyList())
+            withClue("a null class loader establishes no application root") {
+                DeploymentRunningValueProvenance.capture(packaged, null).originFor(MAX_PARALLEL, 4) shouldBe RunningValueOrigin.UNKNOWN
+            }
+        }
     }
 
     @Test
