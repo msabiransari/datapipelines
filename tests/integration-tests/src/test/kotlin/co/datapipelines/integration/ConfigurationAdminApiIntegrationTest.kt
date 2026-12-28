@@ -401,6 +401,7 @@ class ConfigurationAdminApiIntegrationTest {
 
     @Test
     fun wireExamples() {
+        verifyRunningValuesShapeChecks()
         Fleet(directory).use { fleet -> fleet.failedAttemptReadsThroughTheRoute() }
         onServer("api_wire") { server, site, api ->
             val fixture = requireNotNull(FleetCatalog::class.java.getResource(FleetCatalog.RESOURCE)).readText()
@@ -413,6 +414,142 @@ class ConfigurationAdminApiIntegrationTest {
             }
         }
         ANCHOR shouldBe "1328-configuration-administration"
+    }
+
+    @Test
+    fun runningValuesAcrossProcessesAndLifecycle() {
+        Fleet(directory).use { fleet ->
+            val site = FleetInstallation.pristine.copy("api_running_two")
+            val defaultServer = fleet.start(site, listOf("packaged"))
+            val overrideEnv =
+                mapOf(
+                    "DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES" to "4",
+                    "DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_SECONDS" to "45",
+                    "DATAPIPELINES_EXECUTOR_MAX_CONCURRENT_EXECUTIONS_GLOBAL" to "77",
+                    "DATAPIPELINES_EXECUTOR_NODE_QUERY_TIMEOUT_SECONDS_BY_DIALECT_LAKE" to "240",
+                )
+            val overrideServer = fleet.start(site, listOf("packaged"), environment = overrideEnv)
+            verifyTwoProcessRunningValues(defaultServer, overrideServer)
+            verifyManagedLifecycleOrigins(fleet, site, defaultServer, overrideServer)
+            overrideServer.close()
+            defaultServer.close()
+
+            // Environment import of 14 proves explicit origin, contrasting with untouched shipped file import (unknown).
+            val envSite = FleetInstallation.pristine.copy("api_running_env_import")
+            val envServer = fleet.start(envSite, listOf("packaged"), environment = mapOf(CONFIGURATION_ACTIVITY_ALIAS to "14"))
+            val envStatus = ConfigurationApiClient(envServer).get("status").answerJson["data"]
+            envStatus["running_values"][ActivitySetting.KEY].let {
+                Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+            } shouldBe Triple("value", 14, "explicit")
+            envServer.close()
+        }
+    }
+
+    private fun verifyTwoProcessRunningValues(
+        defaultServer: FleetServer,
+        overrideServer: FleetServer,
+    ) {
+        for (server in listOf(defaultServer, overrideServer)) {
+            val api = ConfigurationApiClient(server)
+            val statusResp = api.get("status")
+            statusResp.shouldMatchResource("status/instances.json")
+            val status = statusResp.answerJson["data"]
+            val catalog = api.get("catalog").answerJson["data"]
+            status.shouldMatchRunningValuesCatalog(catalog)
+            val running = status["running_values"]
+            running.size() shouldBe 324
+            running.properties().count { it.value["state"].textValue() == "value" } shouldBe 19
+            running.properties().count { it.value["state"].textValue() == "masked" } shouldBe 305
+            val consumers = server.ask("consumers")
+            running[ActivitySetting.KEY]["value"].intValue() shouldBe consumers["activity_in_use"].intValue()
+            running[co.datapipelines.application.configuration.ProductionRunningValues.RECONCILE_SECONDS]["value"].longValue() shouldBe
+                consumers["reconcile_scheduled_seconds"].longValue()
+            running[co.datapipelines.application.configuration.ProductionRunningValues.EXPIRY_SECONDS]["value"].longValue() shouldBe
+                consumers["expiry_timings_seconds"].longValue()
+            running[co.datapipelines.application.configuration.ProductionRunningValues.POLL_SECONDS]["value"].intValue() shouldBe
+                status["poll_seconds"].intValue()
+            running[co.datapipelines.application.configuration.ProductionRunningValues.RETENTION_SECONDS]["value"].longValue() shouldBe
+                consumers["retention_timings_seconds"].longValue()
+            running[co.datapipelines.application.configuration.ProductionRunningValues.MAX_PARALLEL_NODES]["value"].intValue() shouldBe
+                consumers["max_parallel_nodes"].intValue()
+            val maxPerInstanceKey = co.datapipelines.application.configuration.ProductionRunningValues.MAX_CONCURRENT_PER_INSTANCE
+            val queryTimeoutKey = co.datapipelines.application.configuration.ProductionRunningValues.NODE_QUERY_TIMEOUT_SECONDS
+            running[maxPerInstanceKey]["value"].intValue() shouldBe consumers["max_concurrent_per_instance"].intValue()
+            running[queryTimeoutKey]["value"].intValue() shouldBe consumers["node_query_timeout_seconds"].intValue()
+            running["spring.datasource.url"]["state"].textValue() shouldBe "masked"
+            running["datapipelines.executor.max-concurrent-executions-global"]["state"].textValue() shouldBe "masked"
+            running["datapipelines.executor.node-query-timeout-seconds-by-dialect.<dialect>"]["state"].textValue() shouldBe "masked"
+        }
+
+        val defaultRv = ConfigurationApiClient(defaultServer).get("status").answerJson["data"]["running_values"]
+        defaultRv[co.datapipelines.application.configuration.ProductionRunningValues.MAX_PARALLEL_NODES].let {
+            it["value"].intValue() to it["origin"].textValue()
+        } shouldBe (4 to "default")
+        defaultRv[co.datapipelines.application.configuration.ProductionRunningValues.MAX_CONCURRENT_PER_INSTANCE].let {
+            it["value"].intValue() to it["origin"].textValue()
+        } shouldBe (100 to "default")
+        defaultRv[ActivitySetting.KEY].let { it["value"].intValue() to it["origin"].textValue() } shouldBe (14 to "unknown")
+
+        val overrideRv = ConfigurationApiClient(overrideServer).get("status").answerJson["data"]["running_values"]
+        overrideRv[co.datapipelines.application.configuration.ProductionRunningValues.MAX_PARALLEL_NODES].let {
+            it["value"].intValue() to it["origin"].textValue()
+        } shouldBe (4 to "explicit")
+        overrideRv[co.datapipelines.application.configuration.ProductionRunningValues.NODE_QUERY_TIMEOUT_SECONDS].let {
+            it["value"].intValue() to it["origin"].textValue()
+        } shouldBe (45 to "explicit")
+        overrideRv[co.datapipelines.application.configuration.ProductionRunningValues.MAX_CONCURRENT_PER_INSTANCE].let {
+            it["value"].intValue() to it["origin"].textValue()
+        } shouldBe (77 to "explicit")
+    }
+
+    private fun verifyManagedLifecycleOrigins(
+        fleet: Fleet,
+        site: FleetInstallation,
+        first: FleetServer,
+        second: FleetServer,
+    ) {
+        val api = ConfigurationApiClient(first)
+        api.save(window(7), listOf(tag(site.head()))).statusCode() shouldBe 200
+        awaitBothApplied(site, first, second, expectedValue = 7, expectedOrigin = "explicit")
+
+        api.save("""{"changes":[{"key":"${ActivitySetting.KEY}","action":"reset"}]}""", listOf(tag(site.head()))).statusCode() shouldBe 200
+        awaitBothApplied(site, first, second, expectedValue = 14, expectedOrigin = "explicit")
+
+        api.save(window(9), listOf(tag(site.head()))).statusCode() shouldBe 200
+        awaitBothApplied(site, first, second, expectedValue = 9, expectedOrigin = "explicit")
+
+        api
+            .save("""{"changes":[{"key":"${ActivitySetting.KEY}","action":"restore","from_revision":1}]}""", listOf(tag(site.head())))
+            .statusCode() shouldBe 200
+        awaitBothApplied(site, first, second, expectedValue = 14, expectedOrigin = "explicit")
+
+        // Restarting a peer with a different env input keeps the applied DB revision's explicit origin.
+        val restarted = fleet.start(site, listOf("packaged"), environment = mapOf(CONFIGURATION_ACTIVITY_ALIAS to "25"))
+        try {
+            ConfigurationApiClient(restarted).get("status").answerJson["data"]["running_values"][ActivitySetting.KEY].let {
+                Triple(it["state"].textValue(), it["value"].intValue(), it["origin"].textValue())
+            } shouldBe Triple("value", 14, "explicit")
+        } finally {
+            restarted.close()
+        }
+    }
+
+    private fun awaitBothApplied(
+        site: FleetInstallation,
+        first: FleetServer,
+        second: FleetServer,
+        expectedValue: Int,
+        expectedOrigin: String,
+    ) {
+        val rev = site.head().revision
+        for (server in listOf(first, second)) {
+            server.awaitState("normal", rev)
+            server.ask("tick")
+            FleetServer.awaitTrue("running_values at rev $rev") {
+                val rv = ConfigurationApiClient(server).get("status").answerJson["data"]["running_values"][ActivitySetting.KEY]
+                rv["state"].textValue() == "value" && rv["value"].intValue() == expectedValue && rv["origin"].textValue() == expectedOrigin
+            }
+        }
     }
 
     @Test

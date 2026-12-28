@@ -4015,7 +4015,7 @@ or `401 auth.mfa_required`, as everywhere else).
 |---|---|---|
 | `GET` | `/api/system/v1/admin/configuration/catalog` | `generation`, `revision`, `descriptors[]`: one installed descriptor per key (type, constraints, default, scope, owner, `ui_editable`, `apply_mode`, help). `ETag`. |
 | `GET` | `/api/system/v1/admin/configuration/values` | `generation`, `revision`, `values` (key → value or `null`), `origins` (key → `value`, `input_kind`, `alias`). `ETag`. |
-| `GET` | `/api/system/v1/admin/configuration/status` | The fleet readback: `generation`, `revision`, `poll_seconds`, `serving_boot_id`, `instances[]` (instance and boot, `observed_at`, `applied_revision`, `attempted_revision`, per-key `settings`). No `ETag`: heartbeats change it. |
+| `GET` | `/api/system/v1/admin/configuration/status` | The fleet readback and answering-server running values: `generation`, `revision`, `poll_seconds`, `serving_boot_id`, `instances[]` (instance and boot, `observed_at`, `applied_revision`, `attempted_revision`, per-key `settings`), and `running_values` (keyed by every installed catalog ID for the answering process only). No `ETag`: heartbeats change it. |
 | `POST` | `/api/system/v1/admin/configuration/preview` | The validated whole candidate: `changes[]` (`before`, `after`), `scope`, `effects[]`. Changes nothing. |
 | `PUT` | `/api/system/v1/admin/configuration/values` | The receipt: `operation_id`, `generation`, `revision`, `changed_keys`, `saved_at`, `replayed`. `ETag` of the new head. |
 | `GET` | `/api/system/v1/admin/configuration/history` | `items[]`, newest first, and `next_cursor`. Query `limit` (one integer) and `cursor` (one opaque value). |
@@ -4032,6 +4032,35 @@ command is `409`. Both mutations pass the same-origin and CSRF checks of every s
 **Responses.** Every answer, success or error, carries `Cache-Control: no-store`, including the refusals written before
 the controller. Errors use the §4.2 envelope; `details` holds `reason` and, for a validation, `fields[]` (`key`,
 `reason`), and never quotes the request, a stored value or a database message.
+
+**Running values (`GET /status` `data.running_values`).** Keyed by every setting ID in the installed catalog for the
+response's head, `running_values` reports only what the **answering process** (`serving_boot_id`) can attest to — there
+is no fleet-wide deployment value collection, and deployment settings may differ across replicas behind a load balancer.
+A closed, server-side, exact-key allowlist of 19 reviewed version-1 settings (the managed activity window, the four
+`datapipelines.configuration.*` timers, and 14 non-secret `datapipelines.executor.*` limits and timeouts) may disclose
+their live value; every other shipped setting — including `spring.datasource.url`, all `list_pattern` and `map_pattern`
+entries, rotatable credentials, the deprecated executor concurrency alias, framework settings, and Managed Lake and
+Business settings — fails closed to `{"state":"masked"}` without invoking any reader. Masking runs before availability.
+When `serving_boot_id` is absent, ambiguous, missing from `instances[]`, expired, or unsampled, every approved row
+returns `{"state":"unknown"}` without invoking readers while masked rows stay `{"state":"masked"}`.
+
+| `state` | Permitted fields beyond `state` | Meaning |
+|---|---|---|
+| `value` | `value` (typed JSON scalar), `origin` (`default`, `explicit`, or `unknown`) | Known active value on the answering server in the setting's declared unit (`0`, `false` and `""` preserved). `default` proves a packaged fallback or consumer default; `explicit` proves a winning external override, command-line/environment input, effective deprecated alias or value-changing save/reset/restore/repair; `unknown` keeps the known value when provenance cannot be proven (such as V80 `file`/`profile` imports, release replacements, rotations or missing audit). |
+| `masked` | none | Withheld by server policy (unreviewed, pattern, rotation, credential-named, or changed definition identity). |
+| `set` | none | Approved presence-only bit (zero production keys). |
+| `not_set` | none | Proven absence for an approved presence-only bit (distinct from `""`, `0` or a working default). |
+| `unknown` | none | Approved key whose reading is unavailable, expired, inactive, contradictory or unreadable. |
+
+Example `data.running_values` fragment:
+
+```json
+"running_values": {
+  "datapipelines.ui.actively-developed-days": {"state": "value", "value": 7, "origin": "explicit"},
+  "datapipelines.executor.max-parallel-nodes": {"state": "value", "value": 4, "origin": "default"},
+  "spring.datasource.url": {"state": "masked"}
+}
+```
 
 | Outcome | HTTP | Code |
 |---|---|---|
@@ -4057,6 +4086,7 @@ short text elsewhere. Only a restart of a compatible build serves again.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v2.167 | #1430 | **§27:** `GET /api/system/v1/admin/configuration/status` gains `data.running_values`, keyed by every installed catalog ID for the answering process (`value`, `masked`, `set`, `not_set`, `unknown`), governed by a closed 19-key server-side allowlist with startup/managed provenance (`default`, `explicit`, `unknown`) and serving-evidence gating. Additive; no new route, permission, migration or fleet-wide deployment collection. |
 | 2026-12-24 | v2.166 | 1365 (#1365 round 3) | **§27 (new):** the seven `configuration.manage` routes of server configuration administration — catalog, values, status, preview, save, history and one revision — with their headers, 64 KiB body bound, no-store answers, the eight `configuration.*` codes and the latch. Additive. |
 | 2026-12-26 | v2.165 | #1338 r8, r9 | **§6.6:** a live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat before its first delivered event; the first write is judged, so a refused subscriber's stream can be the `revoked` comment alone; a start that fails before any write answers with the route's HTTP error to a caller that is still connected; the section states the silence a caller and its hops must allow before the first byte and that the dashboard client's stall rule applies during start-up; the opening sentence's comparison is corrected. No route, code, field or permission changes. |
 | 2026-12-25 | v2.164 | #1338 r7 | **§7.5:** a CSV download judges its session again before every page after the first; a session that stops being valid breaks the download at its next page, as a mid-download expiry does. **§6.1.3:** the idempotent attach's final answers (the `503`, the `event_log_unavailable` comment, the never-started `410` and the admission's refusal) follow the same judgement as its events; a refused subscriber gets the `revoked` comment instead. No route, code, field or permission changes. |

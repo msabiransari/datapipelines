@@ -4644,4 +4644,7 @@ pre.tf-pane-input {
   background: var(--surface-default);
   border-inline-start: 1px solid var(--border-default);
 }
+#configuration-editor .cfg-value-cell { white-space: nowrap; }
+#configuration-editor .cfg-value-origin,
+#configuration-editor .cfg-value-state { color: var(--text-muted); font-size: var(--app-text-meta); }
 #configuration-editor [hidden] { display: none; }

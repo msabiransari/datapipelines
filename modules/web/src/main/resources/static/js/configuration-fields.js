@@ -200,5 +200,86 @@
     }
   }
 
-  window.ConfigurationFields = { prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show };
+  const VALUE_ORIGINS = { default: 'Default', explicit: 'Explicit', unknown: 'Source unknown' };
+  const NON_VALUE_STATES = { masked: 'Masked', set: 'Set', not_set: 'Not set', unknown: 'Unknown' };
+
+  /** Validates one server running_values entry. Malformed, missing or unsupported rows fail closed to Unknown. */
+  function runningValue(d, status) {
+    const map = status?.running_values;
+    if (!map || typeof map !== 'object' || Array.isArray(map) || !Object.hasOwn(map, d.key)) {
+      return { state: 'unknown', label: NON_VALUE_STATES.unknown, search: null };
+    }
+    const entry = map[d.key];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { state: 'unknown', label: NON_VALUE_STATES.unknown, search: null };
+    }
+    const keys = Object.keys(entry);
+    if (entry.state === 'value') {
+      const value = entry.value;
+      const scalar = typeof value === 'boolean' || typeof value === 'string' ||
+        (typeof value === 'number' && Number.isFinite(value));
+      if (!scalar || !Object.hasOwn(VALUE_ORIGINS, entry.origin) || keys.length !== 3) {
+        return { state: 'unknown', label: NON_VALUE_STATES.unknown, search: null };
+      }
+      const formatted = typeof value === 'string' ? (value === '' ? 'Empty text' : value) : String(value);
+      const visible = d.unit ? formatted + ' ' + d.unit : formatted;
+      return { state: 'value', visible, origin: VALUE_ORIGINS[entry.origin], search: visible.toLowerCase() };
+    }
+    if (Object.hasOwn(NON_VALUE_STATES, entry.state) && keys.length === 1) {
+      return { state: entry.state, label: NON_VALUE_STATES[entry.state], search: null };
+    }
+    return { state: 'unknown', label: NON_VALUE_STATES.unknown, search: null };
+  }
+
+  function renderValue(cell, result) {
+    cell.replaceChildren();
+    if (result.state === 'value') {
+      add(cell, 'span', result.visible, 'cfg-value-main');
+      add(cell, 'span', ' · ' + result.origin, 'cfg-value-origin');
+    } else {
+      add(cell, 'span', result.label, 'cfg-value-state');
+    }
+  }
+
+  function answeringServer(head, status) {
+    const bootId = typeof status?.serving_boot_id === 'string' && status.serving_boot_id ? status.serving_boot_id : null;
+    if (!bootId) return { kind: 'missing' };
+    const instances = Array.isArray(status?.instances) ? status.instances : [];
+    const matches = instances.filter(item => item && item.boot_id === bootId &&
+      (item.generation == null || item.generation === head.generation));
+    if (matches.length === 0) return { kind: 'missing' };
+    if (matches.length > 1) return { kind: 'ambiguous' };
+    const match = matches[0];
+    const entries = match.settings && typeof match.settings === 'object' ? Object.values(match.settings) : [];
+    const stale = !match.observed_at || entries.some(item => item?.reason_code === 'expired');
+    return { kind: stale ? 'stale' : 'fresh', match };
+  }
+
+  function fleetSummary(head, status) {
+    const prefix = 'Saved revision ' + head.revision + '. ';
+    const suffix = ' Only servers that report are listed.';
+    const server = answeringServer(head, status);
+    if (server.kind === 'missing') {
+      return prefix + 'Answering server identity is unavailable; current values are unavailable.' + suffix;
+    }
+    if (server.kind === 'ambiguous') {
+      return prefix + 'Answering server identity is ambiguous; current values are unavailable.' + suffix;
+    }
+    const { instance_id: id, boot_id: boot, observed_at: observed } = server.match;
+    const label = (id || 'Unknown instance') + ' (' + boot + ')';
+    if (server.kind === 'stale') {
+      const when = observed ? ' last observed at ' + observed : ' with no observation time';
+      return prefix + 'Answering server ' + label + when + ' is stale; its readings are unavailable.' + suffix;
+    }
+    const hasMap = status?.running_values && typeof status.running_values === 'object' && !Array.isArray(status.running_values);
+    if (!hasMap) {
+      return prefix + 'Values from ' + label + ' observed at ' + observed + '. Current values are unavailable from this server.' + suffix;
+    }
+    return prefix + 'Values from ' + label + ' observed at ' + observed + '.' + suffix;
+  }
+
+  window.ConfigurationFields = {
+    prose, add, words, actor, applyRules, drafted, facts, fieldFor, read, report, show,
+    runningValue, renderValue, fleetSummary
+  };
 })();

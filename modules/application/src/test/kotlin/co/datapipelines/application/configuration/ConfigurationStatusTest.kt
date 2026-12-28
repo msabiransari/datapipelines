@@ -48,7 +48,8 @@ class ConfigurationStatusTest {
                     startup = mapOf(DAYS to StartupInput(StartupInput.State.ABSENT)),
                 ),
             )
-        status().read().wire() shouldBe statusGolden("instances")
+        val provenance = mapOf(DAYS to ManagedValueProvenance("save", "set", null, hasAudit = true))
+        status(RunningValuesTestFixtures.daysApprovedRegistry(), provenance).read().wire() shouldBe statusGolden("instances")
     }
 
     @Test
@@ -148,11 +149,250 @@ class ConfigurationStatusTest {
         shouldThrow<IllegalArgumentException> { StartupInput(StartupInput.State.INVALID_IGNORED, value = num(1)) }
     }
 
-    private fun status() =
-        ConfigurationStatus(
-            { ConfigurationInstances.Reading(rows.startupStore().withLockedState { it.readState() }, found) },
-            POLL,
-        ) { serving }
+    @Test
+    fun `running values emits one closed state per installed key and masks unapproved descriptors`() {
+        val marker = "synthetic-cred-probe-91f2"
+        val catalog = RunningValuesTestFixtures.disclosureCatalog()
+        val head = revisionFor(catalog)
+        var forbiddenReads = 0
+        val forbiddenReader =
+            RunningValueReader {
+                forbiddenReads++
+                RunningValueReading.Value(json.textNode("jdbc:postgresql://u:$marker@db.invalid/app"), RunningValueOrigin.EXPLICIT)
+            }
+        val servingRow = instance(serving, applied = 1, attempted = 1)
+        val payload = statusFor(head, listOf(servingRow), RunningValuesTestFixtures.disclosureRegistry(forbiddenReader)).read().wire()
+        val running = payload["running_values"]
+        running.fieldNames().asSequence().toSet() shouldBe catalog.settings.map { it.definition.key }.toSet()
+        running[RunningValuesTestFixtures.LIVE_NUM].let {
+            it.fieldNames().asSequence().toSet() shouldBe setOf("state", "value", "origin")
+            it["state"].textValue() shouldBe "value"
+            it["value"].intValue() shouldBe 42
+            it["origin"].textValue() shouldBe "default"
+        }
+        val maskedKeys =
+            listOf(
+                RunningValuesTestFixtures.INNOCUOUS_KEY,
+                RunningValuesTestFixtures.CHANGED_ID,
+                RunningValuesTestFixtures.LIST_PATTERN_KEY,
+                RunningValuesTestFixtures.MAP_PATTERN_KEY,
+                RunningValuesTestFixtures.DB_URL,
+                RunningValuesTestFixtures.ROTATED_KEY,
+            )
+        for (maskedKey in maskedKeys) {
+            withClue(maskedKey) {
+                running[maskedKey].fieldNames().asSequence().toSet() shouldBe setOf("state")
+                running[maskedKey]["state"].textValue() shouldBe "masked"
+            }
+        }
+        forbiddenReads shouldBe 0
+        payload.toString().contains(marker) shouldBe false
+
+        // Removing the approval immediately stops disclosure without touching readers.
+        val removed = statusFor(head, listOf(servingRow), RunningValueRegistry.EMPTY).read().wire()["running_values"]
+        removed[RunningValuesTestFixtures.LIVE_NUM].fieldNames().asSequence().toSet() shouldBe setOf("state")
+        removed[RunningValuesTestFixtures.LIVE_NUM]["state"].textValue() shouldBe "masked"
+    }
+
+    @Test
+    fun `duplicate running value registrations are rejected and newly introduced descriptors stay masked`() {
+        val approval = RunningValuesTestFixtures.liveNumberApproval(RunningValuesTestFixtures.LIVE_NUM, 7)
+        shouldThrow<IllegalArgumentException> { RunningValueRegistry(listOf(approval, approval)) }
+
+        val extended = RunningValuesTestFixtures.disclosureCatalog(includeNewKey = true)
+        val registry = RunningValueRegistry(listOf(approval))
+        val running =
+            statusFor(revisionFor(extended), listOf(instance(serving, applied = 1, attempted = 1)), registry)
+                .read()
+                .wire()["running_values"]
+        running[RunningValuesTestFixtures.NEW_INTRODUCED_KEY].fieldNames().asSequence().toSet() shouldBe setOf("state")
+        running[RunningValuesTestFixtures.NEW_INTRODUCED_KEY]["state"].textValue() shouldBe "masked"
+        running[RunningValuesTestFixtures.LIVE_NUM]["state"].textValue() shouldBe "value"
+    }
+
+    @Test
+    fun `serving evidence rules gate approved readers and isolate reader failures`() {
+        val head = revisionFor(RunningValuesTestFixtures.disclosureCatalog())
+        var calls = 0
+        val marker = "thrown-reader-probe-7a9b"
+        val registry =
+            RunningValueRegistry(
+                listOf(
+                    RunningValueApproval(
+                        RunningValuesTestFixtures.LIVE_NUM,
+                        ReviewedSettingIdentity(1, SettingType.INTEGER, "seconds", SettingOwner.DEPLOYMENT, ChangeVia.DEPLOYMENT),
+                        RunningValueDecision.VALUE,
+                        "Live number",
+                        OriginProof.STARTUP_BINDING,
+                    ) {
+                        calls++
+                        RunningValueReading.Value(num(0), RunningValueOrigin.EXPLICIT)
+                    },
+                    RunningValueApproval(
+                        RunningValuesTestFixtures.INNOCUOUS_KEY,
+                        ReviewedSettingIdentity(1, SettingType.STRING, null, SettingOwner.DEPLOYMENT, ChangeVia.DEPLOYMENT),
+                        RunningValueDecision.VALUE,
+                        "Thrown reader isolation test",
+                        OriginProof.STARTUP_BINDING,
+                    ) { throw IllegalStateException("failure with $marker") },
+                ),
+            )
+        for ((name, pair) in unavailableServingCases()) {
+            withClue(name) {
+                calls = 0
+                var bootReads = 0
+                val payload =
+                    statusFor(head, pair.second, registry) {
+                        bootReads++
+                        pair.first
+                    }.read().wire()
+                bootReads shouldBe 1
+                calls shouldBe 0
+                payload["running_values"][RunningValuesTestFixtures.LIVE_NUM].let {
+                    it.fieldNames().asSequence().toSet() shouldBe setOf("state")
+                    it["state"].textValue() shouldBe "unknown"
+                }
+                payload["running_values"][RunningValuesTestFixtures.DB_URL]["state"].textValue() shouldBe "masked"
+            }
+        }
+        calls = 0
+        val fresh = statusFor(head, listOf(instance(serving, applied = 1, attempted = 1)), registry).read().wire()
+        calls shouldBe 1
+        fresh["running_values"][RunningValuesTestFixtures.LIVE_NUM]["value"].intValue() shouldBe 0
+        fresh["running_values"][RunningValuesTestFixtures.INNOCUOUS_KEY]["state"].textValue() shouldBe "unknown"
+        fresh.toString().contains(marker) shouldBe false
+    }
+
+    @Test
+    fun `presence states and scalar edge values serialize with exact wire fields`() {
+        val catalog = RunningValuesTestFixtures.presenceAndScalarCatalog()
+        val head = revisionFor(catalog)
+        var present = true
+        val registry =
+            RunningValueRegistry(
+                listOf(
+                    RunningValueApproval(
+                        "test.flag",
+                        ReviewedSettingIdentity(1, SettingType.BOOLEAN, null, SettingOwner.DEPLOYMENT, ChangeVia.DEPLOYMENT),
+                        RunningValueDecision.VALUE,
+                        "Boolean false test",
+                        OriginProof.STARTUP_BINDING,
+                    ) { RunningValueReading.Value(json.booleanNode(false), RunningValueOrigin.DEFAULT) },
+                    RunningValueApproval(
+                        "test.empty",
+                        ReviewedSettingIdentity(1, SettingType.STRING, null, SettingOwner.DEPLOYMENT, ChangeVia.DEPLOYMENT),
+                        RunningValueDecision.VALUE,
+                        "Empty string test",
+                        OriginProof.STARTUP_BINDING,
+                    ) { RunningValueReading.Value(json.textNode(""), RunningValueOrigin.UNKNOWN) },
+                    RunningValueApproval(
+                        "test.presence-bit",
+                        ReviewedSettingIdentity(1, SettingType.STRING, null, SettingOwner.DEPLOYMENT, ChangeVia.DEPLOYMENT),
+                        RunningValueDecision.PRESENCE,
+                        "Test-approved safe presence bit",
+                        OriginProof.NONE,
+                    ) { if (present) RunningValueReading.Set else RunningValueReading.NotSet },
+                ),
+            )
+        val servingRow = instance(serving, applied = 1, attempted = 1)
+        val first = statusFor(head, listOf(servingRow), registry).read().wire()["running_values"]
+        first["test.flag"].let {
+            it.fieldNames().asSequence().toSet() shouldBe setOf("state", "value", "origin")
+            it["value"].booleanValue() shouldBe false
+            it["origin"].textValue() shouldBe "default"
+        }
+        first["test.empty"].let {
+            it["value"].textValue() shouldBe ""
+            it["origin"].textValue() shouldBe "unknown"
+        }
+        first["test.presence-bit"].let {
+            it.fieldNames().asSequence().toSet() shouldBe setOf("state")
+            it["state"].textValue() shouldBe "set"
+        }
+        present = false
+        val second = statusFor(head, listOf(servingRow), registry).read().wire()["running_values"]
+        second["test.presence-bit"].let {
+            it.fieldNames().asSequence().toSet() shouldBe setOf("state")
+            it["state"].textValue() shouldBe "not_set"
+        }
+    }
+
+    @Test
+    fun `managed running values keep valid earlier applied readings and withhold disagreements or contradictions`() {
+        val old = SettingReading(Result.READ, num(14))
+        val rev1Origin = mapOf(DAYS to ManagedValueProvenance("import", "both", ConfigurationInputKind.PACKAGED_DEFAULT, true))
+        val rev2Origin = mapOf(DAYS to ManagedValueProvenance("save", "set", null, true))
+
+        // Pending at revision 1 while head is revision 2 retains valid actual 14 and revision 1's origin.
+        val approved = RunningValuesTestFixtures.daysApprovedRegistry()
+        found = listOf(sampled(readings = old, applied = 1, attempted = 1))
+        val pending = status(approved, rev1Origin).read().wire()["running_values"][DAYS]
+        pending["state"].textValue() shouldBe "value"
+        pending["value"].intValue() shouldBe 14
+        pending["origin"].textValue() shouldBe "default"
+
+        // Failed bind_failed at revision 2 still running applied revision 1 retains valid actual 14.
+        found = listOf(failed(2, "bind_failed", old))
+        val bindFailed = status(approved, rev1Origin).read().wire()["running_values"][DAYS]
+        bindFailed["state"].textValue() shouldBe "value"
+        bindFailed["value"].intValue() shouldBe 14
+
+        // Disagreement with unknown source must never supply a current Value.
+        found = listOf(failed(2, "readback_mismatch", old, disagreement = mapOf(DAYS to SettingReading(Result.MISMATCH, num(99)))))
+        status(approved, rev2Origin).read().wire()["running_values"][DAYS]["state"].textValue() shouldBe "unknown"
+
+        // Contradictory reading claiming head revision 2 with wrong value 14 != target 7 yields unknown.
+        found = listOf(sampled(readings = old, applied = 2, attempted = 2))
+        status(approved, rev2Origin).read().wire()["running_values"][DAYS]["state"].textValue() shouldBe "unknown"
+
+        // Inactive, no_sample and unsupported yield unknown.
+        for (result in listOf(Result.INACTIVE, Result.NO_SAMPLE, Result.UNSUPPORTED)) {
+            found = listOf(sampled(readings = SettingReading(result), applied = 2, attempted = 2))
+            status(approved, rev2Origin).read().wire()["running_values"][DAYS]["state"].textValue() shouldBe "unknown"
+        }
+    }
+
+    private fun unavailableServingCases(): List<Pair<String, Pair<UUID?, List<ConfigurationInstance>>>> {
+        val otherBoot = UUID.fromString("00000000-0000-4000-9000-000000000099")
+        val expiredServing = instance(serving, label = "instance-a", applied = 1, attempted = 1, expired = true)
+        val freshPeerSameLabel = instance(otherBoot, label = "instance-a", applied = 1, attempted = 1, expired = false)
+        val noSampleServing = instance(serving, sampledAt = null, applied = null, attempted = null)
+        val dupServing = instance(serving, label = "instance-a-dup", applied = 1, attempted = 1)
+        val wrongGen = ConfigurationInstance(SECOND, serving, "instance-a", NOW, 1, 1, null, false, emptyMap(), emptyMap())
+        return listOf(
+            "null boot" to (null to listOf(freshPeerSameLabel)),
+            "zero matching rows (peer same label)" to (serving to listOf(freshPeerSameLabel)),
+            "wrong generation" to (serving to listOf(wrongGen)),
+            "multiple matching rows" to (serving to listOf(instance(serving, applied = 1, attempted = 1), dupServing)),
+            "expired answering boot beside fresh peer" to (serving to listOf(expiredServing, freshPeerSameLabel)),
+            "unsampled answering boot" to (serving to listOf(noSampleServing)),
+        )
+    }
+
+    private fun status(
+        registry: RunningValueRegistry = RunningValueRegistry.EMPTY,
+        provenance: Map<String, ManagedValueProvenance> = emptyMap(),
+    ): ConfigurationStatus {
+        val source =
+            object : ConfigurationInstances {
+                override fun read(): ConfigurationInstances.Reading =
+                    ConfigurationInstances.Reading(rows.startupStore().withLockedState { it.readState() }, found, provenance)
+            }
+        return ConfigurationStatus(source, POLL, registry) { serving }
+    }
+
+    private fun statusFor(
+        head: ConfigurationRevision,
+        list: List<ConfigurationInstance>,
+        registry: RunningValueRegistry,
+        boot: () -> UUID? = { serving },
+    ): ConfigurationStatus {
+        val state = ConfigurationState(false, head.id.generation, head.id.revision, NOW, true, head)
+        return ConfigurationStatus({ ConfigurationInstances.Reading(state, list) }, POLL, registry, boot)
+    }
+
+    private fun revisionFor(catalog: SettingsCatalog): ConfigurationRevision =
+        ConfigurationRevision(ConfigurationHead(FIRST, 1), NOW, catalog, emptyMap(), emptyMap(), 1)
 
     private fun days(): JsonNode = status().read()["instances"][0]["settings"][DAYS]
 

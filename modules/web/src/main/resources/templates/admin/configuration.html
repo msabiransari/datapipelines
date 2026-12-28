@@ -17,7 +17,7 @@
     <button type="button" class="ds-button u-mb-md" id="retry" hidden>Retry original save</button>
     <section role="tabpanel" id="inventory" aria-labelledby="settings-tab">
       <button type="button" class="ds-button" id="clear">Clear filters</button>
-      <output role="status" id="count" for="query category via visibility"></output>
+      <output role="status" id="count" for="query category via value-filter visibility"></output>
       <div id="settings" class="dt-frame dt-scroll" data-dt-filters>
         <div class="dt-viewport" tabindex="-1">
           <table class="ds-table" aria-label="Settings">
@@ -26,6 +26,7 @@
                 <th>Setting<input id="query" aria-label="Setting" type="search" class="ds-input" autocomplete="off"></th>
                 <th>Category<select id="category" aria-label="Category" class="ds-select" autocomplete="off"><option value="">All categories</option></select></th>
                 <th>Changed through<select id="via" aria-label="Changed through" class="ds-select" autocomplete="off"><option value="">All paths</option></select></th>
+                <th>Value<input id="value-filter" aria-label="Value" type="search" class="ds-input" autocomplete="off"></th>
                 <th>Action<select id="visibility" aria-label="Action" class="ds-select" autocomplete="off">
                   <option value="all">All</option>
                   <option value="editable">Editable</option>
