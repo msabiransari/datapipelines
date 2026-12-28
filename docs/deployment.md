@@ -342,11 +342,11 @@ between any two of those steps. An enrolled installation answers in one of three
 | What a request sees | What happened | What to do |
 |---|---|---|
 | 503 `page.unavailable` for a short time | A first use or a reservation was interrupted. The metadata record, the witness and the receipts still explain each other | Nothing. Every peer starts over this state. The recovery sweep revisits a workspace it has seen unchanged for its minimum age, finishes or cancels the original operation and logs `event=pages.recovery.tick` |
-| 409 `page.recovery_hold` after `dp-pages-store hold` | A deliberate hold, also one placed during a first use. The sweep counts it as `deferred` and writes nothing | Reconcile the workspace. The rules for a workspace without a site above are unchanged |
+| 409 `page.recovery_hold` after `dp-pages-store hold` | A deliberate hold, also one placed during a first use. The sweep leaves it idle and writes nothing | Reconcile the workspace. The rules for a workspace without a site above are unchanged |
 | 409 `page.recovery_hold` with no hold placed, or a peer that refuses to start | The metadata database and the witness disagree. Typical causes are a restore of one of them alone, a changed row or a receipt of another installation | Fence the installation and follow the restore procedure. The sweep never writes over a disagreement |
 
-A 503 that lasts for many ticks is not an interrupted first use. Check that every peer can read the witness and look for
-`event=pages.recovery.tick_failed`.
+If a 503 persists across many ticks, check that every peer can read the witness. Look for `event=pages.recovery.deferred`
+for the affected workspace and `event=pages.recovery.tick_failed` for a failed sweep.
 
 **What a restore may leave.** A metadata backup can predate the witness. If it brings back the record of a first use that
 the witness has already settled, the workspace answers 409 and the peers refuse to start. The same holds for a confirmed
