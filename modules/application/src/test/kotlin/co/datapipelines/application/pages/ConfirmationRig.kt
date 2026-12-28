@@ -19,6 +19,7 @@ import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessKind
+import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
@@ -113,7 +114,7 @@ internal class ConfirmationRig(
     val seams = ConfirmationSeams()
     private val registry = Files.createDirectory(root.toRealPath().resolve("custody-${UUID.randomUUID()}")).resolve("registry.json")
     private val published: RegistryPin
-    private val fleet =
+    val fleet =
         PagesCapabilities.decode(requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() })
 
     /** What [lost] throws after the commit; the caller of an unproven write gets exactly this. */
@@ -144,7 +145,7 @@ internal class ConfirmationRig(
 
     private val plainSource = SharedPostgres.dataSource()
     val jdbc = JdbcTemplate(plainSource)
-    private val plain = TransactionTemplate(DataSourceTransactionManager(plainSource))
+    val plain = TransactionTemplate(DataSourceTransactionManager(plainSource))
     private val source = SeamedSource(SharedPostgres.dataSource(), seams)
     private val writerJdbc = JdbcTemplate(source)
     private val transactions = LossyTransactions(TransactionTemplate(DataSourceTransactionManager(source)))
@@ -287,7 +288,12 @@ internal class ConfirmationRig(
         }
     }
 
-    private fun captured(scope: ContinuityScope) =
+    /** A process start of another peer over the same publication. */
+    fun start() {
+        EnrolledStartup(identity.installation, WitnessTarget(witness.location, null), registry).verify(fleet, jdbc) {}
+    }
+
+    fun captured(scope: ContinuityScope) =
         checkNotNull(
             jdbc.execute(ConnectionCallback { db -> ServingParticipants.captured(db, identity.installation, scope.workspaceId) }),
         )
