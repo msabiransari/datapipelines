@@ -1,7 +1,9 @@
 package co.datapipelines.integration
 
 import co.datapipelines.DatapipelinesApplication
+import co.datapipelines.pages.witness.WorkspacePrefix
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
@@ -12,6 +14,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
@@ -4145,6 +4148,143 @@ class FlywayMigrationIntegrationTest {
         }
     }
 
+    @Test
+    fun `V84 rehearsal A - runtime grants, the pair's constraint, and a rollback that refuses before its first change`() {
+        val rig = rehearsal.value
+        rig.clone("a") { database ->
+            database.migrate("84")
+            val used = rig.workspace(database, "first")
+            val refused = { fence: Long?, operation: UUID?, sequence: Long ->
+                val problem =
+                    shouldThrow<DataIntegrityViolationException> { rig.marker(database, used, sequence, fence, operation) }
+                problem.message shouldContain "chk_site_continuity_first_use"
+            }
+            refused(1, null, 0)
+            refused(null, UUID.randomUUID(), 0)
+            refused(1, UUID.randomUUID(), 1)
+
+            rig.marker(database, used, 0, 1, UUID.randomUUID()) shouldBe 1
+            withClue("a live record") { refusesUntouched(database, "a first use is still recorded") }
+            database.runtime.update(
+                "UPDATE site_continuity SET committed_sequence = 1, first_use_fence = NULL, first_use_operation_id = NULL " +
+                    "WHERE workspace_id = ?",
+                used,
+            ) shouldBe 1
+            val denied = shouldThrow<Exception> { database.runtime.update("DELETE FROM site_continuity WHERE workspace_id = ?", used) }
+            generateSequence<Throwable>(denied) { it.cause }.filterIsInstance<SQLException>().first().sqlState shouldBe "42501"
+
+            historyTwins(database)
+        }
+    }
+
+    /** Each twin differs from the clean, rollback-ready database in one member of the migration history. */
+    private fun historyTwins(database: FirstUseMigrationRig.Database) {
+        val clean = database.state()
+        val row = "UPDATE flyway_schema_history SET"
+        val restore = "WHERE version = '84'"
+        val later =
+            "INSERT INTO flyway_schema_history(installed_rank, version, description, type, script, checksum, installed_by, " +
+                "execution_time, success) SELECT installed_rank + 1, '85', 'later', type, 'V85__later.sql', 1, installed_by, 0, TRUE " +
+                "FROM flyway_schema_history WHERE version = '84'"
+        val shipped = "does not record exactly the shipped V84"
+        listOf(
+            Triple(later, "DELETE FROM flyway_schema_history WHERE version = '85'", "later migrations are still applied"),
+            Triple("$row script = 'V84__other.sql' $restore", "$row script = 'V84__site_first_use.sql' $restore", shipped),
+            Triple("$row success = FALSE $restore", "$row success = TRUE $restore", shipped),
+            Triple("$row checksum = checksum + 1 $restore", "$row checksum = checksum - 1 $restore", shipped),
+        ).forEach { (damage, repair, reason) ->
+            withClue(damage) {
+                database.migrator.update(damage) shouldBe 1
+                refusesUntouched(database, reason)
+                database.migrator.update(repair) shouldBe 1
+                database.state() shouldBe clean
+            }
+        }
+    }
+
+    private fun refusesUntouched(
+        database: FirstUseMigrationRig.Database,
+        reason: String,
+    ) {
+        val before = database.state()
+        shouldThrow<SQLException> { database.rollback() }.message shouldContain reason
+        database.state() shouldBe before
+        database.firstUseColumns() shouldBe 2
+    }
+
+    @Test
+    fun `V84 rehearsal B - up, down and up again keeps every V83 row byte for byte`() {
+        val rig = rehearsal.value
+        val checksum = FirstUseMigrationRig.checksum("V84__site_first_use.sql")
+        Regex("""checksum = (-?\d+)""")
+            .findAll(FirstUseMigrationRig.documented())
+            .map { it.groupValues[1].toInt() }
+            .toList() shouldBe listOf(checksum, checksum)
+        rig.baseline.mapValues { it.value.substringBefore(':').toInt() } shouldBe
+            mapOf("workspaces" to 2, "pipelines" to 6, "templates" to 20, "site_continuity" to 2, "site_operations" to 2)
+        rig.clone("b") { database ->
+            val migrated = {
+                database.migrate("84")
+                database.evidence() shouldBe rig.baseline
+                database.history() shouldBe listOf("84|V84__site_first_use.sql|SQL|$checksum|true")
+                database.migrator.queryForObject(
+                    "SELECT count(*) FROM site_continuity WHERE first_use_fence IS NULL AND first_use_operation_id IS NULL",
+                    Int::class.java,
+                ) shouldBe 2
+            }
+            val before = database.state()
+            migrated()
+            database.rollback()
+            database.state() shouldBe before
+            database.history() shouldBe emptyList()
+            database.firstUseColumns() shouldBe 0
+            migrated()
+        }
+    }
+
+    @Test
+    fun `V84 rehearsal C - a V83 startup refuses the pending first use that V84 settles without loss`() {
+        val rig = rehearsal.value
+        rig.clone("c") { database ->
+            rig.witness.verifyAsV83(database.runtime)
+            database.migrate("84")
+            val used = rig.workspace(database, "interrupted")
+            val peer = RehearsalPeer(rig, database)
+            peer.seedDesigns(used)
+            val operation = peer.stoppedBeforeSettlement(used)
+            val written = database.evidence()
+
+            withClue("V84 starts over the pending operation, V83 does not") {
+                peer.start()
+                shouldThrow<IllegalStateException> { rig.witness.verifyAsV83(database.runtime) }
+                    .message shouldBe "V83 startup: PENDING"
+            }
+            withClue("the block cannot see the witness: run too early it leaves the V83 startup to refuse") {
+                database.rollback()
+                shouldThrow<IllegalStateException> { rig.witness.verifyAsV83(database.runtime) }
+                    .message shouldBe "V83 startup: PENDING"
+                database.migrate("84")
+                database.evidence() shouldBe written
+                peer.receipt(used) shouldBe "$operation|1|COMMITTED"
+            }
+
+            peer.recover()
+            rig.witness.prefix(used).state shouldBe WorkspacePrefix.State.READY
+            rig.witness
+                .prefix(used)
+                .markers
+                ?.metadata
+                ?.committedSequence shouldBe 1L
+            database.rollback()
+            database.firstUseColumns() shouldBe 0
+            rig.witness.verifyAsV83(database.runtime)
+            peer.verifyRetained()
+            database.evidence() shouldBe written
+            peer.receipt(used) shouldBe "$operation|1|COMMITTED"
+            peer.effect(used) shouldBe "After"
+        }
+    }
+
     private fun <T> query(
         sql: String,
         row: (ResultSet) -> T,
@@ -4158,6 +4298,9 @@ class FlywayMigrationIntegrationTest {
         }
 
     companion object {
+        /** The populated V83 installation the V84 rehearsals copy, built by the first of them. */
+        private val rehearsal = lazy { FirstUseMigrationRig() }
+
         private val V75_TABLES =
             listOf(
                 "result_restore_state",
@@ -4237,6 +4380,7 @@ class FlywayMigrationIntegrationTest {
         @AfterAll
         fun tearDown() {
             oidc.close()
+            if (rehearsal.isInitialized()) rehearsal.value.close()
         }
     }
 }

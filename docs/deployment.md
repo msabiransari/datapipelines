@@ -1,9 +1,9 @@
 # Deployment & Packaging Specification
 
-**Status:** v1.98
+**Status:** v2.00
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-27
 
 ---
 
@@ -333,6 +333,56 @@ projections for all peers and recheck the peer copy and live primary before join
 **A shared restore permanently closes ordinary private design access for each affected workspace without a site on this installation.** Inventory every affected workspace first. Include workspaces that never joined and those that joined by saving a private design but have never had a site. Tell their owners before starting. Both stay held across restart. Ordinary design reads and otherwise eligible saves return HTTP 409 `page.recovery_hold`. Reconciliation needs a recovered site in that same workspace. Evidence alone cannot release it, a site in a different workspace cannot release it and the hold prevents creating the first site. This installation has no supported release procedure for either site-less case.
 
 Fence traffic, stop joins and drain participating leases and writers. Keep the same custodian lock through the protected operation. Issue `dp-pages-store hold --workspace <uuid>` for each affected workspace. Verify the hold generation from another peer before taking any restore action. Preserve outstanding operation IDs and the original evidence outside all participant backups. An interrupted or refused command requires continued fencing. Never remove continuity rows or invent a membership to regain access.
+
+#### An interrupted first use, a hold and a disagreement
+
+The first Pages write of a workspace changes the metadata database and the independent witness in turn. A process can stop
+between any two of those steps. An enrolled installation answers in one of three ways:
+
+| What a request sees | What happened | What to do |
+|---|---|---|
+| 503 `page.unavailable` for a short time | A first use or a reservation was interrupted. The metadata record, the witness and the receipts still explain each other | Nothing. Every peer starts over this state. The recovery sweep revisits a workspace it has seen unchanged for its minimum age, finishes or cancels the original operation and logs `event=pages.recovery.tick` |
+| 409 `page.recovery_hold` after `dp-pages-store hold` | A deliberate hold, also one placed during a first use. The sweep counts it as `deferred` and writes nothing | Reconcile the workspace. The rules for a workspace without a site above are unchanged |
+| 409 `page.recovery_hold` with no hold placed, or a peer that refuses to start | The metadata database and the witness disagree. Typical causes are a restore of one of them alone, a changed row or a receipt of another installation | Fence the installation and follow the restore procedure. The sweep never writes over a disagreement |
+
+A 503 that lasts for many ticks is not an interrupted first use. Check that every peer can read the witness and look for
+`event=pages.recovery.tick_failed`.
+
+**What a restore may leave.** A metadata backup can predate the witness. If it brings back the record of a first use that
+the witness has already settled, the workspace answers 409 and the peers refuse to start. The same holds for a confirmed
+marker that the witness never saw. Neither is repaired automatically, because the missing effect cannot be told from a
+withdrawn one. Place the hold before the restore, as described above. A hold placed while a first use is pending keeps that
+operation in the witness, and it stays closed to the sweep. Never edit `first_use_fence`, `first_use_operation_id` or a
+marker by hand.
+
+#### Changing between V83 and V84
+
+**V83 and V84 binaries never serve together.** A V83 binary cannot tell the record of a first use from a confirmed marker,
+and it refuses to start while the witness holds a pending reservation. This is an exclusive cutover in both directions.
+
+To move to V84:
+
+1. Fence ingress. Drain every V83 reader, writer and scheduled job, and stop every V83 instance.
+2. Start V84. It migrates the database. Reopen ingress once every replica has passed its own startup admission.
+
+To return to V83, keep ingress fenced from the first step to the last:
+
+1. Stop new writes and leave V84 running until its sweep has finished every first use and every pending reservation. No row
+   of `site_continuity` may have a first-use pair, and no member may be pending in the witness.
+2. Check the target before stopping V84:
+   - The V83 admission mode and its enrollment pins match this installation.
+   - For a stock target, independent deployment records show that the installation was never enrolled and never served a
+     mixed fleet, and every Pages operational table is empty. Empty tables alone prove nothing.
+   - `DP_PAGES_FLEET_CAPABILITIES_FILE` and `DP_PAGES_FLEET_CAPABILITIES_SHA256` of the V83 fleet cover every retained and
+     every staged design.
+   - There is no design draft if the target's effective `datapipelines.deployment.authoring-enabled` is `false`. That is
+     also the default under `DATAPIPELINES_POSTURE=hardened`.
+3. Stop every V84 instance. Take a backup and run the guarded block of
+   [Metadata DB §4.94](metadata-db.md#494-pages-deployment-state-1349-v83) as `dp_migrator`.
+4. Start the V83 replicas behind the fence. Reopen ingress only after every one of them has passed its own startup admission.
+
+If a V83 replica refuses to start, keep the fence and start V84 again. Its migration restores the two columns, and the
+receipts and effects of every operation are still there. Settle what is pending, then begin again at step 1.
 
 #### Boot maintenance deferred by a Pages hold
 
@@ -2304,6 +2354,7 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v2.00 | 1431 (#1431) | **§4.1.1:** the three refusals of an interrupted, held or disagreeing workspace, the exclusive V83 and V84 cutover with its rollback checks, and what a restore may leave. |
 | 2026-12-25 | v1.99 | 1348 (#1348) | §6.4 documents Pages limits and deployment custody. |
 | 2026-12-22 | v1.98 | 1329 (#1329) | **§4.3:** a new "The app must reach" bullet — a LAKE runtime without the bundled extension directory downloads a missing DuckDB extension directly from `extensions.duckdb.org`, never through the managed lake's store-only proxy; the shipped image bundles the four extensions at build time, and reference Compose and the default Helm chart make no runtime extension download. No behaviour change. |
 | 2026-12-21 | v1.97 | 1009 (#1009) | **§6.6:** explain how the cgroup v1 inherited limit enters process memory admission and which ancestors are visible on v2. |
