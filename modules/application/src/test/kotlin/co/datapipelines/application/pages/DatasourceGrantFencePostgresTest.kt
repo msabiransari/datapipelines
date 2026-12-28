@@ -16,6 +16,7 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.RefusingProtectedSelectionPort
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WorkspaceAuthority
@@ -279,6 +280,42 @@ class DatasourceGrantFencePostgresTest {
         plans shouldBe 3
         grants.isGranted(datasource, stranger) shouldBe false
         rig.state(stranger) shouldBe WorkspacePrefix.State.UNUSED
+        rig.probe.insideTransaction shouldBe 0
+    }
+
+    /** #1431: an interrupted first use belongs to nobody's bulk repair; its own grant waits for the sweep. */
+    @Test
+    fun `a recorded first use is planned as its own member, refused while it is unresolved and granted once after recovery`() {
+        val rig = EnrolledWriterRig(root, jdbc, transaction)
+        val fence = PagesDatasourceGrantFence(rig.writer)
+        val operation = UUID.randomUUID()
+        fence.members { listOf(stranger) } shouldBe emptySet()
+        // Recorded after that plan and before the bulk grant's lock: the locked recheck drops the workspace.
+        transaction.execute {
+            jdbc.execute(ConnectionCallback { db -> WorkspaceJournal(db).initializeFirstUse(rig.scope(stranger), 1L, operation) })
+        }
+        for (joined in listOf(false, true)) {
+            if (joined) rig.peer.join(rig.peer.observe(rig.scope(stranger)))
+            val head = rig.head()
+            fence.unjoined(listOf(stranger)) shouldBe emptyList()
+            fence.members { listOf(stranger) } shouldBe setOf(stranger)
+            val refused =
+                shouldThrow<DatapipelinesException> {
+                    fence.around(datasource, stranger) {
+                        error("the effect must not run")
+                        grants.grant(datasource, stranger, actor)
+                    }
+                }
+            refused.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            grants.isGranted(datasource, stranger) shouldBe false
+            rig.outcomes(stranger) shouldBe emptyList()
+            rig.head() shouldBe head
+        }
+        WorkspaceSettlement(rig.continuity, rig.peer, transaction, jdbc).resume(rig.peer.observe(rig.scope(stranger)), operation)
+        fence.around(datasource, stranger) { grants.grant(datasource, stranger, actor) } shouldBe true
+        fence.around(datasource, stranger) { grants.grant(datasource, stranger, actor) } shouldBe false
+        grants.isGranted(datasource, stranger) shouldBe true
+        rig.outcomes(stranger).take(2) shouldBe listOf(OperationOutcome.CANCELLED.name, OperationOutcome.COMMITTED.name)
         rig.probe.insideTransaction shouldBe 0
     }
 

@@ -205,10 +205,87 @@ class SiteReconciliationPostgresTest {
         rows(member)[0] shouldBe 1
     }
 
+    /** #1431: a hold over the record of a first use that never committed. Only the sweep finishes one, after the hold. */
+    @Test
+    fun `a first-use record refuses before anything is journaled and leaves an existing pending operation alone`() {
+        val (held, zero) = heldAtZero()
+        val report = evidence.record(heldGeneration(held), workspaceId = held)
+        record(held)
+        val head = history.read().head
+        refusal(report.evidenceId, target = zero) shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        evidence.pending shouldBe emptyMap()
+
+        val original = UUID.randomUUID()
+        evidence.begin(report, zero, 3, original)
+        refusal(report.evidenceId, target = zero) shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        evidence.pending shouldBe mapOf(report.evidenceId to original)
+        evidence.reports.getValue(report.evidenceId).consumedBy shouldBe null
+        history.read().head shouldBe head
+        peer.observe(scope(held)).state shouldBe WorkspacePrefix.State.HELD
+    }
+
+    /** The marker turns into a record after the early check; only the check under the marker lock can see it. */
+    @Test
+    fun `a record that appears after journaling refuses under the lock, and the same operation reconciles once it is gone`() {
+        val (held, zero) = heldAtZero()
+        val report = evidence.record(heldGeneration(held), workspaceId = held)
+        val head = history.read().head
+        evidence.onBegin = { record(held) }
+        refusal(report.evidenceId, target = zero) shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        val journaled = evidence.pending.getValue(report.evidenceId)
+        evidence.reports.getValue(report.evidenceId).consumedBy shouldBe null
+        history.read().head shouldBe head
+        peer.observe(scope(held)).state shouldBe WorkspacePrefix.State.HELD
+
+        evidence.onBegin = {}
+        refusal(report.evidenceId, target = zero) shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        evidence.pending shouldBe mapOf(report.evidenceId to journaled)
+        evidence.consumptions shouldBe 0
+
+        clearRecord(held)
+        reconciliation.reconcile(zero, 3, report.evidenceId).operationId shouldBe journaled
+        evidence.reports.getValue(report.evidenceId).consumedBy shouldBe journaled
+        evidence.consumptions shouldBe 1
+        history.read().head.sequence shouldBe head.sequence + 1
+        peer.observe(scope(held)).state shouldBe WorkspacePrefix.State.READY
+        refusal(report.evidenceId, target = zero) shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+    }
+
+    /** A held member whose confirmed marker is still zero, with a site: its workspace and that site. */
+    private fun heldAtZero(): Pair<UUID, UUID> {
+        val id = UUID.randomUUID()
+        val siteId = UUID.randomUUID()
+        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Zero')", id, "rc-$id") shouldBe 1
+        jdbc.update(
+            "INSERT INTO site_continuity(workspace_id, installation_id, committed_sequence, metadata_epoch) VALUES (?, ?, 0, 0)",
+            id,
+            identity.installation,
+        ) shouldBe 1
+        jdbc.update(
+            "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                "VALUES (?, ?, 'zero', false, 3, '{}', '{}')",
+            siteId,
+            id,
+        ) shouldBe 1
+        peer.close(peer.join(peer.observe(scope(id)))).state shouldBe WorkspacePrefix.State.HELD
+        return id to siteId
+    }
+
+    private fun record(id: UUID) {
+        val sql = "UPDATE site_continuity SET first_use_fence = 1, first_use_operation_id = ? WHERE workspace_id = ?"
+        jdbc.update(sql, UUID.randomUUID(), id) shouldBe 1
+    }
+
+    private fun clearRecord(id: UUID) {
+        val sql = "UPDATE site_continuity SET first_use_fence = NULL, first_use_operation_id = NULL WHERE workspace_id = ?"
+        jdbc.update(sql, id) shouldBe 1
+    }
+
     private fun refusal(
         evidenceId: UUID,
         revision: Long = 3,
-    ): String = shouldThrow<DatapipelinesException> { reconciliation.reconcile(site, revision, evidenceId) }.code
+        target: UUID = site,
+    ): String = shouldThrow<DatapipelinesException> { reconciliation.reconcile(target, revision, evidenceId) }.code
 
     private fun save(target: UUID = workspace) {
         commands.save(DesignEdit(DesignAddress(target, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE)
@@ -222,13 +299,17 @@ class SiteReconciliationPostgresTest {
             checkNotNull(jdbc.queryForObject("SELECT count(*) FROM $table WHERE workspace_id = ?", Int::class.java, target))
         }
 
-    private fun heldGeneration(): UUID = checkNotNull(peer.observe(scope()).holdGeneration)
+    private fun heldGeneration(target: UUID = workspace): UUID = checkNotNull(peer.observe(scope(target)).holdGeneration)
 
     /** A custody-verified report store with the durable pending record; test-only binding of P4's lookup. */
     private inner class Evidence : RecoveryEvidence {
         val reports = mutableMapOf<UUID, RecoveryReport>()
         val pending = mutableMapOf<UUID, UUID>()
         private val submitted = mutableMapOf<UUID, Pair<UUID, Long>>()
+
+        /** Runs once the pending record is durable: the seam between the early check and the marker lock. */
+        var onBegin: () -> Unit = {}
+        var consumptions = 0
 
         fun record(
             generation: UUID,
@@ -249,6 +330,13 @@ class SiteReconciliationPostgresTest {
             siteId: UUID,
             expectedRevision: Long,
             operation: UUID,
+        ): UUID = journal(report, siteId, expectedRevision, operation).also { onBegin() }
+
+        private fun journal(
+            report: RecoveryReport,
+            siteId: UUID,
+            expectedRevision: Long,
+            operation: UUID,
         ): UUID {
             val existing =
                 pending[report.evidenceId] ?: return operation.also {
@@ -264,6 +352,7 @@ class SiteReconciliationPostgresTest {
             operation: UUID,
         ) {
             check(pending[evidenceId] == operation)
+            consumptions++
             reports[evidenceId] = reports.getValue(evidenceId).copy(consumedBy = operation)
         }
     }

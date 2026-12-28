@@ -215,6 +215,39 @@ class PostgresDesignRepositoryIntegrationTest {
         }
     }
 
+    /** #1431: stock admission counts the record of an interrupted first use, and the record reads itself as clean or not. */
+    @Test
+    fun `a recorded first use requires enrollment and is clean only while nothing else belongs to the workspace`() {
+        transaction { db, _ ->
+            val scope = ContinuityScope(UUID.randomUUID(), workspace)
+            val operation = UUID.randomUUID()
+            val journal = WorkspaceJournal(db)
+            OperationalInventory.requireEmpty(db)
+            journal.initializeFirstUse(scope, 3L, operation)
+            OperationalInventory.populated(db) shouldBe setOf("site_continuity")
+            shouldThrow<IllegalStateException> { OperationalInventory.requireEmpty(db) }.message shouldBe
+                "Pages operational rows require enrolled admission."
+            val record = MetadataMarker(scope, 0, 0, null, FirstUseIntent(3L, operation, clean = true))
+            journal.observe(scope) shouldBe record
+            ServingParticipants.captured(db, scope.installationId, workspace) shouldBe mapOf(workspace to record)
+            val others =
+                mapOf(
+                    "sites" to "('${UUID.randomUUID()}', '$workspace', 'Directory', false, 1, '{}', '{}', NULL)",
+                    "site_content_stores" to "('$workspace', gen_random_uuid(), 'isolated', 'store', 1, 'a', 'b', 1, 0, NULL)",
+                    "site_operations" to "('$workspace', gen_random_uuid(), 1, 'CANCELLED', '{}', NULL)",
+                )
+            for ((table, values) in others) {
+                val before = db.setSavepoint()
+                db.createStatement().use { it.executeUpdate("INSERT INTO $table VALUES $values") shouldBe 1 }
+                val dirty = record.copy(firstUse = FirstUseIntent(3L, operation, clean = false))
+                journal.observe(scope) shouldBe dirty
+                ServingParticipants.captured(db, scope.installationId, workspace) shouldBe mapOf(workspace to dirty)
+                db.rollback(before)
+            }
+            journal.observe(scope) shouldBe record
+        }
+    }
+
     @Test
     fun `a committed revision replays and a recovery tombstone fences a delayed effect`() {
         transaction { db, _ ->

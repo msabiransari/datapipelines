@@ -7,6 +7,19 @@ import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.pages.cancelledMarker
 import java.util.UUID
 
+/** Everything a prefix says about its workspace, comparable between two replays; another workspace's entries do not change it. */
+data class WorkspaceStamp(
+    val scope: ContinuityScope,
+    val identity: WitnessIdentity,
+    val fence: Long,
+    val position: UUID?,
+    val state: WorkspacePrefix.State,
+    val markers: ParticipantMarkers?,
+    val pending: WorkspaceReservation?,
+    val holdGeneration: UUID?,
+    val joined: Boolean,
+)
+
 /** Null head for a workspace means the entire verified enrollment prefix proved nonmembership. */
 class WorkspacePrefix private constructor(
     val deployment: WitnessHead,
@@ -16,11 +29,17 @@ class WorkspacePrefix private constructor(
     val pending: WorkspaceReservation?,
     val holdGeneration: UUID?,
     val joined: Boolean,
+    private val settled: Map<WorkspaceReservation, OperationOutcome>,
 ) {
     enum class State { UNUSED, READY, PENDING, HELD, RETIRED }
 
     val position: UUID? get() = selected?.position
     val markers: ParticipantMarkers? get() = selected?.markers?.takeIf { joined }
+
+    fun stamp() = WorkspaceStamp(scope, deployment.identity, deployment.fence, position, state, markers, pending, holdGeneration, joined)
+
+    /** The witnessed outcome of exactly this reservation, however far the workspace has moved since; null while unsettled. */
+    fun settledOutcome(reservation: WorkspaceReservation): OperationOutcome? = settled[reservation]
 
     companion object {
         internal fun reconstruct(
@@ -55,7 +74,7 @@ class WorkspacePrefix private constructor(
             val scan = Fold()
             history.forEach { it(scan) }
             val state = if (retired) State.RETIRED else scan.phase
-            return WorkspacePrefix(latest, scope, scan.current, state, scan.pending, scan.holdGeneration, scan.joined)
+            return WorkspacePrefix(latest, scope, scan.current, state, scan.pending, scan.holdGeneration, scan.joined, scan.settled)
         }
     }
 
@@ -65,6 +84,7 @@ class WorkspacePrefix private constructor(
         var holdGeneration: UUID? = null
         var joined = false
         var pending: WorkspaceReservation? = null
+        val settled = mutableMapOf<WorkspaceReservation, OperationOutcome>()
 
         fun fence(
             scope: ContinuityScope,
@@ -111,7 +131,8 @@ class WorkspacePrefix private constructor(
             val reservation = checkNotNull(pending)
             check(event.operation == reservation.operationId)
             val actual = event.markers
-            when (checkNotNull(event.outcome)) {
+            val outcome = checkNotNull(event.outcome)
+            when (outcome) {
                 OperationOutcome.CANCELLED -> {
                     check(actual.metadata == reservation.cancelledMarker())
                     check(
@@ -126,6 +147,7 @@ class WorkspacePrefix private constructor(
                 }
             }
             if (phase != State.HELD) phase = State.READY
+            settled[reservation] = outcome
             pending = null
         }
 

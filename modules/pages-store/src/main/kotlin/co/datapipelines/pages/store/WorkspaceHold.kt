@@ -39,7 +39,25 @@ internal data class WorkspaceObservation(
     val marker: co.datapipelines.pages.MetadataMarker?,
 ) {
     fun exact(prefix: WorkspacePrefix): Boolean =
-        exists && prefix.joined == operational && prefix.markers?.metadata == marker && marker?.store == null
+        if (marker?.firstUse == null) {
+            exists && prefix.joined == operational && prefix.markers?.metadata == marker && marker?.store == null
+        } else {
+            exists && operational && recorded(marker, prefix)
+        }
+
+    /**
+     * An interrupted first use is held as it stands: a clean record of the current fence, still at zero, whose membership the
+     * witness either does not know yet or knows at that same zero (#1431).
+     */
+    private fun recorded(
+        record: co.datapipelines.pages.MetadataMarker,
+        prefix: WorkspacePrefix,
+    ): Boolean {
+        val intent = record.firstUse ?: return false
+        val zero = record.committedSequence == 0L && record.epoch == 0L && record.store == null
+        val witnessed = !prefix.joined || prefix.markers?.metadata == record.copy(firstUse = null)
+        return intent.clean && intent.fence == prefix.deployment.fence && zero && witnessed
+    }
 
     companion object {
         /** Every dependent row has an immediate foreign-key path to one of these three workspace roots. */

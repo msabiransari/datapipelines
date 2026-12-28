@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.ContinuityHold
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
@@ -67,7 +68,7 @@ class DesignWriter(
             if (coordinator == null) {
                 guarded(address.workspaceId, address.kind, effect)
             } else {
-                settled(coordinator, address.workspaceId, designLock(address.workspaceId, address.kind), preview, effect) { null }
+                settled(coordinator, address.workspaceId, designLock(address.workspaceId, address.kind), preview, effect) { null }.value
             }
         }
 
@@ -97,14 +98,14 @@ class DesignWriter(
                 } finally {
                     stepping.remove()
                 }
-            }) { null }
+            }) { null }.value
         }
     }
 
     /**
      * A site record exists only on an enrolled installation: before enrollment the command is refused with
-     * 409 page.enrollment_required and nothing is written. The effect returns the resulting site revision, which the
-     * workspace receipt carries.
+     * 409 page.enrollment_required and nothing is written. The effect returns the resulting site revision; the reply is the
+     * one the workspace receipt carries.
      */
     fun site(
         workspaceId: UUID,
@@ -115,7 +116,7 @@ class DesignWriter(
             settlement
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED, "Sites require operator enrollment")
         return writer.withinOneDeadline(fleet.budget) {
-            settled(coordinator, workspaceId, designLock(workspaceId, DesignKind.PAGE), preview, effect) { it }
+            checkNotNull(settled(coordinator, workspaceId, designLock(workspaceId, DesignKind.PAGE), preview, effect) { it }.siteRevision)
         }
     }
 
@@ -253,45 +254,64 @@ class DesignWriter(
     ): T {
         within(guard) {}
         val reserved = reserveAll(coordinator, proofs)
-        var result: T? = null
-        return resolved(coordinator, reserved, { result }) { coordinator.writeAll(reserved, guard) { result = work() } }
+        val attempt = Attempt<T> { null }
+        return resolved(coordinator, reserved, attempt) { coordinator.writeAll(reserved, guard) { attempt.result = work() } }.value
     }
+
+    /** What the effect returned, once it ran to its end, and the site revision it stands for. */
+    private class Attempt<T : Any>(
+        private val revision: (T) -> Long?,
+    ) {
+        var result: T? = null
+        val ran: Boolean get() = result != null
+        val siteRevision: Long? get() = result?.let(revision)
+    }
+
+    /** An acknowledged change: the effect's value and the site revision of its receipt. */
+    private class Settled<T : Any>(
+        val value: T,
+        val siteRevision: Long?,
+    )
 
     /**
      * Runs [write] over reservations already taken; no failure leaves this function before every one of them has been
-     * recovered. A rolled-back change is cancelled at once and its own failure is rethrown. A change that committed before
-     * the failure is answered as the success it is (its caller then audits it): the receipts share one transaction, so one
-     * COMMITTED readback proves the whole change, while a scope already settled cannot be recovered again and reads as
-     * unknown. A recovery that fails is attached to the original failure and its reservation is left to the sweep. The
-     * catch is not narrowed to unchecked types: the witness backends read files and JDBC directly, so an IOException or
-     * SQLException reaches this point unwrapped.
+     * visited. A rolled-back change is cancelled at once and its own failure is rethrown. A change that committed before
+     * the failure is answered as the success it is (its caller then audits it), but only when EVERY reservation is proven
+     * committed in both stores ([WorkspaceSettlement.proveOrRecover]); with one unproven member the original failure is
+     * rethrown and what is still pending is left to the sweep. The catch is not narrowed to unchecked types: the witness
+     * backends read files and JDBC directly, so an IOException or SQLException reaches this point unwrapped.
      */
     @Suppress("TooGenericExceptionCaught")
     private fun <T : Any> resolved(
         coordinator: WorkspaceSettlement,
         reserved: List<WorkspaceReservation>,
-        result: () -> T?,
+        attempt: Attempt<T>,
         write: () -> List<WorkspaceReceipt>,
-    ): T {
+    ): Settled<T> {
         val receipts =
             try {
                 write()
             } catch (rejection: Exception) {
-                return answered(resolve(coordinator, reserved, rejection), result(), rejection)
+                val proven = resolve(coordinator, reserved, rejection, attempt).filterIsInstance<Confirmation.CommittedProven>()
+                val value = attempt.result
+                if (value == null || reserved.isEmpty() || proven.size != reserved.size) throw rejection
+                return Settled(value, proven.first().siteRevision)
             }
-        if (receipts.any { it.outcome != OperationOutcome.COMMITTED }) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
-        }
-        return checkNotNull(result())
+        reserved.zip(receipts).forEach { (reservation, receipt) -> requireOwn(reservation, receipt, attempt.siteRevision) }
+        return Settled(checkNotNull(attempt.result), receipts.first().resultingSiteRevision)
     }
 
-    private fun <T : Any> answered(
-        outcomes: List<OperationOutcome?>,
-        result: T?,
-        rejection: Exception,
-    ): T {
-        if (outcomes.none { it == OperationOutcome.COMMITTED } || result == null) throw rejection
-        return result
+    /** A write that returned normally still has to carry this reservation's committed receipt. */
+    private fun requireOwn(
+        reservation: WorkspaceReservation,
+        receipt: WorkspaceReceipt,
+        expectedRevision: Long?,
+    ) {
+        if (receipt.outcome == OperationOutcome.CANCELLED) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Workspace reservation cancelled")
+        }
+        val own = receipt.outcome == OperationOutcome.COMMITTED && receipt.metadata == reservation.target.metadata
+        if (!own || receipt.resultingSiteRevision != expectedRevision) throw ContinuityHold()
     }
 
     /** Reserve every member; a refused reservation resolves the ones already taken before it propagates. */
@@ -304,25 +324,29 @@ class DesignWriter(
         try {
             proofs.forEach { reserved += coordinator.reserve(it, UUID.randomUUID()) {} }
         } catch (refusal: Exception) {
-            resolve(coordinator, reserved, refusal)
+            resolve(coordinator, reserved, refusal, Attempt<Any> { null })
             throw refusal
         }
         return reserved
     }
 
-    /** Recover every reservation of a refused or failed change; one that cannot be read stays for the sweep. */
-    @Suppress("TooGenericExceptionCaught") // An unreadable recovery is kept on the failure and left to the sweep.
+    /**
+     * Visits every reservation of a refused or failed change, in order and without an early exit: what is still pending is
+     * recovered, and each is proven committed or not. One that proves nothing keeps its cause on the original failure.
+     */
+    @Suppress("TooGenericExceptionCaught") // An unreadable confirmation is kept on the failure and left to the sweep.
     private fun resolve(
         coordinator: WorkspaceSettlement,
         reserved: List<WorkspaceReservation>,
-        failure: Exception,
-    ): List<OperationOutcome?> =
+        rejection: Exception,
+        attempt: Attempt<*>,
+    ): List<Confirmation> =
         reserved.map { reservation ->
             try {
-                coordinator.recover(reservation).outcome
-            } catch (unreadable: Exception) {
-                failure.addSuppressed(unreadable)
-                null
+                coordinator.proveOrRecover(reservation, attempt.ran, attempt.siteRevision)
+            } catch (secondary: Exception) {
+                if (secondary !== rejection) rejection.addSuppressed(secondary)
+                Confirmation.NotProven
             }
         }
 
@@ -354,7 +378,7 @@ class DesignWriter(
                         if (history.pin(workspaceId).ready == null) {
                             within(nonmember) { work() }
                         } else {
-                            settled(coordinator, workspaceId, guard, {}, { work() }) { null }
+                            settled(coordinator, workspaceId, guard, {}, { work() }) { null }.value
                         }
                     } catch (_: PlanChanged) {
                         null
@@ -371,17 +395,16 @@ class DesignWriter(
         preview: (Connection) -> Unit,
         effect: (Connection) -> T,
         revision: (T) -> Long?,
-    ): T {
+    ): Settled<T> {
         val proof = checkNotNull(continuity).pin(workspaceId)
         within(guard, preview)
         val pending = coordinator.reserve(proof, UUID.randomUUID(), guard)
-        var result: T? = null
-        return resolved(coordinator, listOf(pending), { result }) {
+        val attempt = Attempt(revision)
+        return resolved(coordinator, listOf(pending), attempt) {
             listOf(
                 coordinator.write(pending, guard) { db ->
-                    val value = effect(db)
-                    result = value
-                    revision(value)
+                    attempt.result = effect(db)
+                    attempt.siteRevision
                 },
             )
         }

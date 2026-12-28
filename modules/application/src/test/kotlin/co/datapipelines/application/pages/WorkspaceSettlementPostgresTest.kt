@@ -97,7 +97,7 @@ class WorkspaceSettlementPostgresTest {
                 checkNotNull(
                     jdbc.execute(
                         ConnectionCallback { db ->
-                            WorkspaceJournal(db).write(pending) {
+                            WorkspaceJournal(db).write(pending, 1L) {
                                 jdbc.update("UPDATE workspaces SET display_name = 'Applied' WHERE id = ?", workspace) shouldBe 1
                                 42L
                             }

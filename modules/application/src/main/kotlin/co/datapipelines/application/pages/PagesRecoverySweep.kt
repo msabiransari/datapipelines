@@ -1,8 +1,12 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.FirstUseIntent
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.interruptedFirstUse
 import co.datapipelines.pages.witness.WorkspacePrefix
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import java.time.Duration
@@ -12,11 +16,12 @@ import java.util.UUID
  * One tick's counts. An inactive sweep (stock installation) reads nothing.
  *
  * Each scanned workspace contributes at most 1 to ([awaiting], [recovered], [deferred]) per tick:
- * - [awaiting] when `PENDING` is newly sighted or younger than `minimumAge`;
- * - [recovered] only when `coordinator.recover` returns normally after `WorkspaceAuthority.settle`'s `observe` confirmed `READY`;
+ * - [awaiting] when `PENDING` or an interrupted first use is newly sighted or younger than `minimumAge`;
+ * - [recovered] only when `coordinator.recover` (or `resume`, which ends in it) returns normally after
+ *   `WorkspaceAuthority.settle`'s `observe` confirmed `READY`;
  * - [deferred] when any witness or metadata step throws `Exception` (clearing that workspace from `seen`, including when `SETTLE`'s
  *   `append` succeeded durably and its post-append `observe` threw);
- * - `Idle` (`0, 0, 0`) when `observe` succeeds and sees `READY` or `HELD`.
+ * - `Idle` (`0, 0, 0`) when `observe` succeeds and sees `READY` or `HELD`, or metadata that no recovery may touch.
  */
 data class PagesRecoveryReport(
     val active: Boolean,
@@ -31,8 +36,9 @@ data class PagesRecoveryReport(
  * the same pending head is observed again on a later tick at least [minimumAge] after its first sighting, so a writer
  * always has that long (production: twice its lock budget, and at least one tick interval) to finish. Recovery competes
  * on the marker row with any late writer and the late writer loses (WorkspaceSettlement.recover); held and ready
- * workspaces are untouched. Each tick reads one bounded batch of joined workspaces in identifier order and continues
- * from there on the next tick.
+ * workspaces are untouched. A first use that stopped before its reservation (#1431) is finished the same way, once its record
+ * was seen unchanged for that long: every step it takes starts a new age. Each tick reads one bounded batch of joined
+ * workspaces in identifier order and continues from there on the next tick.
  */
 class PagesRecoverySweep(
     compatibility: DesignCompatibility,
@@ -95,10 +101,42 @@ class PagesRecoverySweep(
     ): Visit {
         val prefix = reader.observe(ContinuityScope(reader.installation, workspace))
         val reservation = prefix.pending
-        if (prefix.state != WorkspacePrefix.State.PENDING || reservation == null) return Visit.Idle
-        val first = seen[workspace]?.takeIf { it.head == reservation.pendingHead } ?: Sighting(reservation.pendingHead, now)
+        return when (prefix.state) {
+            WorkspacePrefix.State.PENDING -> {
+                val pending = checkNotNull(reservation)
+                aged(workspace, Sight.Pending(pending.pendingHead), now) { coordinator.recover(pending) }
+            }
+
+            WorkspacePrefix.State.UNUSED, WorkspacePrefix.State.READY -> {
+                val intent = interrupted(prefix) ?: return Visit.Idle
+                val sight = Sight.FirstUse(prefix.joined, prefix.position, intent.fence, intent.operationId)
+                aged(workspace, sight, now) { coordinator.resume(prefix, intent.operationId) }
+            }
+
+            WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> {
+                Visit.Idle
+            }
+        }
+    }
+
+    /** The record of a first use that can still be finished; settled history beyond zero is never asked for one. */
+    private fun interrupted(prefix: WorkspacePrefix): FirstUseIntent? {
+        val written = prefix.markers?.metadata?.let { it.committedSequence > 0 || it.epoch > 0 || it.store != null } ?: false
+        if (written) return null
+        val read = ConnectionCallback { db -> listOfNotNull(WorkspaceJournal(db).observe(prefix.scope)) }
+        return interruptedFirstUse(prefix, checkNotNull(jdbc.execute(read)).singleOrNull())
+    }
+
+    /** Acts only on a [sight] that an earlier tick already saw, unchanged, at least [minimumAge] ago. */
+    private fun aged(
+        workspace: UUID,
+        sight: Sight,
+        now: Long,
+        finish: () -> Unit,
+    ): Visit {
+        val first = seen[workspace]?.takeIf { it.sight == sight } ?: Sighting(sight, now)
         if (first.at == now || now - first.at < minimumAge.toNanos()) return Visit.Awaiting(first)
-        coordinator.recover(reservation)
+        finish()
         return Visit.Recovered
     }
 
@@ -126,8 +164,22 @@ class PagesRecoverySweep(
         data object Idle : Visit
     }
 
+    /** What was seen unfinished. Any progress of it is a different sight, with an age of its own. */
+    private sealed interface Sight {
+        data class Pending(
+            val head: UUID,
+        ) : Sight
+
+        data class FirstUse(
+            val joined: Boolean,
+            val position: UUID?,
+            val fence: Long,
+            val operationId: UUID,
+        ) : Sight
+    }
+
     private data class Sighting(
-        val head: UUID,
+        val sight: Sight,
         val at: Long,
     )
 

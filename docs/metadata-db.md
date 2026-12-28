@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.94 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.95 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-27
 
 ---
 
@@ -3225,6 +3225,67 @@ metadata epoch and optional binding and generation. Under its workspace lock, ap
 `site_operations` receipt for each consumed sequence. The runtime login can read and
 insert receipts. It cannot delete sites, bindings or continuity markers.
 
+**The record of a first use (#1431, V84).** A `site_continuity` row is one of two things. `first_use_fence BIGINT` and
+`first_use_operation_id UUID` tell them apart:
+
+| Row | The two columns | Meaning |
+|---|---|---|
+| Record | both set | A workspace's first Pages write began under this witness fence with this operation and has not finished. It is no proof of membership. |
+| Confirmed marker | both `NULL` | The committed sequence of a member. Every row written before V84 is one. |
+
+`chk_site_continuity_first_use` admits both columns or neither. It admits a pair only at `committed_sequence = 0` and
+`metadata_epoch = 0`, without a binding and with a fence of zero or more.
+
+A first use writes in this order. The record commits first, under the workspace lock. The witness membership follows, then
+the reservation of sequence 1 under the recorded operation. One transaction then writes the effect and its receipt and
+clears the pair. The witness settlement comes last. A writer that stops anywhere leaves a state the recovery sweep can
+finish under the recorded operation ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)). A record
+counts only while its workspace has no site, content store or receipt. Any other combination is a disagreement and holds.
+
+#### Rolling back V84 (the first-use record, #1431)
+
+**A binary built before V84 cannot tell a record from a confirmed marker,** and it refuses to start over a pending
+reservation. V83 and V84 binaries never serve together. Follow the cutover rules in
+[Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins) before this step. Take a backup, then run this block
+as the migration login `dp_migrator`, with every V84 instance stopped. It is the single source: the integration test
+extracts and executes this text. It raises and changes nothing while a later migration is applied, while the history row of
+V84 is not exactly the shipped script, or while a first use is still recorded. The checksum is the literal Flyway checksum
+of `V84__site_first_use.sql`. Never replace it with the value in the history table.
+
+<!-- v84-rollback:start -->
+```sql
+BEGIN;
+LOCK TABLE public.site_continuity IN ACCESS EXCLUSIVE MODE;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.flyway_schema_history WHERE version IS NOT NULL AND version::INTEGER > 84) THEN
+        RAISE EXCEPTION 'V84 rollback refused: later migrations are still applied; roll them back in reverse order first';
+    END IF;
+    IF (SELECT COUNT(*) FROM public.flyway_schema_history WHERE version = '84') <> 1
+       OR NOT EXISTS (SELECT 1 FROM public.flyway_schema_history
+                       WHERE version = '84' AND script = 'V84__site_first_use.sql' AND type = 'SQL' AND success
+                         AND checksum = 1970159919) THEN
+        RAISE EXCEPTION 'V84 rollback refused: the migration history does not record exactly the shipped V84';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.site_continuity
+                WHERE first_use_fence IS NOT NULL OR first_use_operation_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'V84 rollback refused: a first use is still recorded; let the V84 recovery sweep finish it first';
+    END IF;
+END $$;
+ALTER TABLE public.site_continuity
+    DROP CONSTRAINT chk_site_continuity_first_use,
+    DROP COLUMN first_use_operation_id,
+    DROP COLUMN first_use_fence;
+DELETE FROM public.flyway_schema_history
+ WHERE version = '84' AND script = 'V84__site_first_use.sql' AND type = 'SQL' AND success AND checksum = 1970159919;
+COMMIT;
+```
+<!-- v84-rollback:end -->
+
+The block cannot see the witness. A first use whose effect committed but whose witness is still pending has no recorded
+pair, so the block succeeds and the V83 startup then refuses. Migrating to V84 again restores the schema with nothing lost.
+The operation, its receipt and its effect are still there for V84 to settle.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -4323,6 +4384,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.95 | #1431 | V84 adds `first_use_fence`, `first_use_operation_id` and `chk_site_continuity_first_use` to `site_continuity` (§4.94), with the guarded rollback to V83. |
 | 2026-12-25 | v1.94 | #1348 | V82 adds private page and shape designs and version history (§4.90–§4.93, §5, §5A). |
 | 2026-12-21 | v1.93 | 1020 (#1020) — renumbered at merge after #996's v1.92 | **§4.55 `lake_maintenance_runs`**: a `failed` compaction entry of `parts_json` keeps the figures and keys of the groups it had committed, so `files_touched` and `bytes_touched` count them. No DDL change, no migration. |
 | 2026-12-20 | v1.92 | #996 (dp-lake) | §4.60 `lake_storage_inventory`: a cleanup's six rows replace the stored ones only when their `measured_at` is strictly later, decided under a `FOR NO KEY UPDATE` lock on the table's `lake_tables_managed` row; at equal times the first committed rows and their `run_id` stay. No DDL change. |

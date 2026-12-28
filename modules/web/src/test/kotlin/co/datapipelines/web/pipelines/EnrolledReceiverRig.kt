@@ -70,6 +70,8 @@ import javax.sql.DataSource
 internal class EnrolledReceiverRig(
     source: DataSource,
     private val enrolled: EnrolledWriterRig?,
+    /** An existing workspace is the same receiver before and after its server was enrolled. */
+    val workspace: UUID = UUID.randomUUID(),
 ) {
     val jdbc = JdbcTemplate(source)
     private val named = NamedParameterJdbcTemplate(jdbc)
@@ -132,7 +134,6 @@ internal class EnrolledReceiverRig(
         )
 
     val actor: UUID = UUID.randomUUID()
-    val workspace: UUID = UUID.randomUUID()
     val workspaceName = "er-${workspace.toString().take(TAG)}"
     val peer =
         AuthenticatedPrincipal(
@@ -153,7 +154,11 @@ internal class EnrolledReceiverRig(
             "$actor@example.invalid",
             actor.toString(),
         ) shouldBe 1
-        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Receiver')", workspace, workspaceName) shouldBe 1
+        jdbc.update(
+            "INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Receiver') ON CONFLICT DO NOTHING",
+            workspace,
+            workspaceName,
+        )
     }
 
     /** One step carrying [design] alone, exactly as a sender would serialize it. */

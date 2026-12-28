@@ -30,6 +30,10 @@ class EnrolledStartup(
     private val registry: Path,
     private val witnessMount: Path = Path.of("/run/secrets/dp-pages/witness"),
 ) {
+    /**
+     * Admits a starting peer over every state of the continuity table that a stopped writer can leave (#1431). The metadata
+     * side is one repeatable snapshot, read between the two witness reads of [ServingAdmission.verify].
+     */
     fun verify(
         fleet: PagesCapabilities,
         metadata: JdbcOperations,
@@ -37,8 +41,8 @@ class EnrolledStartup(
     ): WitnessHead {
         val admission = checkedAdmission()
         val participants =
-            ServingParticipants {
-                checkNotNull(metadata.execute(ConnectionCallback { db -> ServingParticipants.captured(db, installation) }))
+            ServingParticipants { pending ->
+                metadata.snapshot { db -> ServingParticipants.snapshot(db, installation, pending) }
             }
         return admission.verify(fleet) { record, head ->
             verifyInventory()

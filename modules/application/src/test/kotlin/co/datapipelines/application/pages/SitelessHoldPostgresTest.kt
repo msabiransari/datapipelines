@@ -12,6 +12,7 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.RefusingProtectedSelectionPort
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessReconstruction
@@ -34,6 +35,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.util.UUID
 
 /**
@@ -128,6 +130,46 @@ class SitelessHoldPostgresTest {
         count("SELECT count(*) FROM shape_versions WHERE workspace_id = ?", designed) shouldBe 1
     }
 
+    /** #1431: the same restore over a first use that stopped before and after its membership was witnessed. */
+    @Test
+    fun `a shared restore holds an interrupted first use as it stands and nothing resumes it`() {
+        val rules = DesignCompatibility(PagesCapabilities.decode(build), continuity, peer)
+        val writer = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
+        val commands = DesignCommands(writer, compilation, rules, true, RefusingProtectedSelectionPort())
+        val records = listOf(designed, virgin).associateWith { UUID.randomUUID() }
+        for ((id, operation) in records) {
+            transaction.execute {
+                jdbc.execute(
+                    ConnectionCallback { db ->
+                        WorkspaceJournal(db).initializeFirstUse(ContinuityScope(identity.installation, id), 1L, operation)
+                    },
+                )
+            }
+        }
+        peer.join(observe(designed))
+
+        val receipt = WitnessReconstruction(history).rebuild(history.read().head, 2L, "deployment_owner")
+        receipt.held shouldBe setOf(designed)
+        val head = history.read().head
+        val browser = DesignBrowser(jdbc, true, continuity)
+        var now = 0L
+        val sweep = PagesRecoverySweep(rules, transaction, jdbc, Duration.ofSeconds(1), BATCH, clock = { now })
+        repeat(3) {
+            sweep.tick().let { listOf(it.recovered, it.deferred) } shouldBe listOf(0, 0)
+            now += Duration.ofSeconds(2).toNanos()
+        }
+        for ((workspace, operation) in records) {
+            observe(workspace).state shouldBe WorkspacePrefix.State.HELD
+            observe(workspace).holdGeneration shouldBe receipt.generation
+            refused { browser.count(workspace) }
+            refused { commands.save(DesignEdit(DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID()), actor, null), SHAPE) }
+            count("SELECT count(*) FROM site_operations WHERE workspace_id = ?", workspace) shouldBe 0
+            val kept = "SELECT first_use_operation_id FROM site_continuity WHERE workspace_id = ?"
+            jdbc.queryForObject(kept, UUID::class.java, workspace) shouldBe operation
+        }
+        history.read().head shouldBe head
+    }
+
     private fun observe(workspace: UUID): WorkspacePrefix = peer.observe(ContinuityScope(identity.installation, workspace))
 
     private fun refused(action: () -> Any) {
@@ -145,6 +187,7 @@ class SitelessHoldPostgresTest {
     }
 
     private companion object {
+        const val BATCH = 100
         val SHAPE =
             """
             {"name":"FaqEntry","fields":[
