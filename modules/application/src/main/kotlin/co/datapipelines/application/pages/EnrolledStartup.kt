@@ -3,15 +3,23 @@ package co.datapipelines.application.pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.CutoverPin
 import co.datapipelines.pages.witness.DirectoryRuntime
+import co.datapipelines.pages.witness.LiveWorkspaceOperation
+import co.datapipelines.pages.witness.PostgresCustodyExtension
 import co.datapipelines.pages.witness.PostgresWitness
+import co.datapipelines.pages.witness.RegisteredMigrationPin
 import co.datapipelines.pages.witness.ServingAdmission
 import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessEntry
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessOperationView
+import co.datapipelines.pages.witness.WitnessReconciliationPort
+import co.datapipelines.pages.witness.WitnessReportRecord
 import co.datapipelines.pages.witness.WitnessTarget
+import co.datapipelines.pages.witness.WitnessUnavailableException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -86,6 +94,33 @@ class EnrolledStartup(
             }
         }
     }
+
+    /** E-9 & E-13: L1-guarded internal reconciliation port beside WorkspaceAuthority. */
+    fun reconciliationPort(
+        fleet: PagesCapabilities,
+        expectedRoutineDigests: Map<String, String>? = null,
+    ): WitnessReconciliationPort {
+        val underlying = rawReconciliationPort(expectedRoutineDigests)
+        return AdmittedReconciliationPort(fleet, ::checkedAdmission, underlying)
+    }
+
+    /** E-13: L1-guarded RecoveryEvidence adapter backed by the enrolled witness. */
+    fun recoveryEvidence(
+        fleet: PagesCapabilities,
+        expectedRoutineDigests: Map<String, String>? = null,
+    ): RecoveryEvidence = WitnessRecoveryEvidenceAdapter(reconciliationPort(fleet, expectedRoutineDigests))
+
+    private fun rawReconciliationPort(expectedRoutineDigests: Map<String, String>?): WitnessReconciliationPort =
+        when (val location = target.location) {
+            is WitnessLocation.Directory -> {
+                DirectoryRuntime(location, boot.identity).reconciliationPort()
+            }
+
+            is WitnessLocation.Postgres -> {
+                val db = runtimeConnection(location, checkNotNull(target.credentialRef), checkNotNull(boot.role))
+                PostgresCustodyExtension(db, boot.databasePin(), expectedRoutineDigests)
+            }
+        }
 
     private fun checkedAdmission(): ServingAdmission {
         val proof = ServingReceipt.read(registry, installation, target.location)

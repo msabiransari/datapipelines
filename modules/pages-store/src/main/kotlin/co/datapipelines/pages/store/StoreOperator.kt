@@ -2,6 +2,7 @@ package co.datapipelines.pages.store
 
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.CustodyFile
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCodec
@@ -10,6 +11,7 @@ import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessLocation
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -83,6 +85,7 @@ internal class StoreOperator(
             try {
                 authority.peers.forEach { RegistryReader.verified(it, pin) }
                 val prior = backend.verifiedEnrollment(authority, recovering = true)
+                backend.verifyCustodyIfPresent()
                 backend.reconstruction.rebuild(prior, authority.epoch, profile.operator)
             } catch (_: Exception) {
                 throw StoreRefusal(StoreFailure.HOLD)
@@ -171,6 +174,10 @@ internal class StoreOperator(
                 },
                 ::publish,
             )
+        val location = profile.witness.location
+        if (location is WitnessLocation.Directory) {
+            DirectoryCustodyExtension(location.path, backend.identity).writeCutoverOnce(receipt)
+        }
         return WitnessCoordinates.encode(mapOf("installation_id" to receipt.identity.installation.toString())).decodeToString()
     }
 

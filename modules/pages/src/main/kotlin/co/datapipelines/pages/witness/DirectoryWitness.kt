@@ -63,8 +63,35 @@ class DirectoryWitness(
         exclusive {
             val before = current()
             check(before.head == expected && before.kind != WitnessKind.RETIRE)
+            if (kind == WitnessKind.RELEASE && Files.exists(root.resolve("custody-v1/cutover"), NOFOLLOW_LINKS)) {
+                throw WitnessRefusedException("Post-cutover direct custody RELEASE refused")
+            }
             publish(WitnessFrames.encode(identity, expected, fence, kind, evidence))
         }
+
+    internal fun <T> withExclusiveLock(operation: (Path) -> T): T = exclusive { operation(root) }
+
+    internal fun <T> withSharedLock(operation: (Path) -> T): T = serialized(readOnly = true) { operation(root) }
+
+    internal fun currentUnlocked(): WitnessEntry = current()
+
+    internal fun currentOrNullUnlocked(): WitnessEntry? = if (Files.notExists(head, NOFOLLOW_LINKS)) null else current()
+
+    internal fun replayUnlocked(visit: (WitnessEntry) -> Unit): WitnessHead {
+        var cursor = current()
+        val latest = cursor.head
+        visit(cursor)
+        while (cursor.predecessor != null) {
+            val earlier = entry(checkNotNull(cursor.predecessor))
+            cursor.requireEarlier(earlier)
+            visit(earlier)
+            cursor = earlier
+        }
+        check(cursor.kind == WitnessKind.ENROLL && cursor.head.sequence == 0L)
+        return latest
+    }
+
+    internal fun publishRawFrameUnlocked(bytes: ByteArray): WitnessHead = publish(bytes)
 
     private fun current(): WitnessEntry {
         val digest = readBounded(head, DIGEST_LENGTH).toString(Charsets.US_ASCII)

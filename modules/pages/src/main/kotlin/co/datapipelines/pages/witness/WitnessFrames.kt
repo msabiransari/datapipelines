@@ -55,6 +55,7 @@ class WitnessEntry internal constructor(
     val predecessor: String?,
     val kind: WitnessKind,
     body: ByteArray,
+    val format: Int = WitnessFrames.FORMAT,
 ) {
     private val snapshot = body.copyOf()
     val payload: ByteArray get() = snapshot.copyOf()
@@ -69,6 +70,7 @@ class WitnessEntry internal constructor(
 /** The same framed bytes identify one immutable journal entry on either backend. */
 internal object WitnessFrames {
     const val FORMAT = 1
+    const val MAX_FORMAT = 2
     private const val HASH_LENGTH = 32
     private const val HEADER_LENGTH = 1 + 2 * 2 * Long.SIZE_BYTES + 2 * Long.SIZE_BYTES + HASH_LENGTH + 1 + Int.SIZE_BYTES
     const val MAX_FRAME = 1_048_576
@@ -79,13 +81,16 @@ internal object WitnessFrames {
         fence: Long,
         kind: WitnessKind,
         body: ByteArray,
+        format: Int = FORMAT,
     ): ByteArray {
+        require(format in FORMAT..MAX_FORMAT)
+        if (format == MAX_FORMAT) require(kind == WitnessKind.MEMBERSHIP && previous != null)
         require(body.size in 1..(MAX_FRAME - HEADER_LENGTH))
         val sequence = previous?.let { Math.incrementExact(it.sequence) } ?: 0L
         validate(identity, sequence, previous, fence, kind)
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use {
-            it.writeByte(FORMAT)
+            it.writeByte(format)
             it.uuid(identity.installation)
             it.uuid(identity.witness)
             it.writeLong(sequence)
@@ -120,7 +125,8 @@ internal object WitnessFrames {
     ): WitnessEntry {
         require(frame.size in (HEADER_LENGTH + 1)..MAX_FRAME)
         val input = DataInputStream(ByteArrayInputStream(frame))
-        require(input.readUnsignedByte() == FORMAT)
+        val format = input.readUnsignedByte()
+        require(format in FORMAT..MAX_FORMAT)
         val identity = WitnessIdentity(input.uuid(), input.uuid())
         require(identity == expected)
         val head = WitnessHead(identity, input.readLong(), input.readLong(), digest(frame))
@@ -132,7 +138,13 @@ internal object WitnessFrames {
         require((head.sequence == 0L) == (kind == WitnessKind.ENROLL))
         val previous = if (head.sequence == 0L) null else HexFormat.of().formatHex(parent)
         require((previous == null) == parent.all { it == 0.toByte() })
-        return WitnessEntry(head, previous, kind, input.readNBytes(size))
+        val payload = input.readNBytes(size)
+        if (format == MAX_FORMAT) {
+            require(kind == WitnessKind.MEMBERSHIP)
+            val pin = RegisteredMigrationPin.decodePayload(payload)
+            require(pin.installationId == identity.installation)
+        }
+        return WitnessEntry(head, previous, kind, payload, format)
     }
 
     private fun digest(frame: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(frame))

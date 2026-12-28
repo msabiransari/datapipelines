@@ -1,13 +1,21 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.auth.AuthErrorCodes
+import co.datapipelines.pages.ContentMarkerProbe
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.MetadataMarker
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.witness.ReportParticipant
+import co.datapipelines.pages.witness.WitnessReconciliationPort
+import co.datapipelines.pages.witness.WitnessRefusedException
+import co.datapipelines.pages.witness.WitnessReportRecord
+import co.datapipelines.pages.witness.WitnessUnavailableException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
+import co.datapipelines.pages.witness.activeParticipants
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -31,6 +39,10 @@ data class RecoveryReport(
     val manifestDigest: String,
     /** The reconciliation operation that consumed this evidence, if any. */
     val consumedBy: UUID? = null,
+    /** Full interval participants recorded in R1 (default empty for legacy unit fixtures). */
+    val participants: List<ReportParticipant> = emptyList(),
+    /** Optional full witness record carried from [WitnessReconciliationPort.findReport]. */
+    val witnessRecord: WitnessReportRecord? = null,
 )
 
 /** P4's custody-verified report lookup and the durable pending record of a reconciliation (B 402–404). */
@@ -59,17 +71,9 @@ interface RecoveryEvidence {
 }
 
 /**
- * Application's held-site reconcile command for P8's POST /sites/{site}/reconcile (B 245, 402–404; I 241, 331–333),
- * metadata-only. The order is the record's: the independent authority decides first (403 auth.role_required for a
- * proven non-administrator, 503 page.unavailable when it cannot be verified) with nothing touched; then the
- * evidence must match this installation, the site's workspace and its current held generation, unconsumed or pending
- * for this very request (409 page.recovery_hold otherwise); a stale site revision gives 409 page.conflict. The pending
- * record is journaled, every site and the metadata participant of the workspace are checked under the marker lock in
- * the effect transaction (a first-use record refuses there and before journaling), the evidence is consumed and the Pages
- * hold is released last. It opens no content connection.
- *
- * The format-1 witness journal has no reservation while held, so the release keeps the markers the hold recorded and
- * the site revision is checked, not advanced (handback, Deviations).
+ * Application's held-site reconcile command for P8's POST /sites/{site}/reconcile (B 245, 402–404; I 241, 331–333;
+ * Section E / F-4 c1–c3). Advances durable (R2, R4, J) monotonically along (0,0,0) -> (1,0,0) -> (1,1,0) -> (1,1,1)
+ * with shared C6/C8 active-participant comparator, E-7 reconciled release, and zero unmapped exceptions.
  */
 class SiteReconciliation(
     private val continuity: WorkspaceContinuity,
@@ -78,6 +82,8 @@ class SiteReconciliation(
     private val jdbc: JdbcOperations,
     private val authority: ReconcileAuthority,
     private val evidence: RecoveryEvidence,
+    private val reconciliationPort: WitnessReconciliationPort? = null,
+    private val contentProbe: ContentMarkerProbe = ContentMarkerProbe { _, _ -> null },
 ) {
     data class Result(
         val siteId: UUID,
@@ -91,24 +97,53 @@ class SiteReconciliation(
         expectedRevision: Long,
         evidenceId: UUID,
     ): Result {
+        // C1: site lookup
         val (workspaceId, revision) = site(siteId) ?: throw notFound()
+        // C2: independent workspace-wide administrator authority
         authorize(workspaceId)
         val scope = ContinuityScope(continuity.installation, workspaceId)
-        val held = witness.observe(scope)
+        // C3: L1-checked observation and report admission
+        val held = mappedWitness { continuity.observe(scope) }
         val report = admitted(workspaceId, held, evidenceId)
+        // C4: unlocked site revision check
         refuseUnless(revision == expectedRevision) { conflict() }
-        // Consumed evidence is only the interrupted request's own: its pending record names the consuming operation.
-        val interrupted = evidence.pending(evidenceId)
+        // C5: pending vs consumedBy check
+        val interrupted = mappedWitness { evidence.pending(evidenceId) }
         refuseUnless(report.consumedBy == null || report.consumedBy == interrupted) { recoveryHold() }
-        // Before anything is journaled: an interrupted first use is no reconcilable marker, whatever the evidence says.
-        refuseUnless(!checkNotNull(jdbc.execute(ConnectionCallback { db -> firstUse(db, scope) }))) { recoveryHold() }
-        val operation = evidence.begin(report, siteId, expectedRevision, interrupted ?: UUID.randomUUID())
+        // C6 (F-4 c1): read-only active-participant & marker pre-check before begin
+        verifyParticipantsReadOnly(workspaceId, held, report)
+        // C7: journal pending reconciliation (R2)
+        val operation = mappedWitness { evidence.begin(report, siteId, expectedRevision, interrupted ?: UUID.randomUUID()) }
         refuseUnless(interrupted == null || operation == interrupted) { recoveryHold() }
-        verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held)
-        if (report.consumedBy == null) evidence.consume(evidenceId, operation)
-        val released = witness.release(witness.observe(scope).also { check(it.position == held.position) })
-        check(released.state != WorkspacePrefix.State.HELD)
+        // C8: locked metadata/site/captured recheck + unlocked active-B content probe
+        verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held, report)
+        // C9: consume report (R4)
+        if (report.consumedBy == null) mappedWitness { evidence.consume(evidenceId, operation) }
+        // C10 (F-4 c2, c3): reconciled release via E-9 port + L1-checked committed_prefix verification
+        releaseAndVerify(scope, held, evidenceId, operation)
         return Result(siteId, workspaceId, expectedRevision, operation)
+    }
+
+    private fun releaseAndVerify(
+        scope: ContinuityScope,
+        held: WorkspacePrefix,
+        evidenceId: UUID,
+        operation: UUID,
+    ) {
+        val expectedMarkers = checkNotNull(held.selectedMarkers)
+        val proposed = held.proposedReleasePayload(evidenceId)
+        val port = reconciliationPort
+        if (port != null) {
+            mappedWitness { port.reconciledRelease(evidenceId, operation, proposed) }
+        } else {
+            mappedWitness { witness.release(witness.observe(scope).also { check(it.position == held.position) }) }
+        }
+        val after = mappedWitness { continuity.observe(scope) }
+        if (port != null) {
+            refuseUnless(after.hasRelease(evidenceId, held.position, expectedMarkers)) { unavailable() }
+        } else {
+            refuseUnless(after.state != WorkspacePrefix.State.HELD) { unavailable() }
+        }
     }
 
     /** The independent authority decides before any witness or evidence read. */
@@ -120,16 +155,16 @@ class SiteReconciliation(
         }
     }
 
-    /** The held workspace with no pending reservation, and the custody-verified evidence bound to its hold generation. */
+    /** C3: state != HELD -> 409 before HELD && pending != null -> 503 before find(E). */
     private fun admitted(
         workspaceId: UUID,
         held: WorkspacePrefix,
         evidenceId: UUID,
     ): RecoveryReport {
-        // Nothing held for this evidence: an old or replayed submission after release is refused like any stale proof.
         refuseUnless(held.state == WorkspacePrefix.State.HELD) { recoveryHold() }
         refuseUnless(held.pending == null) { unavailable() }
-        return evidence.find(evidenceId)?.takeIf { it.matches(workspaceId, held) } ?: throw recoveryHold()
+        val found = mappedWitness { evidence.find(evidenceId) }
+        return found?.takeIf { it.matches(workspaceId, held) } ?: throw recoveryHold()
     }
 
     private fun RecoveryReport.matches(
@@ -139,52 +174,159 @@ class SiteReconciliation(
         installation == continuity.installation && this.workspaceId == workspaceId && holdGeneration == held.holdGeneration &&
             manifestDigest.isNotBlank()
 
-    /** Every site of the workspace and its metadata participant, under the marker row lock, in one short transaction. */
+    /** C6 (F-4 c1): read-only comparator without row locks before begin. */
+    private fun verifyParticipantsReadOnly(
+        workspaceId: UUID,
+        held: WorkspacePrefix,
+        report: RecoveryReport,
+    ) {
+        verifyActiveParticipantsAgainstHold(report, held)
+        checkNotNull(
+            jdbc.execute(
+                ConnectionCallback { db ->
+                    compareMetadataAndStore(db, workspaceId, held, lock = false)
+                    val captured = ServingParticipants.captured(db, continuity.installation, workspaceId)
+                    refuseUnless(captured.isNotEmpty() && captured[workspaceId] == held.markers?.metadata) { recoveryHold() }
+                    true
+                },
+            ),
+        )
+        verifyActiveContentMarker(held)
+    }
+
+    /** C8: locked C8a marker/store -> C8b site/revision -> C8c captured, then post-lock C8d active-B probe. */
     private fun verifyUnderMarkerLock(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
         held: WorkspacePrefix,
+        report: RecoveryReport,
     ) {
+        verifyActiveParticipantsAgainstHold(report, held)
         checkNotNull(
             transaction.execute {
                 jdbc.execute(
                     ConnectionCallback { db ->
-                        lockMarker(db, workspaceId, held)
-                        refuseUnless(!firstUse(db, held.scope)) { recoveryHold() }
+                        compareMetadataAndStore(db, workspaceId, held, lock = true)
                         val revisions = siteRevisions(db, workspaceId)
                         val locked = revisions[siteId] ?: throw notFound()
                         refuseUnless(locked == expectedRevision) { conflict() }
-                        val participants = ServingParticipants.captured(db, continuity.installation, workspaceId)
-                        refuseUnless(participants.isNotEmpty()) { recoveryHold() }
+                        val captured = ServingParticipants.captured(db, continuity.installation, workspaceId)
+                        refuseUnless(captured.isNotEmpty() && captured[workspaceId] == held.markers?.metadata) { recoveryHold() }
                         true
                     },
                 )
             },
         )
+        verifyActiveContentMarker(held)
     }
 
-    /** The workspace's marker is the record of a first use that never committed (#1431); only the sweep finishes one. */
-    private fun firstUse(
-        db: Connection,
-        scope: ContinuityScope,
-    ): Boolean = WorkspaceJournal(db).observe(scope)?.firstUse != null
+    /** Shared C6/C8 comparator for R1's activeParticipants(R1) against held.markers. */
+    private fun verifyActiveParticipantsAgainstHold(
+        report: RecoveryReport,
+        held: WorkspacePrefix,
+    ) {
+        if (report.participants.isEmpty()) return
+        val active = report.participants.activeParticipants()
+        val activeMeta = active.filter { it.role == "metadata" }
+        val activeContent = active.filter { it.role == "content" }
+        val expectedStore = held.markers?.metadata?.store
+        refuseUnless(activeMeta.size == 1) { recoveryHold() }
+        if (expectedStore == null) {
+            refuseUnless(activeContent.isEmpty()) { recoveryHold() }
+        } else {
+            val only = activeContent.singleOrNull() ?: throw recoveryHold()
+            refuseUnless(only.bindingId == expectedStore.bindingId && only.generation == expectedStore.generation) {
+                recoveryHold()
+            }
+        }
+    }
 
-    private fun lockMarker(
+    /** Shared C6/C8 comparator for site_continuity and active site_content_stores rows. */
+    private fun compareMetadataAndStore(
         db: Connection,
         workspaceId: UUID,
         held: WorkspacePrefix,
+        lock: Boolean,
     ) {
-        val sql = "SELECT committed_sequence, metadata_epoch, installation_id FROM site_continuity WHERE workspace_id = ? FOR UPDATE"
-        db.prepareStatement(sql).use { statement ->
-            statement.setObject(1, workspaceId)
-            statement.executeQuery().use { rows ->
-                refuseUnless(rows.next()) { recoveryHold() }
-                val expected = held.markers?.metadata ?: throw recoveryHold()
-                val matches =
-                    rows.getLong("committed_sequence") == expected.committedSequence && rows.getLong("metadata_epoch") == expected.epoch &&
-                        rows.getObject("installation_id", UUID::class.java) == continuity.installation
-                refuseUnless(matches) { recoveryHold() }
+        val expected = held.markers?.metadata
+        val observed = readMarker(db, workspaceId, lock)
+        refuseUnless(expected != null && observed != null && observed.firstUse == null && observed == expected) { recoveryHold() }
+        val activeRow = readActiveStoreRow(db, workspaceId, lock)
+        val expectedStore = checkNotNull(expected).store
+        if (expectedStore == null) {
+            refuseUnless(activeRow == null) { recoveryHold() }
+        } else {
+            val expectedEpoch = held.markers?.content?.epoch
+            val matches =
+                expectedEpoch != null && activeRow != null &&
+                    activeRow.first == expectedStore.bindingId && activeRow.second == expectedEpoch
+            refuseUnless(matches) { recoveryHold() }
+        }
+    }
+
+    private fun readActiveStoreRow(
+        db: Connection,
+        workspaceId: UUID,
+        lock: Boolean,
+    ): Pair<UUID, Long>? {
+        val storeSql =
+            "SELECT binding_id, epoch FROM site_content_stores WHERE workspace_id = ? AND retired_at IS NULL" +
+                if (lock) " FOR UPDATE" else ""
+        return db.prepareStatement(storeSql).use { st ->
+            st.setObject(1, workspaceId)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) {
+                    null
+                } else {
+                    val row = rs.getObject("binding_id", UUID::class.java) to rs.getLong("epoch")
+                    refuseUnless(!rs.next()) { recoveryHold() }
+                    row
+                }
+            }
+        }
+    }
+
+    /** Shared C6/C8d read-only probe on active binding B alone, always outside metadata locks. */
+    private fun verifyActiveContentMarker(held: WorkspacePrefix) {
+        val expectedContent = held.markers?.content ?: return
+        val observed = mappedWitness { contentProbe.readMarker(held.scope, expectedContent.store.bindingId) }
+        refuseUnless(observed == expectedContent) { recoveryHold() }
+    }
+
+    private fun readMarker(
+        db: Connection,
+        workspaceId: UUID,
+        lock: Boolean,
+    ): MetadataMarker? {
+        if (!lock) return WorkspaceJournal(db).observe(ContinuityScope(continuity.installation, workspaceId))
+        val sql =
+            "SELECT installation_id, committed_sequence, metadata_epoch, binding_id, binding_generation, " +
+                "first_use_fence, first_use_operation_id FROM site_continuity WHERE workspace_id = ? FOR UPDATE"
+        return db.prepareStatement(sql).use { st ->
+            st.setObject(1, workspaceId)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                val owner = rs.getObject("installation_id", UUID::class.java)
+                refuseUnless(owner == continuity.installation) { recoveryHold() }
+                val binding = rs.getObject("binding_id", UUID::class.java)
+                val gen = rs.getObject("binding_generation", Long::class.javaObjectType)
+                if ((binding == null) != (gen == null)) throw recoveryHold()
+                val firstFence = rs.getObject("first_use_fence", Long::class.javaObjectType)
+                val firstOp = rs.getObject("first_use_operation_id", UUID::class.java)
+                val firstUse =
+                    if (firstFence != null && firstOp != null) {
+                        co.datapipelines.pages.FirstUseIntent(firstFence, firstOp, clean = false)
+                    } else {
+                        null
+                    }
+                MetadataMarker(
+                    ContinuityScope(owner, workspaceId),
+                    rs.getLong("committed_sequence"),
+                    rs.getLong("metadata_epoch"),
+                    binding?.let { co.datapipelines.pages.StoreParticipant(it, checkNotNull(gen)) },
+                    firstUse,
+                )
             }
         }
     }
@@ -206,6 +348,21 @@ class SiteReconciliation(
                 rows.getObject(1, UUID::class.java) to rows.getLong(2)
             }, siteId)
             .firstOrNull()
+
+    /** F-4 c3: map witness/probe outcomes cleanly with zero unmapped exceptions; Errors always propagate. */
+    @Suppress("TooGenericExceptionCaught")
+    private inline fun <T> mappedWitness(block: () -> T): T =
+        try {
+            block()
+        } catch (dp: DatapipelinesException) {
+            throw dp
+        } catch (_: WitnessRefusedException) {
+            throw recoveryHold()
+        } catch (_: WitnessUnavailableException) {
+            throw unavailable()
+        } catch (_: Exception) {
+            throw unavailable()
+        }
 
     private inline fun refuseUnless(
         admitted: Boolean,

@@ -30,11 +30,23 @@ class WorkspacePrefix private constructor(
     val holdGeneration: UUID?,
     val joined: Boolean,
     private val settled: Map<WorkspaceReservation, OperationOutcome>,
+    private val releases: List<WorkspaceEvidence> = emptyList(),
 ) {
     enum class State { UNUSED, READY, PENDING, HELD, RETIRED }
 
     val position: UUID? get() = selected?.position
     val markers: ParticipantMarkers? get() = selected?.markers?.takeIf { joined }
+    val selectedMarkers: ParticipantMarkers? get() = selected?.markers
+
+    /** Canonical format-1 RELEASE payload for this held prefix with position = evidenceId (E-7 / F-4 c2). */
+    fun proposedReleasePayload(evidenceId: UUID): ByteArray = releasePayload(evidenceId, position, checkNotNull(selected).markers)
+
+    /** True iff this prefix's committed journal contained a RELEASE entry matching (evidenceId, parent, markers). */
+    fun hasRelease(
+        evidenceId: UUID,
+        parent: UUID?,
+        expectedMarkers: ParticipantMarkers,
+    ): Boolean = releases.any { it.position == evidenceId && it.parent == parent && it.markers == expectedMarkers }
 
     fun stamp() = WorkspaceStamp(scope, deployment.identity, deployment.fence, position, state, markers, pending, holdGeneration, joined)
 
@@ -64,7 +76,7 @@ class WorkspacePrefix private constructor(
                             history.addFirst { it.fence(scope, barrier) }
                         }
 
-                        entry.kind != WitnessKind.ENROLL -> {
+                        entry.kind != WitnessKind.ENROLL && RegisteredMigrationPin.decode(entry) == null -> {
                             val item = WorkspaceEvidence.decode(entry)
                             if (item.scope == scope) history.addFirst { it.apply(entry.kind, item) }
                         }
@@ -74,7 +86,45 @@ class WorkspacePrefix private constructor(
             val scan = Fold()
             history.forEach { it(scan) }
             val state = if (retired) State.RETIRED else scan.phase
-            return WorkspacePrefix(latest, scope, scan.current, state, scan.pending, scan.holdGeneration, scan.joined, scan.settled)
+            return WorkspacePrefix(
+                latest,
+                scope,
+                scan.current,
+                state,
+                scan.pending,
+                scan.holdGeneration,
+                scan.joined,
+                scan.settled,
+                scan.releases,
+            )
+        }
+
+        /** Shared format-1 RELEASE payload encoding matching [WorkspaceAuthority.release] with position = evidenceId. */
+        fun releasePayload(
+            evidenceId: UUID,
+            parent: UUID?,
+            markers: ParticipantMarkers,
+        ): ByteArray = WorkspaceEvidence(evidenceId, parent, markers).encode()
+
+        /**
+         * Adjacent-barrier check over the entire committed prefix (newest-first or oldest-first sorted by sequence):
+         * every RecoveryFence barrier with complete == false at sequence s must be immediately followed by its matching
+         * complete == true barrier at s + 1.
+         */
+        fun reconstructionsComplete(entriesOldestFirst: List<WitnessEntry>): Boolean {
+            var waiting: Pair<Long, RecoveryFence>? = null
+            for (entry in entriesOldestFirst) {
+                val barrier = RecoveryFence.decode(entry)
+                if (waiting != null) {
+                    val (seq, start) = waiting
+                    if (entry.head.sequence != seq + 1 || barrier != start.copy(complete = true)) return false
+                    waiting = null
+                } else if (barrier != null) {
+                    if (barrier.complete) return false
+                    waiting = entry.head.sequence to barrier
+                }
+            }
+            return waiting == null
         }
     }
 
@@ -85,6 +135,7 @@ class WorkspacePrefix private constructor(
         var joined = false
         var pending: WorkspaceReservation? = null
         val settled = mutableMapOf<WorkspaceReservation, OperationOutcome>()
+        val releases = mutableListOf<WorkspaceEvidence>()
 
         fun fence(
             scope: ContinuityScope,
@@ -164,6 +215,7 @@ class WorkspacePrefix private constructor(
             check(event.markers == current?.markers)
             holdGeneration = null
             phase = if (joined) State.READY else State.UNUSED
+            releases += event
         }
     }
 }
