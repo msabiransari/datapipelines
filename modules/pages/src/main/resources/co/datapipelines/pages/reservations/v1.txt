@@ -9,6 +9,7 @@
 /admin/auth/business
 /admin/auth/providers
 /admin/auth/system
+/admin/configuration
 /admin/users
 /api-console
 /api-console/endpoints/{}
@@ -42,6 +43,12 @@
 /api/business/v1/transitions/{}/complete
 /api/system/v1/admin/auth/providers
 /api/system/v1/admin/auth/providers/{}
+/api/system/v1/admin/configuration/catalog
+/api/system/v1/admin/configuration/history
+/api/system/v1/admin/configuration/history/{}
+/api/system/v1/admin/configuration/preview
+/api/system/v1/admin/configuration/status
+/api/system/v1/admin/configuration/values
 /api/system/v1/pipelines/{}/cache
 /api/system/v1/pipelines/{}/cache/invalidate
 /api/system/v1/transitions/{}
