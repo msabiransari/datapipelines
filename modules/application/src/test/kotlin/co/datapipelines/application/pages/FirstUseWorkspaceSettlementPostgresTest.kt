@@ -164,10 +164,11 @@ class FirstUseWorkspaceSettlementPostgresTest {
                 injected = rig.position(workspace)
             }
         }
-        refused { rig.change(workspace) } shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        val refusal = runCatching { rig.change(workspace) }.exceptionOrNull()
         injected shouldNotBe before
         rig.attempted(workspace, kind) shouldBe 1
         rig.attempted(workspace, WitnessKind.RESERVE) shouldBe if (kind == WitnessKind.RESERVE) 1 else 0
+        (refusal as? DatapipelinesException)?.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         rig.position(workspace) shouldBe injected
         rig.receipts(workspace) shouldBe emptyList()
         rig.effects shouldBe 0
