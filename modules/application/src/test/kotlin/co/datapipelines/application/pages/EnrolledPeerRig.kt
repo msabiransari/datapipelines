@@ -9,6 +9,7 @@ import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
+import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
@@ -16,6 +17,7 @@ import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspaceAuthority
@@ -24,6 +26,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DelegatingDataSource
@@ -53,6 +56,10 @@ internal class EnrolledPeerRig(
     val jdbc = JdbcTemplate(metadata)
     private val plain = TransactionTemplate(DataSourceTransactionManager(metadata))
 
+    /** The administrator of whatever is served now, for the damage no application role can do. */
+    private val administration = DelegatingDataSource()
+    val owner = JdbcTemplate(administration)
+
     /** The writers' transactions; a peer's sweep uses its own. */
     val transactions = HookedTransactions(plain)
     var now = 0L
@@ -64,10 +71,8 @@ internal class EnrolledPeerRig(
     val authority get() = WorkspaceAuthority(DirectoryWitness(location.path, identity))
 
     fun enroll() {
-        val scratch = SharedPostgres.scratchDatabase(live.removePrefix("scratch_"))
-        MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
-        val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
-        ShippedMigrations.paths().forEach { migrator.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
+        drop()
+        copy(migrated, live)
         serve(live)
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, 'peers', 'Before')", workspace) shouldBe 1
 
@@ -100,10 +105,14 @@ internal class EnrolledPeerRig(
         fun mount(
             bytes: ByteArray?,
             pin: RegistryPin,
+            epoch: Long = 1L,
         ) {
             if (bytes == null) Files.delete(registry) else Files.write(registry, bytes)
-            Files.write(registry.resolveSibling("registry.json.admission"), receipt(pin))
+            Files.write(registry.resolveSibling("registry.json.admission"), receipt(pin, epoch))
         }
+
+        /** The operator's publication at [epoch], as it is mounted after a witness reconstruction. */
+        fun mount(epoch: Long) = mount(Files.readAllBytes(operator), published, epoch)
 
         /** A process start: verified admission over the whole installation, then a new continuity. */
         fun start() {
@@ -195,8 +204,40 @@ internal class EnrolledPeerRig(
     }
 
     fun serve(database: String) {
-        val url = SharedPostgres.postgres.jdbcUrl.substringBeforeLast('/') + "/" + database
-        metadata.setTargetDataSource(DriverManagerDataSource(url, MetadataLogins.RUNTIME, SharedPostgres.postgres.password))
+        val server = SharedPostgres.postgres
+        val url = server.jdbcUrl.substringBeforeLast('/') + "/" + database
+        metadata.setTargetDataSource(DriverManagerDataSource(url, MetadataLogins.RUNTIME, server.password))
+        administration.setTargetDataSource(DriverManagerDataSource(url, server.username, server.password))
+    }
+
+    /** A metadata backup of this moment; [serve] with [restored] restores it. */
+    fun backup() {
+        copy(live, restored)
+    }
+
+    /** A copy keeps every grant but not the database's owner, and the migration login owns the schema through it. */
+    private fun copy(
+        source: String,
+        target: String,
+    ) = SharedPostgres.ownerJdbc.execute("""CREATE DATABASE "$target" OWNER "${MetadataLogins.MIGRATOR}" TEMPLATE "$source"""")
+
+    /** Runs [work] in a committed metadata transaction of its own, outside every writer. */
+    fun <T : Any> journal(work: (WorkspaceJournal) -> T): T =
+        checkNotNull(plain.execute { jdbc.execute(ConnectionCallback { db -> work(WorkspaceJournal(db)) }) })
+
+    /** Every marker and receipt row as stored, and the witness head: equal evidence means that nothing was written. */
+    fun evidence(): List<Any?> =
+        listOf("site_continuity", "site_operations").map { table ->
+            jdbc.queryForList("SELECT to_jsonb(t)::text FROM $table t ORDER BY 1", String::class.java)
+        } + head()
+
+    /** The first use is recorded and the witness knows nothing of it. */
+    fun recorded(id: UUID = workspace): Boolean = rows("site_continuity", id) == 1 && !prefix(id).joined
+
+    /** The operator retires the installation under the next fence. */
+    fun retire() {
+        val head = head()
+        DirectoryWitness(location.path, identity).advance(head, head.fence + 1, WitnessKind.RETIRE, "retired".toByteArray())
     }
 
     fun name(id: UUID = workspace): String? =
@@ -216,14 +257,17 @@ internal class EnrolledPeerRig(
         phase: EnrollmentPhase = EnrollmentPhase.ACTIVE,
     ) = EnrollmentRecord(generation, identity.installation, phase, false, location, emptyMap(), emptyList())
 
-    private fun receipt(pin: RegistryPin): ByteArray =
+    private fun receipt(
+        pin: RegistryPin,
+        epoch: Long,
+    ): ByteArray =
         WitnessCoordinates.encode(
             mapOf(
                 "format" to 1L,
                 "installation_id" to identity.installation.toString(),
                 "witness_id" to identity.witness.toString(),
                 "witness_target" to WitnessCoordinates.fields(location),
-                "epoch" to 1L,
+                "epoch" to epoch,
                 "admission" to 1L,
                 "generation" to pin.generation,
                 "digest" to pin.digest,
@@ -269,6 +313,16 @@ internal class EnrolledPeerRig(
 
     companion object {
         val AGE: Duration = Duration.ofSeconds(30)
+
+        /** The shipped schema, migrated once by the migration login; every installation is a copy of it. */
+        private val migrated: String by lazy {
+            val name = "enrolled_peers_migrated"
+            val scratch = SharedPostgres.scratchDatabase(name)
+            MetadataLogins.provision(scratch.jdbcUrl, scratch.username, scratch.password)
+            val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
+            ShippedMigrations.paths().forEach { migrator.execute(MetadataLogins.migration(TestRepoFiles.read(it))) }
+            "scratch_$name"
+        }
     }
 }
 
