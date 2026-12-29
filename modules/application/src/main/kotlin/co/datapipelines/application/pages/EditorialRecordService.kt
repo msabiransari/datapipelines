@@ -531,14 +531,23 @@ class EditorialRecordService(
             } else {
                 checkNotNull(reservation.target.content)
             }
+        settleIfPending(reservation, metaReceipt, settledContent)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun settleIfPending(
+        reservation: WorkspaceReservation,
+        metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
+        settledContent: co.datapipelines.pages.ContentMarker,
+    ) {
+        val scope = reservation.target.metadata.scope
         val latest = observeStable(scope)
-        if (latest.state == WorkspacePrefix.State.PENDING && latest.pending == reservation) {
-            try {
-                authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
-            } catch (_: WitnessHeadChangedException) {
-                val after = observeStable(scope)
-                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
-            }
+        if (latest.state != WorkspacePrefix.State.PENDING || latest.pending != reservation) return
+        try {
+            authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        } catch (_: Exception) {
+            val after = observeStable(scope)
+            if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
         }
     }
 

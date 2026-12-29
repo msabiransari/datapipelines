@@ -311,15 +311,7 @@ class EditorShapeMappingService(
             checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
             hooks.afterContentCommit(reservation)
         }
-        val latestControl = observeStable(reservation.target.metadata.scope)
-        if (latestControl.state == WorkspacePrefix.State.PENDING && latestControl.pending == reservation) {
-            try {
-                authority.settle(latestControl, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
-            } catch (_: WitnessHeadChangedException) {
-                val after = observeStable(reservation.target.metadata.scope)
-                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
-            }
-        }
+        settleIfPending(reservation, metaReceipt, settledContent)
     }
 
     private fun cancelMappingReservation(reservation: WorkspaceReservation) {
@@ -337,14 +329,23 @@ class EditorShapeMappingService(
         if (settledContent != null) {
             checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
         }
+        settleIfPending(reservation, metaReceipt, settledContent)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun settleIfPending(
+        reservation: WorkspaceReservation,
+        metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
+        settledContent: co.datapipelines.pages.ContentMarker?,
+    ) {
+        val scope = reservation.target.metadata.scope
         val current = observeStable(scope)
-        if (current.state == WorkspacePrefix.State.PENDING && current.pending == reservation) {
-            try {
-                authority.settle(current, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
-            } catch (_: WitnessHeadChangedException) {
-                val after = observeStable(scope)
-                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
-            }
+        if (current.state != WorkspacePrefix.State.PENDING || current.pending != reservation) return
+        try {
+            authority.settle(current, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        } catch (_: Exception) {
+            val after = observeStable(scope)
+            if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
         }
     }
 

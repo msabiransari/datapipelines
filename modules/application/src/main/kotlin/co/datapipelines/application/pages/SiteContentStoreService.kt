@@ -458,8 +458,38 @@ class SiteContentStoreService(
             } else {
                 reservation.target.content
             }
-        authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        settleBoundIfPending(reservation, metaReceipt, settledContent)
         return contentReceipt
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun settleBoundIfPending(
+        reservation: WorkspaceReservation,
+        metaReceipt: WorkspaceReceipt,
+        settledContent: ContentMarker?,
+    ) {
+        val scope = reservation.target.metadata.scope
+        val latest = observeStable(scope)
+        if (latest.state != co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING || latest.pending != reservation) return
+        try {
+            authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        } catch (failure: Exception) {
+            val after = observeStable(scope)
+            if (after.state == co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING && after.pending == reservation) {
+                throw failure
+            }
+        }
+    }
+
+    private fun observeStable(scope: ContinuityScope): co.datapipelines.pages.witness.WorkspacePrefix {
+        repeat(WITNESS_RETRY_ATTEMPTS) {
+            try {
+                return continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                Thread.sleep(DETACH_POLL_MS)
+            }
+        }
+        return continuity.observe(scope)
     }
 
     private fun executeBoundReservation(
@@ -624,5 +654,6 @@ class SiteContentStoreService(
     private companion object {
         const val DEFAULT_DETACH_DEADLINE_MS: Long = 500L
         const val DETACH_POLL_MS: Long = 10L
+        const val WITNESS_RETRY_ATTEMPTS: Int = 5
     }
 }
