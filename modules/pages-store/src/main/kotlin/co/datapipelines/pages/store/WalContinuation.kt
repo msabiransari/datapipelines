@@ -1,6 +1,8 @@
 package co.datapipelines.pages.store
 
 import java.io.OutputStream
+import java.sql.Connection
+import java.sql.ResultSet
 import java.time.Duration
 
 /** The archived WAL that carries one source from an earlier manifest's end to the position its new receipts were read at. */
@@ -54,14 +56,19 @@ internal class WalContinuation(
                 query.executeQuery().use { row ->
                     check(row.next())
                     sessions.confirm(source.endpoint, row.getString("source"))
-                    val segmentBytes = row.getString("segment_bytes").toLong()
-                    val lsn = Lsn.parse(row.getString("lsn"))
-                    val end = if (lsn % segmentBytes <= SEGMENT_HEADER) lsn - lsn % segmentBytes else lsn
-                    db.prepareStatement("SELECT pg_catalog.pg_switch_wal()").use { it.executeQuery().close() }
-                    Position(row.getString("file").take(TIMELINE_DIGITS).toLong(HEX), end, segmentBytes)
+                    position(row).also { complete(db) }
                 }
             }
         }
+
+    private fun position(row: ResultSet): Position {
+        val segmentBytes = row.getString("segment_bytes").toLong()
+        val lsn = Lsn.parse(row.getString("lsn"))
+        val end = if (lsn % segmentBytes <= SEGMENT_HEADER) lsn - lsn % segmentBytes else lsn
+        return Position(row.getString("file").take(TIMELINE_DIGITS).toLong(HEX), end, segmentBytes)
+    }
+
+    private fun complete(db: Connection) = db.prepareStatement("SELECT pg_catalog.pg_switch_wal()").use { it.executeQuery().close() }
 
     private fun history(
         source: PhysicalSource,

@@ -59,9 +59,9 @@ class WorkspaceHistory private constructor(
                 return WorkspaceStep(entry.head, WitnessKind.HOLD, fence.generation, null, null, before)
             }
             if (RegisteredMigrationPin.decode(entry) != null) return null
-            val event = WorkspaceEvidence.decode(entry)
-            if (event.scope != scope) return null
-            return WorkspaceStep(entry.head, entry.kind, event.position, event.operation, event.outcome, event.markers)
+            return WorkspaceEvidence.decode(entry).takeIf { it.scope == scope }?.let { event ->
+                WorkspaceStep(entry.head, entry.kind, event.position, event.operation, event.outcome, event.markers)
+            }
         }
     }
 }

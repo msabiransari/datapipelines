@@ -75,12 +75,14 @@ internal class RegistryConversion(
         val prefix = backend.workspaces.observe(scope)
         val markers = prefix.markers
         val member = markers?.metadata?.store?.takeIf { it.bindingId == tuple.bindingId }
-        if (prefix.pending != null) return false
-        if (live == null) return member == null
-        if (live.workspace != tuple.workspaceId || live.binding != tuple.bindingId) return false
-        if (member != null) return markers.content == live.marker(scope, member)
         val settled = markers?.metadata?.committedSequence ?: 0L
-        return (live.sequence == 0L && live.epoch == 0L) || live.sequence <= settled
+        return prefix.pending == null &&
+            when {
+                live == null -> member == null
+                live.workspace != tuple.workspaceId || live.binding != tuple.bindingId -> false
+                member != null -> markers.content == live.marker(scope, member)
+                else -> live.unused || live.sequence <= settled
+            }
     }
 
     private class Observation(
@@ -94,6 +96,8 @@ internal class RegistryConversion(
         val sequence: Long,
         val epoch: Long,
     ) {
+        val unused: Boolean get() = sequence == 0L && epoch == 0L
+
         fun marker(
             scope: ContinuityScope,
             store: StoreParticipant,

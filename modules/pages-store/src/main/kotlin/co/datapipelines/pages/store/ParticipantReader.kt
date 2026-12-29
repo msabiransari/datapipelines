@@ -101,7 +101,11 @@ internal class ParticipantReader private constructor(
         step: WorkspaceStep,
     ): Boolean {
         val epoch = if (store == null) step.markers.metadata.epoch else step.markers.content?.epoch
-        val bound = store != null || row.getString("binding") == step.markers.metadata.store?.bindingId?.toString()
+        val bound =
+            store != null || row.getString("binding") ==
+                step.markers.metadata.store
+                    ?.bindingId
+                    ?.toString()
         return bound &&
             row.getObject("operation_id", UUID::class.java) == step.operation &&
             row.getLong("reserved_sequence") == sequence(step) &&

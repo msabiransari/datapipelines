@@ -118,7 +118,10 @@ internal class BackupCommand(
         request: Request,
         span: ParticipantSpan,
     ): ManifestParticipant =
-        request.previous?.payload?.participants?.singleOrNull { it.role == span.role && it.bindingId == span.binding }
+        request.previous
+            ?.payload
+            ?.participants
+            ?.singleOrNull { it.role == span.role && it.bindingId == span.binding }
             ?: throw StoreRefusal(StoreFailure.HOLD)
 
     /**

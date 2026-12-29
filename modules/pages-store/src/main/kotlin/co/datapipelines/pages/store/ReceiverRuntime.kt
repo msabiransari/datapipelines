@@ -211,7 +211,15 @@ internal class DockerReceiver(
         val text = reply.toString(Charsets.ISO_8859_1)
         val end = text.indexOf("\r\n\r\n")
         check(end > 0)
-        val status = present(text.lineSequence().first().split(' ').getOrNull(1)?.toIntOrNull())
+        val status =
+            present(
+                text
+                    .lineSequence()
+                    .first()
+                    .split(' ')
+                    .getOrNull(1)
+                    ?.toIntOrNull(),
+            )
         return status to reply.copyOfRange(end + HEADER_END, reply.size)
     }
 

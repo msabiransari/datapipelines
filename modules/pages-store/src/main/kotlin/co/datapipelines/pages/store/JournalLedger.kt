@@ -29,7 +29,11 @@ internal class JournalLedger(
     private val history: WorkspaceHistory,
 ) {
     /** The last step that could have changed a participant. A hold, a release or a fence changes none. */
-    val lastEffect: Long get() = history.steps.lastOrNull { it.kind in EFFECTS }?.head?.sequence ?: 0L
+    val lastEffect: Long get() =
+        history.steps
+            .lastOrNull { it.kind in EFFECTS }
+            ?.head
+            ?.sequence ?: 0L
 
     /** A base covers the whole receipt history of each participant that is attached at its head. */
     fun base(sequence: Long): List<ParticipantSpan> = spans(listOf(step(sequence)), after = null)
@@ -67,13 +71,20 @@ internal class JournalLedger(
             history.steps.filter {
                 it.kind == WitnessKind.SETTLE && it.head.sequence <= last.head.sequence && (after == null || it.head.sequence > after)
             }
-        val attached = states.filter { it.markers.metadata.store != null }.associateBy { it.markers.metadata.store?.bindingId }
+        val attached =
+            states.filter { it.markers.metadata.store != null }.associateBy {
+                it.markers.metadata.store
+                    ?.bindingId
+            }
         val content =
             attached.toList().sortedBy { it.first.toString() }.map { (binding, state) ->
                 ParticipantSpan(
                     state.markers.metadata.store,
                     state.markers,
-                    settled.filter { it.markers.metadata.store?.bindingId == binding },
+                    settled.filter {
+                        it.markers.metadata.store
+                            ?.bindingId == binding
+                    },
                 )
             }
         return content + ParticipantSpan(null, last.markers, settled)

@@ -68,7 +68,12 @@ internal class RestoredParticipants(
                 targetServerType = "primary"
                 applicationName = "dp-pages-recovery-evidence"
                 connectTimeout = TIMEOUT_SECONDS
-                socketTimeout = deadline.clip(Duration.ofSeconds(Int.MAX_VALUE.toLong())).toSeconds().toInt().coerceAtLeast(1)
+                socketTimeout =
+                    deadline
+                        .clip(Duration.ofSeconds(Int.MAX_VALUE.toLong()))
+                        .toSeconds()
+                        .toInt()
+                        .coerceAtLeast(1)
             }.connection
 
     private companion object {

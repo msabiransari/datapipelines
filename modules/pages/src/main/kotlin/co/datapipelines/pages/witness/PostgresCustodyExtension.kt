@@ -714,6 +714,20 @@ internal object PostgresCustodyVerifier {
         extSchema: String,
         expected: Map<String, String>,
     ) {
+        val ext = schemaQualifier(extSchema)
+        val base = schemaQualifier(baseSchema)
+        val observed =
+            routineBodies(db, extSchema).mapValues { (_, body) ->
+                val normalized = body.replace(ext, "<EXT>").replace(base, "<BASE>")
+                DirectoryCustodyFiles.sha256Hex(normalized.toByteArray(Charsets.UTF_8))
+            }
+        if (observed != expected) throw WitnessUnavailableException("PG 16 E-2 routine body digest drift")
+    }
+
+    private fun routineBodies(
+        db: Connection,
+        extSchema: String,
+    ): Map<String, String> {
         val sql =
             """
             SELECT p.proname, p.prosrc
@@ -722,21 +736,13 @@ internal object PostgresCustodyVerifier {
              WHERE n.nspname = ?
              ORDER BY p.proname
             """.trimIndent()
-        val ext = schemaQualifier(extSchema)
-        val base = schemaQualifier(baseSchema)
-        val observed = mutableMapOf<String, String>()
+        val bodies = mutableListOf<Pair<String, String>>()
         db.prepareStatement(sql).use { st ->
             st.setString(1, extSchema)
-            st.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val name = rs.getString(1)
-                    val normalized = rs.getString(2).replace(ext, "<EXT>").replace(base, "<BASE>")
-                    val previous = observed.put(name, DirectoryCustodyFiles.sha256Hex(normalized.toByteArray(Charsets.UTF_8)))
-                    if (previous != null) throw WitnessUnavailableException("PG 16 E-2 routine overload drift")
-                }
-            }
+            st.executeQuery().use { rs -> while (rs.next()) bodies += rs.getString(1) to rs.getString(2) }
         }
-        if (observed != expected) throw WitnessUnavailableException("PG 16 E-2 routine body digest drift")
+        if (bodies.distinctBy { it.first }.size != bodies.size) throw WitnessUnavailableException("PG 16 E-2 routine overload drift")
+        return bodies.toMap()
     }
 
     /** Matches a schema only where it qualifies a name, so a schema called like a column (`witness`) cannot skew a digest. */

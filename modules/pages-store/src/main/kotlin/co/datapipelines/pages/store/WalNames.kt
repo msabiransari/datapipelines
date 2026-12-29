@@ -50,8 +50,7 @@ internal object WalNames {
         start: Long,
         end: Long,
         segmentBytes: Long,
-    ): List<String> =
-        (start / segmentBytes..(end - 1) / segmentBytes).map { segment(history.owner(it, segmentBytes), it, segmentBytes) }
+    ): List<String> = (start / segmentBytes..(end - 1) / segmentBytes).map { segment(history.owner(it, segmentBytes), it, segmentBytes) }
 }
 
 /** The ancestry of one timeline: each earlier timeline and the position at which it ended. */

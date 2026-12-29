@@ -66,16 +66,20 @@ internal data class SourceReservation(
             generation > 0L &&
             usableConnections > 0 &&
             usableWalSenders > 0 &&
-            runtimeAllowance >= 0 &&
-            cliAllowance >= 0 &&
-            receiverAllowance >= 1 &&
-            streamedBaseConnections >= 2 &&
-            streamedBaseSenders >= 2 &&
-            drainProbeAllowance >= 1 &&
+            coversEveryHolder() &&
             allowedAliases.distinct().size == allowedAliases.size &&
             allowedAliases.all(SourceAlias::valid) &&
             totalReservedConnections <= usableConnections &&
             totalReservedSenders <= usableWalSenders
+
+    /** One receiver, one streamed base with its WAL connection, and one drain probe always fit. */
+    private fun coversEveryHolder(): Boolean =
+        runtimeAllowance >= 0 &&
+            cliAllowance >= 0 &&
+            receiverAllowance >= 1 &&
+            streamedBaseConnections >= 2 &&
+            streamedBaseSenders >= 2 &&
+            drainProbeAllowance >= 1
 
     fun toMap(): Map<String, Any> =
         mapOf(
@@ -308,8 +312,8 @@ internal class S3PermitControlStore(
 ) : PermitControlStore {
     private val cleanPrefix = prefix.trim('/')
 
-    /** Refused here, before a client exists that could send the control credential. */
     init {
+        // Refused here, before a client exists that could send the control credential.
         require(endpoint.scheme == "https" && !endpoint.host.isNullOrBlank() && endpoint.userInfo == null)
         require(endpoint.rawQuery == null && endpoint.rawFragment == null)
         require(bucket.isNotBlank())
@@ -443,8 +447,13 @@ internal class S3PermitControlStore(
         return s3
             .listObjectsV2Paginator(request)
             .contents()
-            .mapNotNull { it.key().removePrefix(base).removeSuffix(".json").toLongOrNull() }
-            .maxOrNull() ?: 1L
+            .mapNotNull {
+                it
+                    .key()
+                    .removePrefix(base)
+                    .removeSuffix(".json")
+                    .toLongOrNull()
+            }.maxOrNull() ?: 1L
     }
 
     private fun scoped(rel: String): String = if (cleanPrefix.isEmpty()) rel else "$cleanPrefix/$rel"
@@ -480,7 +489,16 @@ internal class PermitCoordinator(
 
     /** A name that no reservation lists, or that two of them list, identifies nothing. */
     fun sourceOf(alias: String): String =
-        store.sources().filter { alias in store.readLatest(it).reservation?.allowedAliases.orEmpty() }.singleOrNull()
+        store
+            .sources()
+            .filter {
+                alias in
+                    store
+                        .readLatest(it)
+                        .reservation
+                        ?.allowedAliases
+                        .orEmpty()
+            }.singleOrNull()
             ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
 
     fun acquireCli(

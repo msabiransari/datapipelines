@@ -106,7 +106,8 @@ internal class DrainProbe(
         db.prepareStatement(STATE).use { query ->
             query.setString(1, "$RECEIVER_TAG${prior.operationId}")
             query.executeQuery().use { row ->
-                row.next() && row.getString(1) == prior.systemIdentifier && row.getBoolean(2) && row.getLong(3) == 0L
+                row.next() && row.getString("source") == prior.systemIdentifier && row.getBoolean("sees_all") &&
+                    row.getLong("sessions") == 0L
             }
         }
 
@@ -115,8 +116,8 @@ internal class DrainProbe(
         const val RECEIVER_TAG = "dp-pages-wal-"
         private const val TIMEOUT_SECONDS = 5
         private const val STATE =
-            "SELECT (SELECT system_identifier::text FROM pg_catalog.pg_control_system()), " +
-                "pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE'), " +
-                "(SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name = ?)"
+            "SELECT (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) AS source, " +
+                "pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS sees_all, " +
+                "(SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name = ?) AS sessions"
     }
 }

@@ -52,9 +52,10 @@ internal class RecoveryEvidenceCommand(
     private fun observeHeld(scope: ContinuityScope): Held {
         val prefix = backend.workspaces.observe(scope)
         requireHistory(prefix.state == WorkspacePrefix.State.HELD && prefix.pending == null)
-        val hold = StoreRefusal(StoreFailure.HOLD)
-        return Held(prefix, prefix.holdGeneration ?: throw hold, prefix.position ?: throw hold, prefix.markers ?: throw hold)
+        return Held(prefix, held(prefix.holdGeneration), held(prefix.position), held(prefix.markers))
     }
+
+    private fun <T : Any> held(value: T?): T = value ?: throw StoreRefusal(StoreFailure.HOLD)
 
     /** Evidence that does not even decode contradicts the witness just as much as evidence that decodes to something else. */
     private fun <T> contradicting(verify: () -> T): T =
@@ -84,7 +85,12 @@ internal class RecoveryEvidenceCommand(
                     holdGeneration = held.generation,
                     holdPosition = held.position,
                     markers = held.markers,
-                    participants = participants(chain, held.markers.metadata.store?.bindingId),
+                    participants =
+                        participants(
+                            chain,
+                            held.markers.metadata.store
+                                ?.bindingId,
+                        ),
                     manifestDigest = manifest,
                 ),
             )

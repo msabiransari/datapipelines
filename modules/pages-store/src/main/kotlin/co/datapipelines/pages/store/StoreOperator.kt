@@ -111,8 +111,7 @@ internal class StoreOperator(
         return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
     }
 
-    private fun migrateCommand() =
-        MigrateCommand(profile, authority, backend, environment, registry, publishPeers = ::publish)
+    private fun migrateCommand() = MigrateCommand(profile, authority, backend, environment, registry, publishPeers = ::publish)
 
     /** A format-1 registry admits nothing but the custodian-approved conversion. Every other command stays held. */
     private fun legacyRegistry(): LegacyRegistry? {
