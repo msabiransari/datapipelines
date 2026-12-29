@@ -21,6 +21,7 @@ import java.util.UUID
  * Direct `:modules:pages` PostgreSQL verification of `RecordService`, `EditorialRecordRepository`,
  * `EditorialBindingReader`, and `ContentStoreJournal.settlePeer` against P4's shipped `content-store/v1/install.sql`.
  */
+@Suppress("LargeClass")
 class EditorialRecordRepositoryPostgresTest {
     private val presentation = PagesPresentations.productionDefault(null)
     private val faqPinV1 = RecordShapePin(UUID.randomUUID(), 1, "FaqEntry", "a".repeat(64))
@@ -133,36 +134,32 @@ class EditorialRecordRepositoryPostgresTest {
         verifyWorkingPreview(service, store, actor, siteId, ids.first)
         verifyPublishedBindingAndErrors(service, store, siteId)
         verifySitemapAndSettlePeer(service, store, siteId)
-        verifyStreamingCompactUtf8OptionalAndStatementTimeout(service, store, actor, siteId)
+        verifyStreamingOptionalOverflow(service, store, actor, siteId)
+        verifyCompactUtf8Lookahead(service, store, siteId)
+        verifySitemapOverflowAndStatementTimeout(service, store, siteId)
     }
 
-    private fun verifyStreamingCompactUtf8OptionalAndStatementTimeout(
+    private fun verifyStreamingOptionalOverflow(
         service: RecordService,
         store: ProvisionedStore,
         actor: ScopedActor,
         siteId: UUID,
     ) {
-        // Store one ~7 KiB row in a separate type and read with maxSourceBytes = 128:
-        // incremental streaming aborts immediately without materializing the full row.
         val largeType = "big"
         val bigActor = actor.copy(recordType = largeType)
-        val largeQ = "L".repeat(3_500)
-        val largeA = "A".repeat(3_500)
         store.withWriter { db ->
             val ctx = writeCtx(db, store, faqV1)
-            val created = createFaq(service, bigActor, ctx, "k-big", "huge-row", largeQ, largeA, null)
+            val created = createFaq(service, bigActor, ctx, "k-big", "huge-row", "L".repeat(3_500), "A".repeat(3_500), null)
             service.execute(bigActor, RecordCommand.Publish(created.id, 1L), ctx)
         }
         store.withReader { db ->
             val reqQ = RecordBindingQuery(siteId, largeType, faqV1, listOf("question"), many = true, required = true, maxSourceBytes = 128L)
             shouldThrow<DatapipelinesException> { service.readPublished(db, store.schema, reqQ, presentation) }.code shouldBe
                 PagesErrorCodes.PAGE_BINDING_INVALID
-            // Optional binding source-byte overflow returns typed optional failure with zero partial rows.
             val optRes = service.readPublished(db, store.schema, reqQ.copy(required = false), presentation)
             optRes.optionalBindingFailed shouldBe true
             optRes.optionalFailureCode shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
             optRes.rows.shouldBeEmpty()
-            // Optional binding maxProjectedBytes overflow still throws 413 page.limit_exceeded (whole-page overflow).
             val projOver =
                 RecordBindingQuery(
                     siteId,
@@ -177,11 +174,13 @@ class EditorialRecordRepositoryPostgresTest {
             shouldThrow<DatapipelinesException> { service.readPublished(db, store.schema, projOver, presentation) }.code shouldBe
                 PagesErrorCodes.PAGE_LIMIT_EXCEEDED
         }
+    }
 
-        // Independent compact-UTF-8 calculation (verifying PostgreSQL jsonb::text separator whitespace is NOT charged):
-        // Stored rows in "faq": alpha -> {"answer":"A-alpha","question":"Q-alpha"} (40 compact bytes)
-        //                       beta  -> {"answer":"A-beta","question":"Q-beta"} (38 compact bytes)
-        // Lookahead on pageSize=1 charges BOTH alpha + beta = 78 compact bytes (whereas PG jsonb::text has 6 extra spaces = 84).
+    private fun verifyCompactUtf8Lookahead(
+        service: RecordService,
+        store: ProvisionedStore,
+        siteId: UUID,
+    ) {
         val independentSourceBytes =
             """{"answer":"A-alpha","question":"Q-alpha"}""".toByteArray(Charsets.UTF_8).size.toLong() +
                 """{"answer":"A-beta","question":"Q-beta"}""".toByteArray(Charsets.UTF_8).size.toLong()
@@ -207,15 +206,21 @@ class EditorialRecordRepositoryPostgresTest {
             fit.hasNext shouldBe true
             fit.sourceBytes shouldBe independentSourceBytes
             fit.projectedBytes shouldBe independentProjectedBytes
-
             shouldThrow<DatapipelinesException> {
                 service.readPublished(db, store.schema, fitQ.copy(maxSourceBytes = independentSourceBytes - 1L), presentation)
             }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
             shouldThrow<DatapipelinesException> {
                 service.readPublished(db, store.schema, fitQ.copy(maxProjectedBytes = independentProjectedBytes - 1L), presentation)
             }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+        }
+    }
 
-            // Sitemap complete-group URL and UTF-8 byte overflow returns emptyList(), 0L, complete = false.
+    private fun verifySitemapOverflowAndStatementTimeout(
+        service: RecordService,
+        store: ProvisionedStore,
+        siteId: UUID,
+    ) {
+        store.withReader { db ->
             val urlOver =
                 service.readPublishedSitemap(
                     db,

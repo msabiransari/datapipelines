@@ -40,6 +40,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+@Suppress("LargeClass")
 internal object PagesEditorialCoreScenarios {
     fun faqV1Json(name: String = "FaqEntry"): ByteArray =
         """
@@ -385,6 +386,7 @@ internal object PagesEditorialCoreScenarios {
         shouldThrow<IllegalStateException> { c.runAuthoringDisabledStartupCheck() }.message shouldContain "page"
     }
 
+    @Suppress("LongMethod")
     fun runSlugsReplayAndLiteralShadowing(tempDir: Path) {
         EditorialCluster(tempDir).use { c ->
             val store = c.provisionAndRegisterStore("slugs")
@@ -438,13 +440,14 @@ internal object PagesEditorialCoreScenarios {
             afterMalformedReplace.updatedBy shouldBe beforeMalformedReplace.updatedBy
 
             // Identical no-op replace preserves all four audit fields and pointers.
-            peerA.editorial.executeSession(
-                author,
-                c.workspaceId,
-                site.id,
-                "faq",
-                RecordCommand.Replace(rec.id, 1L, slug63, faqPin, mapOf("question" to "Q63", "answer" to "A63")),
-            ).editRevision shouldBe 1L
+            peerA.editorial
+                .executeSession(
+                    author,
+                    c.workspaceId,
+                    site.id,
+                    "faq",
+                    RecordCommand.Replace(rec.id, 1L, slug63, faqPin, mapOf("question" to "Q63", "answer" to "A63")),
+                ).editRevision shouldBe 1L
             peerA.editorial.getOperator(author, c.workspaceId, site.id, "faq", rec.id).updatedAt shouldBe beforeMalformedReplace.updatedAt
 
             peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(rec.id, 1L))
@@ -482,7 +485,7 @@ internal object PagesEditorialCoreScenarios {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyCompetingSlugAndPlantedInvalid(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -537,7 +540,8 @@ internal object PagesEditorialCoreScenarios {
             )
         runFreeSlugSaveVsPublishRace(c, peerA, peerB, author, siteId, faqPin, freeRec.id)
 
-        // Separate stored working_slug corruption vs stored JSONB value corruption on Publish, preserving prior publication + all 4 audit fields.
+        // Separate stored working_slug corruption vs stored JSONB value corruption on Publish,
+        // preserving prior publication and all 4 audit fields.
         val tbl = ContentStoreContract.qualified(store.schema, "content_record_revisions")
         val corruptSlugRec =
             peerA.editorial.executeSession(
@@ -608,7 +612,15 @@ internal object PagesEditorialCoreScenarios {
             peerB.editorial
                 .readPublicBinding(
                     c.workspaceId,
-                    RecordBindingQuery(siteId, "faq", faqShape, listOf("question"), many = false, required = true, slug = expectedPublishedSlug),
+                    RecordBindingQuery(
+                        siteId,
+                        "faq",
+                        faqShape,
+                        listOf("question"),
+                        many = false,
+                        required = true,
+                        slug = expectedPublishedSlug,
+                    ),
                     requireSiteEnabled = false,
                 ).rows
                 .single()
@@ -677,7 +689,7 @@ internal object PagesEditorialCoreScenarios {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyCreateReplayAfterEditAndArchive(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -768,7 +780,7 @@ internal object PagesEditorialCoreScenarios {
         }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyTwoPeerApplicationReadBoundaries(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -902,7 +914,16 @@ internal object PagesEditorialCoreScenarios {
         shouldThrow<DatapipelinesException> {
             peerB.editorial.readPublicBinding(
                 c.workspaceId,
-                RecordBindingQuery(site2Id, "faq", faqShape, listOf("question", "answer"), many = true, required = true, pageSize = 1, page = 1),
+                RecordBindingQuery(
+                    site2Id,
+                    "faq",
+                    faqShape,
+                    listOf("question", "answer"),
+                    many = true,
+                    required = true,
+                    pageSize = 1,
+                    page = 1,
+                ),
                 requireSiteEnabled = false,
             )
         }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID

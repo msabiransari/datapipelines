@@ -63,7 +63,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesEditorialPolicyScenarios {
     fun runIncompatibleReaderAndRestrictedSql(tempDir: Path) {
         // Three independent resettable fixtures over a pre-existing @1 published record:
@@ -179,7 +179,13 @@ internal object PagesEditorialPolicyScenarios {
                     peer.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Create("r1", faqPin, vals1, "k1"))
                 peer.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(rec.id, 1L))
                 val draftVals = mapOf("question" to draftValue, "answer" to "DraftA", "editor_note" to canary)
-                peer.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Replace(rec.id, 2L, "r1", faqPin, draftVals))
+                peer.editorial.executeSession(
+                    author,
+                    c.workspaceId,
+                    site.id,
+                    "faq",
+                    RecordCommand.Replace(rec.id, 2L, "r1", faqPin, draftVals),
+                )
 
                 // Restricted reader SQL while live published record holds BOTH non-null editor_note canary AND distinct working draft!
                 if (compatible) {
@@ -307,7 +313,7 @@ internal object PagesEditorialPolicyScenarios {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyCrossTypeRecordCeilingRace(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -377,12 +383,18 @@ internal object PagesEditorialPolicyScenarios {
         peerA.editorial.executeSession(author, c.workspaceId, siteId, winType, RecordCommand.Publish(winId, 1L))
         peerA.editorial.executeSession(author, c.workspaceId, siteId, winType, RecordCommand.Withdraw(winId, 2L))
         shouldThrow<DatapipelinesException> {
-            peerA.editorial.executeSession(author, c.workspaceId, siteId, "type-a", RecordCommand.Create("over-10k", faqPin, vals, "k-over"))
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "type-a",
+                RecordCommand.Create("over-10k", faqPin, vals, "k-over"),
+            )
         }.code shouldBe PagesErrorCodes.CONTENT_QUOTA
         peerA.editorial.executeSession(author, c.workspaceId, siteId, winType, RecordCommand.Archive(winId, 3L))
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyCrossTypeRevisionCeilingRace(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -393,8 +405,22 @@ internal object PagesEditorialPolicyScenarios {
         faqPin: RecordShapePin,
     ) {
         val initVals = mapOf("question" to "R1", "answer" to "R1")
-        val recA = peerA.editorial.executeSession(author, c.workspaceId, siteId, "type-a", RecordCommand.Create("ra", faqPin, initVals, "k-ra"))
-        val recB = peerA.editorial.executeSession(author, c.workspaceId, siteId, "type-b", RecordCommand.Create("rb", faqPin, initVals, "k-rb"))
+        val recA =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "type-a",
+                RecordCommand.Create("ra", faqPin, initVals, "k-ra"),
+            )
+        val recB =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "type-b",
+                RecordCommand.Create("rb", faqPin, initVals, "k-rb"),
+            )
         seedBulkRevisions(store, recA.id, faqPin, startRev = 2, count = 99_997) // 2 initial + 99,997 = 99,999 total!
 
         val opA = UUID.randomUUID()
@@ -472,7 +498,14 @@ internal object PagesEditorialPolicyScenarios {
         loseOp: UUID,
     ) {
         c.prefix().state shouldBe WorkspacePrefix.State.READY
-        val readySeq = checkNotNull(c.prefix().markers?.metadata?.committedSequence)
+        val readySeq =
+            checkNotNull(
+                c
+                    .prefix()
+                    .markers
+                    ?.metadata
+                    ?.committedSequence,
+            )
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             val j = ContentStoreJournal(db, store.schema)
             val w = j.readOperation(winOp).shouldNotBeNull()
@@ -573,7 +606,14 @@ internal object PagesEditorialPolicyScenarios {
         createV1: RecordCommand.Create,
         recV1Id: UUID,
     ) {
-        val seqBefore = checkNotNull(c.prefix().markers?.metadata?.committedSequence)
+        val seqBefore =
+            checkNotNull(
+                c
+                    .prefix()
+                    .markers
+                    ?.metadata
+                    ?.committedSequence,
+            )
         peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", createV1).let {
             it.replayed shouldBe true
             it.id shouldBe recV1Id
@@ -586,7 +626,11 @@ internal object PagesEditorialPolicyScenarios {
             val oldPinFresh = RecordCommand.Create("new-old-pin", v1, mapOf("question" to "Q", "answer" to "A"), "k-fresh")
             peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", oldPinFresh)
         }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
-        c.prefix().markers?.metadata?.committedSequence shouldBe seqBefore
+        c
+            .prefix()
+            .markers
+            ?.metadata
+            ?.committedSequence shouldBe seqBefore
 
         val v2Cmd = RecordCommand.Create("v2-slug", v2, mapOf("question" to "Q2", "answer" to "A2"), "k-v2")
         peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", v2Cmd).created shouldBe true
@@ -661,10 +705,29 @@ internal object PagesEditorialPolicyScenarios {
                 c.startPeer("a", editorialProtocolVersion = 2, verifyWriterInventoryOnStartup = true, policyPort = eligible)
             }.code shouldBe PagesErrorCodes.PAGE_REQUIREMENT_MISSING
 
-            // Two enrolled peers without real EditorialRecordService (and with wrong protocol 2) refuse enableSite before sites.enabled write.
-            val peerAMissing = c.startPeer("a", installEditorialWriter = false, verifyWriterInventoryOnStartup = false, policyPort = eligible)
-            val peerBMissing = c.startPeer("b", installEditorialWriter = false, verifyWriterInventoryOnStartup = false, policyPort = eligible)
-            val peerBWrongProto = c.startPeer("b", editorialProtocolVersion = 2, verifyWriterInventoryOnStartup = false, policyPort = eligible)
+            // Two enrolled peers without real EditorialRecordService (and with wrong protocol 2)
+            // refuse enableSite before sites.enabled write.
+            val peerAMissing =
+                c.startPeer(
+                    "a",
+                    installEditorialWriter = false,
+                    verifyWriterInventoryOnStartup = false,
+                    policyPort = eligible,
+                )
+            val peerBMissing =
+                c.startPeer(
+                    "b",
+                    installEditorialWriter = false,
+                    verifyWriterInventoryOnStartup = false,
+                    policyPort = eligible,
+                )
+            val peerBWrongProto =
+                c.startPeer(
+                    "b",
+                    editorialProtocolVersion = 2,
+                    verifyWriterInventoryOnStartup = false,
+                    policyPort = eligible,
+                )
             val author = c.seedUser(WorkspaceRole.AUTHOR)
             val site = peerAMissing.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peerAMissing, store, site)
@@ -673,9 +736,11 @@ internal object PagesEditorialPolicyScenarios {
                 shouldThrow<DatapipelinesException> { p.siteCommands.enableSite(c.workspaceId, site.id, rev1) }.code shouldBe
                     PagesErrorCodes.PAGE_REQUIREMENT_MISSING
             }
-            EditorialMetaDb.runtimeJdbc.queryForObject("SELECT enabled FROM sites WHERE id = ?", Boolean::class.java, site.id) shouldBe false
+            EditorialMetaDb.runtimeJdbc.queryForObject("SELECT enabled FROM sites WHERE id = ?", Boolean::class.java, site.id) shouldBe
+                false
 
-            // Restoring real EditorialRecordService on both peers admits startup, enableSite, and a real persisted Create read back on Peer B.
+            // Restoring real EditorialRecordService on both peers admits startup, enableSite,
+            // and a real persisted Create read back on Peer B.
             val peerA = c.startPeer("a", installEditorialWriter = true, policyPort = eligible)
             val peerB = c.startPeer("b", installEditorialWriter = true, policyPort = eligible)
             val revEnabled = peerA.siteCommands.enableSite(c.workspaceId, site.id, rev1)
@@ -687,7 +752,7 @@ internal object PagesEditorialPolicyScenarios {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyFullRolesMatrixAndGrantRevocation(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -716,21 +781,28 @@ internal object PagesEditorialPolicyScenarios {
                     RecordCommand.Create("role-$idx", faqPin, mapOf("question" to "Q$idx", "answer" to "A$idx"), "kr-$idx"),
                 )
             peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id).createdBy shouldBe principal.userId.toString()
-            peerB.editorial.listOperator(principal, c.workspaceId, siteId, "faq").items.any { it.id == created.id } shouldBe true
+            peerB.editorial
+                .listOperator(principal, c.workspaceId, siteId, "faq")
+                .items
+                .any { it.id == created.id } shouldBe true
             peerB.editorial.readWorkingPreview(principal, c.workspaceId, previewQ, { true }, { true }).rows.any {
                 it.recordId == created.id
             } shouldBe true
-            peerA.editorial.executeSession(
-                principal,
-                c.workspaceId,
-                siteId,
-                "faq",
-                RecordCommand.Replace(created.id, 1L, "role-$idx", faqPin, mapOf("question" to "Q${idx}b", "answer" to "A${idx}b")),
-            ).editRevision shouldBe 2L
-            peerA.editorial.executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Publish(created.id, 2L))
+            peerA.editorial
+                .executeSession(
+                    principal,
+                    c.workspaceId,
+                    siteId,
+                    "faq",
+                    RecordCommand.Replace(created.id, 1L, "role-$idx", faqPin, mapOf("question" to "Q${idx}b", "answer" to "A${idx}b")),
+                ).editRevision shouldBe 2L
+            peerA.editorial
+                .executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Publish(created.id, 2L))
                 .publishedRevision shouldBe 2L
-            peerA.editorial.executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Withdraw(created.id, 3L))
-                .publishedRevision.shouldBeNull()
+            peerA.editorial
+                .executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Withdraw(created.id, 3L))
+                .publishedRevision
+                .shouldBeNull()
             peerA.editorial.executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Archive(created.id, 4L))
             peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id).archived shouldBe true
         }
@@ -745,11 +817,27 @@ internal object PagesEditorialPolicyScenarios {
                 RecordCommand.Create("live-role", faqPin, mapOf("question" to "QL", "answer" to "AL"), "kr-live"),
             )
         peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(live.id, 1L))
-        val seqBeforeDenied = checkNotNull(c.prefix().markers?.metadata?.committedSequence)
+        val seqBeforeDenied =
+            checkNotNull(
+                c
+                    .prefix()
+                    .markers
+                    ?.metadata
+                    ?.committedSequence,
+            )
 
         // Denied member roles (viewer, promoter) fail across ALL rows with 0 effects & 0 operation rows.
         for (denied in listOf(viewer, promoter)) {
-            assertAllActionsDenied(peerA, denied, c.workspaceId, siteId, live.id, faqPin, previewQ, EditorialSessionAuthority.AUTH_FORBIDDEN)
+            assertAllActionsDenied(
+                peerA,
+                denied,
+                c.workspaceId,
+                siteId,
+                live.id,
+                faqPin,
+                previewQ,
+                EditorialSessionAuthority.AUTH_FORBIDDEN,
+            )
         }
         // Denied non-session channels & kinds fail across ALL rows with 0 effects & 0 operation rows.
         val deniedChannels =
@@ -775,7 +863,11 @@ internal object PagesEditorialPolicyScenarios {
                 EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
             )
         }
-        c.prefix().markers?.metadata?.committedSequence shouldBe seqBeforeDenied
+        c
+            .prefix()
+            .markers
+            ?.metadata
+            ?.committedSequence shouldBe seqBeforeDenied
 
         val revoked = AtomicBoolean(false)
         shouldThrow<DatapipelinesException> {
@@ -811,7 +903,8 @@ internal object PagesEditorialPolicyScenarios {
         previewQ: RecordBindingQuery,
         expectedCode: String,
     ) {
-        shouldThrow<DatapipelinesException> { peer.editorial.listOperator(principal, workspaceId, siteId, "faq") }.code shouldBe expectedCode
+        shouldThrow<DatapipelinesException> { peer.editorial.listOperator(principal, workspaceId, siteId, "faq") }.code shouldBe
+            expectedCode
         shouldThrow<DatapipelinesException> { peer.editorial.getOperator(principal, workspaceId, siteId, "faq", liveId) }.code shouldBe
             expectedCode
         shouldThrow<DatapipelinesException> {
@@ -898,8 +991,10 @@ internal object PagesEditorialPolicyScenarios {
         }
     }
 
+    @Suppress("LongMethod")
     private fun verifyUnhealthyStoreAndZeroMemberWitnessRefusal(dir: Path) {
-        // (i) Unhealthy/disposed content store refuses bound shape discard and purge (503 page.unavailable), shape stays RELEASED on Peer B.
+        // (i) Unhealthy/disposed content store refuses bound shape discard and purge (503),
+        // keeping the shape RELEASED on Peer B.
         EditorialCluster(dir.resolve("disposed")).use { c ->
             val store = c.provisionAndRegisterStore("unhlth")
             val peerA = c.startPeer("a")
@@ -972,6 +1067,7 @@ internal object PagesEditorialPolicyScenarios {
         }
     }
 
+    @Suppress("LongMethod")
     private fun verifyNeverEnrolledStockDiscardAndPurgeWithPinRaces() {
         val stockWs = UUID.randomUUID()
         val actorId = UUID.randomUUID()

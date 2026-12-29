@@ -342,7 +342,11 @@ class EditorialBindingReader(
         if (deadlineNanos == Long.MAX_VALUE) return
         val leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
         if (leftMs <= 0L) readUnavailable()
-        val secs = ((leftMs + 999L) / 1000L).coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val secs =
+            ((leftMs + MILLIS_ROUNDING_PAD) / MILLIS_PER_SECOND)
+                .coerceAtLeast(1L)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
         st.queryTimeout = secs
     }
 
@@ -367,5 +371,7 @@ class EditorialBindingReader(
     private companion object {
         const val STREAM_FETCH_SIZE = 32
         const val STREAM_BUFFER_SIZE = 4_096
+        const val MILLIS_ROUNDING_PAD = 999L
+        const val MILLIS_PER_SECOND = 1_000L
     }
 }

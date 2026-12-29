@@ -241,6 +241,7 @@ internal data class CliRunResult(
 )
 
 /** Isolated two-peer enrolled DP Pages cluster sharing [EditorialMetaDb] with its own witness, store & cleanup. */
+@Suppress("LargeClass")
 internal class EditorialCluster(
     private val root: Path,
     val authoring: Boolean = true,
@@ -504,7 +505,7 @@ internal class EditorialCluster(
         )
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun assemblePeerNode(
         name: String,
         startup: EnrolledStartup,

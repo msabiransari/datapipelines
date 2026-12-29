@@ -250,7 +250,9 @@ class EditorShapeMappingService(
         reservation: WorkspaceReservation,
         req: MappingRequest,
     ): List<LiveRecordRevision> {
-        val contentStore = reservation.predecessor.markers.content?.store ?: return emptyList()
+        val contentStore =
+            reservation.predecessor.markers.content
+                ?.store ?: return emptyList()
         val stores = contentStores ?: unavailable()
         val binding = stores.activeBinding(req.workspaceId)?.takeIf { it.bindingId == contentStore.bindingId } ?: unavailable()
         val leftMs = remainingMs(req.deadlineNanos)
@@ -351,7 +353,9 @@ class EditorShapeMappingService(
         workspaceId: UUID,
         probeDeadline: Long,
     ): OperationOutcome? {
-        val priorStore = reservation.predecessor.markers.content?.store ?: return null
+        val priorStore =
+            reservation.predecessor.markers.content
+                ?.store ?: return null
         val stores = contentStores ?: unavailable()
         val binding = stores.activeBinding(workspaceId)?.takeIf { it.bindingId == priorStore.bindingId } ?: unavailable()
         return try {

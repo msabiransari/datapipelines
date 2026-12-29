@@ -408,7 +408,7 @@ internal object PagesEditorialRaceScenarios {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyAllRecordMutationAndCancelInterrupts(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -426,7 +426,7 @@ internal object PagesEditorialRaceScenarios {
                 EditorialHooks(
                     afterContentCommit = {
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                        throw IllegalStateException("Crash after content commit")
+                        error("Crash after content commit")
                     },
                 )
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opContent)
@@ -448,21 +448,33 @@ internal object PagesEditorialRaceScenarios {
                 EditorialHooks(
                     afterMetadataCommit = {
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                        throw IllegalStateException("Crash after metadata commit")
+                        error("Crash after metadata commit")
                     },
                 )
-            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(committedId, 1L), hooks = hook, operationId = opMeta)
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "faq",
+                RecordCommand.Publish(committedId, 1L),
+                hooks = hook,
+                operationId = opMeta,
+            )
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         readSiteOperationOutcome(c.workspaceId, opMeta) shouldBe "COMMITTED"
-        peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", committedId).published.shouldNotBeNull().revision shouldBe 1L
+        peerB.editorial
+            .getOperator(author, c.workspaceId, siteId, "faq", committedId)
+            .published
+            .shouldNotBeNull()
+            .revision shouldBe 1L
 
         // 3. Applied record mutation interrupt afterWitnessReady (lost reply): witness already READY & true publishedRevision persisted!
         val opReady = UUID.randomUUID()
         shouldThrow<IllegalStateException> {
             val cmd = RecordCommand.Replace(committedId, 2L, "post-int", faqPin, mapOf("question" to "PI2", "answer" to "PI2"))
-            val hook = EditorialHooks(afterWitnessReady = { throw IllegalStateException("Lost reply after READY") })
+            val hook = EditorialHooks(afterWitnessReady = { error("Lost reply after READY") })
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opReady)
         }
         c.prefix().state shouldBe WorkspacePrefix.State.READY
@@ -479,7 +491,7 @@ internal object PagesEditorialRaceScenarios {
                 EditorialHooks(
                     afterOwningCancelCommit = {
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                        throw IllegalStateException("Crash after owning cancel commit")
+                        error("Crash after owning cancel commit")
                     },
                 )
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel1)
@@ -499,7 +511,7 @@ internal object PagesEditorialRaceScenarios {
                 EditorialHooks(
                     afterPeerCancelCommit = {
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                        throw IllegalStateException("Crash after peer cancel commit")
+                        error("Crash after peer cancel commit")
                     },
                 )
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel2)

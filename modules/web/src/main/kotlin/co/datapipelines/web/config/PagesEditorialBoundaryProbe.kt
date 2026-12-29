@@ -73,6 +73,7 @@ class PagesEditorialBoundaryProbe private constructor(
 
     companion object {
         private const val ROLE_PASSWORD = "p"
+        private const val SCHEMA_SUFFIX_LEN = 8
         private const val SHAPE_JSON =
             """{"name":"SampleEntry","fields":[""" +
                 """{"id":"question","label":"Question","type":"STRING","nullable":false},""" +
@@ -98,7 +99,7 @@ class PagesEditorialBoundaryProbe private constructor(
                     .randomUUID()
                     .toString()
                     .replace("-", "")
-                    .take(8)
+                    .take(SCHEMA_SUFFIX_LEN)
             val schema = "cs_brw_$suffix"
             val readerRole = "dp_r_brw_$suffix"
             val writerRole = "dp_w_brw_$suffix"
@@ -112,22 +113,22 @@ class PagesEditorialBoundaryProbe private constructor(
             val pin = RecordShapePin(UUID.randomUUID(), 1, "SampleEntry", digest)
             val shape = EditorialValidation.decodeShape(pin, SHAPE_JSON.toByteArray(), presentation)
             val probe = PagesEditorialBoundaryProbe(jdbcUrl, adminUser, adminPass, schema, readerRole, writerRole, siteId, shape)
-            try {
-                recordService.counters.reset()
-                executeCalibrationCalls(recordService, probe, workspaceId, bindingId, siteId, shape, presentation)
-                check(recordService.counters.writes.get() > 0L) { "Calibration expected writes > 0 from real RecordService.execute" }
-                check(recordService.counters.workingReads.get() > 0L) {
-                    "Calibration expected workingReads > 0 from real RecordService.readWorkingPreview"
+            val calibrated =
+                runCatching {
+                    recordService.counters.reset()
+                    executeCalibrationCalls(recordService, probe, workspaceId, bindingId, siteId, shape, presentation)
+                    check(recordService.counters.writes.get() > 0L) { "Calibration expected writes > 0 from real RecordService.execute" }
+                    check(recordService.counters.workingReads.get() > 0L) {
+                        "Calibration expected workingReads > 0 from real RecordService.readWorkingPreview"
+                    }
+                    check(recordService.counters.publishedReads.get() > 0L) {
+                        "Calibration expected publishedReads > 0 from real RecordService.readPublished"
+                    }
+                    recordService.counters.reset()
+                    probe
                 }
-                check(recordService.counters.publishedReads.get() > 0L) {
-                    "Calibration expected publishedReads > 0 from real RecordService.readPublished"
-                }
-                recordService.counters.reset()
-                return probe
-            } catch (failure: Throwable) {
-                runCatching { probe.close() }
-                throw failure
-            }
+            calibrated.onFailure { runCatching { probe.close() } }
+            return calibrated.getOrThrow()
         }
 
         @Suppress("LongParameterList")

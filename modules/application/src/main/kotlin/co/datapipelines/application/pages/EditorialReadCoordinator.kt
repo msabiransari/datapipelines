@@ -351,26 +351,32 @@ internal class EditorialReadCoordinator(
         requireSiteEnabled: Boolean,
     ): Triple<WorkspaceReadPin, WorkspacePrefix, ContentStoreBinding> {
         while (true) {
-            val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
-            val pin =
-                try {
-                    continuity.pin(scope.workspaceId)
-                } catch (_: WitnessHeadChangedException) {
-                    checkDeadline(deadlineNanos)
-                    continue
-                } catch (e: DatapipelinesException) {
-                    if (e.code != PagesErrorCodes.PAGE_UNAVAILABLE) throw e
-                    hooks.onPendingWait()
-                    checkDeadline(deadlineNanos)
-                    continue
-                }
-            if (pin.ready?.head != prefix.position) {
-                checkDeadline(deadlineNanos)
-                continue
-            }
-            val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
-            return Triple(pin, prefix, binding)
+            tryPinBoundSiteOnce(scope, siteId, deadlineNanos, hooks, requireSiteEnabled)?.let { return it }
+            checkDeadline(deadlineNanos)
         }
+    }
+
+    private fun tryPinBoundSiteOnce(
+        scope: ContinuityScope,
+        siteId: UUID,
+        deadlineNanos: Long,
+        hooks: EditorialHooks,
+        requireSiteEnabled: Boolean,
+    ): Triple<WorkspaceReadPin, WorkspacePrefix, ContentStoreBinding>? {
+        val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
+        val pin =
+            try {
+                continuity.pin(scope.workspaceId)
+            } catch (_: WitnessHeadChangedException) {
+                return null
+            } catch (e: DatapipelinesException) {
+                if (e.code != PagesErrorCodes.PAGE_UNAVAILABLE) throw e
+                hooks.onPendingWait()
+                return null
+            }
+        if (pin.ready?.head != prefix.position) return null
+        val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
+        return Triple(pin, prefix, binding)
     }
 
     private fun loadTrustedPreviewMeta(

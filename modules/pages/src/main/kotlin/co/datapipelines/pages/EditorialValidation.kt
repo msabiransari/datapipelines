@@ -20,6 +20,7 @@ import java.util.UUID
  * Closed editorial body validation, canonical create-receipt digesting, and shape compatibility checks
  * (B 88–90, 133–135, 255, 359, 378; I 179, 305–307; P5 A1–A3).
  */
+@Suppress("TooManyFunctions")
 object EditorialValidation {
     /** Effective JSON container nesting ceiling shared by wire and programmatic submissions (= 64). */
     val MAX_WIRE_NESTING_DEPTH: Int = minOf(RequestLimits.MAX_NESTING_DEPTH, StructuredBodyLimits.MAX_DEPTH)
@@ -89,15 +90,15 @@ object EditorialValidation {
             is StructuredBodyDecoding.Decoded -> {
                 val members =
                     (decoded.body as? StructuredBody.ObjectRoot)?.members
-                        ?: invalidJson("Body must be one JSON object")
+                        ?: EditorialWireHelpers.invalidJson("Body must be one JSON object")
                 members to counter.bytesRead
             }
 
             is StructuredBodyDecoding.Refused -> {
                 if (decoded.refusal.reason == StructuredBodyRefusalReason.TOO_MANY_BYTES) {
-                    payloadTooLarge(maxBytes)
+                    EditorialWireHelpers.payloadTooLarge(maxBytes)
                 }
-                invalidJson("Body refused: ${decoded.refusal.reason.wire}")
+                EditorialWireHelpers.invalidJson("Body refused: ${decoded.refusal.reason.wire}")
             }
         }
     }
@@ -110,10 +111,11 @@ object EditorialValidation {
         maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
     ): RecordCommand.Create {
         val (root, byteCount) = decodeStrictJsonObjectStream(rawUtf8, maxBytes)
-        requireClosedEnvelopeKeys(root, createEnvelopeKeys)
-        val slug = root["slug"] as? String ?: invalidField("slug", "slug must be a string")
-        val shapeRef = root["shape_version"] as? String ?: invalidField("shape_version", "shape_version must be a string")
-        val values = extractValuesMap(root["values"])
+        EditorialWireHelpers.requireClosedEnvelopeKeys(root, createEnvelopeKeys)
+        val slug = root["slug"] as? String ?: EditorialWireHelpers.invalidField("slug", "slug must be a string")
+        val shapeRef =
+            root["shape_version"] as? String ?: EditorialWireHelpers.invalidField("shape_version", "shape_version must be a string")
+        val values = EditorialWireHelpers.extractValuesMap(root["values"])
         return RecordCommand.Create(
             slug = slug,
             shapeVersion = resolveShape(shapeRef),
@@ -131,11 +133,12 @@ object EditorialValidation {
         maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
     ): RecordCommand.Replace {
         val (root, byteCount) = decodeStrictJsonObjectStream(rawUtf8, maxBytes)
-        requireClosedEnvelopeKeys(root, replaceEnvelopeKeys)
-        val expectedRev = extractExpectedRevision(root["expected_revision"])
-        val slug = root["slug"] as? String ?: invalidField("slug", "slug must be a string")
-        val shapeRef = root["shape_version"] as? String ?: invalidField("shape_version", "shape_version must be a string")
-        val values = extractValuesMap(root["values"])
+        EditorialWireHelpers.requireClosedEnvelopeKeys(root, replaceEnvelopeKeys)
+        val expectedRev = EditorialWireHelpers.extractExpectedRevision(root["expected_revision"])
+        val slug = root["slug"] as? String ?: EditorialWireHelpers.invalidField("slug", "slug must be a string")
+        val shapeRef =
+            root["shape_version"] as? String ?: EditorialWireHelpers.invalidField("shape_version", "shape_version must be a string")
+        val values = EditorialWireHelpers.extractValuesMap(root["values"])
         return RecordCommand.Replace(
             recordId = recordId,
             expectedRevision = expectedRev,
@@ -179,14 +182,14 @@ object EditorialValidation {
                     return
                 }
             }
-        if (wireBytes != null && wireBytes > maxBytes) payloadTooLarge(maxBytes)
+        if (wireBytes != null && wireBytes > maxBytes) EditorialWireHelpers.payloadTooLarge(maxBytes)
         val limits = StructuredBodyLimits(maxBytes, MAX_WIRE_NESTING_DEPTH)
-        val canonicalEstimate = boundedCanonicalByteEstimate(envelope, maxBytes)
-        if (canonicalEstimate > maxBytes) payloadTooLarge(maxBytes)
+        val canonicalEstimate = EditorialWireHelpers.boundedCanonicalByteEstimate(envelope, maxBytes)
+        if (canonicalEstimate > maxBytes) EditorialWireHelpers.payloadTooLarge(maxBytes)
         val structuralRefusal = limits.refusalOf(envelope)
         if (structuralRefusal != null) {
-            if (structuralRefusal == StructuredBodyRefusalReason.TOO_MANY_BYTES) payloadTooLarge(maxBytes)
-            invalidJson("Submission refused: ${structuralRefusal.wire}")
+            if (structuralRefusal == StructuredBodyRefusalReason.TOO_MANY_BYTES) EditorialWireHelpers.payloadTooLarge(maxBytes)
+            EditorialWireHelpers.invalidJson("Submission refused: ${structuralRefusal.wire}")
         }
     }
 
@@ -344,12 +347,12 @@ object EditorialValidation {
     ) {
         val allowedPublic = shape.publicIds.toSet()
         for (fieldId in selectedFields) {
-            if (fieldId !in allowedPublic) bindingInvalid("Requested field '$fieldId' not in public projection")
+            if (fieldId !in allowedPublic) EditorialWireHelpers.bindingInvalid("Requested field '$fieldId' not in public projection")
             val field = shape.fieldMap.getValue(fieldId)
             when (val check = presentation.validateField(field, shape.fields)) {
                 FieldCheck.Valid, FieldCheck.LocalCurrencyMissing -> Unit
-                is FieldCheck.InvalidDescriptor -> bindingInvalid(check.message)
-                FieldCheck.LimitExceeded -> bindingInvalid("Display scale limit")
+                is FieldCheck.InvalidDescriptor -> EditorialWireHelpers.bindingInvalid(check.message)
+                FieldCheck.LimitExceeded -> EditorialWireHelpers.bindingInvalid("Display scale limit")
             }
         }
     }
@@ -652,74 +655,6 @@ object EditorialValidation {
         }
     }
 
-    private fun requireClosedEnvelopeKeys(
-        root: Map<String, Any?>,
-        allowed: Set<String>,
-    ) {
-        val unknown = root.keys - allowed
-        if (unknown.isNotEmpty()) invalidField(unknown.first(), "Unknown top-level key '${unknown.first()}'")
-        val missing = allowed - root.keys
-        if (missing.isNotEmpty()) invalidField(missing.first(), "Missing required top-level key '${missing.first()}'")
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun extractValuesMap(raw: Any?): Map<String, Any?> {
-        val map = raw as? Map<*, *> ?: invalidField("/values", "values must be a JSON object")
-        val out = LinkedHashMap<String, Any?>(map.size)
-        map.forEach { (k, v) ->
-            val key = k as? String ?: invalidField("/values", "values keys must be strings")
-            out[key] = v
-        }
-        return out
-    }
-
-    private fun extractExpectedRevision(raw: Any?): Long {
-        val value =
-            when (raw) {
-                is Long -> raw
-                is Int -> raw.toLong()
-                else -> invalidField("expected_revision", "expected_revision must be a positive integer")
-            }
-        if (value <= 0L) invalidField("expected_revision", "expected_revision must be positive")
-        return value
-    }
-
-    private fun boundedCanonicalByteEstimate(
-        root: Any?,
-        limit: Long,
-    ): Long {
-        val stack = ArrayDeque<Any?>()
-        stack.addLast(root)
-        var bytes = 0L
-        while (stack.isNotEmpty()) {
-            when (val cur = stack.removeLast()) {
-                is Map<*, *> -> {
-                    bytes += 2L
-                    cur.forEach { (k, v) ->
-                        bytes += (k as? String)?.toByteArray(Charsets.UTF_8)?.size?.toLong()?.plus(3L) ?: 3L
-                        if (bytes > limit) return bytes
-                        stack.addLast(v)
-                    }
-                }
-
-                is List<*> -> {
-                    bytes += 2L
-                    cur.forEach { stack.addLast(it) }
-                }
-
-                is String -> {
-                    bytes += cur.toByteArray(Charsets.UTF_8).size.toLong() + 2L
-                }
-
-                else -> {
-                    bytes += 1L
-                }
-            }
-            if (bytes > limit) return bytes
-        }
-        return bytes
-    }
-
     private class ByteCountingInputStream(
         private val delegate: InputStream,
     ) : InputStream() {
@@ -743,23 +678,6 @@ object EditorialValidation {
         }
     }
 
-    private fun payloadTooLarge(maxBytes: Long): Nothing =
-        throw DatapipelinesException(
-            PagesErrorCodes.PAGE_LIMIT_EXCEEDED,
-            "Editorial payload exceeds max-request-bytes ($maxBytes)",
-            mapOf("setting" to "max-request-bytes", "limit" to maxBytes),
-        )
-
-    private fun invalidJson(message: String): Nothing =
-        throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
-
-    private fun invalidField(
-        path: String,
-        message: String,
-    ): Nothing = throw EditorialValidationException(listOf(RecordIssue(path, PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
-
-    private fun bindingInvalid(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, message)
-
     private const val BUFFER_SIZE = 8_192
 
     private object EmptyShapeResolver : DesignResolver {
@@ -779,4 +697,112 @@ object EditorialValidation {
 
         override fun read(request: ReadRequest): ReadOutcome = ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "No reader")
     }
+}
+
+private object EditorialWireHelpers {
+    private const val CONTAINER_OVERHEAD_BYTES = 2L
+    private const val KEY_QUOTES_COLON_BYTES = 3L
+    private const val STRING_QUOTES_BYTES = 2L
+    private const val SCALAR_MIN_BYTES = 1L
+
+    fun requireClosedEnvelopeKeys(
+        root: Map<String, Any?>,
+        allowed: Set<String>,
+    ) {
+        val unknown = root.keys - allowed
+        if (unknown.isNotEmpty()) invalidField(unknown.first(), "Unknown top-level key '${unknown.first()}'")
+        val missing = allowed - root.keys
+        if (missing.isNotEmpty()) invalidField(missing.first(), "Missing required top-level key '${missing.first()}'")
+    }
+
+    fun extractValuesMap(raw: Any?): Map<String, Any?> {
+        val map = raw as? Map<*, *> ?: invalidField("/values", "values must be a JSON object")
+        val out = LinkedHashMap<String, Any?>(map.size)
+        map.forEach { (k, v) ->
+            val key = k as? String ?: invalidField("/values", "values keys must be strings")
+            out[key] = v
+        }
+        return out
+    }
+
+    fun extractExpectedRevision(raw: Any?): Long {
+        val value =
+            when (raw) {
+                is Long -> raw
+                is Int -> raw.toLong()
+                else -> invalidField("expected_revision", "expected_revision must be a positive integer")
+            }
+        if (value <= 0L) invalidField("expected_revision", "expected_revision must be positive")
+        return value
+    }
+
+    fun boundedCanonicalByteEstimate(
+        root: Any?,
+        limit: Long,
+    ): Long {
+        val stack = ArrayDeque<Any?>()
+        stack.addLast(root)
+        var bytes = 0L
+        while (stack.isNotEmpty()) {
+            bytes += estimateNode(stack.removeLast(), stack, limit - bytes)
+            if (bytes > limit) return bytes
+        }
+        return bytes
+    }
+
+    private fun estimateNode(
+        cur: Any?,
+        stack: ArrayDeque<Any?>,
+        remaining: Long,
+    ): Long =
+        when (cur) {
+            is Map<*, *> -> {
+                estimateMap(cur, stack, remaining)
+            }
+
+            is List<*> -> {
+                cur.forEach { stack.addLast(it) }
+                CONTAINER_OVERHEAD_BYTES
+            }
+
+            is String -> {
+                cur.toByteArray(Charsets.UTF_8).size.toLong() + STRING_QUOTES_BYTES
+            }
+
+            else -> {
+                SCALAR_MIN_BYTES
+            }
+        }
+
+    private fun estimateMap(
+        map: Map<*, *>,
+        stack: ArrayDeque<Any?>,
+        remaining: Long,
+    ): Long {
+        var added = CONTAINER_OVERHEAD_BYTES
+        for ((k, v) in map) {
+            val keyBytes = (k as? String)?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+            added += keyBytes + KEY_QUOTES_COLON_BYTES
+            if (added > remaining) return added
+            stack.addLast(v)
+        }
+        return added
+    }
+
+    fun payloadTooLarge(maxBytes: Long): Nothing =
+        throw DatapipelinesException(
+            PagesErrorCodes.PAGE_LIMIT_EXCEEDED,
+            "Editorial payload exceeds max-request-bytes ($maxBytes)",
+            mapOf("setting" to "max-request-bytes", "limit" to maxBytes),
+        )
+
+    fun invalidJson(message: String): Nothing =
+        throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
+
+    fun invalidField(
+        path: String,
+        message: String,
+    ): Nothing = throw EditorialValidationException(listOf(RecordIssue(path, PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
+
+    fun bindingInvalid(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, message)
 }

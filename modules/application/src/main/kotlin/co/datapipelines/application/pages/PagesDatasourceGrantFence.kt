@@ -13,6 +13,7 @@ class PagesDatasourceGrantFence(
 ) : DatasourceGrantFence,
     PagesWriterAdapter {
     override val adapterId: String = PagesWriterInventory.DATASOURCE_GRANTS
+
     override fun <T : Any> around(
         datasourceName: String,
         workspaceId: UUID,

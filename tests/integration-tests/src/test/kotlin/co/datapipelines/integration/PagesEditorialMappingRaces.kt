@@ -47,13 +47,14 @@ internal object PagesEditorialMappingRaces {
             val revArt = peerA.mapping.setMapping(c.workspaceId, site.id, "articles", revMap, faqV1)
             val revSwitched = verifyMappingOrder1(c, peerA, peerB, author, site.id, revArt, faqV1, faqV2)
             verifyMappingOrder2(c, peerA, peerB, author, site.id, revSwitched, faqV2, incompat)
-            val revLiveTo = verifyLiveMappingOwnerThroughCreateDeadline(c, peerA, peerB, store, author, site.id, revSwitched, faqV1, incompat)
+            val revLiveTo =
+                verifyLiveMappingOwnerThroughCreateDeadline(c, peerA, peerB, store, author, site.id, revSwitched, faqV1, incompat)
             verifyMetadataFirstMappingSweep(c, peerA, peerB, store, site.id, revLiveTo, incompat)
             verifyMappingPostCommitAndCancelInterrupts(c, peerA, peerB, store, site.id, revLiveTo, faqV1, incompat)
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyCompetingPublishedSlugPostReservationLoser(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -118,16 +119,19 @@ internal object PagesEditorialMappingRaces {
             val res1 = f1.get(10, TimeUnit.SECONDS)
             val res2 = f2.get(10, TimeUnit.SECONDS)
             (res1.isSuccess != res2.isSuccess) shouldBe true
-            val (winOp, loseOp, winId, loseId) =
-                if (res1.isSuccess) {
-                    listOf(op1, op2, r1.id, r2.id)
-                } else {
-                    listOf(op2, op1, r2.id, r1.id)
-                }
+            val (winOp, loseOp) = if (res1.isSuccess) op1 to op2 else op2 to op1
+            val (winId, loseId) = if (res1.isSuccess) r1.id to r2.id else r2.id to r1.id
             val loserEx = (if (res1.isFailure) res1 else res2).exceptionOrNull() as DatapipelinesException
             loserEx.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
             c.prefix().state shouldBe WorkspacePrefix.State.READY
-            val readySeq = checkNotNull(c.prefix().markers?.metadata?.committedSequence)
+            val readySeq =
+                checkNotNull(
+                    c
+                        .prefix()
+                        .markers
+                        ?.metadata
+                        ?.committedSequence,
+                )
             peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
                 val j = ContentStoreJournal(db, store.schema)
                 val wOp = j.readOperation(winOp).shouldNotBeNull()
@@ -138,14 +142,21 @@ internal object PagesEditorialMappingRaces {
             }
             PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, winOp) shouldBe "COMMITTED"
             PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, loseOp) shouldBe "CANCELLED"
-            peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", winId).published.shouldNotBeNull().slug shouldBe "slug-race"
-            peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", loseId).published.shouldBeNull()
+            peerB.editorial
+                .getOperator(author, c.workspaceId, siteId, "faq", winId)
+                .published
+                .shouldNotBeNull()
+                .slug shouldBe "slug-race"
+            peerB.editorial
+                .getOperator(author, c.workspaceId, siteId, "faq", loseId)
+                .published
+                .shouldBeNull()
         } finally {
             pool.shutdownNow()
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyLiveMappingOwnerThroughCreateDeadline(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -230,7 +241,7 @@ internal object PagesEditorialMappingRaces {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyMappingPostCommitAndCancelInterrupts(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -254,7 +265,7 @@ internal object PagesEditorialMappingRaces {
                     EditorMappingHooks(
                         afterMetadataCommit = {
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            throw IllegalStateException("Interrupt after metadata commit")
+                            error("Interrupt after metadata commit")
                         },
                     ),
                 operationId = opMeta,
@@ -280,7 +291,7 @@ internal object PagesEditorialMappingRaces {
                     EditorMappingHooks(
                         afterContentCommit = {
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            throw IllegalStateException("Interrupt after content commit")
+                            error("Interrupt after content commit")
                         },
                     ),
                 operationId = opContent,
@@ -301,7 +312,7 @@ internal object PagesEditorialMappingRaces {
                 "int-ready",
                 revSite + 2L,
                 faqV1,
-                hooks = EditorMappingHooks(afterWitnessReady = { throw IllegalStateException("Lost reply after READY") }),
+                hooks = EditorMappingHooks(afterWitnessReady = { error("Lost reply after READY") }),
                 operationId = opReady,
             )
         }
@@ -323,7 +334,7 @@ internal object PagesEditorialMappingRaces {
                         afterMetadataCommit = { res ->
                             capturedRes.set(res)
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            throw IllegalStateException("Interrupt during mapping cancellation")
+                            error("Interrupt during mapping cancellation")
                         },
                     ),
                 operationId = opCancel,
@@ -625,7 +636,9 @@ internal object PagesEditorialMappingRaces {
         // Deactivate workspace and evict warmPeerA's AuthCache (as WorkspaceService.deactivate does),
         // then verify opaque 404 workspace.not_found on BOTH warmPeerA AND Peer B vs matched unknown workspace!
         val wsRow =
-            co.datapipelines.auth.WorkspaceRepository(EditorialMetaDb.runtimeNamed).findById(c.workspaceId)!!
+            co.datapipelines.auth
+                .WorkspaceRepository(EditorialMetaDb.runtimeNamed)
+                .findById(c.workspaceId)!!
         EditorialMetaDb.runtimeJdbc.update("UPDATE workspaces SET deactivated_at = NOW() WHERE id = ?", c.workspaceId)
         warmPeerA.authCache.invalidateWorkspace(wsRow)
         val peerB = c.startPeer("b")
@@ -635,7 +648,14 @@ internal object PagesEditorialMappingRaces {
         for (p in listOf(warmPeerA, peerB)) {
             shouldThrow<DatapipelinesException> { p.editorial.listOperator(author, c.workspaceId, siteId, "faq") }.code shouldBe
                 EditorialSessionAuthority.WORKSPACE_NOT_FOUND
-            shouldThrow<DatapipelinesException> { p.editorial.listOperator(matchedUnknownPrincipal, unknownWs, siteId, "faq") }.code shouldBe
+            shouldThrow<DatapipelinesException> {
+                p.editorial.listOperator(
+                    matchedUnknownPrincipal,
+                    unknownWs,
+                    siteId,
+                    "faq",
+                )
+            }.code shouldBe
                 EditorialSessionAuthority.WORKSPACE_NOT_FOUND
             shouldThrow<DatapipelinesException> {
                 val vals = mapOf("question" to "X", "answer" to "X")

@@ -30,6 +30,7 @@ class SelectionService(
     override val protocolVersion: Int = 1,
 ) : PagesWriterAdapter {
     override val adapterId: String = PagesWriterInventory.DESIGN_SELECTION
+
     fun plan(request: SelectionCommand): DesignReceipt = commands.plan(request.address, request.expected, request.operation).receipt()
 
     fun commit(request: SelectionCommand): DesignReceipt {

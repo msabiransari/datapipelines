@@ -96,7 +96,9 @@ class SiteContentStoreService(
             ensurePoolAttached(binding)
             val effectiveDeadline =
                 if (deadlineNanos == Long.MAX_VALUE) {
-                    System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(pools.defaultDeadlineMs)
+                    System.nanoTime() +
+                        java.util.concurrent.TimeUnit.MILLISECONDS
+                            .toNanos(pools.defaultDeadlineMs)
                 } else {
                     deadlineNanos
                 }
@@ -439,7 +441,9 @@ class SiteContentStoreService(
     ): ContentOperationReceipt {
         outside()
         val deadlineNanos =
-            System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(deadlineMs.coerceAtLeast(1L))
         val scope = reservation.target.metadata.scope
         val storeParticipant =
             reservation.target.content?.store
@@ -686,7 +690,9 @@ class SiteContentStoreService(
         }
 
     private fun remainingDeadlineMs(deadlineNanos: Long): Long {
-        val left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+        val left =
+            java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(deadlineNanos - System.nanoTime())
         if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Recovery deadline exceeded")
         return left
     }

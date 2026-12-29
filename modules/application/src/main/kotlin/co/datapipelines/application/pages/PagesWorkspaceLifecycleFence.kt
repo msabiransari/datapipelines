@@ -11,6 +11,7 @@ class PagesWorkspaceLifecycleFence(
 ) : WorkspaceLifecycleFence,
     PagesWriterAdapter {
     override val adapterId: String = PagesWriterInventory.WORKSPACE_LIFECYCLE
+
     override fun <T : Any> around(
         workspaceId: UUID,
         lifecycle: () -> T,

@@ -135,7 +135,9 @@ class WorkspaceSettlement(
     ): WorkspaceReceipt {
         outside()
         val deadlineNanos =
-            System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(deadlineMs.coerceAtLeast(1L))
         val fence = pending(reservation).deployment.fence
         val observed = localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, fence) }
         return finish(reservation, observed, deadlineNanos)
@@ -332,7 +334,9 @@ class WorkspaceSettlement(
     ): T =
         try {
             local { db ->
-                val left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                val left =
+                    java.util.concurrent.TimeUnit.NANOSECONDS
+                        .toMillis(deadlineNanos - System.nanoTime())
                 if (left <= 0L) throw unavailable()
                 EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
                 work(db)

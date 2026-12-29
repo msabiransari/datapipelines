@@ -88,6 +88,7 @@ import java.util.concurrent.atomic.AtomicLong
  * `SiteCommands` enablement, `SiteContentStoreService` detach unsettled-work/pending checks, bound
  * `DesignCommands` retained-pin refusal, and `PagesRecoverySweep` owning-marker-lock routing).
  */
+@Suppress("LargeClass")
 class EditorialApplicationPostgresTest {
     @TempDir
     lateinit var tempDir: Path
@@ -225,7 +226,7 @@ class EditorialApplicationPostgresTest {
         }
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyTrustedProjectionsAndApprovedWidening(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -384,7 +385,7 @@ class EditorialApplicationPostgresTest {
         return RecordShapePin(shapeId, 3, "FaqEntry", exp.digest)
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyVisibilityBeforeMappingAndBoundedWire(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -490,7 +491,9 @@ class EditorialApplicationPostgresTest {
         for (depth in listOf(64, 65, 100, 101)) {
             val inner = depth - 2
             val nested =
-                """{"slug":"d$depth","shape_version":"FaqEntry@2","values":{"question":${"{\"a\":".repeat(inner)}1${"}".repeat(inner)},"answer":"A"}}"""
+                """{"slug":"d$depth","shape_version":"FaqEntry@2","values":{"question":${"{\"a\":".repeat(
+                    inner,
+                )}1${"}".repeat(inner)},"answer":"A"}}"""
             val ex =
                 shouldThrow<EditorialValidationException> {
                     h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", "kd-$depth", nested.toByteArray())
@@ -505,7 +508,7 @@ class EditorialApplicationPostgresTest {
         countOps(env, store) shouldBe opsBeforeRefusals
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyWaitAndReservationRevocation(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -517,7 +520,10 @@ class EditorialApplicationPostgresTest {
         clockNanos: AtomicLong,
     ) {
         // Warm cache on same peer with a successful read.
-        h.editorial.listOperator(author, env.workspace, siteId, "faq").items.isNotEmpty() shouldBe true
+        h.editorial
+            .listOperator(author, env.workspace, siteId, "faq")
+            .items
+            .isNotEmpty() shouldBe true
 
         // 1. Revoke MFA epoch while paused at afterReservationBeforeContentLock -> refusal + aligned CANCELLED receipt!
         val revOp = UUID.randomUUID()
@@ -617,7 +623,7 @@ class EditorialApplicationPostgresTest {
         }.code shouldBe EditorialSessionAuthority.WORKSPACE_NOT_FOUND
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyDelayedReadAndOwningLockTimeouts(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -628,53 +634,69 @@ class EditorialApplicationPostgresTest {
     ) {
         // Hold content_store_state FOR UPDATE on an external connection beyond request & sweep budget.
         val stateTbl = ContentStoreContract.qualified(store.tuple.target.server.schema, "content_store_state")
-        val seqBefore = checkNotNull(env.prefix().markers?.metadata?.committedSequence)
-        DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password).use { ext ->
-            ext.autoCommit = false
-            ext.createStatement().use { it.execute("SELECT 1 FROM $stateTbl WHERE singleton FOR UPDATE") }
-            try {
-                var reachedLockBoundary = false
-                val timeoutEx =
-                    shouldThrow<DatapipelinesException> {
-                        h.editorial.executeSession(
-                            author,
-                            env.workspace,
-                            siteId,
-                            "faq",
-                            RecordCommand.Create("lock-to", activePin, mapOf("question" to "LT", "answer" to "LT"), "klt"),
-                            deadlineMs = 400L,
-                            hooks = EditorialHooks(afterReservationBeforeContentLock = { reachedLockBoundary = true }),
-                        )
-                    }
-                reachedLockBoundary shouldBe true
-                timeoutEx.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                env.prefix().state shouldBe WorkspacePrefix.State.PENDING
-                env.prefix().pending.shouldNotBeNull().predecessor.markers.metadata.committedSequence shouldBe seqBefore
-                env.jdbc.queryForObject(
-                    "SELECT committed_sequence FROM site_continuity WHERE workspace_id = ?",
-                    Long::class.java,
-                    env.workspace,
-                ) shouldBe seqBefore
+        val seqBefore =
+            checkNotNull(
+                env
+                    .prefix()
+                    .markers
+                    ?.metadata
+                    ?.committedSequence,
+            )
+        DriverManager
+            .getConnection(
+                SharedPostgres.postgres.jdbcUrl,
+                SharedPostgres.postgres.username,
+                SharedPostgres.postgres.password,
+            ).use { ext ->
+                ext.autoCommit = false
+                ext.createStatement().use { it.execute("SELECT 1 FROM $stateTbl WHERE singleton FOR UPDATE") }
+                try {
+                    var reachedLockBoundary = false
+                    val timeoutEx =
+                        shouldThrow<DatapipelinesException> {
+                            h.editorial.executeSession(
+                                author,
+                                env.workspace,
+                                siteId,
+                                "faq",
+                                RecordCommand.Create("lock-to", activePin, mapOf("question" to "LT", "answer" to "LT"), "klt"),
+                                deadlineMs = 400L,
+                                hooks = EditorialHooks(afterReservationBeforeContentLock = { reachedLockBoundary = true }),
+                            )
+                        }
+                    reachedLockBoundary shouldBe true
+                    timeoutEx.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    env.prefix().state shouldBe WorkspacePrefix.State.PENDING
+                    env
+                        .prefix()
+                        .pending
+                        .shouldNotBeNull()
+                        .predecessor.markers.metadata.committedSequence shouldBe seqBefore
+                    env.jdbc.queryForObject(
+                        "SELECT committed_sequence FROM site_continuity WHERE workspace_id = ?",
+                        Long::class.java,
+                        env.workspace,
+                    ) shouldBe seqBefore
 
-                var clock = 0L
-                val sweep =
-                    PagesRecoverySweep(
-                        h.compat,
-                        env.transactions,
-                        env.jdbc,
-                        Duration.ofSeconds(1),
-                        clock = { clock },
-                        boundRecovery = { res -> h.contentStores.recoverBound(res, deadlineMs = 100L) },
-                        recoveryDeadlineMs = 100L,
-                    )
-                sweep.tick().awaiting shouldBe 1
-                clock += Duration.ofSeconds(2).toNanos()
-                sweep.tick().deferred shouldBe 1
-                env.prefix().state shouldBe WorkspacePrefix.State.PENDING
-            } finally {
-                ext.rollback()
+                    var clock = 0L
+                    val sweep =
+                        PagesRecoverySweep(
+                            h.compat,
+                            env.transactions,
+                            env.jdbc,
+                            Duration.ofSeconds(1),
+                            clock = { clock },
+                            boundRecovery = { res -> h.contentStores.recoverBound(res, deadlineMs = 100L) },
+                            recoveryDeadlineMs = 100L,
+                        )
+                    sweep.tick().awaiting shouldBe 1
+                    clock += Duration.ofSeconds(2).toNanos()
+                    sweep.tick().deferred shouldBe 1
+                    env.prefix().state shouldBe WorkspacePrefix.State.PENDING
+                } finally {
+                    ext.rollback()
+                }
             }
-        }
         // Release external lock -> sweep recovers cleanly!
         h.contentStores.recoverBound(checkNotNull(env.prefix().pending))
         env.prefix().state shouldBe WorkspacePrefix.State.READY
@@ -702,7 +724,7 @@ class EditorialApplicationPostgresTest {
         verifyPostDeadlineLostAckPublishedRevision(env, h, store, author, siteId, activePin)
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyFiveReadPathsDelayedSqlTimeout(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -725,47 +747,61 @@ class EditorialApplicationPostgresTest {
         val schema = store.tuple.target.server.schema
         val recTbl = ContentStoreContract.qualified(schema, "content_records")
         val pubTbl = ContentStoreContract.qualified(schema, "published_content_records")
-        DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password).use { ext ->
-            ext.autoCommit = false
-            ext.createStatement().use {
-                it.execute("LOCK TABLE $recTbl IN ACCESS EXCLUSIVE MODE")
-                it.execute("LOCK TABLE $pubTbl IN ACCESS EXCLUSIVE MODE")
+        DriverManager
+            .getConnection(
+                SharedPostgres.postgres.jdbcUrl,
+                SharedPostgres.postgres.username,
+                SharedPostgres.postgres.password,
+            ).use { ext ->
+                ext.autoCommit = false
+                ext.createStatement().use {
+                    it.execute("LOCK TABLE $recTbl IN ACCESS EXCLUSIVE MODE")
+                    it.execute("LOCK TABLE $pubTbl IN ACCESS EXCLUSIVE MODE")
+                }
+                try {
+                    shouldThrow<DatapipelinesException> {
+                        h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    shouldThrow<DatapipelinesException> {
+                        h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id, deadlineMs = 100L)
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    shouldThrow<DatapipelinesException> {
+                        h.editorial.readWorkingPreview(author, env.workspace, q, { true }, { true }, deadlineMs = 100L)
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    shouldThrow<DatapipelinesException> {
+                        h.editorial.readPublicBinding(env.workspace, q, requireSiteEnabled = false, deadlineMs = 100L)
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    shouldThrow<DatapipelinesException> {
+                        h.editorial.readPublicSitemap(
+                            env.workspace,
+                            siteId,
+                            "faq",
+                            activePin.shapeId,
+                            activePin.shapeVersion,
+                            listOf("question", "answer"),
+                            "/faq/",
+                            requireSiteEnabled = false,
+                            deadlineMs = 100L,
+                        )
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                } finally {
+                    ext.rollback()
+                }
             }
-            try {
-                shouldThrow<DatapipelinesException> {
-                    h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
-                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                shouldThrow<DatapipelinesException> {
-                    h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id, deadlineMs = 100L)
-                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                shouldThrow<DatapipelinesException> {
-                    h.editorial.readWorkingPreview(author, env.workspace, q, { true }, { true }, deadlineMs = 100L)
-                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                shouldThrow<DatapipelinesException> {
-                    h.editorial.readPublicBinding(env.workspace, q, requireSiteEnabled = false, deadlineMs = 100L)
-                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                shouldThrow<DatapipelinesException> {
-                    h.editorial.readPublicSitemap(
-                        env.workspace,
-                        siteId,
-                        "faq",
-                        activePin.shapeId,
-                        activePin.shapeVersion,
-                        listOf("question", "answer"),
-                        "/faq/",
-                        requireSiteEnabled = false,
-                        deadlineMs = 100L,
-                    )
-                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-            } finally {
-                ext.rollback()
-            }
-        }
         // After releasing external table locks, all 5 read paths succeed cleanly.
-        h.editorial.listOperator(author, env.workspace, siteId, "faq").items.isNotEmpty() shouldBe true
+        h.editorial
+            .listOperator(author, env.workspace, siteId, "faq")
+            .items
+            .isNotEmpty() shouldBe true
         h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id).id shouldBe pubRec.id
-        h.editorial.readWorkingPreview(author, env.workspace, q, { true }, { true }).rows.isNotEmpty() shouldBe true
-        h.editorial.readPublicBinding(env.workspace, q, requireSiteEnabled = false).rows.isNotEmpty() shouldBe true
+        h.editorial
+            .readWorkingPreview(author, env.workspace, q, { true }, { true })
+            .rows
+            .isNotEmpty() shouldBe true
+        h.editorial
+            .readPublicBinding(env.workspace, q, requireSiteEnabled = false)
+            .rows
+            .isNotEmpty() shouldBe true
         h.editorial
             .readPublicSitemap(
                 env.workspace,
@@ -779,7 +815,7 @@ class EditorialApplicationPostgresTest {
             ).complete shouldBe true
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyPostDeadlineLostAckPublishedRevision(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -878,9 +914,15 @@ class EditorialApplicationPostgresTest {
         env: EnrolledPeerRig,
         store: StoreFixture,
     ): Pair<Int, Int> {
-        val metaOps = env.jdbc.queryForObject("SELECT count(*) FROM site_operations WHERE workspace_id = ?", Int::class.java, env.workspace)!!
+        val metaOps =
+            env.jdbc.queryForObject(
+                "SELECT count(*) FROM site_operations WHERE workspace_id = ?",
+                Int::class.java,
+                env.workspace,
+            )!!
         val contentOps =
-            DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password)
+            DriverManager
+                .getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password)
                 .use { db ->
                     val tbl = ContentStoreContract.qualified(store.tuple.target.server.schema, "content_operations")
                     db.createStatement().use { st ->
@@ -907,7 +949,9 @@ class EditorialApplicationPostgresTest {
         val missingEditorial =
             SiteCommands(
                 h.designWriter,
-                PagesWriterInventory.fromAdapters(h.liveAdapters.filterNot { it.adapterId == PagesWriterInventory.EDITORIAL_RECORD_WRITER }),
+                PagesWriterInventory.fromAdapters(
+                    h.liveAdapters.filterNot { it.adapterId == PagesWriterInventory.EDITORIAL_RECORD_WRITER },
+                ),
                 PolicyPort { PolicyDecision.Approved },
             )
         shouldThrow<DatapipelinesException> {
