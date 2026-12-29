@@ -6,6 +6,7 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignFleetFence
+import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.EditorShapeMappingService
 import co.datapipelines.application.pages.EditorialRecordService
@@ -14,6 +15,8 @@ import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.PagesContentStorePools
 import co.datapipelines.application.pages.PagesRecoverySweep
+import co.datapipelines.application.pages.PagesWorkspaceLifecycleFence
+import co.datapipelines.application.pages.PagesWriterAdapter
 import co.datapipelines.application.pages.PagesWriterInventory
 import co.datapipelines.application.pages.SelectionCommand
 import co.datapipelines.application.pages.SelectionService
@@ -64,6 +67,8 @@ import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import co.datapipelines.web.config.DesignDraftInventory
 import io.mockk.mockk
@@ -396,14 +401,59 @@ internal class EditorialCluster(
         return store
     }
 
+    /** Provisions a real content-store schema owned by a distinct second workspace for cross-workspace SQL isolation proofs. */
+    fun provisionForeignWorkspaceStore(tag: String = "ws2"): ProvisionedContentStore {
+        val foreignWs = UUID.randomUUID()
+        val suffix = "${tag}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val schema = "cs_$suffix"
+        val migrator = "dp_mig_$suffix"
+        val reader = "dp_rdr_$suffix"
+        val writer = "dp_wtr_$suffix"
+        val bindingId = UUID.randomUUID()
+        createdSchemas += schema
+        createdRoles += listOf(reader, writer, migrator)
+        val admin = EditorialMetaDb.adminJdbc
+        val dbName = EditorialMetaDb.container.databaseName
+        admin.execute("""CREATE ROLE "$migrator" LOGIN PASSWORD 'p'""")
+        admin.execute("""CREATE ROLE "$reader" LOGIN PASSWORD 'p'""")
+        admin.execute("""CREATE ROLE "$writer" LOGIN PASSWORD 'p'""")
+        admin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$migrator"""")
+        admin.execute("""GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "$migrator"""")
+        val installSqlPath = EditorialMetaDb.repoRoot.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql")
+        val rawSql = Files.readString(installSqlPath)
+        val sum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rawSql.toByteArray()))
+        val sql =
+            rawSql
+                .replace("\${contentSchema}", schema)
+                .replace("\${readerRole}", reader)
+                .replace("\${writerRole}", writer)
+                .replace("\${workspaceId}", foreignWs.toString())
+                .replace("\${bindingId}", bindingId.toString())
+                .replace("\${schemaChecksum}", sum)
+        DriverManager.getConnection(EditorialMetaDb.container.jdbcUrl, migrator, "p").use { c ->
+            c.createStatement().use { it.execute(sql) }
+        }
+        val server = WitnessLocation.Postgres(EditorialMetaDb.container.host, EditorialMetaDb.container.firstMappedPort, dbName, schema)
+        return ProvisionedContentStore(
+            BindingTuple(installation, foreignWs, bindingId, PhysicalTarget(server, EditorialMetaDb.systemIdentifier)),
+            StoreLogin(reader, "p".toCharArray()),
+            StoreLogin(writer, "p".toCharArray()),
+        )
+    }
+
+    @Suppress("LongParameterList")
     fun startPeer(
         name: String,
         authoringEnabled: Boolean = authoring,
-        writerInventory: PagesWriterInventory = PagesWriterInventory.complete(),
+        installEditorialWriter: Boolean = true,
+        editorialProtocolVersion: Int = RecordService.WRITER_PROTOCOL_VERSION,
+        verifyWriterInventoryOnStartup: Boolean = true,
         policyPort: PolicyPort = RefusingPolicyPort(),
         poolLimit: Int = writerPoolLimit,
         defaultDeadlineMs: Long = 1500L,
         recordService: RecordService = RecordService(),
+        maxRequestBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+        authClock: () -> Long = System::nanoTime,
     ): PeerNode {
         val regFile = if (name == "a") peerARegistry else peerBRegistry
         val pools = PagesContentStorePools(connectionLimit = poolLimit, defaultDeadlineMs = defaultDeadlineMs)
@@ -443,10 +493,14 @@ internal class EditorialCluster(
             compat,
             contentStores,
             authoringEnabled,
-            writerInventory,
+            installEditorialWriter,
+            editorialProtocolVersion,
+            verifyWriterInventoryOnStartup,
             policyPort,
             defaultDeadlineMs,
             recordService,
+            maxRequestBytes,
+            authClock,
         )
     }
 
@@ -459,10 +513,14 @@ internal class EditorialCluster(
         compat: DesignCompatibility,
         contentStores: SiteContentStoreService,
         authoringEnabled: Boolean,
-        writerInventory: PagesWriterInventory,
+        installEditorialWriter: Boolean,
+        editorialProtocolVersion: Int,
+        verifyWriterInventoryOnStartup: Boolean,
         policyPort: PolicyPort,
         defaultDeadlineMs: Long,
         recordService: RecordService,
+        maxRequestBytes: Long,
+        authClock: () -> Long,
     ): PeerNode {
         val designWriter =
             DesignWriter(
@@ -476,7 +534,6 @@ internal class EditorialCluster(
         val designCommands =
             DesignCommands(designWriter, comp, compat, authoringEnabled, RefusingProtectedSelectionPort(), contentStores)
         val selection = SelectionService(designCommands, PageReleaseService(designCommands), ShapeReleaseService(designCommands))
-        val siteCommands = SiteCommands(designWriter, writerInventory, policyPort)
         val mapping =
             EditorShapeMappingService(
                 continuity,
@@ -487,25 +544,45 @@ internal class EditorialCluster(
                 presentation,
                 defaultDeadlineMs,
             )
+        val authCache = AuthCache(AuthProperties(), authClock)
         val auth =
             EditorialSessionAuthority(
                 UserRepository(EditorialMetaDb.runtimeNamed),
                 WorkspaceRepository(EditorialMetaDb.runtimeNamed),
                 MfaRepository(EditorialMetaDb.runtimeNamed),
-                AuthCache(AuthProperties()),
+                authCache,
             )
-        val editorial =
-            EditorialRecordService(
-                continuity,
-                authority,
-                EditorialMetaDb.runtimeTx,
-                EditorialMetaDb.runtimeJdbc,
+        val editorialOrNull =
+            if (installEditorialWriter) {
+                EditorialRecordService(
+                    continuity,
+                    authority,
+                    EditorialMetaDb.runtimeTx,
+                    EditorialMetaDb.runtimeJdbc,
+                    contentStores,
+                    auth,
+                    presentation,
+                    recordService,
+                    maxRequestBytes = maxRequestBytes,
+                    defaultDeadlineMs = defaultDeadlineMs,
+                    protocolVersion = editorialProtocolVersion,
+                )
+            } else {
+                null
+            }
+        val liveAdapters: List<PagesWriterAdapter> =
+            listOfNotNull(
+                PagesWorkspaceLifecycleFence(designWriter),
+                PagesWriterInventory.datasourceGrantAdapter(designWriter),
+                DesignPinLookup(EditorialMetaDb.runtimeJdbc, authoringEnabled) { ReadLens.NOTHING },
+                selection,
                 contentStores,
-                auth,
-                presentation,
-                recordService,
-                defaultDeadlineMs = defaultDeadlineMs,
+                mapping,
+                editorialOrNull,
             )
+        val writerInventory = PagesWriterInventory.fromAdapters(liveAdapters, fleet)
+        if (verifyWriterInventoryOnStartup) writerInventory.verifyAllRequired(fleet)
+        val siteCommands = SiteCommands(designWriter, writerInventory, policyPort)
         return PeerNode(
             name,
             startup,
@@ -518,8 +595,9 @@ internal class EditorialCluster(
             selection,
             siteCommands,
             mapping,
-            editorial,
+            editorialOrNull,
             recordService,
+            authCache,
         )
     }
 
@@ -859,12 +937,16 @@ internal data class PeerNode(
     val selection: SelectionService,
     val siteCommands: SiteCommands,
     val mapping: EditorShapeMappingService,
-    val editorial: EditorialRecordService,
+    val editorialOrNull: EditorialRecordService?,
     val recordService: RecordService,
+    val authCache: AuthCache,
 ) {
+    val editorial: EditorialRecordService get() = checkNotNull(editorialOrNull) { "EditorialRecordService not installed on peer $name" }
+
     fun sweep(
         minimumAge: Duration = Duration.ofSeconds(10),
         clock: () -> Long = System::nanoTime,
+        recoveryDeadlineMs: Long = 1_500L,
     ): PagesRecoverySweep =
         PagesRecoverySweep(
             compat,
@@ -872,6 +954,7 @@ internal data class PeerNode(
             EditorialMetaDb.runtimeJdbc,
             minimumAge,
             clock = clock,
-            boundRecovery = { res -> contentStores.recoverBound(res) },
+            boundRecovery = { res -> contentStores.recoverBound(res, deadlineMs = recoveryDeadlineMs) },
+            recoveryDeadlineMs = recoveryDeadlineMs,
         )
 }

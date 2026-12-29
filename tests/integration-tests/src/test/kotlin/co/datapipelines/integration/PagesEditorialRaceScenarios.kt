@@ -308,7 +308,7 @@ internal object PagesEditorialRaceScenarios {
             pendingRes.operationId shouldBe opId
 
             shouldThrow<IllegalStateException> {
-                peerB.contentStores.recoverBound(pendingRes) { throw IllegalStateException("Simulated peer B crash") }
+                peerB.contentStores.recoverBound(pendingRes, afterContentCommit = { throw IllegalStateException("Simulated peer B crash") })
             }
             c.prefix().state shouldBe WorkspacePrefix.State.PENDING
 
@@ -403,22 +403,114 @@ internal object PagesEditorialRaceScenarios {
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
             peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
 
-            val opInt = UUID.randomUUID()
-            shouldThrow<IllegalStateException> {
-                val cmd = RecordCommand.Create("post-int", faqPin, mapOf("question" to "PI", "answer" to "PI"), "k-pi")
-                val hook = EditorialHooks(afterContentCommit = { throw IllegalStateException("Crash after content commit") })
-                peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", cmd, hooks = hook, operationId = opInt)
-            }
-            peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
-            c.prefix().state shouldBe WorkspacePrefix.State.READY
-            val committedId =
-                peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-                    val r = ContentStoreJournal(db, store.schema).readOperation(opInt)
-                    r.shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
-                    checkNotNull(r.recordId)
-                }
+            val committedId = verifyAllRecordMutationAndCancelInterrupts(c, peerA, peerB, store, author, site.id, faqPin)
             verifyTwoPeerInstalledHold(c, peerA, peerB, author, site.id, committedId, faqPin)
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyAllRecordMutationAndCancelInterrupts(
+        c: EditorialCluster,
+        peerA: PeerNode,
+        peerB: PeerNode,
+        store: ProvisionedContentStore,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        faqPin: RecordShapePin,
+    ): UUID {
+        // 1. Applied record mutation interrupt afterContentCommit -> Peer B recovers & settles metadata + READY.
+        val opContent = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val cmd = RecordCommand.Create("post-int", faqPin, mapOf("question" to "PI", "answer" to "PI"), "k-pi")
+            val hook =
+                EditorialHooks(
+                    afterContentCommit = {
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        throw IllegalStateException("Crash after content commit")
+                    },
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opContent)
+        }
+        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        val committedId =
+            peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+                val r = ContentStoreJournal(db, store.schema).readOperation(opContent)
+                r.shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
+                checkNotNull(r.recordId)
+            }
+        readSiteOperationOutcome(c.workspaceId, opContent) shouldBe "COMMITTED"
+
+        // 2. Applied record mutation interrupt afterMetadataCommit -> Peer B settles witness READY.
+        val opMeta = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val hook =
+                EditorialHooks(
+                    afterMetadataCommit = {
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        throw IllegalStateException("Crash after metadata commit")
+                    },
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(committedId, 1L), hooks = hook, operationId = opMeta)
+        }
+        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        readSiteOperationOutcome(c.workspaceId, opMeta) shouldBe "COMMITTED"
+        peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", committedId).published.shouldNotBeNull().revision shouldBe 1L
+
+        // 3. Applied record mutation interrupt afterWitnessReady (lost reply): witness already READY & true publishedRevision persisted!
+        val opReady = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val cmd = RecordCommand.Replace(committedId, 2L, "post-int", faqPin, mapOf("question" to "PI2", "answer" to "PI2"))
+            val hook = EditorialHooks(afterWitnessReady = { throw IllegalStateException("Lost reply after READY") })
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opReady)
+        }
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        readSiteOperationOutcome(c.workspaceId, opReady) shouldBe "COMMITTED"
+        val afterReady = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", committedId)
+        afterReady.editRevision shouldBe 3L
+        afterReady.published.shouldNotBeNull().revision shouldBe 1L
+
+        // 4. Post-reservation cancellation interrupt afterOwningCancelCommit -> Peer B settles metadata & READY.
+        val opCancel1 = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val staleCmd = RecordCommand.Replace(committedId, 999L, "post-int", faqPin, mapOf("question" to "Bad", "answer" to "Bad"))
+            val hook =
+                EditorialHooks(
+                    afterOwningCancelCommit = {
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        throw IllegalStateException("Crash after owning cancel commit")
+                    },
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel1)
+        }
+        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+            ContentStoreJournal(db, store.schema).readOperation(opCancel1).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
+        }
+        readSiteOperationOutcome(c.workspaceId, opCancel1) shouldBe "CANCELLED"
+
+        // 5. Post-reservation cancellation interrupt afterPeerCancelCommit -> Peer B settles witness READY.
+        val opCancel2 = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val staleCmd = RecordCommand.Replace(committedId, 999L, "post-int", faqPin, mapOf("question" to "Bad", "answer" to "Bad"))
+            val hook =
+                EditorialHooks(
+                    afterPeerCancelCommit = {
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        throw IllegalStateException("Crash after peer cancel commit")
+                    },
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel2)
+        }
+        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+            ContentStoreJournal(db, store.schema).readOperation(opCancel2).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
+        }
+        readSiteOperationOutcome(c.workspaceId, opCancel2) shouldBe "CANCELLED"
+        return committedId
     }
 
     @Suppress("LongParameterList")
@@ -431,12 +523,12 @@ internal object PagesEditorialRaceScenarios {
         recordId: UUID,
         faqPin: RecordShapePin,
     ) {
-        val editA = RecordCommand.Replace(recordId, 1L, "post-int", faqPin, mapOf("question" to "Edit A", "answer" to "Edit A"))
-        val editB = RecordCommand.Replace(recordId, 2L, "post-int", faqPin, mapOf("question" to "Edit B", "answer" to "Edit B"))
+        val editA = RecordCommand.Replace(recordId, 3L, "post-int", faqPin, mapOf("question" to "Edit A", "answer" to "Edit A"))
+        val editB = RecordCommand.Replace(recordId, 4L, "post-int", faqPin, mapOf("question" to "Edit B", "answer" to "Edit B"))
         peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", editA)
         peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", editB)
-        peerA.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId).editRevision shouldBe 3L
-        peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId).editRevision shouldBe 3L
+        peerA.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId).editRevision shouldBe 5L
+        peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId).editRevision shouldBe 5L
 
         val holdRes = c.runInstalledHold(c.workspaceId)
         io.kotest.assertions.withClue("stderr=${holdRes.stderr} stdout=${holdRes.stdout}") {
@@ -451,7 +543,7 @@ internal object PagesEditorialRaceScenarios {
             obs.holdGeneration.toString() shouldBe heldGen
             shouldThrow<DatapipelinesException> { p.editorial.listOperator(author, c.workspaceId, siteId, "faq") }.code shouldBe
                 PagesErrorCodes.PAGE_RECOVERY_HOLD
-            val blocked = RecordCommand.Replace(recordId, 3L, "post-int", faqPin, mapOf("question" to "Blocked", "answer" to "Blocked"))
+            val blocked = RecordCommand.Replace(recordId, 5L, "post-int", faqPin, mapOf("question" to "Blocked", "answer" to "Blocked"))
             shouldThrow<DatapipelinesException> { p.editorial.executeSession(author, c.workspaceId, siteId, "faq", blocked) }.code shouldBe
                 PagesErrorCodes.PAGE_RECOVERY_HOLD
         }

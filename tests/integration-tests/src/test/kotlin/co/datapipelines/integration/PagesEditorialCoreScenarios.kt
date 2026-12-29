@@ -24,11 +24,13 @@ import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PipelineResolution
 import co.datapipelines.pages.RecordBindingQuery
 import co.datapipelines.pages.RecordCommand
+import co.datapipelines.pages.RecordListFilter
 import co.datapipelines.pages.RecordShapePin
 import co.datapipelines.pages.ShapeResolution
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -386,33 +388,81 @@ internal object PagesEditorialCoreScenarios {
     fun runSlugsReplayAndLiteralShadowing(tempDir: Path) {
         EditorialCluster(tempDir).use { c ->
             val store = c.provisionAndRegisterStore("slugs")
-            val peer = c.startPeer("a")
+            val peerA = c.startPeer("a")
+            val peerB = c.startPeer("b")
             val author = c.seedUser(WorkspaceRole.AUTHOR)
-            val site = peer.siteCommands.createDisabled(c.workspaceId, "site")
-            val rev1 = c.attachSite(peer, store, site)
-            val faqPin = c.releaseShape(peer, author.userId, "FaqEntry", faqV1Json())
-            peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            val site = peerA.siteCommands.createDisabled(c.workspaceId, "site")
+            val site2 = peerA.siteCommands.createDisabled(c.workspaceId, "site-two")
+            val rev1 = c.attachSite(peerA, store, site)
+            val rev2 = c.attachSite(peerA, store, site2)
+            val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", faqV1Json())
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq-two", rev1 + 1L, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site2.id, "faq", rev2, faqPin)
             c.insertPublicGrant(site.id, store.bindingId, "faq", faqPin, listOf("question", "answer"))
+            c.insertPublicGrant(site.id, store.bindingId, "faq-two", faqPin, listOf("question", "answer"))
+            c.insertPublicGrant(site2.id, store.bindingId, "faq", faqPin, listOf("question", "answer"))
 
-            listOf("", "MixedCase", "a%20b", "a--b", "a/b", "a".repeat(64)).forEachIndexed { idx, bad ->
+            val malformedSlugs = listOf("", "MixedCase", "a%20b", "a--b", "a/b", "a".repeat(64))
+            malformedSlugs.forEachIndexed { idx, bad ->
                 shouldThrow<EditorialValidationException> {
                     val cmd = RecordCommand.Create(bad, faqPin, mapOf("question" to "Q", "answer" to "A"), "bad-$idx")
-                    peer.editorial.executeSession(author, c.workspaceId, site.id, "faq", cmd)
+                    peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", cmd)
                 }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
             }
 
             val slug63 = "a".repeat(63)
             val rec =
-                peer.editorial.executeSession(
+                peerA.editorial.executeSession(
                     author,
                     c.workspaceId,
                     site.id,
                     "faq",
                     RecordCommand.Create(slug63, faqPin, mapOf("question" to "Q63", "answer" to "A63"), "k63"),
                 )
-            peer.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(rec.id, 1L))
+            val beforeMalformedReplace = peerA.editorial.getOperator(author, c.workspaceId, site.id, "faq", rec.id)
+            malformedSlugs.forEach { bad ->
+                shouldThrow<EditorialValidationException> {
+                    peerA.editorial.executeSession(
+                        author,
+                        c.workspaceId,
+                        site.id,
+                        "faq",
+                        RecordCommand.Replace(rec.id, 1L, bad, faqPin, mapOf("question" to "Q", "answer" to "A")),
+                    )
+                }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+            }
+            val afterMalformedReplace = peerA.editorial.getOperator(author, c.workspaceId, site.id, "faq", rec.id)
+            afterMalformedReplace.editRevision shouldBe beforeMalformedReplace.editRevision
+            afterMalformedReplace.updatedAt shouldBe beforeMalformedReplace.updatedAt
+            afterMalformedReplace.updatedBy shouldBe beforeMalformedReplace.updatedBy
+
+            // Identical no-op replace preserves all four audit fields and pointers.
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                site.id,
+                "faq",
+                RecordCommand.Replace(rec.id, 1L, slug63, faqPin, mapOf("question" to "Q63", "answer" to "A63")),
+            ).editRevision shouldBe 1L
+            peerA.editorial.getOperator(author, c.workspaceId, site.id, "faq", rec.id).updatedAt shouldBe beforeMalformedReplace.updatedAt
+
+            peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(rec.id, 1L))
+            val sibling =
+                peerA.editorial.executeSession(
+                    author,
+                    c.workspaceId,
+                    site.id,
+                    "faq",
+                    RecordCommand.Create("keep-me", faqPin, mapOf("question" to "QK", "answer" to "AK"), "k-keep"),
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(sibling.id, 1L))
+
+            val literals = setOf("/faq/$slug63")
+            EditorialValidation.detailLinkOrNull(slug63, "/faq/", literals).shouldBeNull()
+            EditorialValidation.detailLinkOrNull("keep-me", "/faq/", literals) shouldBe "/faq/keep-me"
             val sitemap =
-                peer.editorial.readPublicSitemap(
+                peerB.editorial.readPublicSitemap(
                     c.workspaceId,
                     site.id,
                     "faq",
@@ -420,19 +470,23 @@ internal object PagesEditorialCoreScenarios {
                     faqPin.shapeVersion,
                     listOf("question", "answer"),
                     "/faq/",
-                    literalPaths = setOf("/faq/$slug63"),
+                    literalPaths = literals,
                     requireSiteEnabled = false,
                 )
-            sitemap.entries shouldHaveSize 0
-            verifyCompetingSlugAndPlantedInvalid(c, peer, store, author, site.id, faqPin, rec.id, slug63)
-            verifyCreateReplayAfterEditAndArchive(c, peer, author, site.id, faqPin)
+            sitemap.complete shouldBe true
+            sitemap.entries.map { it.path } shouldBe listOf("/faq/keep-me")
+
+            verifyCompetingSlugAndPlantedInvalid(c, peerA, peerB, store, author, site.id, faqPin, rec.id, slug63)
+            verifyCreateReplayAfterEditAndArchive(c, peerA, peerB, store, author, site.id, faqPin)
+            verifyTwoPeerApplicationReadBoundaries(c, peerA, peerB, store, author, site.id, site2.id, faqPin)
         }
     }
 
     @Suppress("LongParameterList")
     private fun verifyCompetingSlugAndPlantedInvalid(
         c: EditorialCluster,
-        peer: PeerNode,
+        peerA: PeerNode,
+        peerB: PeerNode,
         store: ProvisionedContentStore,
         author: AuthenticatedPrincipal,
         siteId: UUID,
@@ -440,43 +494,145 @@ internal object PagesEditorialCoreScenarios {
         publishedId: UUID,
         takenSlug: String,
     ) {
-        val other =
-            peer.editorial.executeSession(
+        // Competing published slug: Record A is published at takenSlug (url-a); Record B is already published at url-b,
+        // then B's working draft takes takenSlug and fails Publish (409), preserving BOTH url-a on A and url-b on B + all 4 audit fields!
+        val recB =
+            peerA.editorial.executeSession(
                 author,
                 c.workspaceId,
                 siteId,
                 "faq",
-                RecordCommand.Create(takenSlug, faqPin, mapOf("question" to "Dup", "answer" to "Dup"), "k-dup"),
+                RecordCommand.Create("url-b", faqPin, mapOf("question" to "QB", "answer" to "AB"), "k-urlb"),
             )
+        peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recB.id, 1L))
+        peerA.editorial.executeSession(
+            author,
+            c.workspaceId,
+            siteId,
+            "faq",
+            RecordCommand.Replace(recB.id, 2L, takenSlug, faqPin, mapOf("question" to "QB2", "answer" to "AB2")),
+        )
+        val snapA = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", publishedId)
+        val snapB = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recB.id)
         shouldThrow<DatapipelinesException> {
-            peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(other.id, 1L))
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recB.id, 3L))
         }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
+        val afterA = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", publishedId)
+        val afterB = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recB.id)
+        afterA.published.shouldNotBeNull().slug shouldBe takenSlug
+        afterB.published.shouldNotBeNull().slug shouldBe "url-b"
+        afterA.updatedAt shouldBe snapA.updatedAt
+        afterB.updatedAt shouldBe snapB.updatedAt
+        afterA.createdAt shouldBe snapA.createdAt
+        afterB.createdAt shouldBe snapB.createdAt
 
-        runSaveVsPublishRace(c, peer, author, siteId, faqPin, other.id)
-
-        val badSlugRec =
-            peer.editorial.executeSession(
+        // Free-slug Replace vs Publish race at counter 1: loser MUST fail specifically on stale expected_revision!
+        val freeRec =
+            peerA.editorial.executeSession(
                 author,
                 c.workspaceId,
                 siteId,
                 "faq",
-                RecordCommand.Create("good-1", faqPin, mapOf("question" to "Good", "answer" to "Good"), "k-plant-1"),
+                RecordCommand.Create("free-race-slug", faqPin, mapOf("question" to "FR", "answer" to "FR"), "k-free-race"),
             )
+        runFreeSlugSaveVsPublishRace(c, peerA, peerB, author, siteId, faqPin, freeRec.id)
+
+        // Separate stored working_slug corruption vs stored JSONB value corruption on Publish, preserving prior publication + all 4 audit fields.
         val tbl = ContentStoreContract.qualified(store.schema, "content_record_revisions")
-        EditorialMetaDb.adminJdbc.update("UPDATE $tbl SET working_slug = 'BAD SLUG' WHERE record_id = ?", badSlugRec.id)
+        val corruptSlugRec =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "faq",
+                RecordCommand.Create("good-slug-1", faqPin, mapOf("question" to "Good1", "answer" to "Good1"), "k-plant-slug"),
+            )
+        peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(corruptSlugRec.id, 1L))
+        peerA.editorial.executeSession(
+            author,
+            c.workspaceId,
+            siteId,
+            "faq",
+            RecordCommand.Replace(corruptSlugRec.id, 2L, "good-slug-1b", faqPin, mapOf("question" to "Draft1", "answer" to "Draft1")),
+        )
+        val beforeSlugCorrupt = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", corruptSlugRec.id)
+        EditorialMetaDb.adminJdbc.update(
+            "UPDATE $tbl SET working_slug = 'BAD SLUG' WHERE record_id = ? AND revision = 2",
+            corruptSlugRec.id,
+        )
         shouldThrow<EditorialValidationException> {
-            peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(badSlugRec.id, 1L))
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(corruptSlugRec.id, 3L))
         }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
-        peer.editorial
-            .getOperator(author, c.workspaceId, siteId, "faq", publishedId)
-            .published
-            .shouldNotBeNull()
-            .slug shouldBe takenSlug
+        verifyPublishedAndAuditPreserved(store, peerB, c, siteId, faqPin, corruptSlugRec.id, "good-slug-1", beforeSlugCorrupt)
+
+        val corruptValRec =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                siteId,
+                "faq",
+                RecordCommand.Create("good-val-1", faqPin, mapOf("question" to "GoodV", "answer" to "GoodV"), "k-plant-val"),
+            )
+        peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(corruptValRec.id, 1L))
+        peerA.editorial.executeSession(
+            author,
+            c.workspaceId,
+            siteId,
+            "faq",
+            RecordCommand.Replace(corruptValRec.id, 2L, "good-val-2", faqPin, mapOf("question" to "DraftV", "answer" to "DraftV")),
+        )
+        val beforeValCorrupt = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", corruptValRec.id)
+        EditorialMetaDb.adminJdbc.update(
+            "UPDATE $tbl SET payload_json = '{\"question\":12345,\"answer\":\"ok\"}'::jsonb WHERE record_id = ? AND revision = 2",
+            corruptValRec.id,
+        )
+        shouldThrow<EditorialValidationException> {
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(corruptValRec.id, 3L))
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        verifyPublishedAndAuditPreserved(store, peerB, c, siteId, faqPin, corruptValRec.id, "good-val-1", beforeValCorrupt)
     }
 
-    private fun runSaveVsPublishRace(
+    @Suppress("LongParameterList")
+    private fun verifyPublishedAndAuditPreserved(
+        store: ProvisionedContentStore,
+        peerB: PeerNode,
         c: EditorialCluster,
-        peer: PeerNode,
+        siteId: UUID,
+        faqPin: RecordShapePin,
+        recordId: UUID,
+        expectedPublishedSlug: String,
+        before: co.datapipelines.pages.RecordDetail,
+    ) {
+        val faqShape = EditorialValidation.decodeShape(faqPin, faqV1Json(), c.presentation)
+        val pubRow =
+            peerB.editorial
+                .readPublicBinding(
+                    c.workspaceId,
+                    RecordBindingQuery(siteId, "faq", faqShape, listOf("question"), many = false, required = true, slug = expectedPublishedSlug),
+                    requireSiteEnabled = false,
+                ).rows
+                .single()
+        pubRow.recordId shouldBe recordId
+        pubRow.slug shouldBe expectedPublishedSlug
+        val recTbl = ContentStoreContract.qualified(store.schema, "content_records")
+        val row =
+            EditorialMetaDb.adminJdbc.queryForMap(
+                "SELECT published_revision, edit_revision, created_by, created_at, updated_by, updated_at FROM $recTbl WHERE id = ?",
+                recordId,
+            )
+        (row["published_revision"] as Number).toLong() shouldBe checkNotNull(before.published).revision
+        (row["edit_revision"] as Number).toLong() shouldBe before.editRevision
+        row["created_by"] shouldBe before.createdBy
+        row["updated_by"] shouldBe before.updatedBy
+        (row["created_at"] as java.sql.Timestamp).toInstant() shouldBe before.createdAt
+        (row["updated_at"] as java.sql.Timestamp).toInstant() shouldBe before.updatedAt
+    }
+
+    @Suppress("LongParameterList")
+    private fun runFreeSlugSaveVsPublishRace(
+        c: EditorialCluster,
+        peerA: PeerNode,
+        peerB: PeerNode,
         author: AuthenticatedPrincipal,
         siteId: UUID,
         faqPin: RecordShapePin,
@@ -489,49 +645,91 @@ internal object PagesEditorialCoreScenarios {
                 pool.submit<Result<Any>> {
                     start.await(5, TimeUnit.SECONDS)
                     runCatching {
-                        val vals = mapOf("question" to "New", "answer" to "New")
-                        peer.editorial.executeSession(
+                        val vals = mapOf("question" to "NewFree", "answer" to "NewFree")
+                        peerA.editorial.executeSession(
                             author,
                             c.workspaceId,
                             siteId,
                             "faq",
-                            RecordCommand.Replace(recordId, 1L, "other-ok", faqPin, vals),
+                            RecordCommand.Replace(recordId, 1L, "free-race-slug-v2", faqPin, vals),
                         )
                     }
                 }
             val f2 =
                 pool.submit<Result<Any>> {
                     start.await(5, TimeUnit.SECONDS)
-                    runCatching { peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recordId, 1L)) }
+                    runCatching {
+                        peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recordId, 1L))
+                    }
                 }
             start.countDown()
             val results = listOf(f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS))
             results.count { it.isSuccess } shouldBe 1
-            results.count { it.isFailure } shouldBe 1
+            val failure = results.single { it.isFailure }.exceptionOrNull() as DatapipelinesException
+            failure.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
+            failure.message.orEmpty() shouldContain "expected_revision"
+            val persisted = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId)
+            persisted.editRevision shouldBe 2L
+            persisted.createdBy shouldBe author.userId.toString()
+            persisted.updatedBy shouldBe author.userId.toString()
         } finally {
             pool.shutdownNow()
         }
     }
 
+    @Suppress("LongParameterList")
     private fun verifyCreateReplayAfterEditAndArchive(
         c: EditorialCluster,
-        peer: PeerNode,
+        peerA: PeerNode,
+        peerB: PeerNode,
+        store: ProvisionedContentStore,
         author: AuthenticatedPrincipal,
         siteId: UUID,
         faqPin: RecordShapePin,
     ) {
-        val raw = """{"slug":"replay-rec","values":{"question":"RQ","answer":"RA"}}""".toByteArray()
-        val cmd1 = RecordCommand.Create("replay-rec", faqPin, mapOf("question" to "RQ", "answer" to "RA"), "k-rep", raw)
-        val created = peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd1)
+        // Concurrent same-key Create race: 1 record, 1 create receipt, both callers get same {id, editRevision=1}.
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val start = CountDownLatch(1)
+            val sameCmd = RecordCommand.Create("conc-create", faqPin, mapOf("question" to "CC", "answer" to "CC"), "k-conc-same")
+            val fA =
+                pool.submit<co.datapipelines.pages.RecordMutationReceipt> {
+                    start.await(5, TimeUnit.SECONDS)
+                    peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L)
+                }
+            val fB =
+                pool.submit<co.datapipelines.pages.RecordMutationReceipt> {
+                    start.await(5, TimeUnit.SECONDS)
+                    peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L)
+                }
+            start.countDown()
+            val rA = fA.get(10, TimeUnit.SECONDS)
+            val rB = fB.get(10, TimeUnit.SECONDS)
+            rA.id shouldBe rB.id
+            rA.editRevision shouldBe 1L
+            rB.editRevision shouldBe 1L
+            val receiptTbl = ContentStoreContract.qualified(store.schema, "content_create_requests")
+            val cnt =
+                EditorialMetaDb.adminJdbc.queryForObject(
+                    "SELECT count(*) FROM $receiptTbl WHERE idempotency_key = 'k-conc-same'",
+                    Int::class.java,
+                )!!
+            cnt shouldBe 1
+        } finally {
+            pool.shutdownNow()
+        }
+
+        val raw = """{"slug":"replay-rec","shape_version":"FaqEntry@1","values":{"question":"RQ","answer":"RA"}}""".toByteArray()
+        val created = peerA.editorial.executeSessionCreateWire(author, c.workspaceId, siteId, "faq", "k-rep", raw)
         val vals2 = mapOf("question" to "RQ2", "answer" to "RA2")
-        peer.editorial.executeSession(
+        peerA.editorial.executeSession(
             author,
             c.workspaceId,
             siteId,
             "faq",
             RecordCommand.Replace(created.id, 1L, "replay-rec-2", faqPin, vals2),
         )
-        peer.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Archive(created.id, 2L))
+        peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Archive(created.id, 2L))
         val seqBefore =
             checkNotNull(
                 c
@@ -543,7 +741,7 @@ internal object PagesEditorialCoreScenarios {
 
         val equivVals = mapOf("answer" to "RA", "question" to "RQ", "editor_note" to null)
         val replayed =
-            peer.editorial.executeSession(
+            peerB.editorial.executeSession(
                 author,
                 c.workspaceId,
                 siteId,
@@ -560,7 +758,7 @@ internal object PagesEditorialCoreScenarios {
 
         shouldThrow<DatapipelinesException> {
             val diffVals = mapOf("question" to "DIFF", "answer" to "RA")
-            peer.editorial.executeSession(
+            peerB.editorial.executeSession(
                 author,
                 c.workspaceId,
                 siteId,
@@ -568,6 +766,146 @@ internal object PagesEditorialCoreScenarios {
                 RecordCommand.Create("replay-rec", faqPin, diffVals, "k-rep"),
             )
         }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyTwoPeerApplicationReadBoundaries(
+        c: EditorialCluster,
+        peerA: PeerNode,
+        peerB: PeerNode,
+        store: ProvisionedContentStore,
+        author: AuthenticatedPrincipal,
+        site1Id: UUID,
+        site2Id: UUID,
+        faqPin: RecordShapePin,
+    ) {
+        val faqShape = EditorialValidation.decodeShape(faqPin, faqV1Json(), c.presentation)
+        // Cross-site & cross-type duplicated slug isolation on two peers.
+        val s2Rec =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                site2Id,
+                "faq",
+                RecordCommand.Create("dup-slug", faqPin, mapOf("question" to "Site2Q", "answer" to "Site2A"), "k-s2"),
+            )
+        peerA.editorial.executeSession(author, c.workspaceId, site2Id, "faq", RecordCommand.Publish(s2Rec.id, 1L))
+        val t2Rec =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                site1Id,
+                "faq-two",
+                RecordCommand.Create("dup-slug", faqPin, mapOf("question" to "Type2Q", "answer" to "Type2A"), "k-t2"),
+            )
+        peerA.editorial.executeSession(author, c.workspaceId, site1Id, "faq-two", RecordCommand.Publish(t2Rec.id, 1L))
+
+        // 0-row detail fixture -> 404; 1-row detail fixture -> succeeds; 2-row equal working slug -> 500 PAGE_BINDING_INVALID.
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.readPublicBinding(
+                c.workspaceId,
+                RecordBindingQuery(site1Id, "faq", faqShape, listOf("question"), many = false, required = true, slug = "dup-slug"),
+                requireSiteEnabled = false,
+            )
+        }.code shouldBe PagesErrorCodes.CONTENT_NOT_FOUND
+        peerB.editorial
+            .readPublicBinding(
+                c.workspaceId,
+                RecordBindingQuery(site2Id, "faq", faqShape, listOf("question"), many = false, required = true, slug = "dup-slug"),
+                requireSiteEnabled = false,
+            ).rows
+            .single()
+            .values["question"] shouldBe PagesValue.Text("Site2Q")
+
+        peerA.editorial.executeSession(
+            author,
+            c.workspaceId,
+            site2Id,
+            "faq",
+            RecordCommand.Create("same-work", faqPin, mapOf("question" to "W1", "answer" to "W1"), "kw-eq1"),
+        )
+        peerA.editorial.executeSession(
+            author,
+            c.workspaceId,
+            site2Id,
+            "faq",
+            RecordCommand.Create("same-work", faqPin, mapOf("question" to "W2", "answer" to "W2"), "kw-eq2"),
+        )
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.readWorkingPreview(
+                author,
+                c.workspaceId,
+                RecordBindingQuery(site2Id, "faq", faqShape, listOf("question"), many = false, required = true, slug = "same-work"),
+                { true },
+                { true },
+            )
+        }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+
+        // Independent compact-UTF-8 byte-exact fit and +1 overflow through real Application readPublicBinding on Peer B.
+        val exactSource = """{"answer":"Site2A","question":"Site2Q"}""".toByteArray(Charsets.UTF_8).size.toLong()
+        val exactProj = """{"answer":"Site2A","question":"Site2Q"}""".toByteArray(Charsets.UTF_8).size.toLong()
+        val fitQ =
+            RecordBindingQuery(
+                site2Id,
+                "faq",
+                faqShape,
+                listOf("question", "answer"),
+                many = true,
+                required = true,
+                maxSourceBytes = exactSource,
+                maxProjectedBytes = exactProj,
+            )
+        peerB.editorial.readPublicBinding(c.workspaceId, fitQ, requireSiteEnabled = false).rows shouldHaveSize 1
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.readPublicBinding(c.workspaceId, fitQ.copy(maxSourceBytes = exactSource - 1L), requireSiteEnabled = false)
+        }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.readPublicBinding(c.workspaceId, fitQ.copy(maxProjectedBytes = exactProj - 1L), requireSiteEnabled = false)
+        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+
+        // Stale + foreign caller/site/type/filter operator cursors refused before rows on Peer B.
+        val page1 = peerB.editorial.listOperator(author, c.workspaceId, site2Id, "faq", RecordListFilter.ALL, limit = 1)
+        val cursor = page1.nextCursor.shouldNotBeNull()
+        val otherUser = c.seedUser(WorkspaceRole.AUTHOR)
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.listOperator(otherUser, c.workspaceId, site2Id, "faq", RecordListFilter.ALL, limit = 1, cursor = cursor)
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.listOperator(author, c.workspaceId, site1Id, "faq", RecordListFilter.ALL, limit = 1, cursor = cursor)
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.listOperator(author, c.workspaceId, site1Id, "faq-two", RecordListFilter.ALL, limit = 1, cursor = cursor)
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.listOperator(author, c.workspaceId, site2Id, "faq", RecordListFilter.WORKING, limit = 1, cursor = cursor)
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+        // Advance sequence -> old cursor becomes stale and is refused.
+        val extra =
+            peerA.editorial.executeSession(
+                author,
+                c.workspaceId,
+                site2Id,
+                "faq",
+                RecordCommand.Create("zz-lookahead", faqPin, mapOf("question" to "LZ", "answer" to "LZ"), "k-lz"),
+            )
+        peerA.editorial.executeSession(author, c.workspaceId, site2Id, "faq", RecordCommand.Publish(extra.id, 1L))
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.listOperator(author, c.workspaceId, site2Id, "faq", RecordListFilter.ALL, limit = 1, cursor = cursor)
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+
+        // Invalid lookahead row (corrupt JSON on row 2) refuses paged public read on page 1 (pageSize = 1) on Peer B.
+        val pubTbl = ContentStoreContract.qualified(store.schema, "published_content_records")
+        EditorialMetaDb.adminJdbc.update(
+            "UPDATE $pubTbl SET public_payload_json = '{\"question\":999,\"answer\":\"bad\"}'::jsonb WHERE record_id = ?",
+            extra.id,
+        )
+        shouldThrow<DatapipelinesException> {
+            peerB.editorial.readPublicBinding(
+                c.workspaceId,
+                RecordBindingQuery(site2Id, "faq", faqShape, listOf("question", "answer"), many = true, required = true, pageSize = 1, page = 1),
+                requireSiteEnabled = false,
+            )
+        }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
     }
 
     private fun singleShapeResolver(
