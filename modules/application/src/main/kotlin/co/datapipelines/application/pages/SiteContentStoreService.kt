@@ -66,10 +66,10 @@ class SiteContentStoreService(
         repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
 
     internal fun activeBindingAt(workspaceId: UUID, deadlineNanos: Long): ContentStoreBinding? =
-        localBounded(deadlineNanos) { listOfNotNull(repo.loadWorkspaceBinding(workspaceId)) }
-            .singleOrNull()
-            ?.takeIf { it.retiredAt == null }
-            ?.also { ensurePoolAttached(it) }
+        bindingAt(workspaceId, deadlineNanos)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
+
+    private fun bindingAt(workspaceId: UUID, deadlineNanos: Long): ContentStoreBinding? =
+        localBounded(deadlineNanos) { listOfNotNull(repo.loadWorkspaceBinding(workspaceId)) }.singleOrNull()
 
     /** Exposes the managed instance pools for P5 editorial readers and writers. */
     fun storePools(): PagesContentStorePools = pools
@@ -106,8 +106,9 @@ class SiteContentStoreService(
                     deadlineNanos
                 }
             val binding =
-                activeBindingAt(scope.workspaceId, effectiveDeadline)?.takeIf { it.bindingId == bindingId }
+                bindingAt(scope.workspaceId, effectiveDeadline)?.takeIf { it.bindingId == bindingId }
                     ?: throw ContentStoreUnavailableException("Bound content store missing for peer settlement")
+            ensurePoolAttached(binding)
             withBoundedContentTx(binding.bindingId, effectiveDeadline) { db ->
                 ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, outcome)
             }
@@ -466,8 +467,9 @@ class SiteContentStoreService(
                     ?.store
                 ?: throw ContentStoreUnavailableException("No content store participant in reservation")
         val binding =
-            activeBindingAt(scope.workspaceId, deadlineNanos)?.takeIf { it.bindingId == storeParticipant.bindingId }
+            bindingAt(scope.workspaceId, deadlineNanos)?.takeIf { it.bindingId == storeParticipant.bindingId }
                 ?: throw ContentStoreUnavailableException("Bound content store missing for recovery")
+        ensurePoolAttached(binding)
         val control = continuity.observe(scope)
         val contentReceipt =
             withBoundedContentTx(binding.bindingId, deadlineNanos) { db ->
