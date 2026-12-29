@@ -1,5 +1,6 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.pages.PublicWideningApproval
 import co.datapipelines.application.pages.ClosedDesignReader
 import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompatibility
@@ -83,7 +84,7 @@ internal object PagesEditorialPolicyScenarios {
                 val rev1 = c.attachSite(peer, store, site)
                 val faqPin = c.releaseShape(peer, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
                 val incompatPin = c.releaseShape(peer, author.userId, "Incompat", PagesEditorialCoreScenarios.incompatibleShapeJson())
-                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
                 val seed =
                     peer.editorial.executeSession(
                         author,
@@ -123,7 +124,7 @@ internal object PagesEditorialPolicyScenarios {
                 val rev1 = c.attachSite(peer, store, site)
                 val faqPin = c.releaseShape(peer, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
                 val incompatPin = c.releaseShape(peer, author.userId, "Incompat", PagesEditorialCoreScenarios.incompatibleShapeJson())
-                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
                 val seed =
                     peer.editorial.executeSession(
                         author,
@@ -172,7 +173,7 @@ internal object PagesEditorialPolicyScenarios {
                 val rev1 = c.attachSite(peer, store, site)
                 val faqPin = c.releaseShape(peer, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
                 val incompatPin = c.releaseShape(peer, author.userId, "Incompat", PagesEditorialCoreScenarios.incompatibleShapeJson())
-                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+                peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
 
                 val vals1 = mapOf("question" to "PubQ1", "answer" to "PubA1", "editor_note" to canary)
                 val rec =
@@ -304,10 +305,10 @@ internal object PagesEditorialPolicyScenarios {
             val rev1 = c.attachSite(peerA, store, site1)
             val rev2 = c.attachSite(peerA, store, site2)
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            val rev1b = peerA.mapping.setMapping(c.workspaceId, site1.id, "type-a", rev1, faqPin)
-            peerA.mapping.setMapping(c.workspaceId, site1.id, "type-b", rev1b, faqPin)
-            val rev2b = peerA.mapping.setMapping(c.workspaceId, site2.id, "type-a", rev2, faqPin)
-            peerA.mapping.setMapping(c.workspaceId, site2.id, "type-b", rev2b, faqPin)
+            val rev1b = peerA.mapping.setMapping(c.workspaceId, site1.id, "type-a", rev1, faqPin, principal = c.mappingAdmin)
+            peerA.mapping.setMapping(c.workspaceId, site1.id, "type-b", rev1b, faqPin, principal = c.mappingAdmin)
+            val rev2b = peerA.mapping.setMapping(c.workspaceId, site2.id, "type-a", rev2, faqPin, principal = c.mappingAdmin)
+            peerA.mapping.setMapping(c.workspaceId, site2.id, "type-b", rev2b, faqPin, principal = c.mappingAdmin)
             verifyCrossTypeRecordCeilingRace(c, peerA, peerB, store, author, site1.id, faqPin)
             verifyCrossTypeRevisionCeilingRace(c, peerA, peerB, store, author, site2.id, faqPin)
         }
@@ -584,12 +585,12 @@ internal object PagesEditorialPolicyScenarios {
             val rev1 = c.attachSite(peerA, store, site)
             val v1 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
             val v2 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV2LabelOnlyJson(), v1.shapeId)
-            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, v1)
+            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, v1, principal = c.mappingAdmin)
             c.insertPublicGrant(site.id, store.bindingId, "faq", v1, listOf("question", "answer"))
 
             val createV1 = RecordCommand.Create("orig", v1, mapOf("question" to "Q1", "answer" to "A1"), "k-orig")
             val recV1 = peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", createV1)
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revMap, v2)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revMap, v2, principal = c.mappingAdmin)
             verifyPostSwitchReplaysAndFirstPublish(c, peerA, author, site.id, v1, v2, createV1, recV1.id)
             verifyRevokedReplaySameAndSecondPeerAndConstantChannelIsolation(c, peerA, peerB, author, site.id, v2, createV1, recV1.id)
         }
@@ -746,7 +747,7 @@ internal object PagesEditorialPolicyScenarios {
             val revEnabled = peerA.siteCommands.enableSite(c.workspaceId, site.id, rev1)
             EditorialMetaDb.runtimeJdbc.queryForObject("SELECT enabled FROM sites WHERE id = ?", Boolean::class.java, site.id) shouldBe true
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revEnabled, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revEnabled, faqPin, principal = c.mappingAdmin)
             val grantId = c.insertPublicGrant(site.id, store.bindingId, "faq", faqPin, listOf("question", "answer"))
             verifyFullRolesMatrixAndGrantRevocation(c, peerA, peerB, author, site.id, faqPin, grantId)
         }
@@ -961,11 +962,11 @@ internal object PagesEditorialPolicyScenarios {
             val v1 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
             val v2 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV2OptionalFieldJson(), v1.shapeId)
             val unused = c.releaseShape(peerA, author.userId, "Unused", PagesEditorialCoreScenarios.faqV1Json("Unused"))
-            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, v1)
+            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, v1, principal = c.mappingAdmin)
             val v1Vals = mapOf("question" to "Q1", "answer" to "A1")
             val rec = peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Create("p1", v1, v1Vals, "k1"))
             peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Publish(rec.id, 1L))
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revMap, v2, approvedAddedPublicFields = setOf("summary"))
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", revMap, v2, principal = c.mappingAdmin, approval = PublicWideningApproval(c.workspaceId, site.id, "faq", v2, setOf("summary")))
             val v2Vals = mapOf("question" to "Q2", "answer" to "A2")
             peerA.editorial.executeSession(author, c.workspaceId, site.id, "faq", RecordCommand.Replace(rec.id, 2L, "p1", v2, v2Vals))
             val endCmd = if (archiveSecond) RecordCommand.Archive(rec.id, 3L) else RecordCommand.Withdraw(rec.id, 3L)

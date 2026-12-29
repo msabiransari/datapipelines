@@ -38,7 +38,7 @@ internal object PagesEditorialRaceScenarios {
             val rev1 = c.attachSite(peerA, store, site1)
             val rev2 = c.attachSite(peerA, store, site2)
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            val rev1Map = peerA.mapping.setMapping(c.workspaceId, site1.id, "faq", rev1, faqPin)
+            val rev1Map = peerA.mapping.setMapping(c.workspaceId, site1.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
             c.insertPublicGrant(site1.id, store.bindingId, "faq", faqPin, listOf("question", "answer"))
 
             shouldThrow<DatapipelinesException> { peerA.contentStores.detach(c.workspaceId, site1.id, rev1Map) }.code shouldBe
@@ -122,7 +122,7 @@ internal object PagesEditorialRaceScenarios {
             val site = peerA.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peerA, store, site)
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
 
             val beforeVals = mapOf("question" to "Before", "answer" to "Before")
             val seed =
@@ -258,7 +258,7 @@ internal object PagesEditorialRaceScenarios {
             val site = peerA.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peerA, store, site)
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
 
             val peerBRestarted = verifyPreLockSweepWithPeerBRestart(c, peerA, peerB, store, author, site.id, faqPin)
             verifyWriterHoldsLockRecovery(c, peerA, peerBRestarted, store, author, site.id, faqPin)
@@ -401,7 +401,7 @@ internal object PagesEditorialRaceScenarios {
             val site = peerA.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peerA, store, site)
             val faqPin = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
 
             val committedId = verifyAllRecordMutationAndCancelInterrupts(c, peerA, peerB, store, author, site.id, faqPin)
             verifyTwoPeerInstalledHold(c, peerA, peerB, author, site.id, committedId, faqPin)

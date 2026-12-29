@@ -535,6 +535,14 @@ internal class EditorialCluster(
         val designCommands =
             DesignCommands(designWriter, comp, compat, authoringEnabled, RefusingProtectedSelectionPort(), contentStores)
         val selection = SelectionService(designCommands, PageReleaseService(designCommands), ShapeReleaseService(designCommands))
+        val authCache = AuthCache(AuthProperties(), authClock)
+        val auth =
+            EditorialSessionAuthority(
+                UserRepository(EditorialMetaDb.runtimeNamed),
+                WorkspaceRepository(EditorialMetaDb.runtimeNamed),
+                MfaRepository(EditorialMetaDb.runtimeNamed),
+                authCache,
+            )
         val mapping =
             EditorShapeMappingService(
                 continuity,
@@ -543,15 +551,8 @@ internal class EditorialCluster(
                 EditorialMetaDb.runtimeJdbc,
                 contentStores,
                 presentation,
+                auth,
                 defaultDeadlineMs,
-            )
-        val authCache = AuthCache(AuthProperties(), authClock)
-        val auth =
-            EditorialSessionAuthority(
-                UserRepository(EditorialMetaDb.runtimeNamed),
-                WorkspaceRepository(EditorialMetaDb.runtimeNamed),
-                MfaRepository(EditorialMetaDb.runtimeNamed),
-                authCache,
             )
         val editorialOrNull =
             if (installEditorialWriter) {
@@ -624,6 +625,8 @@ internal class EditorialCluster(
             fleet,
         )
     }
+
+    val mappingAdmin by lazy { seedUser(WorkspaceRole.WORKSPACE_ADMIN) }
 
     fun seedUser(
         role: WorkspaceRole?,

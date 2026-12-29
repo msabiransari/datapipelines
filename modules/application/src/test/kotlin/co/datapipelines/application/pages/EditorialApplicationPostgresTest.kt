@@ -188,9 +188,9 @@ class EditorialApplicationPostgresTest {
             verifyWriterInventoryAndEnablement(env, h, site1.id, rev1)
 
             val (shapeV1, shapeV2, unpinnedV1) = releaseShapes(h, env.workspace, author.userId)
-            val revAfterMap = h.mapping.setMapping(env.workspace, site1.id, "faq", rev1 + 2L, shapeV1)
+            val revAfterMap = h.mapping.setMapping(env.workspace, site1.id, "faq", rev1 + 2L, shapeV1, principal = h.mappingAdmin)
             // Idempotent repeat is a no-op returning same revision.
-            h.mapping.setMapping(env.workspace, site1.id, "faq", revAfterMap, shapeV1) shouldBe revAfterMap
+            h.mapping.setMapping(env.workspace, site1.id, "faq", revAfterMap, shapeV1, principal = h.mappingAdmin) shouldBe revAfterMap
 
             val recordId = verifyRecordsPreviewAndPublicReads(env, h, store, author, site1.id, shapeV1, shapeV2)
             verifyMappingSwitchAndRetainedPinRefusal(env, h, author, site1.id, revAfterMap, recordId, shapeV1, shapeV2, unpinnedV1)
@@ -216,8 +216,8 @@ class EditorialApplicationPostgresTest {
             val rev1 = attachSite(h, env, store, site1)
             val rev2 = attachSite(h, env, store, site2)
             val (shapeV1, shapeV2, _) = releaseShapes(h, env.workspace, author.userId)
-            val revMap1 = h.mapping.setMapping(env.workspace, site1.id, "faq", rev1, shapeV1)
-            h.mapping.setMapping(env.workspace, site2.id, "faq", rev2, shapeV1)
+            val revMap1 = h.mapping.setMapping(env.workspace, site1.id, "faq", rev1, shapeV1, principal = h.mappingAdmin)
+            h.mapping.setMapping(env.workspace, site2.id, "faq", rev2, shapeV1, principal = h.mappingAdmin)
 
             verifyTrustedProjectionsAndApprovedWidening(env, h, store, author, site1.id, revMap1, shapeV1, shapeV2)
             verifyVisibilityBeforeMappingAndBoundedWire(env, h, store, author, site1.id, site2.id, shapeV1, shapeV2)
@@ -334,24 +334,25 @@ class EditorialApplicationPostgresTest {
         // Empty type mapping removal is refused while dependent reader grant exists, then succeeds once grant is removed.
         env.jdbc.update("DELETE FROM site_exposure_grants WHERE site_id = ? AND sources_json->>'type' = 'empty-type'", siteId)
         insertPublicGrant(env, siteId, store.tuple.bindingId, "empty-type", shapeV1, listOf("question", "answer"))
-        val emptyRev = h.mapping.setMapping(env.workspace, siteId, "empty-type", revMap1, shapeV1)
+        val emptyRev = h.mapping.setMapping(env.workspace, siteId, "empty-type", revMap1, shapeV1, principal = h.mappingAdmin)
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "empty-type", emptyRev, null)
+            h.mapping.setMapping(env.workspace, siteId, "empty-type", emptyRev, null, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         env.jdbc.update("DELETE FROM site_exposure_grants WHERE site_id = ? AND sources_json->>'type' = 'empty-type'", siteId)
-        val revAfterEmptyRemove = h.mapping.setMapping(env.workspace, siteId, "empty-type", emptyRev, null)
+        val revAfterEmptyRemove = h.mapping.setMapping(env.workspace, siteId, "empty-type", emptyRev, null, principal = h.mappingAdmin)
 
+        verifyMappingAuthority(env, h, store, siteId, revAfterEmptyRemove, shapeV2, author)
         // 4. Unapproved public widening (both promoting editor_note & adding summary) refuses 409 page.conflict;
         // non-human actor refuses; approved widening succeeds while preserving old [question, answer] grant.
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, shapeV2, interactiveHuman = false)
+            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, shapeV2, principal = null)
         }.code shouldBe EditorialSessionAuthority.AUTH_SESSION_REQUIRED
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, shapeV2, approvedAddedPublicFields = emptySet())
+            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, shapeV2, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         val promotedPin = releasePromotedNoteShape(h, env.workspace, author.userId, shapeV1.shapeId)
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, promotedPin, approvedAddedPublicFields = emptySet())
+            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterEmptyRemove, promotedPin, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         // Approved widening to shapeV2 (summary added) succeeds while keeping prior [question, answer] grant intact.
         val revV2 =
@@ -360,8 +361,8 @@ class EditorialApplicationPostgresTest {
                 siteId,
                 "faq",
                 revAfterEmptyRemove,
-                shapeV2,
-                approvedAddedPublicFields = setOf("summary"),
+                shapeV2, principal = h.mappingAdmin,
+                approval = PublicWideningApproval(env.workspace, siteId, "faq", shapeV2, setOf("summary")),
             )
         revV2 shouldBe revAfterEmptyRemove + 1L
         val grantFields =
@@ -373,7 +374,7 @@ class EditorialApplicationPostgresTest {
         grantFields.contains("summary") shouldBe false
         // Public narrowing (switching from shapeV2 back to shapeV1 which drops 'summary') refuses 409 page.conflict.
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "faq", revV2, shapeV1)
+            h.mapping.setMapping(env.workspace, siteId, "faq", revV2, shapeV1, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         // Add a @2 reader grant including optional 'summary' and verify existing @1-pinned published row reads summary = null.
         insertPublicGrant(env, siteId, store.tuple.bindingId, "faq", shapeV2, listOf("question", "answer", "summary"))
@@ -387,6 +388,67 @@ class EditorialApplicationPostgresTest {
         val v1RowUnderV2 = v2Public.rows.single { it.values["question"] == PagesValue.Text("Q1") }
         v1RowUnderV2.values.containsKey("summary") shouldBe true
         v1RowUnderV2.values["summary"].shouldBeNull()
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyMappingAuthority(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        siteId: UUID,
+        revision: Long,
+        pin: RecordShapePin,
+        author: AuthenticatedPrincipal,
+    ) {
+        val before = countOps(env, store)
+        val approval = PublicWideningApproval(env.workspace, siteId, "faq", pin, setOf("summary"))
+        fun change(actor: AuthenticatedPrincipal?, grant: PublicWideningApproval) =
+            h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, principal = actor, approval = grant)
+        val blocked = listOf(author, seedUser(env, WorkspaceRole.VIEWER, false), seedUser(env, WorkspaceRole.PROMOTER, false))
+        for (actor in blocked) {
+            shouldThrow<DatapipelinesException> { change(actor, approval) }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+        }
+        for (method in listOf(AuthMethod.API_KEY, AuthMethod.PROMOTION, AuthMethod.SYSTEM)) {
+            shouldThrow<DatapipelinesException> {
+                change(h.mappingAdmin.copy(authMethod = method), approval)
+            }.code shouldBe EditorialSessionAuthority.AUTH_SESSION_REQUIRED
+        }
+        listOf(
+            approval.copy(workspaceId = UUID.randomUUID()),
+            approval.copy(siteId = UUID.randomUUID()),
+            approval.copy(recordType = "other"),
+            approval.copy(shapePin = pin.copy(shapeVersion = 1)),
+
+        ).forEach { wrong ->
+            shouldThrow<DatapipelinesException> { change(h.mappingAdmin, wrong) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        }
+        countOps(env, store) shouldBe before
+        shouldThrow<DatapipelinesException> {
+            change(h.mappingAdmin, approval.copy(addedPublicFields = setOf("editor_note")))
+        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        fun status(value: String) {
+            val discarded = if (value == "DISCARDED") java.sql.Timestamp.from(java.time.Instant.now()) else null
+            env.jdbc.update(
+                "UPDATE shape_versions SET status = ?, discarded_at = ? WHERE object_id = ? AND version = ?",
+                value,
+                discarded,
+                pin.shapeId,
+                pin.shapeVersion,
+            )
+        }
+        try {
+            shouldThrow<DatapipelinesException> {
+                h.mapping.setMapping(
+                    env.workspace, siteId, "faq", revision, pin,
+                    principal = h.mappingAdmin,
+                    approval = approval,
+                    hooks = EditorMappingHooks(beforeMetadataLock = { status("DISCARDED") }),
+                )
+            }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        } finally {
+            status("RELEASED")
+        }
+        env.jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe revision
     }
 
     private fun releasePromotedNoteShape(
@@ -788,7 +850,7 @@ class EditorialApplicationPostgresTest {
             }
             try {
                 shouldThrow<DatapipelinesException> {
-                    h.mapping.setMapping(env.workspace, siteId, "other-mapped", siteRev, activePin, deadlineMs = 120L)
+                    h.mapping.setMapping(env.workspace, siteId, "other-mapped", siteRev, activePin, principal = h.mappingAdmin, deadlineMs = 120L)
                 }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
                 env.prefix().state shouldBe WorkspacePrefix.State.PENDING
                 shouldThrow<DatapipelinesException> {
@@ -1031,7 +1093,7 @@ class EditorialApplicationPostgresTest {
                 },
             )
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 250L, cancelHooks)
+            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 250L, cancelHooks, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         val commitHooks =
@@ -1050,7 +1112,7 @@ class EditorialApplicationPostgresTest {
                     Thread.sleep(300L)
                 },
             )
-        h.mapping.setMapping(env.workspace, siteId, "post-dl-commit", siteRev, activePin, 250L, commitHooks) shouldBe siteRev + 1L
+        h.mapping.setMapping(env.workspace, siteId, "post-dl-commit", siteRev, activePin, 250L, commitHooks, principal = h.mappingAdmin) shouldBe siteRev + 1L
     }
 
     private fun countOps(
@@ -1224,12 +1286,12 @@ class EditorialApplicationPostgresTest {
     ) {
         // Removing mapping while live records exist refuses with 409 page.conflict.
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterMap, null)
+            h.mapping.setMapping(env.workspace, siteId, "faq", revAfterMap, null, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         // Compatible switch to shapeV2 (explicitly approving summary public widening) succeeds,
         // then replace on V2 + withdraw leaves V1 pinned only by immutable rev 1!
-        val revV2 = h.mapping.setMapping(env.workspace, siteId, "faq", revAfterMap, shapeV2, approvedAddedPublicFields = setOf("summary"))
+        val revV2 = h.mapping.setMapping(env.workspace, siteId, "faq", revAfterMap, shapeV2, principal = h.mappingAdmin, approval = PublicWideningApproval(env.workspace, siteId, "faq", shapeV2, setOf("summary")))
         revV2 shouldBe revAfterMap + 1L
         h.editorial.executeSession(
             author,
@@ -1356,6 +1418,7 @@ class EditorialApplicationPostgresTest {
         val siteCommands: SiteCommands,
         val contentStores: SiteContentStoreService,
         val mapping: EditorShapeMappingService,
+        val mappingAdmin: AuthenticatedPrincipal,
         val editorial: EditorialRecordService,
         val liveAdapters: List<PagesWriterAdapter>,
     )
@@ -1382,7 +1445,7 @@ class EditorialApplicationPostgresTest {
             DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), presentation)
         val designCommands = DesignCommands(designWriter, compilation, compat, true, RefusingProtectedSelectionPort(), contentStores)
         val selection = SelectionService(designCommands, PageReleaseService(designCommands), ShapeReleaseService(designCommands))
-        val mapping = EditorShapeMappingService(continuity, env.authority, env.transactions, env.jdbc, contentStores, presentation)
+        val mapping = EditorShapeMappingService(continuity, env.authority, env.transactions, env.jdbc, contentStores, presentation, createSessionAuthority(env, authClock))
         val editorial =
             EditorialRecordService(
                 continuity,
@@ -1405,7 +1468,7 @@ class EditorialApplicationPostgresTest {
                 editorial,
             )
         val siteCommands = SiteCommands(designWriter, PagesWriterInventory.fromAdapters(adapters, env.fleet))
-        return AppHarness(pools, compat, designWriter, designCommands, selection, siteCommands, contentStores, mapping, editorial, adapters)
+        return AppHarness(pools, compat, designWriter, designCommands, selection, siteCommands, contentStores, mapping, seedUser(env, WorkspaceRole.WORKSPACE_ADMIN, false), editorial, adapters)
     }
 
     private fun expectedDesign(

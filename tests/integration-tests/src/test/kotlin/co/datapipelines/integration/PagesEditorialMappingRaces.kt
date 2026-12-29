@@ -40,11 +40,11 @@ internal object PagesEditorialMappingRaces {
             val faqV1 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
             val faqV2 = c.releaseShape(peerA, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV2LabelOnlyJson(), faqV1.shapeId)
             val incompat = c.releaseShape(peerA, author.userId, "Incompatible", PagesEditorialCoreScenarios.incompatibleShapeJson())
-            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqV1)
+            val revMap = peerA.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqV1, principal = c.mappingAdmin)
 
             verifyPostReservationLoserAndPrePinZeroOps(c, peerA, peerB, store, author, site.id, faqV1, incompat)
             verifyCompetingPublishedSlugPostReservationLoser(c, peerA, peerB, store, author, site.id, faqV1)
-            val revArt = peerA.mapping.setMapping(c.workspaceId, site.id, "articles", revMap, faqV1)
+            val revArt = peerA.mapping.setMapping(c.workspaceId, site.id, "articles", revMap, faqV1, principal = c.mappingAdmin)
             val revSwitched = verifyMappingOrder1(c, peerA, peerB, author, site.id, revArt, faqV1, faqV2)
             verifyMappingOrder2(c, peerA, peerB, author, site.id, revSwitched, faqV2, incompat)
             val revLiveTo =
@@ -194,7 +194,7 @@ internal object PagesEditorialMappingRaces {
                         siteId,
                         "live-dl-type",
                         revSite,
-                        incompat,
+                        incompat, principal = c.mappingAdmin,
                         deadlineMs = 4000L,
                         hooks = hook,
                         operationId = mapOp,
@@ -260,7 +260,7 @@ internal object PagesEditorialMappingRaces {
                 siteId,
                 "int-meta",
                 revSite,
-                faqV1,
+                faqV1, principal = c.mappingAdmin,
                 hooks =
                     EditorMappingHooks(
                         afterMetadataCommit = {
@@ -286,7 +286,7 @@ internal object PagesEditorialMappingRaces {
                 siteId,
                 "int-content",
                 revSite + 1L,
-                faqV1,
+                faqV1, principal = c.mappingAdmin,
                 hooks =
                     EditorMappingHooks(
                         afterContentCommit = {
@@ -311,7 +311,7 @@ internal object PagesEditorialMappingRaces {
                 siteId,
                 "int-ready",
                 revSite + 2L,
-                faqV1,
+                faqV1, principal = c.mappingAdmin,
                 hooks = EditorMappingHooks(afterWitnessReady = { error("Lost reply after READY") }),
                 operationId = opReady,
             )
@@ -328,7 +328,7 @@ internal object PagesEditorialMappingRaces {
                 siteId,
                 "articles",
                 revSite + 3L,
-                null,
+                null, principal = c.mappingAdmin,
                 hooks =
                     EditorMappingHooks(
                         afterMetadataCommit = { res ->
@@ -430,7 +430,7 @@ internal object PagesEditorialMappingRaces {
                                 check(releaseMap.await(5, TimeUnit.SECONDS))
                             },
                         )
-                    peerA.mapping.setMapping(c.workspaceId, siteId, "articles", revArt, incompat, deadlineMs = 4000L, hooks = hook)
+                    peerA.mapping.setMapping(c.workspaceId, siteId, "articles", revArt, incompat, principal = c.mappingAdmin, deadlineMs = 4000L, hooks = hook)
                 }
             check(mapPaused.await(5, TimeUnit.SECONDS))
             val fCreate =
@@ -487,7 +487,7 @@ internal object PagesEditorialMappingRaces {
                 pool.submit<Result<Long>> {
                     runCatching {
                         val hook = EditorMappingHooks(onPendingWait = { mapWaiting.countDown() })
-                        peerB.mapping.setMapping(c.workspaceId, siteId, "articles", revSwitched, incompat, deadlineMs = 4000L, hooks = hook)
+                        peerB.mapping.setMapping(c.workspaceId, siteId, "articles", revSwitched, incompat, principal = c.mappingAdmin, deadlineMs = 4000L, hooks = hook)
                     }
                 }
             check(mapWaiting.await(5, TimeUnit.SECONDS))
@@ -526,7 +526,7 @@ internal object PagesEditorialMappingRaces {
                                     check(release.await(5, TimeUnit.SECONDS))
                                 },
                             )
-                        peerA.mapping.setMapping(c.workspaceId, siteId, "other-type", revSite, targetPin, 150L, hook, opId)
+                        peerA.mapping.setMapping(c.workspaceId, siteId, "other-type", revSite, targetPin, 150L, hook, opId, principal = c.mappingAdmin)
                     }
                 }
             check(paused.await(5, TimeUnit.SECONDS))
@@ -553,7 +553,7 @@ internal object PagesEditorialMappingRaces {
             val site = peer.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peer, store, site)
             val faqPin = c.releaseShape(peer, author.userId, "FaqEntry", PagesEditorialCoreScenarios.faqV1Json())
-            peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin)
+            peer.mapping.setMapping(c.workspaceId, site.id, "faq", rev1, faqPin, principal = c.mappingAdmin)
 
             val initVals = mapOf("question" to "Q", "answer" to "A")
             val rec =

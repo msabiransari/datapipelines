@@ -46,6 +46,33 @@ class EditorialSessionAuthority(
         recordType: String,
         required: EditorialCapability,
     ): ScopedActor {
+        val (currentRole, isAdmin) = liveRole(principal, workspaceId)
+        val capabilities = resolveInterimCapabilities(currentRole, isAdmin)
+        if (required !in capabilities) forbidden("Role lacks required editorial capability $required")
+        if (required == EditorialCapability.EDIT || required == EditorialCapability.PUBLISH) {
+            verifyLiveMfa(principal)
+        }
+        return ScopedActor(
+            workspaceId = workspaceId,
+            siteId = siteId,
+            recordType = recordType,
+            stableActor = principal.userId.toString(),
+            channelActorRevision = EditorialLimits.SESSION_CHANNEL_ACTOR_REVISION,
+            capabilities = capabilities,
+            interactiveHuman = true,
+        )
+    }
+
+    /** Mapping changes require an active administrator in the selected workspace and a live MFA session. */
+    fun authorizeSiteManage(principal: AuthenticatedPrincipal?, workspaceId: UUID): AuthenticatedPrincipal {
+        if (principal == null) throw DatapipelinesException(AUTH_SESSION_REQUIRED, "Interactive session required")
+        val (role, admin) = liveRole(principal, workspaceId)
+        if (!admin && role != WorkspaceRole.WORKSPACE_ADMIN) forbidden("Site management requires administrator access")
+        verifyLiveMfa(principal)
+        return principal
+    }
+
+    private fun liveRole(principal: AuthenticatedPrincipal, workspaceId: UUID): Pair<WorkspaceRole?, Boolean> {
         requireInteractiveSessionChannel(principal)
         if (principal.workspace?.id != workspaceId) workspaceNotFound()
         val liveUser =
@@ -61,20 +88,7 @@ class EditorialSessionAuthority(
                 .memberships(principal.userId, workspaceRepository::membershipsOf)
                 .firstOrNull { it.workspaceId == workspaceId }
                 ?.role
-        val capabilities = resolveInterimCapabilities(currentRole, liveUser.isAdmin)
-        if (required !in capabilities) forbidden("Role lacks required editorial capability $required")
-        if (required == EditorialCapability.EDIT || required == EditorialCapability.PUBLISH) {
-            verifyLiveMfa(principal)
-        }
-        return ScopedActor(
-            workspaceId = workspaceId,
-            siteId = siteId,
-            recordType = recordType,
-            stableActor = principal.userId.toString(),
-            channelActorRevision = EditorialLimits.SESSION_CHANNEL_ACTOR_REVISION,
-            capabilities = capabilities,
-            interactiveHuman = true,
-        )
+        return currentRole to liveUser.isAdmin
     }
 
     private fun requireInteractiveSessionChannel(principal: AuthenticatedPrincipal) {

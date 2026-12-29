@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
@@ -51,6 +52,15 @@ data class EditorMappingHooks(
     }
 }
 
+/** Human approval for one released shape and one site mapping. */
+data class PublicWideningApproval(
+    val workspaceId: UUID,
+    val siteId: UUID,
+    val recordType: String,
+    val shapePin: RecordShapePin,
+    val addedPublicFields: Set<String>,
+)
+
 /**
  * Keyed `site_editor_shapes` writer (B 255, 265, 378, 519; P5 P-3 & A3).
  *
@@ -67,6 +77,7 @@ class EditorShapeMappingService(
     private val jdbc: JdbcOperations,
     private val contentStores: SiteContentStoreService?,
     private val presentation: PagesPresentation,
+    private val sessionAuthority: EditorialSessionAuthority,
     private val defaultDeadlineMs: Long = DEFAULT_DEADLINE_MS,
     override val protocolVersion: Int = 1,
 ) : PagesWriterAdapter {
@@ -76,7 +87,7 @@ class EditorShapeMappingService(
 
     /**
      * Sets or removes (`shapePin == null`) the keyed editor shape mapping for `(siteId, recordType)`.
-     * Requires an interactive human actor and exact [approvedAddedPublicFields] naming any newly added
+     * Requires an interactive human actor and exact [approval] naming any newly added
      * public fields relative to the prior mapping/live revisions. Returns the committed `sites.revision`.
      */
     @Suppress("LongParameterList")
@@ -89,15 +100,17 @@ class EditorShapeMappingService(
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorMappingHooks = EditorMappingHooks.NONE,
         operationId: UUID = UUID.randomUUID(),
-        approvedAddedPublicFields: Set<String> = emptySet(),
-        interactiveHuman: Boolean = true,
+        principal: AuthenticatedPrincipal?,
+        approval: PublicWideningApproval? = null,
     ): Long {
         outside()
-        if (!interactiveHuman) {
-            throw DatapipelinesException(
-                EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
-                "Editor shape mapping changes require an interactive human actor",
-            )
+        val actor = sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val approved = approval?.copy(addedPublicFields = approval.addedPublicFields.toSet())
+        if (approved != null &&
+            (approved.workspaceId != workspaceId || approved.siteId != siteId || approved.recordType != recordType ||
+                approved.shapePin != shapePin)
+        ) {
+            mappingConflict("Public widening approval does not match the requested mapping")
         }
         if (!SiteNames.valid(recordType)) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Invalid record type '$recordType'")
@@ -110,7 +123,8 @@ class EditorShapeMappingService(
                 recordType,
                 expectedSiteRevision,
                 shapePin,
-                approvedAddedPublicFields,
+                actor,
+                approved?.addedPublicFields.orEmpty(),
                 deadlineMs,
                 deadlineNanos,
                 hooks,
@@ -125,6 +139,7 @@ class EditorShapeMappingService(
         val recordType: String,
         val expectedSiteRevision: Long,
         val shapePin: RecordShapePin?,
+        val principal: AuthenticatedPrincipal,
         val approvedAddedPublicFields: Set<String>,
         val originalDeadlineMs: Long,
         val deadlineNanos: Long,
@@ -136,6 +151,7 @@ class EditorShapeMappingService(
         val scope = ContinuityScope(continuity.installation, req.workspaceId)
         while (true) {
             val before = waitForReady(scope, req.deadlineNanos, req.hooks)
+            sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
             val plan = planMapping(req)
             if (plan.noOp) return req.expectedSiteRevision
             val reservation = tryReserve(before, req.operationId, req.deadlineNanos, req.hooks) ?: continue
@@ -182,6 +198,7 @@ class EditorShapeMappingService(
         val scope = reservation.target.metadata.scope
         val authoritativePlan =
             try {
+                sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
                 val freshPlan = planMapping(req, req.deadlineNanos)
                 if (freshPlan.noOp) {
                     cancelMappingReservation(reservation, req.deadlineNanos, req.hooks)
@@ -294,6 +311,10 @@ class EditorShapeMappingService(
         val currentRev = metadataRepo.lockSiteRevision(db, req.workspaceId, req.siteId)
         if (currentRev != req.expectedSiteRevision) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
+        }
+        sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
+        plan.proposed?.pin?.let { pin ->
+            if (loadReleasedShape(db, req.workspaceId, pin).pin != pin) mappingConflict("Released shape changed")
         }
         val lockedPin = metadataRepo.readEditorShapePin(db, req.workspaceId, req.siteId, req.recordType)
         val expectedPin = plan.previousShape?.pin?.let { it.shapeId to it.shapeVersion }

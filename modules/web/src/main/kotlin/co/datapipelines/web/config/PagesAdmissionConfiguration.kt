@@ -164,6 +164,7 @@ class PagesAdmissionConfiguration {
     @Suppress("LongParameterList")
     fun editorShapeMappingService(
         compatibility: DesignCompatibility,
+        sessionAuthority: EditorialSessionAuthority,
         metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
         jdbc: NamedParameterJdbcTemplate,
         properties: PagesProperties,
@@ -180,6 +181,7 @@ class PagesAdmissionConfiguration {
             jdbc = jdbc.jdbcOperations,
             contentStores = compatibility.contentStores,
             presentation = presentation,
+            sessionAuthority = sessionAuthority,
             defaultDeadlineMs = properties.deadlineMs,
         )
     }
