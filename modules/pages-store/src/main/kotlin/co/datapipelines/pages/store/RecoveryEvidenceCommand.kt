@@ -60,7 +60,7 @@ internal class RecoveryEvidenceCommand(
     private data class HeldSnapshot(
         val prefix: WorkspacePrefix,
         val holdGeneration: UUID,
-        val holdPosition: Long,
+        val holdPosition: UUID,
         val markers: ParticipantMarkers,
     )
 
