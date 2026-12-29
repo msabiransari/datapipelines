@@ -47,6 +47,7 @@ import co.datapipelines.pages.RefusingProtectedSelectionPort
 import co.datapipelines.pages.ScopedActor
 import co.datapipelines.pages.StoreLogin
 import co.datapipelines.pages.StoreRole
+import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.pages.witness.BindingTuple
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.PhysicalTarget
@@ -231,6 +232,11 @@ class EditorialApplicationPostgresTest {
             verifyConcurrentDisclosure(env, h, store, author, site1.id, shapeV2)
             verifyWaitAndReservationRevocation(env, h, store, author, freshAuthor, site1.id, shapeV2, clockNanos)
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
+            val peerB = env.Peer("b").also { it.start() }
+            PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1_500L).use { peerPools ->
+                val second = buildHarness(env, peerB, store, peerPools, authClock = { clockNanos.get() })
+                verifyPostDeadlineLostAckPublishedRevision(env, h, second, store, freshAuthor, site1.id, shapeV2, clockNanos)
+            }
         }
     }
 
@@ -880,54 +886,88 @@ class EditorialApplicationPostgresTest {
             .items
             .isNotEmpty() shouldBe true
 
-        // 1. Revoke MFA epoch while paused at afterReservationBeforeContentLock -> refusal + aligned CANCELLED receipt!
-        val stateBeforeDenial = persistedRecords(h, store)
-        val revOp = UUID.randomUUID()
-        val postResEx =
-            shouldThrow<DatapipelinesException> {
-                h.editorial.executeSession(
-                    author,
-                    env.workspace,
-                    siteId,
-                    "faq",
-                    RecordCommand.Create("rev-after-res", activePin, mapOf("question" to "Q", "answer" to "A"), "kr-res"),
-                    hooks =
-                        EditorialHooks(
-                            afterReservationBeforeContentLock = {
-                                env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
-                            },
-                        ),
-                    operationId = revOp,
-                )
-            }
-        postResEx.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
-        env.prefix().state shouldBe WorkspacePrefix.State.READY
-        h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
-            ContentStoreJournal(db, store.tuple.target.server.schema)
-                .readOperation(revOp)
-                .shouldNotBeNull()
-                .outcome shouldBe OperationOutcome.CANCELLED
+        fun mfa(epoch: Int) {
+            env.jdbc.update("UPDATE member_authenticators SET epoch = ? WHERE member_id = ?", epoch, author.userId)
         }
-        val stateAfterDenial = persistedRecords(h, store)
-        stateAfterDenial.take(3) shouldBe stateBeforeDenial.take(3)
-        env.owner.queryForObject(
-            "SELECT status FROM site_operations WHERE workspace_id = ? AND operation_id = ?",
-            String::class.java,
-            env.workspace,
-            revOp,
-        ) shouldBe "CANCELLED"
-        // Fresh authorized control succeeds right beside refusal.
-        h.editorial
-            .executeSession(
-                freshAuthor,
+
+        fun member(role: String) {
+            env.jdbc.update("UPDATE workspace_members SET role = ? WHERE user_id = ?", role, author.userId)
+            clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
+        }
+
+        val variants =
+            listOf(
+                Triple(EditorialSessionAuthority.AUTH_MFA_REQUIRED, { mfa(2) }, { mfa(1) }),
+                Triple(EditorialSessionAuthority.AUTH_FORBIDDEN, { member("viewer") }, { member("author") }),
+            )
+        for ((expected, revoke, restore) in variants) {
+            try {
+                verifyReservationRevocation(env, h, store, author, siteId, activePin, revoke, expected)
+            } finally {
+                restore()
+            }
+            try {
+                verifyPendingWaitRevocation(env, h, store, author, freshAuthor, siteId, activePin, revoke, expected)
+            } finally {
+                restore()
+            }
+        }
+
+        // Matched unknown workspace (principal.workspace.id == unknownId) returns opaque 404 workspace.not_found.
+        val unknownWs = UUID.randomUUID()
+        val matchedUnknown = freshAuthor.copy(workspace = WorkspaceContext(unknownWs, "ghost", WorkspaceRole.AUTHOR, false))
+        shouldThrow<DatapipelinesException> {
+            h.editorial.listOperator(matchedUnknown, unknownWs, siteId, "faq")
+        }.code shouldBe EditorialSessionAuthority.WORKSPACE_NOT_FOUND
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyReservationRevocation(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        pin: RecordShapePin,
+        revoke: () -> Unit,
+        expected: String,
+    ) {
+        val before = countOps(env, store)
+        val beforeRows = persistedRecords(h, store).take(3)
+        val operationId = UUID.randomUUID()
+        val command = RecordCommand.Create("rev-after-res", pin, mapOf("question" to "Q", "answer" to "A"), "kr-res")
+        shouldThrow<DatapipelinesException> {
+            h.editorial.executeSession(
+                author,
                 env.workspace,
                 siteId,
                 "faq",
-                RecordCommand.Create("ctrl-after-rev", activePin, mapOf("question" to "CQ", "answer" to "CA"), "kc-rev"),
-            ).created shouldBe true
+                command,
+                hooks = EditorialHooks(afterReservationBeforeContentLock = { revoke() }),
+                operationId = operationId,
+            )
+        }.code shouldBe expected
+        env.prefix().state shouldBe WorkspacePrefix.State.READY
+        persistedRecords(h, store).take(3) shouldBe beforeRows
+        countOps(env, store) shouldBe (before.first + 1 to before.second + 1)
+        verifyEditorialJournalOutcome(env, h, store, operationId, OperationOutcome.CANCELLED)
+    }
 
-        // 2. Revoke membership on same warm peer (TTL expiry via clock advance) while contender waits at onPendingWait!
-        env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
+    @Suppress("LongParameterList", "LongMethod")
+    private fun verifyPendingWaitRevocation(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        author: AuthenticatedPrincipal,
+        freshAuthor: AuthenticatedPrincipal,
+        siteId: UUID,
+        activePin: RecordShapePin,
+        revoke: () -> Unit,
+        expected: String,
+    ) {
+        val before = countOps(env, store)
+        val ownerId = UUID.randomUUID()
+        val contenderId = UUID.randomUUID()
         val ownerPaused = CountDownLatch(1)
         val releaseOwner = CountDownLatch(1)
         val waiterPaused = CountDownLatch(1)
@@ -941,8 +981,11 @@ class EditorialApplicationPostgresTest {
                             env.workspace,
                             siteId,
                             "faq",
-                            RecordCommand.Create("wait-owner", activePin, mapOf("question" to "OQ", "answer" to "OA"), "kw-own"),
+                            RecordCommand.Create(
+                                "wait-owner", activePin, mapOf("question" to "OQ", "answer" to "OA"), "kw-own-$expected",
+                            ),
                             deadlineMs = 4000L,
+                            operationId = ownerId,
                             hooks =
                                 EditorialHooks(
                                     afterReservationBeforeContentLock = {
@@ -963,28 +1006,47 @@ class EditorialApplicationPostgresTest {
                             "faq",
                             RecordCommand.Create("wait-contender", activePin, mapOf("question" to "WQ", "answer" to "WA"), "kw-cnt"),
                             deadlineMs = 4000L,
+                            operationId = contenderId,
                             hooks = EditorialHooks(onPendingWait = { waiterPaused.countDown() }),
                         )
                     }
                 }
             check(waiterPaused.await(5, TimeUnit.SECONDS))
-            env.jdbc.update("UPDATE workspace_members SET role = 'viewer' WHERE user_id = ?", author.userId)
-            clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
+            revoke()
             releaseOwner.countDown()
-            fOwner.get(10, TimeUnit.SECONDS).shouldNotBeNull()
-            (fContender.get(10, TimeUnit.SECONDS).exceptionOrNull() as DatapipelinesException).code shouldBe
-                EditorialSessionAuthority.AUTH_FORBIDDEN
+            val acceptedId = fOwner.get(10, TimeUnit.SECONDS)
+            (fContender.get(10, TimeUnit.SECONDS).exceptionOrNull() as DatapipelinesException).code shouldBe expected
+            env.prefix().state shouldBe WorkspacePrefix.State.READY
+            countOps(env, store) shouldBe (before.first + 1 to before.second + 1)
+            verifyEditorialJournalOutcome(env, h, store, ownerId, OperationOutcome.COMMITTED)
+            verifyEditorialJournalOutcome(env, h, store, contenderId, null)
+            h.editorial.getOperator(freshAuthor, env.workspace, siteId, "faq", acceptedId).working.slug shouldBe "wait-owner"
+            val added = persistedRecords(h, store)
+            added[2].contains("kw-cnt") shouldBe false
+            added[0].contains("wait-contender") shouldBe false
         } finally {
             releaseOwner.countDown()
             pool.shutdownNow()
         }
+    }
 
-        // 3. Matched unknown workspace (principal.workspace.id == unknownId) returns opaque 404 workspace.not_found.
-        val unknownWs = UUID.randomUUID()
-        val matchedUnknown = freshAuthor.copy(workspace = WorkspaceContext(unknownWs, "ghost", WorkspaceRole.AUTHOR, false))
-        shouldThrow<DatapipelinesException> {
-            h.editorial.listOperator(matchedUnknown, unknownWs, siteId, "faq")
-        }.code shouldBe EditorialSessionAuthority.WORKSPACE_NOT_FOUND
+    private fun verifyEditorialJournalOutcome(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        operationId: UUID,
+        expected: OperationOutcome?,
+    ) {
+        h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+            val receipt = ContentStoreJournal(db, store.tuple.target.server.schema).readOperation(operationId)
+            receipt?.outcome shouldBe expected
+        }
+        env.owner.query(
+            "SELECT status FROM site_operations WHERE workspace_id = ? AND operation_id = ?",
+            { rs, _ -> rs.getString("status") },
+            env.workspace,
+            operationId,
+        ).singleOrNull() shouldBe expected?.name
     }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -1099,7 +1161,6 @@ class EditorialApplicationPostgresTest {
             .recoverReservation(checkNotNull(env.prefix().pending))
         env.prefix().state shouldBe WorkspacePrefix.State.READY
         verifyFiveReadPathsDelayedSqlTimeout(env, h, store, author, siteId, activePin)
-        verifyPostDeadlineLostAckPublishedRevision(env, h, store, author, siteId, activePin)
     }
 
     private fun whileLocked(
@@ -1263,10 +1324,12 @@ class EditorialApplicationPostgresTest {
     private fun verifyPostDeadlineLostAckPublishedRevision(
         env: EnrolledPeerRig,
         h: AppHarness,
+        peerB: AppHarness,
         store: StoreFixture,
         author: AuthenticatedPrincipal,
         siteId: UUID,
         activePin: RecordShapePin,
+        clockNanos: AtomicLong,
     ) {
         fun createDraft(slug: String) =
             h.editorial.executeSession(
@@ -1286,13 +1349,13 @@ class EditorialApplicationPostgresTest {
                 siteId,
                 "faq",
                 RecordCommand.Publish(draft.id, 1L),
-                deadlineMs = 250L,
+                deadlineMs = 1_000L,
                 hooks =
                     EditorialHooks(
                         afterReservationBeforeContentLock = { res ->
                             cancelHookRan = true
                             h.contentStores.recoverBound(res)
-                            Thread.sleep(300L)
+                            Thread.sleep(1_050L)
                         },
                     ),
             )
@@ -1315,20 +1378,21 @@ class EditorialApplicationPostgresTest {
 
         fun delayedPublish(
             id: UUID,
-            revoke: Boolean,
-            withdraw: Boolean = false,
+            expectedRevision: Long = 1L,
+            afterSettlement: () -> Unit = {},
         ) = h.editorial.executeSession(
             author,
             env.workspace,
             siteId,
             "faq",
-            RecordCommand.Publish(id, 1L),
-            deadlineMs = 250L,
+            RecordCommand.Publish(id, expectedRevision),
+            deadlineMs = 1_000L,
             hooks =
                 EditorialHooks(
                     afterReservationBeforeContentLock = { res ->
                         commitHookRan = true
-                        h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+                        peerB.contentStores.activeBinding(env.workspace).shouldNotBeNull()
+                        peerB.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
                             db.autoCommit = false
                             val journal = ContentStoreJournal(db, store.tuple.target.server.schema)
                             journal.write(res, auditActor = actor.stableActor) { lockedDb ->
@@ -1342,43 +1406,159 @@ class EditorialApplicationPostgresTest {
                                         exposedReaders = emptyList(),
                                         presentation = presentation,
                                     )
-                                val exec = RecordService().execute(actor, RecordCommand.Publish(id, 1L), ctx)
+                                val exec = RecordService().execute(actor, RecordCommand.Publish(id, expectedRevision), ctx)
                                 val applied = exec as RecordService.ExecutionOutcome.Applied
                                 applied.receipt.id to applied.receipt.editRevision
                             }
                             db.commit()
                         }
-                        h.contentStores.recoverBound(res)
-                        if (withdraw) {
-                            h.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(id, 2L))
-                        }
-                        if (revoke) env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
-                        Thread.sleep(300L)
+                        peerB.contentStores.recoverBound(res)
+                        verifyEditorialJournalOutcome(env, peerB, store, res.operationId, OperationOutcome.COMMITTED)
+                        afterSettlement()
+                        Thread.sleep(1_050L)
                     },
                 ),
         )
         try {
-            shouldThrow<DatapipelinesException> { delayedPublish(draft.id, revoke = true) }.code shouldBe
+            shouldThrow<DatapipelinesException> {
+                delayedPublish(draft.id) {
+                    env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+                }
+            }.code shouldBe
                 EditorialSessionAuthority.AUTH_MFA_REQUIRED
         } finally {
             env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
         }
+        val demoted = createDraft("lost-ack-demoted")
+        try {
+            shouldThrow<DatapipelinesException> {
+                delayedPublish(demoted.id) {
+                    env.jdbc.update("UPDATE workspace_members SET role = 'viewer' WHERE user_id = ?", author.userId)
+                    clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
+                }
+            }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+        } finally {
+            env.jdbc.update("UPDATE workspace_members SET role = 'author' WHERE user_id = ?", author.userId)
+            clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
+        }
+        val demotedResult = peerB.editorial.getOperator(author, env.workspace, siteId, "faq", demoted.id)
+        demotedResult.editRevision shouldBe 2L
+        demotedResult.published?.revision shouldBe 1L
         val detail = h.editorial.getOperator(author, env.workspace, siteId, "faq", draft.id)
         detail.published.shouldNotBeNull()
         val control = createDraft("lost-ack-control")
-        val receipt = delayedPublish(control.id, revoke = false)
+        val receipt = delayedPublish(control.id)
         commitHookRan shouldBe true
         receipt.id shouldBe control.id
         receipt.editRevision shouldBe 2L
         receipt.publishedRevision shouldBe 1L
         val moved = createDraft("lost-ack-moved")
-        val historical = delayedPublish(moved.id, revoke = false, withdraw = true)
+        val historical = delayedPublish(moved.id) {
+            peerB.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(moved.id, 2L))
+        }
         historical.editRevision shouldBe 2L
         historical.publishedRevision shouldBe 1L
         val withdrawn = h.editorial.getOperator(author, env.workspace, siteId, "faq", moved.id)
         withdrawn.editRevision shouldBe 3L
         withdrawn.published shouldBe null
+        val changed = createDraft("lost-ack-multi-revision")
+        val changedValues = mapOf("question" to "changed", "answer" to "retained")
+        h.editorial.executeSession(
+            author, env.workspace, siteId, "faq", RecordCommand.Replace(changed.id, 1L, "lost-ack-multi-revision", activePin, changedValues),
+        )
+        shouldThrow<DatapipelinesException> {
+            delayedPublish(changed.id, expectedRevision = 2L) {
+                peerB.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(changed.id, 3L))
+            }
+        }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        val updated = h.editorial.getOperator(author, env.workspace, siteId, "faq", changed.id)
+        updated.editRevision shouldBe 4L
+        updated.working.revision shouldBe 2L
+        updated.published shouldBe null
+        verifyCorruptSettlementProofs(env, h, store, author, siteId, activePin)
         verifyDirectWireAndMappingPostDeadline(env, h, author, siteId, activePin)
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyCorruptSettlementProofs(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        pin: RecordShapePin,
+    ) {
+        val siteRev = env.jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId)!!
+        val sweep = PagesRecoverySweep(h.compat, env.transactions, env.jdbc, Duration.ZERO)
+        for (alteration in SettlementAlteration.entries) {
+            for (mapping in listOf(false, true)) {
+                var cleanup: (() -> Unit)? = null
+                val settleAndAlter: (WorkspaceReservation) -> Unit = { reservation ->
+                    if (mapping) sweep.recoverReservation(reservation) else h.contentStores.recoverBound(reservation)
+                    verifyEditorialJournalOutcome(env, h, store, reservation.operationId, OperationOutcome.CANCELLED)
+                    cleanup = alterSettlementProof(env, store, reservation.operationId, alteration)
+                    Thread.sleep(1_050L)
+                }
+                try {
+                    shouldThrow<DatapipelinesException> {
+                        if (mapping) {
+                            h.mapping.setMapping(
+                                env.workspace, siteId, "corrupt-proof", siteRev, pin, 1_000L,
+                                EditorMappingHooks(beforeMetadataLock = settleAndAlter),
+                                principal = h.mappingAdmin,
+                            )
+                        } else {
+                            val cmd = RecordCommand.Create("corrupt-proof", pin, mapOf("question" to "Q", "answer" to "A"), "k-proof")
+                            h.editorial.executeSession(
+                                author, env.workspace, siteId, "faq", cmd, deadlineMs = 1_000L,
+                                hooks = EditorialHooks(afterReservationBeforeContentLock = settleAndAlter),
+                            )
+                        }
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    cleanup.shouldNotBeNull()
+                } finally {
+                    cleanup?.invoke()
+                }
+                env.prefix().state shouldBe WorkspacePrefix.State.READY
+            }
+        }
+    }
+
+    private enum class SettlementAlteration { MISSING_CONTENT, CONTENT_EPOCH, METADATA_EPOCH }
+
+    private fun alterSettlementProof(
+        env: EnrolledPeerRig,
+        store: StoreFixture,
+        operationId: UUID,
+        alteration: SettlementAlteration,
+    ): () -> Unit {
+        val table = ContentStoreContract.qualified(store.tuple.target.server.schema, "content_operations")
+        val owner = SharedPostgres.ownerJdbc
+        return when (alteration) {
+            SettlementAlteration.MISSING_CONTENT -> {
+                val temporary = UUID.randomUUID()
+                val sql = "UPDATE $table SET operation_id = ?, receipt_ref = ? WHERE operation_id = ?"
+                owner.update(sql, temporary, temporary, operationId) shouldBe 1
+                val restore: () -> Unit = { owner.update(sql, operationId, operationId, temporary) shouldBe 1 }
+                restore
+            }
+
+            SettlementAlteration.CONTENT_EPOCH -> {
+                val sql = "UPDATE $table SET committed_epoch = committed_epoch + ? WHERE operation_id = ?"
+                owner.update(sql, 1L, operationId) shouldBe 1
+                val restore: () -> Unit = { owner.update(sql, -1L, operationId) shouldBe 1 }
+                restore
+            }
+
+            SettlementAlteration.METADATA_EPOCH -> {
+                val sql =
+                    "UPDATE site_operations SET receipt_json = jsonb_set(receipt_json, '{metadata_epoch}', " +
+                        "to_jsonb((receipt_json->>'metadata_epoch')::bigint + ?::bigint)) WHERE operation_id = ?"
+                env.owner.update(sql, 1L, operationId) shouldBe 1
+                val restore: () -> Unit = { env.owner.update(sql, -1L, operationId) shouldBe 1 }
+                restore
+            }
+        }
     }
 
     private fun verifyDirectWireAndMappingPostDeadline(
@@ -1403,11 +1583,11 @@ class EditorialApplicationPostgresTest {
             EditorMappingHooks(
                 beforeMetadataLock = { res ->
                     sweep.recoverReservation(res)
-                    Thread.sleep(300L)
+                    Thread.sleep(1_050L)
                 },
             )
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 250L, cancelHooks, principal = h.mappingAdmin)
+            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 1_000L, cancelHooks, principal = h.mappingAdmin)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         val commitHooks =
@@ -1423,7 +1603,7 @@ class EditorialApplicationPostgresTest {
                         )
                     }
                     sweep.recoverReservation(res)
-                    Thread.sleep(300L)
+                    Thread.sleep(1_050L)
                 },
             )
         h.mapping.setMapping(
@@ -1432,7 +1612,7 @@ class EditorialApplicationPostgresTest {
             "post-dl-commit",
             siteRev,
             activePin,
-            250L,
+            1_000L,
             commitHooks,
             principal = h.mappingAdmin,
         ) shouldBe
