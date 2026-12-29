@@ -53,6 +53,7 @@ class PagesRecoverySchedulingConfiguration {
                     BoundedJdbc.bounded(jdbc, RECOVERY_TIMEOUT_SECONDS, "pages.recovery").jdbcOperations,
                     minimumAge(bounds),
                     clock = clock,
+                    boundRecovery = compatibility.contentStores?.let { stores -> { res -> stores.recoverBound(res) } },
                 ),
                 onReport,
             )

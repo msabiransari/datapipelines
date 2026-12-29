@@ -132,7 +132,6 @@ REVOKE ALL ON FUNCTION "${contentSchema}".system_identifier() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "${contentSchema}".system_identifier() TO "${readerRole}", "${writerRole}";
 
 REVOKE ALL ON ALL TABLES IN SCHEMA "${contentSchema}" FROM PUBLIC, "${readerRole}", "${writerRole}";
-REVOKE CREATE ON SCHEMA public FROM PUBLIC, "${readerRole}", "${writerRole}";
 GRANT USAGE ON SCHEMA "${contentSchema}" TO "${readerRole}", "${writerRole}";
 
 GRANT SELECT ON "${contentSchema}".published_content_view, "${contentSchema}".workspace_marker_view

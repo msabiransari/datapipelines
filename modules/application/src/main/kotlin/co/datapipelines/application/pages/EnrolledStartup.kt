@@ -1,8 +1,11 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.ContentMarkerProbe
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.CutoverPin
 import co.datapipelines.pages.witness.DirectoryRuntime
 import co.datapipelines.pages.witness.LiveWorkspaceOperation
@@ -46,16 +49,35 @@ class EnrolledStartup(
         fleet: PagesCapabilities,
         metadata: JdbcOperations,
         verifyInventory: () -> Unit,
+    ): WitnessHead = verifyWithStores(fleet, metadata, contentProbe = null, verifyStores = {}, verifyInventory = verifyInventory)
+
+    /**
+     * Admits a starting peer over retained designs, active content-store physical probes, and continuity markers.
+     */
+    fun verifyWithStores(
+        fleet: PagesCapabilities,
+        metadata: JdbcOperations,
+        contentProbe: ContentMarkerProbe?,
+        verifyStores: () -> Unit,
+        verifyInventory: () -> Unit,
     ): WitnessHead {
         val admission = checkedAdmission()
         val participants =
-            ServingParticipants { pending ->
-                metadata.snapshot { db -> ServingParticipants.snapshot(db, installation, pending) }
-            }
+            ServingParticipants(
+                { pending -> metadata.snapshot { db -> ServingParticipants.snapshot(db, installation, pending) } },
+                { scope, participant -> contentProbe?.readMarker(scope, participant.bindingId) },
+            )
         return admission.verify(fleet) { record, head ->
             verifyInventory()
+            verifyStores()
             participants.verify(admission, record, head)
         }
+    }
+
+    /** Reads the admission-verified read-only registry copy (never opening the operator profile). */
+    fun verifiedRegistry(): EnrollmentRecord {
+        checkedAdmission()
+        return RegistryReader.verified(registry, boot.pin)
     }
 
     private val boot by lazy { ServingReceipt.read(registry, installation, target.location) }
@@ -63,6 +85,7 @@ class EnrolledStartup(
     fun continuity(
         fleet: PagesCapabilities,
         metadata: JdbcOperations,
+        contentProbe: ContentMarkerProbe? = null,
     ): WorkspaceContinuity =
         WorkspaceContinuity(
             installation,
@@ -78,6 +101,7 @@ class EnrolledStartup(
                     ),
                 )
             },
+            { scope, participant -> contentProbe?.readMarker(scope, participant.bindingId) },
         )
 
     /** Credential separation is physical on the host and role-enforced by the independent primary. */
