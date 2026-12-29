@@ -436,7 +436,8 @@ class EditorialApplicationPostgresTest {
         fun change(
             actor: AuthenticatedPrincipal?,
             grant: PublicWideningApproval?,
-        ) = h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, principal = actor, approval = grant)
+            operationId: UUID = UUID.randomUUID(),
+        ) = h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, operationId = operationId, principal = actor, approval = grant)
         val blocked = listOf(author, seedUser(env, WorkspaceRole.VIEWER, false), seedUser(env, WorkspaceRole.PROMOTER, false))
         for (actor in blocked) {
             shouldThrow<DatapipelinesException> { change(actor, approval) }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
@@ -459,12 +460,16 @@ class EditorialApplicationPostgresTest {
             shouldThrow<DatapipelinesException> { change(h.mappingAdmin, wrong) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
             unchanged()
         }
-        shouldThrow<DatapipelinesException> { change(h.mappingAdmin, null) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
-        unchanged()
-        shouldThrow<DatapipelinesException> {
-            change(h.mappingAdmin, approval.copy(addedPublicFields = setOf("editor_note")))
-        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
-        unchanged()
+        val incorrectApprovals = listOf(null, approval.copy(addedPublicFields = setOf("editor_note")))
+        incorrectApprovals.forEachIndexed { index, grant ->
+            val operationId = UUID.randomUUID()
+            shouldThrow<DatapipelinesException> { change(h.mappingAdmin, grant, operationId) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+            mappingSiteState(env, siteId) shouldBe siteBefore
+            persistedRecords(h, store).take(3) shouldBe contentBefore.take(3)
+            countOps(env, store) shouldBe (before.first + index + 1 to before.second + index + 1)
+            verifyEditorialJournalOutcome(env, h, store, operationId, OperationOutcome.CANCELLED)
+            env.prefix().state shouldBe WorkspacePrefix.State.READY
+        }
 
         fun status(value: String) {
             val discarded = if (value == "DISCARDED") java.sql.Timestamp.from(java.time.Instant.now()) else null
@@ -498,7 +503,7 @@ class EditorialApplicationPostgresTest {
             status("RELEASED")
         }
         mappingSiteState(env, siteId) shouldBe siteBefore
-        countOps(env, store) shouldBe (before.first + 1 to before.second + 1)
+        countOps(env, store) shouldBe (before.first + incorrectApprovals.size + 1 to before.second + incorrectApprovals.size + 1)
         verifyEditorialJournalOutcome(env, h, store, cancelled.shouldNotBeNull(), OperationOutcome.CANCELLED)
     }
 
