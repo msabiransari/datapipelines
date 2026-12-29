@@ -551,7 +551,7 @@ internal class S3ArchiveStore(
         val key = objectKey(sanitizeObjectId(objectId))
         val (incoming, written) =
             if (contentLength > MULTIPART_PART_BYTES) {
-                putMultipart(key, stream, deadline)
+                putMultipart(key, stream, partBytes(contentLength), deadline)
             } else {
                 val bytes = stream.readAllBytes()
                 SignedManifest.sha256Hex(bytes) to newClient(deadline).use { putObjectIfAbsent(it, key, bytes) }
@@ -586,6 +586,7 @@ internal class S3ArchiveStore(
     private fun putMultipart(
         key: String,
         stream: InputStream,
+        partBytes: Int,
         deadline: OperationDeadline,
     ): Pair<String, String?> {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -593,7 +594,7 @@ internal class S3ArchiveStore(
         val uploadId = startMultipartUpload(key, deadline)
         var finished = false
         try {
-            val chunk = ByteArray(MULTIPART_PART_BYTES)
+            val chunk = ByteArray(partBytes)
             while (true) {
                 val len = readFully(stream, chunk)
                 if (len == 0) break
@@ -889,12 +890,17 @@ internal class S3ArchiveStore(
         val SOCKET_CEILING: Duration = Duration.ofSeconds(30)
         val TOTAL_CEILING: Duration = Duration.ofSeconds(60)
         private const val MULTIPART_PART_BYTES = 5 * 1024 * 1024
+        private const val MAX_PARTS = 10_000L
         private const val RANGE_BYTES = 8 * 1024 * 1024
         private const val UNVERSIONED = "null"
         private const val HTTP_BAD_REQUEST = 400
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_PRECONDITION_FAILED = 412
         private const val MAX_CAS_ATTEMPTS = 8
+
+        /** An upload has at most 10,000 parts, so a base beyond 48 GiB needs larger ones. */
+        fun partBytes(contentLength: Long): Int =
+            Math.toIntExact(maxOf(MULTIPART_PART_BYTES.toLong(), Math.ceilDiv(contentLength, MAX_PARTS)))
     }
 }
 
