@@ -640,13 +640,14 @@ class EditorialRecordService(
         hooks.afterContentCommit(reservation)
         if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
             settlement.finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = true)
+            requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
             settlement.contentConflict("Record write reservation was cancelled")
         }
         settlement.finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = false)
-        requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         val applied = outcome as? RecordService.ExecutionOutcome.Applied
-        return applied?.receipt
-            ?: settlement.readBackAppliedReceipt(binding, contentReceipt, command, deadlineNanos)
+        val receipt = applied?.receipt ?: settlement.readBackAppliedReceipt(binding, contentReceipt, command, deadlineNanos)
+        requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
+        return receipt
     }
 
     @Suppress("LongParameterList")
