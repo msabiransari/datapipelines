@@ -104,7 +104,7 @@ internal class StoreOperator(
 
                     is StoreAction.Evidence -> {
                         RecoveryEvidenceCommand(profile, mounts, backend, environment)
-                            .execute(cmd)
+                            .execute(cmd, record)
                     }
                 }
         }.dispatch(args, profile, current)

@@ -2,18 +2,17 @@ package co.datapipelines.pages.store
 
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.ParticipantMarkers
+import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RecordReportRequest
 import co.datapipelines.pages.witness.ReportParticipant
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WorkspacePrefix
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 
 /**
- * Implements `dp-pages-store recovery-evidence --workspace <uuid> [--binding <uuid>...] --manifest <path>` (A3 & Section E).
- * Validates `DP_PAGES_STORE_JOB_TIMEOUT_SECONDS` before any archive or witness call, verifies the EdDSA signed manifest
- * and every referenced archive object, checks the settled hold, and records an immutable R1 report on the witness.
+ * `dp-pages-store recovery-evidence --workspace <uuid> [--binding <uuid>...] --manifest <path>` (A3, Section E). Records
+ * one immutable report, and only after the signed chain, the journal and the restored databases all tell the same story
+ * about the workspace that the witness holds.
  */
 internal class RecoveryEvidenceCommand(
     private val profile: StoreProfile,
@@ -21,116 +20,112 @@ internal class RecoveryEvidenceCommand(
     private val backend: DeploymentWitness,
     private val environment: Map<String, String>,
 ) {
-    fun execute(action: StoreAction.Evidence): String {
+    fun execute(
+        action: StoreAction.Evidence,
+        record: EnrollmentRecord,
+    ): String {
         val deadline = OperationDeadline(TimeoutEnv.parseJobTimeout(environment))
-        val verified = loadVerifiedManifest(action)
-        val held = observeHeldWorkspace(action.workspace)
-        verifyArchiveObjects(verified.payload, deadline)
+        val scope = ContinuityScope(profile.installation, action.workspace)
+        val trust = ManifestTrust(profile)
+        val terminal = trust.open(action.manifest, action.workspace)
+        val held = observeHeld(scope)
+        val ledger = JournalLedger(backend.history(scope))
+        requireHistory(ledger.lastEffect <= terminal.payload.sequence)
+        val chain =
+            ArchiveAccess.open(profile, mounts).use { archive ->
+                contradicting { ManifestChain.verify(terminal, trust, ledger, archive, deadline) }
+            }
+        requireBindings(action.bindings, chain.bindings)
+        val bindings = record.bindings.keys.filter { it.workspaceId == action.workspace }
+        val directory = ParticipantDirectory(profile, mounts, bindings)
+        contradicting { RestoredParticipants(scope, directory, deadline).verify(chain, held.markers) }
+        return record(action, held, chain)
+    }
 
-        val activeBinding =
-            held.markers.metadata.store
-                ?.bindingId
-        verifyBindingCoverage(verified.payload, action.bindings.toSet(), activeBinding)
-        val reportParticipants = buildReportParticipants(verified.payload, activeBinding)
+    private class Held(
+        val prefix: WorkspacePrefix,
+        val generation: UUID,
+        val position: UUID,
+        val markers: ParticipantMarkers,
+    )
+
+    private fun observeHeld(scope: ContinuityScope): Held {
+        val prefix = backend.workspaces.observe(scope)
+        requireHistory(prefix.state == WorkspacePrefix.State.HELD && prefix.pending == null)
+        val hold = StoreRefusal(StoreFailure.HOLD)
+        return Held(prefix, prefix.holdGeneration ?: throw hold, prefix.position ?: throw hold, prefix.markers ?: throw hold)
+    }
+
+    /** An omitted list means every binding of the interval. A given list has to be that same set, each one once. */
+    private fun requireBindings(
+        requested: List<UUID>,
+        derived: Set<UUID>,
+    ) {
+        if (requested.isEmpty()) return
+        requireHistory(requested.size == requested.toSet().size && requested.toSet() == derived)
+    }
+
+    /** Evidence that does not even decode contradicts the witness just as much as evidence that decodes to something else. */
+    private fun <T> contradicting(verify: () -> T): T =
+        try {
+            verify()
+        } catch (refusal: StoreRefusal) {
+            throw refusal
+        } catch (_: IllegalArgumentException) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        } catch (_: IllegalStateException) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        }
+
+    private fun record(
+        action: StoreAction.Evidence,
+        held: Held,
+        chain: ManifestChain,
+    ): String {
         val custody = backend.custodyWriter?.invoke() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val evidenceId =
+        val manifest = chain.terminal.manifest.jwsSha256
+        val evidence =
             custody.recordReport(
                 RecordReportRequest(
                     expectedHead = held.prefix.deployment,
                     evidenceId = UUID.randomUUID(),
                     workspaceId = action.workspace,
-                    holdGeneration = held.holdGeneration,
-                    holdPosition = held.holdPosition,
+                    holdGeneration = held.generation,
+                    holdPosition = held.position,
                     markers = held.markers,
-                    participants = reportParticipants,
-                    manifestDigest = verified.jwsSha256,
+                    participants = participants(chain, held.markers.metadata.store?.bindingId),
+                    manifestDigest = manifest,
                 ),
             )
         return WitnessCoordinates
             .encode(
                 mapOf(
-                    "evidence_id" to evidenceId.toString(),
+                    "evidence_id" to evidence.toString(),
                     "workspace_id" to action.workspace.toString(),
-                    "hold_generation" to held.holdGeneration.toString(),
-                    "manifest_digest" to verified.jwsSha256,
+                    "hold_generation" to held.generation.toString(),
+                    "manifest_digest" to manifest,
                 ),
             ).decodeToString()
     }
 
-    private data class HeldSnapshot(
-        val prefix: WorkspacePrefix,
-        val holdGeneration: UUID,
-        val holdPosition: UUID,
-        val markers: ParticipantMarkers,
-    )
-
-    private fun loadVerifiedManifest(action: StoreAction.Evidence): VerifiedManifest {
-        val verificationKeys = BackupCommand.loadVerificationKeys(profile)
-        requireHold(verificationKeys.isNotEmpty())
-        val manifestPath = action.manifest.toAbsolutePath().normalize()
-        requireHold(Files.isRegularFile(manifestPath, NOFOLLOW_LINKS))
-        val rawManifest = Files.readAllBytes(manifestPath)
-        val verified =
-            try {
-                SignedManifest.verify(rawManifest, verificationKeys)
-            } catch (_: Exception) {
-                throw StoreRefusal(StoreFailure.HOLD)
-            }
-        val payload = verified.payload
-        requireHold(payload.installationId == profile.installation && payload.workspaceId == action.workspace)
-        return verified
-    }
-
-    private fun observeHeldWorkspace(workspaceId: UUID): HeldSnapshot {
-        val held = backend.workspaces.observe(ContinuityScope(profile.installation, workspaceId))
-        requireHold(held.state == WorkspacePrefix.State.HELD && held.pending == null)
-        val holdGen = held.holdGeneration
-        val holdPos = held.position
-        val markers = held.markers
-        requireHold(holdGen != null && holdPos != null && markers != null)
-        return HeldSnapshot(held, checkNotNull(holdGen), checkNotNull(holdPos), checkNotNull(markers))
-    }
-
-    private fun verifyArchiveObjects(
-        payload: BackupManifestPayload,
-        deadline: OperationDeadline,
-    ) {
-        BackupCommand.openArchiveStore(profile, mounts).use { archive ->
-            payload.participants.forEach { part ->
-                part.objects.forEach { obj ->
-                    archive.readObjectBytes(obj.id, obj.sha256, deadline)
-                }
-            }
-        }
-    }
-
-    private fun verifyBindingCoverage(
-        payload: BackupManifestPayload,
-        requestedBindings: Set<UUID>,
-        activeBinding: UUID?,
-    ) {
-        val manifestBindings = payload.participants.mapNotNull { it.bindingId }.toSet()
-        requireHold(manifestBindings.containsAll(requestedBindings))
-        requireHold(activeBinding == null || activeBinding in manifestBindings)
-    }
-
-    private fun buildReportParticipants(
-        payload: BackupManifestPayload,
-        activeBinding: UUID?,
+    /** One entry per participant over the whole chain, from where its base began to where its last manifest ended. */
+    private fun participants(
+        chain: ManifestChain,
+        active: UUID?,
     ): List<ReportParticipant> =
-        payload.participants.map { p ->
-            val isActive = p.role == "metadata" || (p.bindingId != null && p.bindingId == activeBinding)
-            ReportParticipant(
-                role = p.role,
-                bindingId = p.bindingId,
-                generation = p.generation,
-                activeAtHold = isActive,
-                startLsn = p.startLsn,
-                endLsn = p.endLsn,
-            )
-        }
-
-    private fun requireHold(condition: Boolean) {
-        if (!condition) throw StoreRefusal(StoreFailure.HOLD)
-    }
+        chain.links
+            .flatMap { it.payload.participants }
+            .groupBy { it.role to it.bindingId }
+            .values
+            .map { parts ->
+                val last = parts.last()
+                ReportParticipant(
+                    role = last.role,
+                    bindingId = last.bindingId,
+                    generation = last.generation,
+                    activeAtHold = last.bindingId == null || last.bindingId == active,
+                    startLsn = parts.first().startLsn,
+                    endLsn = last.endLsn,
+                )
+            }.sortedWith(compareBy({ it.role }, { it.bindingId?.toString().orEmpty() }))
 }

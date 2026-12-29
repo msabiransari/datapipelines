@@ -2,10 +2,7 @@ package co.datapipelines.pages.store
 
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
-import org.postgresql.ds.PGSimpleDataSource
-import java.io.ByteArrayInputStream
 import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.time.Duration
 import java.util.UUID
@@ -14,8 +11,10 @@ import kotlin.system.exitProcess
 /**
  * Dedicated continuous WAL receiver entrypoint (`pages-wal-custodian`, A3 & Section H `d6`).
  * Validates `DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS`, acquires a fresh per-start grant over the read-only mounted
- * permit helper Unix socket before connecting, ensures durable replication slots per deduplicated `system_identifier`,
- * supervises `pg_receivewal` tagged with the start UUID, and uploads completed WAL segments within each cycle budget.
+ * permit helper Unix socket before its first connection, holds one durable replication slot per physical source,
+ * supervises the slot-bound `pg_receivewal` tagged with the start UUID, and moves completed WAL from the spool to the
+ * archive within each cycle budget. Any loss of the child, the slot or the spool ends this start, so that its successor
+ * takes the same grant path.
  */
 object WalCustodianMain {
     @JvmStatic
@@ -30,56 +29,22 @@ object WalCustodianMain {
         err: (String) -> Unit,
     ): Int =
         try {
-            val cycleBudget = TimeoutEnv.parseUploadCycle(env)
+            val budget = TimeoutEnv.parseUploadCycle(env)
             val profilePath = Path.of(env.getValue("DP_PAGES_STORE_PROFILE"))
             require(profilePath.isAbsolute && profilePath.toRealPath() == profilePath)
             val profile = StoreProfile.decode(Files.readAllBytes(profilePath))
             val mounts = MountedCredentials(Path.of(env["DP_PAGES_SECRETS_ROOT"] ?: "/run/secrets/dp-pages"))
-            val spoolDir = Path.of(env["DP_PAGES_WAL_SPOOL_DIR"] ?: "/var/lib/dp-pages/wal-spool")
-            Files.createDirectories(spoolDir)
-
-            val socketPath = Path.of(env.getValue("DP_PAGES_PERMIT_SOCKET"))
-            val startUuid = UUID.randomUUID()
-            val sources = discoverPhysicalSources(profile, mounts)
-            require(sources.isNotEmpty())
-
-            // Acquire fresh per-start receiver grant on permit helper socket BEFORE any replication connection.
-            val grants =
-                sources.associate { src ->
-                    val reply =
-                        PermitSocketServer.requestGrant(
-                            socketPath,
-                            mapOf("system_identifier" to src.systemIdentifier, "start_uuid" to startUuid.toString()),
-                            cycleBudget,
-                        )
-                    if (reply["status"] != "ok") throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                    val grant = PermitGrant.fromMap(requireNotNull(reply["grant"] as? Map<*, *>))
-                    if (grant.operationId != startUuid ||
-                        grant.systemIdentifier != src.systemIdentifier ||
-                        grant.kind != PermitKind.RECEIVER
-                    ) {
-                        throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                    }
-                    src.systemIdentifier to grant
-                }
-
-            val oneShot = env["DP_PAGES_WAL_ONESHOT"] == "true"
-            BackupCommand.openArchiveStore(profile, mounts).use { archive ->
-                sources.forEach { src ->
-                    val suffix =
-                        profile.installation
-                            .toString()
-                            .replace("-", "")
-                            .take(SLOT_SUFFIX_LENGTH)
-                    ensureReplicationSlot(src, "dp_pages_$suffix")
-                }
-                if (oneShot) {
-                    uploadCompletedWal(spoolDir, archive, cycleBudget)
-                } else {
-                    runSupervisionLoop(sources, spoolDir, archive, startUuid, cycleBudget)
-                }
+            val spool = Path.of(env["DP_PAGES_WAL_SPOOL_DIR"] ?: "/var/lib/dp-pages/wal-spool")
+            Files.createDirectories(spool)
+            val start = UUID.randomUUID()
+            val sources = admit(endpoints(profile, mounts), Path.of(env.getValue("DP_PAGES_PERMIT_SOCKET")), start, budget)
+            ArchiveAccess.open(profile, mounts).use { archive ->
+                val receivers = sources.map { WalReceiver(it, WalSlot.name(profile.installation), start, spool) }
+                receivers.forEach { it.prepare(archive, OperationDeadline(budget)) }
+                if (env["DP_PAGES_WAL_ONESHOT"] != "true") supervise(receivers, archive, budget)
             }
-            out(WitnessCoordinates.encode(mapOf("start_uuid" to startUuid.toString(), "sources" to grants.keys.sorted())).decodeToString())
+            val granted = sources.map { it.systemIdentifier }.sorted()
+            out(WitnessCoordinates.encode(mapOf("start_uuid" to start.toString(), "sources" to granted)).decodeToString())
             0
         } catch (refusal: StoreRefusal) {
             err(refusal.envelope())
@@ -89,133 +54,53 @@ object WalCustodianMain {
             1
         }
 
-    internal data class PhysicalSource(
-        val systemIdentifier: String,
-        val endpoint: WitnessLocation.Postgres,
-        val login: DatabaseLogin,
-    )
-
-    private fun discoverPhysicalSources(
+    private fun endpoints(
         profile: StoreProfile,
         mounts: MountedCredentials,
+    ): List<Pair<WitnessLocation.Postgres, DatabaseLogin>> {
+        val metadata = profile.metadata.replication ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val content = profile.targets.values.mapNotNull { target -> target.replication?.let { target.database to it } }
+        return (listOf(profile.metadata.database to metadata) + content).map { (database, reference) ->
+            database to mounts.login(CredentialPurpose.REPLICATION, reference, ::DatabaseLogin)
+        }
+    }
+
+    /** Every network name is granted before the first connection. Names of one physical source share its one receiver. */
+    private fun admit(
+        endpoints: List<Pair<WitnessLocation.Postgres, DatabaseLogin>>,
+        socket: Path,
+        start: UUID,
+        budget: Duration,
     ): List<PhysicalSource> {
-        val bySysId = linkedMapOf<String, PhysicalSource>()
-        val metaReplRef = profile.metadata.replication ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val metaLogin = mounts.login(CredentialPurpose.REPLICATION, metaReplRef, ::DatabaseLogin)
-        val metaSysId = readSystemIdentifier(profile.metadata.database, metaLogin)
-        bySysId[metaSysId] = PhysicalSource(metaSysId, profile.metadata.database, metaLogin)
-
-        profile.targets.values.forEach { target ->
-            val replRef = target.replication ?: return@forEach
-            val login = mounts.login(CredentialPurpose.REPLICATION, replRef, ::DatabaseLogin)
-            val sysId = readSystemIdentifier(target.database, login)
-            bySysId.putIfAbsent(sysId, PhysicalSource(sysId, target.database, login))
+        val deadline = OperationDeadline(budget)
+        val granted = linkedMapOf<String, PhysicalSource>()
+        endpoints.forEach { (endpoint, login) ->
+            val request = mapOf("target" to SourceAlias.of(endpoint.host, endpoint.port), "start_uuid" to start.toString())
+            val reply = PermitSocketServer.requestGrant(socket, request, deadline.remaining())
+            if (reply["status"] != "ok") throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            val grant = PermitGrant.fromMap(requireNotNull(reply["grant"] as? Map<*, *>))
+            val mine = grant.operationId == start && grant.kind == PermitKind.RECEIVER
+            if (!mine) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            granted.putIfAbsent(grant.systemIdentifier, PhysicalSource(grant.systemIdentifier, endpoint, login))
         }
-        return bySysId.values.toList()
+        return granted.values.toList()
     }
 
-    private fun readSystemIdentifier(
-        endpoint: WitnessLocation.Postgres,
-        login: DatabaseLogin,
-    ): String = openDataSource(endpoint, login).connection.use(::querySystemIdentifier)
-
-    private fun querySystemIdentifier(db: java.sql.Connection): String =
-        db.prepareStatement("SELECT system_identifier::text FROM pg_catalog.pg_control_system()").use { st ->
-            st.executeQuery().use { rs ->
-                if (!rs.next()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                rs.getString(1)
-            }
-        }
-
-    private fun ensureReplicationSlot(
-        source: PhysicalSource,
-        slotName: String,
-    ) {
-        openDataSource(source.endpoint, source.login).connection.use { db ->
-            val exists =
-                db.prepareStatement("SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = ?").use { st ->
-                    st.setString(1, slotName)
-                    st.executeQuery().use { it.next() }
-                }
-            if (!exists) {
-                db.prepareStatement("SELECT pg_catalog.pg_create_physical_replication_slot(?, true)").use { st ->
-                    st.setString(1, slotName)
-                    st.executeQuery().close()
-                }
-            }
-        }
-    }
-
-    private fun openDataSource(
-        endpoint: WitnessLocation.Postgres,
-        login: DatabaseLogin,
-    ): PGSimpleDataSource =
-        PGSimpleDataSource().apply {
-            serverNames = arrayOf(endpoint.host)
-            portNumbers = intArrayOf(endpoint.port)
-            databaseName = endpoint.database
-            user = login.username
-            password = login.password
-            connectTimeout = DB_TIMEOUT_SECONDS
-            socketTimeout = DB_TIMEOUT_SECONDS
-        }
-
-    private fun runSupervisionLoop(
-        sources: List<PhysicalSource>,
-        spoolDir: Path,
+    private fun supervise(
+        receivers: List<WalReceiver>,
         archive: ArchiveStore,
-        startUuid: UUID,
-        cycleBudget: Duration,
+        budget: Duration,
     ) {
-        val processes =
-            sources.map { src ->
-                val dir = spoolDir.resolve(src.systemIdentifier)
-                Files.createDirectories(dir)
-                val connInfo =
-                    "host=${src.endpoint.host} port=${src.endpoint.port} dbname=${src.endpoint.database} " +
-                        "user=${src.login.username} application_name=dp-pages-wal-$startUuid"
-                val pb =
-                    ProcessBuilder(
-                        "pg_receivewal",
-                        "-D",
-                        dir.toString(),
-                        "-d",
-                        connInfo,
-                        "--no-password",
-                    )
-                pb.environment()["PGPASSWORD"] = src.login.password
-                pb.redirectErrorStream(true)
-                pb.start()
-            }
         try {
+            receivers.forEach { it.start() }
             while (!Thread.currentThread().isInterrupted) {
-                if (processes.any { !it.isAlive }) throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                uploadCompletedWal(spoolDir, archive, cycleBudget)
-                Thread.sleep(SUPERVISION_POLL_MS)
+                receivers.forEach { it.cycle(archive, OperationDeadline(budget)) }
+                Thread.sleep(POLL_MS)
             }
         } finally {
-            processes.forEach { runCatching { it.destroyForcibly() } }
+            receivers.forEach { runCatching { it.close() } }
         }
     }
 
-    private const val SLOT_SUFFIX_LENGTH = 12
-    private const val DB_TIMEOUT_SECONDS = 5
-    private const val SUPERVISION_POLL_MS = 1_000L
-
-    private fun uploadCompletedWal(
-        spoolDir: Path,
-        archive: ArchiveStore,
-        cycleBudget: Duration,
-    ) {
-        val deadline = OperationDeadline(cycleBudget)
-        Files.walk(spoolDir).use { stream ->
-            stream
-                .filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && !it.fileName.toString().endsWith(".partial") }
-                .forEach { file ->
-                    val rel = spoolDir.relativize(file).toString().replace('\\', '/')
-                    val bytes = Files.readAllBytes(file)
-                    archive.putImmutableObject("wal/$rel", ByteArrayInputStream(bytes), bytes.size.toLong(), deadline)
-                }
-        }
-    }
+    private const val POLL_MS = 1_000L
 }

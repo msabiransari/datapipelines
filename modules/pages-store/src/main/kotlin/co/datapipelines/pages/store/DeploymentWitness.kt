@@ -1,5 +1,6 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.PostgresCustodyExtension
@@ -13,6 +14,7 @@ import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WorkspaceAuthority
+import co.datapipelines.pages.witness.WorkspaceHistory
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -32,6 +34,8 @@ internal class DeploymentWitness(
     val custodyWriter: (() -> co.datapipelines.pages.witness.WitnessCustodyWriter)? = null,
     val reconciliationPort: (() -> co.datapipelines.pages.witness.WitnessReconciliationPort)? = null,
 ) {
+    fun history(scope: ContinuityScope): WorkspaceHistory = WorkspaceHistory.read(scope, replay)
+
     /** A readable latest entry alone does not prove that the deployment has continuous enrollment history. */
     fun verifiedEnrollment(
         authority: EnrollmentAuthority,

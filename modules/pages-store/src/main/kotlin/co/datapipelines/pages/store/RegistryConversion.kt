@@ -9,6 +9,7 @@ import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.SettlementPackage
+import co.datapipelines.pages.witness.WitnessLocation
 import java.nio.file.Path
 import java.sql.Connection
 import java.util.UUID
@@ -25,14 +26,16 @@ internal class RegistryConversion(
     private val sessions: SourceSessions,
     private val distribute: (RegistryPin) -> Unit,
 ) {
+    /** Every protected target the proof will contact, so all of them can be charged before the first. */
+    fun targets(legacy: LegacyRegistry): List<WitnessLocation.Postgres> = current(legacy).map { endpoint(it).database }.distinct()
+
     fun convert(
         legacy: LegacyRegistry,
         pin: RegistryPin,
         tuple: BindingTuple,
         desired: SettlementPackage,
     ): RegistryPin {
-        val current = legacy.reservations.filter { it.installationId == profile.installation }
-        val evidence = current.associateWith(::prove)
+        val evidence = current(legacy).associateWith(::prove)
         val custodian = RegistryCustodian(registry)
         val authority =
             MigrationAuthority(
@@ -49,9 +52,13 @@ internal class RegistryConversion(
         return MigrationCustody(registry).settle(authority, tuple, desired)
     }
 
+    private fun current(legacy: LegacyRegistry) = legacy.reservations.filter { it.installationId == profile.installation }
+
+    private fun endpoint(tuple: BindingTuple): StoreEndpoint =
+        profile.targets.values.singleOrNull { it.database == tuple.target.server } ?: throw StoreRefusal(StoreFailure.HOLD)
+
     private fun prove(tuple: BindingTuple): SettlementPackage {
-        val endpoint =
-            profile.targets.values.singleOrNull { it.database == tuple.target.server } ?: throw StoreRefusal(StoreFailure.HOLD)
+        val endpoint = endpoint(tuple)
         val reference = endpoint.readerRef ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
         val reader = mounts.login(CredentialPurpose.READER, reference, ::DatabaseLogin)
         val observed = sessions.open(endpoint.database, reader).use { observe(it, endpoint.database.schema) }

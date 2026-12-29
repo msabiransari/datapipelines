@@ -15,15 +15,18 @@ import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload
 import software.amazon.awssdk.services.s3.model.CompletedPart
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import software.amazon.awssdk.services.s3.model.S3Exception
 import software.amazon.awssdk.services.s3.model.UploadPartRequest
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -110,7 +113,7 @@ internal interface ArchiveStore : AutoCloseable {
         workspaceId: UUID,
         destination: String,
         previousDigest: String?,
-        proposedOperationId: UUID,
+        witnessedOperationId: UUID,
         headDigest: String,
         headEpoch: Long,
         headSequence: Long,
@@ -125,6 +128,22 @@ internal interface ArchiveStore : AutoCloseable {
         deadline: OperationDeadline,
     ): ArchivePublicationCompletion
 
+    /** A completed request for this destination. A competing request is refused here as well, before anything is claimed. */
+    fun published(
+        workspaceId: UUID,
+        destination: String,
+        previousDigest: String?,
+        deadline: OperationDeadline,
+    ): ArchivePublicationCompletion?
+
+    /** The completed publication that made exactly these manifest bytes discoverable. */
+    fun findCompletion(
+        workspaceId: UUID,
+        manifestSha256: String,
+        deadline: OperationDeadline,
+    ): ArchivePublicationCompletion?
+
+    /** Create-only. Returns after the stored bytes were read back under the exact identity that the caller receives. */
     fun putImmutableObject(
         objectId: String,
         stream: InputStream,
@@ -132,11 +151,25 @@ internal interface ArchiveStore : AutoCloseable {
         deadline: OperationDeadline,
     ): StoredArchiveObject
 
+    /** Streams one exact version, or the only one when [versionId] is null, and reports what was actually read. */
+    fun readObject(
+        objectId: String,
+        versionId: String?,
+        deadline: OperationDeadline,
+        sink: OutputStream,
+    ): StoredArchiveObject
+
     fun readObjectBytes(
         objectId: String,
         expectedSha256: String?,
         deadline: OperationDeadline,
-    ): ByteArray
+        versionId: String? = null,
+    ): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        val read = readObject(objectId, versionId, deadline, bytes)
+        if (expectedSha256 != null && read.sha256 != expectedSha256) throw StoreRefusal(StoreFailure.HOLD)
+        return bytes.toByteArray()
+    }
 
     fun listPrefix(
         prefix: String,
@@ -160,7 +193,7 @@ internal class DirectoryArchiveStore(
         workspaceId: UUID,
         destination: String,
         previousDigest: String?,
-        proposedOperationId: UUID,
+        witnessedOperationId: UUID,
         headDigest: String,
         headEpoch: Long,
         headSequence: Long,
@@ -179,7 +212,7 @@ internal class DirectoryArchiveStore(
                     workspaceId,
                     destination,
                     previousDigest,
-                    proposedOperationId,
+                    witnessedOperationId,
                     headDigest,
                     headEpoch,
                     headSequence,
@@ -198,9 +231,9 @@ internal class DirectoryArchiveStore(
         withLock(claim.workspaceId) { dir ->
             deadline.remaining()
             val records = loadDecisionChain(dir)
-            val existingDone = records.filterIsInstance<ArchiveRecord.Done>().firstOrNull { it.data.operationId == claim.operationId }
+            val existingDone = records.filterIsInstance<ArchiveRecord.Done>().firstOrNull { it.data.destination == claim.destination }
             if (existingDone != null) {
-                require(existingDone.data.manifestSha256 == manifestSha256 && existingDone.data.destination == claim.destination)
+                require(existingDone.data.manifestSha256 == manifestSha256 && existingDone.data.operationId == claim.operationId)
                 return@withLock existingDone.data
             }
             val nextSeq = (records.maxOfOrNull { it.sequence } ?: 0L) + 1L
@@ -229,45 +262,89 @@ internal class DirectoryArchiveStore(
         deadline.remaining()
         val path = resolveObjectPath(objectId)
         Files.createDirectories(path.parent)
-        val digest = MessageDigest.getInstance("SHA-256")
-        var total = 0L
-        val buffer = ByteArray(IO_BUFFER)
-        if (Files.exists(path, NOFOLLOW_LINKS)) {
-            val existing = Files.readAllBytes(path)
-            val incoming = stream.readAllBytes()
-            if (!existing.contentEquals(incoming)) throw StoreRefusal(StoreFailure.CONFLICT)
-            return StoredArchiveObject(objectId, null, HEX.formatHex(digest.digest(existing)), existing.size.toLong())
+        val staged = path.resolveSibling(".${path.fileName}.${UUID.randomUUID()}$STAGED")
+        try {
+            val incoming = stage(staged, stream, deadline)
+            publish(staged, path)
+            syncDir(path.parent)
+            val stored = readObject(objectId, null, deadline, OutputStream.nullOutputStream())
+            if (stored.sha256 != incoming) throw StoreRefusal(StoreFailure.CONFLICT)
+            return stored
+        } finally {
+            Files.deleteIfExists(staged)
         }
-        FileChannel.open(path, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { ch ->
-            while (true) {
-                deadline.remaining()
-                val read = stream.read(buffer)
-                if (read < 0) break
+    }
+
+    private fun stage(
+        staged: Path,
+        stream: InputStream,
+        deadline: OperationDeadline,
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileChannel.open(staged, setOf(CREATE_NEW, WRITE, NOFOLLOW_LINKS), PRIVATE).use { ch ->
+            pump(stream, deadline) { buffer, read ->
                 digest.update(buffer, 0, read)
-                val bb = ByteBuffer.wrap(buffer, 0, read)
-                while (bb.hasRemaining()) check(ch.write(bb) > 0)
-                total += read
+                val bytes = ByteBuffer.wrap(buffer, 0, read)
+                while (bytes.hasRemaining()) check(ch.write(bytes) > 0)
             }
             ch.force(true)
         }
-        syncDir(path.parent)
+        return HEX.formatHex(digest.digest())
+    }
+
+    /** A hard link appears complete or not at all, and never replaces what an earlier request published. */
+    private fun publish(
+        staged: Path,
+        path: Path,
+    ) {
+        try {
+            Files.createLink(path, staged)
+        } catch (_: FileAlreadyExistsException) {
+            if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.CONFLICT)
+        }
+    }
+
+    override fun readObject(
+        objectId: String,
+        versionId: String?,
+        deadline: OperationDeadline,
+        sink: OutputStream,
+    ): StoredArchiveObject {
+        deadline.remaining()
+        val path = resolveObjectPath(objectId)
+        if (versionId != null || !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.HOLD)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        Files.newInputStream(path, NOFOLLOW_LINKS).use { source ->
+            pump(source, deadline) { buffer, read ->
+                digest.update(buffer, 0, read)
+                sink.write(buffer, 0, read)
+                total += read
+            }
+        }
         return StoredArchiveObject(objectId, null, HEX.formatHex(digest.digest()), total)
     }
 
-    override fun readObjectBytes(
-        objectId: String,
-        expectedSha256: String?,
+    override fun published(
+        workspaceId: UUID,
+        destination: String,
+        previousDigest: String?,
         deadline: OperationDeadline,
-    ): ByteArray {
-        deadline.remaining()
-        val path = resolveObjectPath(objectId)
-        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.HOLD)
-        val bytes = Files.readAllBytes(path)
-        if (expectedSha256 != null && SignedManifest.sha256Hex(bytes) != expectedSha256) {
-            throw StoreRefusal(StoreFailure.HOLD)
+    ): ArchivePublicationCompletion? =
+        withLock(workspaceId) { dir ->
+            deadline.remaining()
+            findMatchingOrConflicting(loadDecisionChain(dir), destination, previousDigest)?.completion
         }
-        return bytes
-    }
+
+    override fun findCompletion(
+        workspaceId: UUID,
+        manifestSha256: String,
+        deadline: OperationDeadline,
+    ): ArchivePublicationCompletion? =
+        withLock(workspaceId) { dir ->
+            deadline.remaining()
+            completionOf(loadDecisionChain(dir), manifestSha256)
+        }
 
     override fun listPrefix(
         prefix: String,
@@ -281,7 +358,7 @@ internal class DirectoryArchiveStore(
         Files.walk(objectsRoot).use { stream ->
             stream.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }.forEach { file ->
                 val rel = objectsRoot.relativize(file).toString().replace('\\', '/')
-                if (rel.startsWith(clean)) out.add(rel)
+                if (rel.startsWith(clean) && !rel.endsWith(STAGED)) out.add(rel)
             }
         }
         return out.sorted()
@@ -339,6 +416,11 @@ internal class DirectoryArchiveStore(
     private fun syncDir(dir: Path) {
         FileChannel.open(dir, READ, NOFOLLOW_LINKS).use { it.force(true) }
     }
+
+    private companion object {
+        const val STAGED = ".staged"
+        val PRIVATE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+    }
 }
 
 /** Immutable/versioned HTTPS S3 archive store with conditional `If-None-Match: *`, multipart streaming, and fixed ceilings. */
@@ -392,7 +474,7 @@ internal class S3ArchiveStore(
         workspaceId: UUID,
         destination: String,
         previousDigest: String?,
-        proposedOperationId: UUID,
+        witnessedOperationId: UUID,
         headDigest: String,
         headEpoch: Long,
         headSequence: Long,
@@ -412,7 +494,7 @@ internal class S3ArchiveStore(
                     workspaceId,
                     destination,
                     previousDigest,
-                    proposedOperationId,
+                    witnessedOperationId,
                     headDigest,
                     headEpoch,
                     headSequence,
@@ -435,9 +517,9 @@ internal class S3ArchiveStore(
         while (attempts < MAX_CAS_ATTEMPTS) {
             attempts++
             val records = loadChain(claim.workspaceId, deadline)
-            val existing = records.filterIsInstance<ArchiveRecord.Done>().firstOrNull { it.data.operationId == claim.operationId }
+            val existing = records.filterIsInstance<ArchiveRecord.Done>().firstOrNull { it.data.destination == claim.destination }
             if (existing != null) {
-                require(existing.data.manifestSha256 == manifestSha256 && existing.data.destination == claim.destination)
+                require(existing.data.manifestSha256 == manifestSha256 && existing.data.operationId == claim.operationId)
                 return existing.data
             }
             val nextSeq = (records.maxOfOrNull { it.sequence } ?: 0L) + 1L
@@ -467,29 +549,17 @@ internal class S3ArchiveStore(
         deadline: OperationDeadline,
     ): StoredArchiveObject {
         val key = objectKey(sanitizeObjectId(objectId))
-        return if (contentLength > MULTIPART_PART_BYTES) {
-            putMultipart(objectId, key, stream, deadline)
-        } else {
-            putSingleObject(objectId, key, stream.readAllBytes(), deadline)
-        }
-    }
-
-    private fun putSingleObject(
-        objectId: String,
-        key: String,
-        bytes: ByteArray,
-        deadline: OperationDeadline,
-    ): StoredArchiveObject {
-        val sha = SignedManifest.sha256Hex(bytes)
-        val versionId =
-            newClient(deadline).use { client ->
-                putObjectIfAbsent(client, key, bytes)
+        val (incoming, written) =
+            if (contentLength > MULTIPART_PART_BYTES) {
+                putMultipart(key, stream, deadline)
+            } else {
+                val bytes = stream.readAllBytes()
+                SignedManifest.sha256Hex(bytes) to newClient(deadline).use { putObjectIfAbsent(it, key, bytes) }
             }
-        val readback = readObjectBytes(objectId, sha, deadline)
-        if (!readback.contentEquals(bytes)) {
-            throw StoreRefusal(if (versionId == null) StoreFailure.CONFLICT else StoreFailure.HOLD)
-        }
-        return StoredArchiveObject(objectId, versionId, sha, bytes.size.toLong())
+        // A null version means that an earlier request already published this key. Its bytes must be the same ones.
+        val stored = readObject(objectId, written, deadline, OutputStream.nullOutputStream())
+        if (stored.sha256 != incoming) throw StoreRefusal(if (written == null) StoreFailure.CONFLICT else StoreFailure.HOLD)
+        return stored
     }
 
     private fun putObjectIfAbsent(
@@ -514,36 +584,46 @@ internal class S3ArchiveStore(
         }
 
     private fun putMultipart(
-        objectId: String,
         key: String,
         stream: InputStream,
         deadline: OperationDeadline,
-    ): StoredArchiveObject {
+    ): Pair<String, String?> {
         val digest = MessageDigest.getInstance("SHA-256")
-        var total = 0L
         val parts = mutableListOf<CompletedPart>()
-        var partNum = 1
         val uploadId = startMultipartUpload(key, deadline)
-        val chunk = ByteArray(MULTIPART_PART_BYTES)
-        while (true) {
-            val len = readFully(stream, chunk)
-            if (len == 0) break
-            digest.update(chunk, 0, len)
-            total += len
-            val eTag = uploadPart(key, uploadId, partNum, chunk.copyOf(len), deadline)
-            parts.add(
-                CompletedPart
-                    .builder()
-                    .partNumber(partNum)
-                    .eTag(eTag)
-                    .build(),
-            )
-            partNum++
+        var finished = false
+        try {
+            val chunk = ByteArray(MULTIPART_PART_BYTES)
+            while (true) {
+                val len = readFully(stream, chunk)
+                if (len == 0) break
+                digest.update(chunk, 0, len)
+                val number = parts.size + 1
+                val eTag = uploadPart(key, uploadId, number, chunk.copyOf(len), deadline)
+                parts.add(
+                    CompletedPart
+                        .builder()
+                        .partNumber(number)
+                        .eTag(eTag)
+                        .build(),
+                )
+            }
+            val version = finishMultipartUpload(key, uploadId, parts, deadline)
+            finished = version != null
+            return HEX.formatHex(digest.digest()) to version
+        } finally {
+            if (!finished) runCatching { abandonMultipartUpload(key, uploadId, deadline) }
         }
-        val sha = HEX.formatHex(digest.digest())
-        val versionId = finishMultipartUpload(key, uploadId, parts, deadline)
-        verifyStreamedReadback(key, sha, deadline)
-        return StoredArchiveObject(objectId, versionId, sha, total)
+    }
+
+    private fun abandonMultipartUpload(
+        key: String,
+        uploadId: String,
+        deadline: OperationDeadline,
+    ) {
+        newClient(deadline).use { client ->
+            client.abortMultipartUpload { it.bucket(bucket).key(key).uploadId(uploadId) }
+        }
     }
 
     private fun startMultipartUpload(
@@ -590,70 +670,112 @@ internal class S3ArchiveStore(
         deadline: OperationDeadline,
     ): String? =
         newClient(deadline).use { client ->
-            client
-                .completeMultipartUpload(
-                    CompleteMultipartUploadRequest
-                        .builder()
-                        .bucket(bucket)
-                        .key(key)
-                        .uploadId(uploadId)
-                        .multipartUpload(CompletedMultipartUpload.builder().parts(parts).build())
-                        .build(),
-                ).versionId()
+            try {
+                client
+                    .completeMultipartUpload(
+                        CompleteMultipartUploadRequest
+                            .builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .uploadId(uploadId)
+                            .ifNoneMatch("*")
+                            .multipartUpload(CompletedMultipartUpload.builder().parts(parts).build())
+                            .build(),
+                    ).versionId()
+            } catch (ex: S3Exception) {
+                if (ex.statusCode() == HTTP_PRECONDITION_FAILED) null else throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            }
         }
 
-    override fun readObjectBytes(
+    override fun readObject(
         objectId: String,
-        expectedSha256: String?,
+        versionId: String?,
         deadline: OperationDeadline,
-    ): ByteArray {
+        sink: OutputStream,
+    ): StoredArchiveObject {
         val key = objectKey(sanitizeObjectId(objectId))
-        val out = ByteArrayOutputStream()
-        streamObject(key, deadline) { buf, len -> out.write(buf, 0, len) }
-        val bytes = out.toByteArray()
-        if (expectedSha256 != null && SignedManifest.sha256Hex(bytes) != expectedSha256) {
-            throw StoreRefusal(StoreFailure.HOLD)
+        val (version, size) = locate(key, versionId, deadline)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var offset = 0L
+        while (offset < size) {
+            val end = minOf(offset + RANGE_BYTES, size) - 1
+            val part = readRange(key, version, offset, end, deadline)
+            if (part.size.toLong() != end - offset + 1) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            digest.update(part)
+            sink.write(part)
+            offset = end + 1
         }
-        return bytes
+        return StoredArchiveObject(objectId, version, HEX.formatHex(digest.digest()), size)
     }
 
-    private fun streamObject(
+    /** An archive without versioning cannot pin what it stored, so nothing in it can support a recovery. */
+    private fun locate(
         key: String,
+        versionId: String?,
         deadline: OperationDeadline,
-        sink: (ByteArray, Int) -> Unit,
-    ) {
+    ): Pair<String, Long> {
+        val found =
+            newClient(deadline).use { client ->
+                reading {
+                    client.headObject(
+                        HeadObjectRequest
+                            .builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .versionId(versionId)
+                            .build(),
+                    )
+                }
+            }
+        val version = found.versionId()
+        if (version.isNullOrBlank() || version == UNVERSIONED) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        if (versionId != null && version != versionId) throw StoreRefusal(StoreFailure.HOLD)
+        return version to found.contentLength()
+    }
+
+    private fun readRange(
+        key: String,
+        version: String,
+        start: Long,
+        end: Long,
+        deadline: OperationDeadline,
+    ): ByteArray =
         newClient(deadline).use { client ->
-            try {
+            reading {
                 client
                     .getObject(
                         GetObjectRequest
                             .builder()
                             .bucket(bucket)
                             .key(key)
+                            .versionId(version)
+                            .range("bytes=$start-$end")
                             .build(),
-                    ).use { resp ->
-                        drainStream(resp, deadline, sink)
-                    }
-            } catch (ex: S3Exception) {
-                if (ex.statusCode() == HTTP_NOT_FOUND) throw StoreRefusal(StoreFailure.HOLD)
-                throw StoreRefusal(StoreFailure.UNAVAILABLE)
+                    ).use { it.readNBytes(RANGE_BYTES + 1) }
             }
         }
-    }
 
-    private fun drainStream(
-        stream: InputStream,
-        deadline: OperationDeadline,
-        sink: (ByteArray, Int) -> Unit,
-    ) {
-        val buf = ByteArray(IO_BUFFER)
-        while (true) {
-            deadline.remaining()
-            val n = stream.read(buf)
-            if (n < 0) break
-            sink(buf, n)
+    private fun <T> reading(request: () -> T): T =
+        try {
+            request()
+        } catch (ex: S3Exception) {
+            // A malformed or unknown version is a missing object too.
+            val missing = ex.statusCode() == HTTP_NOT_FOUND || ex.statusCode() == HTTP_BAD_REQUEST
+            throw StoreRefusal(if (missing) StoreFailure.HOLD else StoreFailure.UNAVAILABLE)
         }
-    }
+
+    override fun published(
+        workspaceId: UUID,
+        destination: String,
+        previousDigest: String?,
+        deadline: OperationDeadline,
+    ): ArchivePublicationCompletion? = findMatchingOrConflicting(loadChain(workspaceId, deadline), destination, previousDigest)?.completion
+
+    override fun findCompletion(
+        workspaceId: UUID,
+        manifestSha256: String,
+        deadline: OperationDeadline,
+    ): ArchivePublicationCompletion? = completionOf(loadChain(workspaceId, deadline), manifestSha256)
 
     override fun listPrefix(
         prefix: String,
@@ -681,16 +803,6 @@ internal class S3ArchiveStore(
             token = if (resp.isTruncated == true) resp.nextContinuationToken() else null
         } while (token != null)
         return keys.sorted()
-    }
-
-    private fun verifyStreamedReadback(
-        key: String,
-        expectedSha: String,
-        deadline: OperationDeadline,
-    ) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        streamObject(key, deadline) { buf, len -> digest.update(buf, 0, len) }
-        if (HEX.formatHex(digest.digest()) != expectedSha) throw StoreRefusal(StoreFailure.HOLD)
     }
 
     private fun loadChain(
@@ -777,6 +889,9 @@ internal class S3ArchiveStore(
         val SOCKET_CEILING: Duration = Duration.ofSeconds(30)
         val TOTAL_CEILING: Duration = Duration.ofSeconds(60)
         private const val MULTIPART_PART_BYTES = 5 * 1024 * 1024
+        private const val RANGE_BYTES = 8 * 1024 * 1024
+        private const val UNVERSIONED = "null"
+        private const val HTTP_BAD_REQUEST = 400
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_PRECONDITION_FAILED = 412
         private const val MAX_CAS_ATTEMPTS = 8
@@ -799,13 +914,19 @@ internal sealed interface ArchiveRecord {
     }
 }
 
+private fun completionOf(
+    records: List<ArchiveRecord>,
+    manifestSha256: String,
+): ArchivePublicationCompletion? =
+    records.filterIsInstance<ArchiveRecord.Done>().map { it.data }.singleOrNull { it.manifestSha256 == manifestSha256 }
+
 private fun findMatchingOrConflicting(
     records: List<ArchiveRecord>,
     destination: String,
     previousDigest: String?,
 ): ClaimDecisionResult? {
     val claims = records.filterIsInstance<ArchiveRecord.Claim>().map { it.data }
-    val doneByOp = records.filterIsInstance<ArchiveRecord.Done>().associate { it.data.operationId to it.data }
+    val done = records.filterIsInstance<ArchiveRecord.Done>().map { it.data }
     // A competing destination claiming the same predecessor refuses code-only page.conflict.
     if (previousDigest != null) {
         val samePrev = claims.firstOrNull { it.previousDigest == previousDigest && it.destination != destination }
@@ -813,7 +934,7 @@ private fun findMatchingOrConflicting(
     }
     val sameDest = claims.firstOrNull { it.destination == destination } ?: return null
     if (sameDest.previousDigest != previousDigest) throw StoreRefusal(StoreFailure.CONFLICT)
-    return ClaimDecisionResult(sameDest, doneByOp[sameDest.operationId])
+    return ClaimDecisionResult(sameDest, done.firstOrNull { it.destination == destination })
 }
 
 internal object ArchiveDecisionCodec {
@@ -880,3 +1001,17 @@ private fun sanitizePrefix(raw: String): String {
 
 private val HEX = HexFormat.of()
 private const val IO_BUFFER = 65_536
+
+private fun pump(
+    source: InputStream,
+    deadline: OperationDeadline,
+    sink: (ByteArray, Int) -> Unit,
+) {
+    val buffer = ByteArray(IO_BUFFER)
+    while (true) {
+        deadline.remaining()
+        val read = source.read(buffer)
+        if (read < 0) break
+        sink(buffer, read)
+    }
+}

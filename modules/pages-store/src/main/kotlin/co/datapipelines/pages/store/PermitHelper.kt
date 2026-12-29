@@ -12,6 +12,7 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import software.amazon.awssdk.services.s3.model.S3Exception
 import java.io.EOFException
@@ -29,6 +30,7 @@ import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Duration
 import java.util.UUID
@@ -70,6 +72,8 @@ internal data class SourceReservation(
             streamedBaseConnections >= 2 &&
             streamedBaseSenders >= 2 &&
             drainProbeAllowance >= 1 &&
+            allowedAliases.distinct().size == allowedAliases.size &&
+            allowedAliases.all(SourceAlias::valid) &&
             totalReservedConnections <= usableConnections &&
             totalReservedSenders <= usableWalSenders
 
@@ -128,6 +132,7 @@ internal data class PermitGrant(
     val incarnationId: String,
     val hostOrPod: String? = null,
     val containerId: String? = null,
+    val containerStartedAt: String? = null,
 ) {
     fun toMap(): Map<String, Any?> =
         mapOf(
@@ -145,6 +150,7 @@ internal data class PermitGrant(
             "incarnation_id" to incarnationId,
             "host_or_pod" to hostOrPod,
             "container_id" to containerId,
+            "container_started_at" to containerStartedAt,
         )
 
     companion object {
@@ -164,6 +170,7 @@ internal data class PermitGrant(
                 incarnationId = requireNotNull(map["incarnation_id"] as? String),
                 hostOrPod = map["host_or_pod"] as? String,
                 containerId = map["container_id"] as? String,
+                containerStartedAt = map["container_started_at"] as? String,
             )
     }
 }
@@ -201,6 +208,9 @@ internal data class SourcePermitState(
 }
 
 internal interface PermitControlStore : AutoCloseable {
+    /** Every physical source with a control sequence in this location. */
+    fun sources(): List<String>
+
     fun readLatest(systemIdentifier: String): SourcePermitState
 
     fun <T> update(
@@ -218,6 +228,12 @@ internal class DirectoryPermitControlStore(
     init {
         require(root.isAbsolute && root.normalize() == root)
         Files.createDirectories(root)
+    }
+
+    override fun sources(): List<String> {
+        val all = root.resolve("sources")
+        if (Files.notExists(all, NOFOLLOW_LINKS)) return emptyList()
+        return Files.list(all).use { entries -> entries.map { it.fileName.toString() }.filter(::physicalSource).toList() }
     }
 
     override fun readLatest(systemIdentifier: String): SourcePermitState = withLock(systemIdentifier) { dir -> loadLatest(dir) }
@@ -240,7 +256,7 @@ internal class DirectoryPermitControlStore(
         sysId: String,
         action: (Path) -> T,
     ): T {
-        require(sysId.toULongOrNull()?.toString() == sysId)
+        require(physicalSource(sysId))
         val dir = root.resolve("sources").resolve(sysId)
         Files.createDirectories(dir)
         val lock = dir.resolve("control.lock")
@@ -292,6 +308,13 @@ internal class S3PermitControlStore(
 ) : PermitControlStore {
     private val cleanPrefix = prefix.trim('/')
 
+    /** Refused here, before a client exists that could send the control credential. */
+    init {
+        require(endpoint.scheme == "https" && !endpoint.host.isNullOrBlank() && endpoint.userInfo == null)
+        require(endpoint.rawQuery == null && endpoint.rawFragment == null)
+        require(bucket.isNotBlank())
+    }
+
     private fun client(): S3Client =
         S3Client
             .builder()
@@ -313,10 +336,28 @@ internal class S3PermitControlStore(
                     .build(),
             ).build()
 
+    override fun sources(): List<String> {
+        val base = scoped("permit-control/")
+        val request =
+            ListObjectsV2Request
+                .builder()
+                .bucket(bucket)
+                .prefix(base)
+                .delimiter("/")
+                .build()
+        return client().use { s3 ->
+            s3
+                .listObjectsV2Paginator(request)
+                .commonPrefixes()
+                .map { it.prefix().removePrefix(base).trimEnd('/') }
+                .filter(::physicalSource)
+        }
+    }
+
     override fun readLatest(systemIdentifier: String): SourcePermitState =
         client().use { s3 ->
+            var seq = lastListed(s3, systemIdentifier)
             var latest = SourcePermitState.empty()
-            var seq = 1L
             while (true) {
                 val bytes = getOptional(s3, seqKey(systemIdentifier, seq)) ?: break
                 latest = SourcePermitState.fromBytes(bytes, seq)
@@ -384,10 +425,29 @@ internal class S3PermitControlStore(
     private fun seqKey(
         sysId: String,
         seq: Long,
-    ): String {
-        val rel = "permit-control/$sysId/%012d.json".format(seq)
-        return if (cleanPrefix.isEmpty()) rel else "$cleanPrefix/$rel"
+    ): String = scoped("permit-control/$sysId/%012d.json".format(seq))
+
+    /** The control sequence only grows, so a read starts at its listed end instead of replaying every earlier decision. */
+    private fun lastListed(
+        s3: S3Client,
+        systemIdentifier: String,
+    ): Long {
+        require(physicalSource(systemIdentifier))
+        val base = scoped("permit-control/$systemIdentifier/")
+        val request =
+            ListObjectsV2Request
+                .builder()
+                .bucket(bucket)
+                .prefix(base)
+                .build()
+        return s3
+            .listObjectsV2Paginator(request)
+            .contents()
+            .mapNotNull { it.key().removePrefix(base).removeSuffix(".json").toLongOrNull() }
+            .maxOrNull() ?: 1L
     }
+
+    private fun scoped(rel: String): String = if (cleanPrefix.isEmpty()) rel else "$cleanPrefix/$rel"
 
     private companion object {
         const val CONNECT_TIMEOUT_SECONDS = 5L
@@ -398,6 +458,8 @@ internal class S3PermitControlStore(
         const val HTTP_PRECONDITION_FAILED = 412
     }
 }
+
+private fun physicalSource(name: String): Boolean = name.toULongOrNull()?.toString() == name && name != "0"
 
 /** Coordinates exact-fit reservation checks, CLI/streamed-base/drain-probe grants, and receiver in-place restart fencing. */
 internal class PermitCoordinator(
@@ -415,6 +477,11 @@ internal class PermitCoordinator(
     }
 
     fun read(systemIdentifier: String): SourcePermitState = store.readLatest(systemIdentifier)
+
+    /** A name that no reservation lists, or that two of them list, identifies nothing. */
+    fun sourceOf(alias: String): String =
+        store.sources().filter { alias in store.readLatest(it).reservation?.allowedAliases.orEmpty() }.singleOrNull()
+            ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
 
     fun acquireCli(
         systemIdentifier: String,
@@ -519,6 +586,7 @@ internal class PermitCoordinator(
         startUuid: UUID,
         hostOrPod: String,
         containerId: String,
+        containerStartedAt: String? = null,
         predecessorTerminated: (PermitGrant) -> Boolean,
         verifySenderDrained: (PermitGrant) -> Boolean,
     ): PermitGrant {
@@ -560,6 +628,7 @@ internal class PermitCoordinator(
                     incarnationId = startUuid.toString(),
                     hostOrPod = hostOrPod,
                     containerId = containerId,
+                    containerStartedAt = containerStartedAt,
                 )
             val nextGrants = remaining + grant
             requirePermit(grantsFit(res, nextGrants), StoreFailure.UNAVAILABLE)
@@ -605,6 +674,21 @@ internal class PermitCoordinator(
             }
         }
 
+    /** Returns whatever this exact process committed for one operation, including a grant whose reply was lost. */
+    fun releaseOperation(
+        systemIdentifier: String,
+        operationId: UUID,
+        incarnationId: String,
+    ): Boolean =
+        store.update(systemIdentifier) { before ->
+            val kept = before.activeGrants.filterNot { it.operationId == operationId && it.incarnationId == incarnationId }
+            if (kept.size == before.activeGrants.size) {
+                before to false
+            } else {
+                before.copy(sequence = before.sequence + 1L, activeGrants = kept) to true
+            }
+        }
+
     private fun grantsFit(
         res: SourceReservation,
         grants: List<PermitGrant>,
@@ -629,16 +713,24 @@ internal class PermitCoordinator(
 /** Authenticated Unix domain socket broker (`SO_PEERCRED`) for `pages-wal-custodian` receiver start grants. */
 internal class PermitSocketServer(
     private val socketPath: Path,
-    private val allowedUser: String,
+    allowedUser: String,
+    socketGroup: String? = null,
     private val handleGrant: (Map<String, Any?>) -> Map<String, Any?>,
 ) : AutoCloseable {
     private val server: ServerSocketChannel
+
+    /** Resolved once, by name or by number, because a container user has no account on the Compose host. */
+    private val peer = socketPath.fileSystem.userPrincipalLookupService.lookupPrincipalByName(allowedUser)
 
     init {
         Files.createDirectories(socketPath.parent)
         Files.deleteIfExists(socketPath)
         val ch = ServerSocketChannel.open(UNIX)
         ch.bind(UnixDomainSocketAddress.of(socketPath))
+        socketGroup?.let { name ->
+            val group = socketPath.fileSystem.userPrincipalLookupService.lookupPrincipalByGroupName(name)
+            Files.getFileAttributeView(socketPath, PosixFileAttributeView::class.java, NOFOLLOW_LINKS).setGroup(group)
+        }
         Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-rw----"))
         server = ch
     }
@@ -647,7 +739,7 @@ internal class PermitSocketServer(
         server.accept().use { client ->
             runCatching {
                 val principal = client.getOption(ExtendedSocketOptions.SO_PEERCRED)
-                require(principal.user().name == allowedUser)
+                require(principal.user() == peer)
                 val len = readExact(client, Int.SIZE_BYTES).int
                 require(len in 1..MAX_MSG)
                 val body = readExact(client, len).array()

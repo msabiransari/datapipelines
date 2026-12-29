@@ -29,7 +29,7 @@ internal class MigrateCommand(
     private val environment: Map<String, String>,
     private val registry: Path,
     private val registryPin: RegistryPin? = authority.registry,
-    private val sessions: SourceSessions = SourceSessions(),
+    private val sessions: SourceSessions = SourceSessions(environment),
     private val publishPeers: (RegistryPin) -> List<Path>,
 ) {
     /**
@@ -41,33 +41,51 @@ internal class MigrateCommand(
         legacy: LegacyRegistry,
         logins: Map<String, DatabaseLogin>,
         mounts: MountedCredentials,
-    ): String {
-        val pin = registryPin ?: throw StoreRefusal(StoreFailure.HOLD)
-        val (endpoint, tuple) = legacyTarget(action, legacy, requireNotNull(logins["migrator"]))
-        if (endpoint.selection == SettlementPackage.V1 && action.target == null) preflightSettlementV1()
-        val conversion = RegistryConversion(profile, mounts, backend, registry, sessions) { publishPeers(it) }
-        val converted = conversion.convert(legacy, pin, tuple, endpoint.selection)
-        return MigrateCommand(profile, authority, backend, environment, registry, converted, sessions, publishPeers)
-            .execute(action, RegistryReader.verified(registry, converted), logins)
-    }
+    ): String =
+        sessions.use {
+            val pin = registryPin ?: throw StoreRefusal(StoreFailure.HOLD)
+            val (endpoint, reserved) = legacyEndpoint(action, legacy)
+            if (endpoint.selection == SettlementPackage.V1 && action.target == null) preflightSettlementV1()
+            val conversion = RegistryConversion(profile, mounts, backend, registry, sessions) { publishPeers(it) }
+            sessions.admit(conversion.targets(legacy) + endpoint.database, legacy.reservations)
+            val tuple = legacyTuple(action, reserved, endpoint, requireNotNull(logins["migrator"]))
+            val converted = conversion.convert(legacy, pin, tuple, endpoint.selection)
+            continueUnder(converted, action, logins)
+        }
 
-    /** The reserved tuple of the named binding, or the live identity of a virgin target that has no reservation yet. */
-    private fun legacyTarget(
+    private fun continueUnder(
+        converted: RegistryPin,
+        action: StoreAction.Migrate,
+        logins: Map<String, DatabaseLogin>,
+    ): String =
+        MigrateCommand(profile, authority, backend, environment, registry, converted, sessions, publishPeers)
+            .execute(action, RegistryReader.verified(registry, converted), logins)
+
+    /** The protected target of the named binding, with its reservation when it has one. */
+    private fun legacyEndpoint(
         action: StoreAction.Migrate,
         legacy: LegacyRegistry,
-        migrator: DatabaseLogin,
-    ): Pair<StoreEndpoint, BindingTuple> {
+    ): Pair<StoreEndpoint, BindingTuple?> {
         val reserved = legacy.reservations.singleOrNull { it.bindingId == action.binding }
-        if (action.target == null || action.workspace == null) {
-            val tuple = requirePresent(reserved?.takeIf { it.installationId == profile.installation }, StoreFailure.CONFLICT)
-            val endpoint = profile.targets.values.singleOrNull { it.database == tuple.target.server }
-            return requirePresent(endpoint, StoreFailure.UNAVAILABLE) to tuple
-        }
-        val endpoint = requirePresent(profile.targets[action.target], StoreFailure.UNAVAILABLE)
-        val identity = PhysicalTarget(endpoint.database, readLiveSystemIdentifier(endpoint.database, migrator))
-        val tuple = BindingTuple(profile.installation, action.workspace, action.binding, identity)
+        if (action.target != null) return requirePresent(profile.targets[action.target], StoreFailure.UNAVAILABLE) to reserved
+        val tuple = requirePresent(reserved?.takeIf { it.installationId == profile.installation }, StoreFailure.CONFLICT)
+        val endpoint = profile.targets.values.singleOrNull { it.database == tuple.target.server }
+        return requirePresent(endpoint, StoreFailure.UNAVAILABLE) to tuple
+    }
+
+    /** A virgin target that has no reservation yet is identified by its live answer. */
+    private fun legacyTuple(
+        action: StoreAction.Migrate,
+        reserved: BindingTuple?,
+        endpoint: StoreEndpoint,
+        migrator: DatabaseLogin,
+    ): BindingTuple {
+        val workspace = action.workspace ?: return requirePresent(reserved, StoreFailure.CONFLICT)
+        val live = readLiveSystemIdentifier(endpoint.database, migrator)
+        sessions.confirm(endpoint.database, live)
+        val tuple = BindingTuple(profile.installation, workspace, action.binding, PhysicalTarget(endpoint.database, live))
         requireStore(reserved == null || reserved == tuple, StoreFailure.CONFLICT)
-        return endpoint to tuple
+        return tuple
     }
 
     fun execute(
@@ -78,10 +96,12 @@ internal class MigrateCommand(
         val reader = requireNotNull(logins["reader"])
         val writer = requireNotNull(logins["writer"])
         val migrator = requireNotNull(logins["migrator"])
-        return if (action.workspace != null && action.target != null) {
-            executeVirgin(action, record, reader, writer, migrator)
-        } else {
-            executeRegistered(action, record, reader, writer, migrator)
+        return sessions.use {
+            if (action.workspace != null && action.target != null) {
+                executeVirgin(action, record, reader, writer, migrator)
+            } else {
+                executeRegistered(action, record, reader, writer, migrator)
+            }
         }
     }
 
@@ -96,7 +116,9 @@ internal class MigrateCommand(
         val targetAlias = requireNotNull(action.target)
         val endpoint = profile.targets[targetAlias] ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
         val sqlBundle = loadVerifiedContentSql()
+        sessions.admit(listOf(endpoint.database), record.bindings.keys)
         val sysId = readLiveSystemIdentifier(endpoint.database, migrator)
+        sessions.confirm(endpoint.database, sysId)
         val witnessPrimary = authority.pins["system_identifier"] as? String
         requireStore(witnessPrimary == null || witnessPrimary != sysId, StoreFailure.CONFLICT)
 
@@ -171,6 +193,7 @@ internal class MigrateCommand(
             preflightSettlementV1()
         }
         val sqlBundle = loadVerifiedContentSql()
+        sessions.admit(listOf(endpoint.database), listOf(tuple))
         val liveSysId = readLiveSystemIdentifier(endpoint.database, migrator)
         requireStore(liveSysId == tuple.target.systemIdentifier, StoreFailure.HOLD)
         verifyExistingContentSchema(endpoint, tuple, migrator, sqlBundle)

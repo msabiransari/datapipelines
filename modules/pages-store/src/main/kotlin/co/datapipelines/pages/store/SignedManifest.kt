@@ -15,16 +15,18 @@ import java.util.Base64
 import java.util.HexFormat
 import java.util.UUID
 
-/** Closed B 328 v1 signed backup manifest model, RFC 8785 canonicalizer, and compact JWS EdDSA signer/verifier. */
+/** One archived object of a B 328 manifest. A directory has no versions. An object store always reports a real one. */
 internal data class ManifestObjectRef(
-    val id: String,
+    val key: String,
+    val versionId: String?,
     val sha256: String,
 ) {
     init {
-        require(id.isNotBlank() && SHA256_HEX.matches(sha256))
+        require(key.isNotBlank() && SHA256_HEX.matches(sha256))
+        require(versionId == null || versionId.isNotBlank())
     }
 
-    fun toMap(): Map<String, Any> = mapOf("id" to id, "sha256" to sha256)
+    fun toMap(): Map<String, Any?> = mapOf("key" to key, "version_id" to versionId, "sha256" to sha256)
 }
 
 internal data class ManifestReceiptsSummary(
@@ -60,7 +62,8 @@ internal data class ManifestParticipant(
         require((role == "metadata") == (bindingId == null))
         require(generation >= 0L && timeline > 0L)
         require(systemIdentifier.toULongOrNull()?.toString() == systemIdentifier && systemIdentifier != "0")
-        require(LSN_PATTERN.matches(startLsn) && LSN_PATTERN.matches(endLsn))
+        require(Lsn.parse(endLsn) >= Lsn.parse(startLsn))
+        require(objects.isNotEmpty() && objects.zipWithNext().all { (a, b) -> a.key < b.key })
     }
 
     fun toMap(): Map<String, Any?> =
@@ -149,13 +152,14 @@ internal object SignedManifest {
             "objects",
             "receipts",
         )
-    private val OBJECT_KEYS = setOf("id", "sha256")
+    private val OBJECT_KEYS = setOf("key", "version_id", "sha256")
     private val RECEIPT_KEYS = setOf("first_sequence", "last_sequence", "sha256")
 
-    fun canonicalBytes(payload: BackupManifestPayload): ByteArray {
-        val raw = WitnessCoordinates.encode(payload.toMap()).decodeToString()
-        return JsonCanonicalizer(raw).encodedUTF8
-    }
+    fun canonicalBytes(payload: BackupManifestPayload): ByteArray = canonicalJson(payload.toMap())
+
+    /** RFC 8785 bytes of one closed document. */
+    fun canonicalJson(fields: Map<String, Any?>): ByteArray =
+        JsonCanonicalizer(WitnessCoordinates.encode(fields).decodeToString()).encodedUTF8
 
     fun sign(
         payload: BackupManifestPayload,
@@ -251,7 +255,9 @@ internal object SignedManifest {
             requireNotNull(map["objects"] as? List<*>).map { entry ->
                 val obj = requireNotNull(entry as? Map<*, *>)
                 require(obj.keys == OBJECT_KEYS)
-                ManifestObjectRef(obj.text("id"), obj.text("sha256"))
+                val version = obj["version_id"]
+                require(version == null || version is String)
+                ManifestObjectRef(obj.text("key"), version, obj.text("sha256"))
             }
         val receipts = decodeReceipts(map["receipts"])
         return ManifestParticipant(
@@ -302,4 +308,3 @@ internal object SignedManifest {
 }
 
 private val SHA256_HEX = Regex("[0-9a-f]{64}")
-private val LSN_PATTERN = Regex("[0-9A-F]{1,8}/[0-9A-F]{1,8}")
