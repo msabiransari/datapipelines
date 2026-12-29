@@ -49,7 +49,7 @@ class PagesRecoverySweep(
     private val batch: Int = DEFAULT_BATCH,
     private val clock: () -> Long = System::nanoTime,
     private val boundRecovery: ((WorkspaceReservation) -> Unit)? = null,
-    private val recoveryDeadlineMs: Long = WorkspaceSettlement.DEFAULT_RECOVERY_DEADLINE_MS,
+    private val recoveryDeadlineMs: Long? = null,
 ) {
     private val continuity: WorkspaceContinuity? = compatibility.continuity
     private val settlement =
@@ -113,7 +113,7 @@ class PagesRecoverySweep(
      */
     fun recoverReservation(
         reservation: WorkspaceReservation,
-        deadlineMs: Long = recoveryDeadlineMs,
+        deadlineMs: Long? = recoveryDeadlineMs,
     ) {
         val coordinator = checkNotNull(settlement) { "Recovery sweep requires an enrolled installation" }
         val recoverBound = boundRecovery

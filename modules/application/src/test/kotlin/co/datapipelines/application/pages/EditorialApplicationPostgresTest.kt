@@ -714,11 +714,17 @@ class EditorialApplicationPostgresTest {
                     h.mapping.setMapping(env.workspace, siteId, "other-mapped", siteRev, activePin, deadlineMs = 120L)
                 }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
                 env.prefix().state shouldBe WorkspacePrefix.State.PENDING
+                shouldThrow<DatapipelinesException> {
+                    PagesRecoverySweep(h.compat, env.transactions, env.jdbc, Duration.ZERO, recoveryDeadlineMs = 100L)
+                        .recoverReservation(checkNotNull(env.prefix().pending))
+                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                env.prefix().state shouldBe WorkspacePrefix.State.PENDING
             } finally {
                 ext.rollback()
             }
         }
-        PagesRecoverySweep(h.compat, env.transactions, env.jdbc, Duration.ZERO).recoverReservation(checkNotNull(env.prefix().pending))
+        PagesRecoverySweep(h.compat, env.transactions, env.jdbc, Duration.ZERO, recoveryDeadlineMs = 1000L)
+            .recoverReservation(checkNotNull(env.prefix().pending))
         env.prefix().state shouldBe WorkspacePrefix.State.READY
         verifyFiveReadPathsDelayedSqlTimeout(env, h, store, author, siteId, activePin)
         verifyPostDeadlineLostAckPublishedRevision(env, h, store, author, siteId, activePin)

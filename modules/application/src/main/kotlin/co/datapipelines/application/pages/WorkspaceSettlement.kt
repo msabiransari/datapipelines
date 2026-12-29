@@ -29,7 +29,7 @@ class WorkspaceSettlement(
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
     private val boundPeer: BoundPeerSettlement? = null,
-    private val defaultRecoveryDeadlineMs: Long = DEFAULT_RECOVERY_DEADLINE_MS,
+    private val defaultRecoveryDeadlineMs: Long? = null,
 ) {
     private val local =
         object : LocalTransactions {
@@ -131,15 +131,22 @@ class WorkspaceSettlement(
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
     fun recover(
         reservation: WorkspaceReservation,
-        deadlineMs: Long = defaultRecoveryDeadlineMs,
+        deadlineMs: Long? = defaultRecoveryDeadlineMs,
     ): WorkspaceReceipt {
         outside()
         val deadlineNanos =
-            System.nanoTime() +
-                java.util.concurrent.TimeUnit.MILLISECONDS
-                    .toNanos(deadlineMs.coerceAtLeast(1L))
+            deadlineMs?.let {
+                System.nanoTime() +
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+                        .toNanos(it.coerceAtLeast(1L))
+            } ?: Long.MAX_VALUE
         val fence = pending(reservation).deployment.fence
-        val observed = localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, fence) }
+        val observed =
+            if (deadlineMs == null) {
+                local { db -> WorkspaceJournal(db).recover(reservation, fence) }
+            } else {
+                localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, fence) }
+            }
         return finish(reservation, observed, deadlineNanos)
     }
 
