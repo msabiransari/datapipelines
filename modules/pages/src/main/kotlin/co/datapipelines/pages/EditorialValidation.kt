@@ -57,7 +57,7 @@ object EditorialValidation {
         maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
     ): Map<String, Any?> {
         if (rawBytes.size.toLong() > maxBytes) payloadTooLarge(maxBytes)
-        val limits = StructuredBodyLimits(maxBytes, RequestLimits.MAX_NESTING_DEPTH)
+        val limits = StructuredBodyLimits(maxBytes, minOf(RequestLimits.MAX_NESTING_DEPTH, StructuredBodyLimits.MAX_DEPTH))
         return when (val decoded = StructuredBodyDecoder(limits).decode(rawBytes)) {
             is StructuredBodyDecoding.Decoded -> {
                 (decoded.body as? StructuredBody.ObjectRoot)?.members
