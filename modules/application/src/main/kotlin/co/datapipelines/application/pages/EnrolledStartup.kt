@@ -146,7 +146,7 @@ class EnrolledStartup(
             }
         }
 
-    private fun checkedAdmission(): ServingAdmission {
+    internal fun checkedAdmission(): ServingAdmission {
         val proof = ServingReceipt.read(registry, installation, target.location)
         check(proof.pin == boot.pin && proof.identity == boot.identity && proof.epoch == boot.epoch)
         check(proof.admission == boot.admission && proof.role == boot.role && proof.primary == boot.primary)

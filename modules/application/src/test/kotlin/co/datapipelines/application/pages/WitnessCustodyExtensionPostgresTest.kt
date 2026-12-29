@@ -504,8 +504,8 @@ class WitnessCustodyExtensionPostgresTest {
         held: WorkspacePrefix,
         eid: UUID,
         op: UUID,
-        close1: co.datapipelines.pages.witness.AdmissionIntervalRecord,
-        cConsumed: co.datapipelines.pages.witness.DirectoryClosureMetadata,
+        close1: co.datapipelines.pages.witness.AdmissionIntervalEvent,
+        cConsumed: co.datapipelines.pages.witness.OffHostClosure,
     ) {
         // 4g(i) 1-byte tamper in R1[E] manifest_digest keeping manifest & extension_set_sha256 untouched (Plant 14a).
         val tamperedR1 = copyDir(cConsumedDir, tempDir.resolve("cap-tamper-r1"))
@@ -551,49 +551,53 @@ class WitnessCustodyExtensionPostgresTest {
         DirectoryCustodyClosure.provesLastIntervalClosed(offHost, fx.identity, cConsumed, "cap-consumed") shouldBe false
     }
 
-    private fun rehashCaptureExtension(captureDir: Path) {
-        val extDir = captureDir.resolve("custody-v1")
-        val manifest = sortedMapOf<String, String>()
-        Files.walk(extDir).use { stream ->
-            stream.filter { Files.isRegularFile(it) }.sorted().forEach { file ->
-                val rel = extDir.relativize(file).toString().replace('\\', '/')
-                manifest[rel] = sha256Hex(Files.readAllBytes(file))
+    @Test
+    fun `Test 6 Plant 13 frozen base witnessSchema and Plant 14d-pg R2 to R1 FK and orphan checks`() {
+        val fx = setupWitness(Backend.POSTGRES, "t6p1314")
+        val pg = checkNotNull(fx.pg)
+        val opExt = fx.custodyWriter as PostgresCustodyExtension
+        val rtExt = fx.runtimePort as PostgresCustodyExtension
+        val scope = ContinuityScope(fx.identity.installation, UUID.randomUUID())
+
+        // Plant 13: adding a granted routine to frozen P3 base witnessSchema breaks BASE_SHA PostgresWitness check.
+        fx.runtimeAuthority.observe(scope)
+        DriverManager.getConnection(witnessPg.jdbcUrl, pg.ownerRole, pg.pass).use { db ->
+            db.createStatement().use { st ->
+                st.execute("""CREATE FUNCTION "${pg.baseSchema}".extra_probe() RETURNS int LANGUAGE sql AS 'SELECT 1'""")
+                st.execute("""GRANT EXECUTE ON FUNCTION "${pg.baseSchema}".extra_probe() TO "${pg.runtimeRole}"""")
             }
         }
-        val manifestBytes = WitnessCoordinates.encode(manifest)
-        Files.write(captureDir.resolve("extension-manifest.json"), manifestBytes)
-        val metaFile = captureDir.resolve("closure.json")
-        val meta = WitnessCoordinates.document(Files.readAllBytes(metaFile)).toMutableMap()
-        meta["extension_set_sha256"] = sha256Hex(manifestBytes)
-        Files.write(metaFile, WitnessCoordinates.encode(meta))
+        shouldThrow<IllegalStateException> { fx.runtimeAuthority.observe(scope) }
+        DriverManager.getConnection(witnessPg.jdbcUrl, pg.ownerRole, pg.pass).use { db ->
+            db.createStatement().use { st -> st.execute("""DROP FUNCTION "${pg.baseSchema}".extra_probe()""") }
+        }
+        fx.runtimeAuthority.observe(scope)
+
+        // Plant 14d-pg (1): under origin, intact R2 -> R1 FK rejects INSERT into R2 without R1[E] (23503).
+        val orphanEid = UUID.randomUUID()
+        val orphanOp = UUID.randomUUID()
+        val orphanSite = UUID.randomUUID()
+        DriverManager.getConnection(witnessPg.jdbcUrl, pg.ownerRole, pg.pass).use { db ->
+            shouldThrow<SQLException> {
+                insertPendingRow(db, pg.extSchema, fx.identity.installation, orphanEid, orphanOp, orphanSite)
+            }.sqlState shouldBe "23503"
+        }
+
+        // Plant 14d-pg (2-3): superuser replica-mode seeds orphan R2 keeping all constraints/checksums intact under origin;
+        // intact verifyConsistency() (restore-witness gate) returns false AND intact operationView() throws UNAVAILABLE.
+        DriverManager.getConnection(witnessPg.jdbcUrl, witnessPg.username, witnessPg.password).use { db ->
+            db.autoCommit = false
+            try {
+                db.createStatement().use { it.execute("SET LOCAL session_replication_role = replica") }
+                insertPendingRow(db, pg.extSchema, fx.identity.installation, orphanEid, orphanOp, orphanSite)
+                db.commit()
+            } finally {
+                db.autoCommit = true
+            }
+        }
+        opExt.verifyConsistency() shouldBe false
+        shouldThrow<WitnessUnavailableException> { rtExt.operationView(operationId = orphanOp) }
     }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        java.util.HexFormat
-            .of()
-            .formatHex(
-                java.security.MessageDigest
-                    .getInstance("SHA-256")
-                    .digest(bytes),
-            )
-
-    private fun reportRequest(
-        head: co.datapipelines.pages.witness.WitnessHead,
-        evidenceId: UUID,
-        workspaceId: UUID,
-        held: WorkspacePrefix,
-        manifestDigest: String = "a".repeat(64),
-    ): RecordReportRequest =
-        RecordReportRequest(
-            expectedHead = head,
-            evidenceId = evidenceId,
-            workspaceId = workspaceId,
-            holdGeneration = checkNotNull(held.holdGeneration),
-            holdPosition = checkNotNull(held.position),
-            markers = checkNotNull(held.markers),
-            participants = listOf(ReportParticipant("metadata", null, 0L, activeAtHold = true)),
-            manifestDigest = manifestDigest,
-        )
 
     private data class PgDetails(
         val suffix: String,
@@ -747,17 +751,6 @@ class WitnessCustodyExtensionPostgresTest {
         }
     }
 
-    private fun copyDir(
-        src: Path,
-        dst: Path,
-    ): Path {
-        Files.walk(src).forEach { path ->
-            val target = dst.resolve(src.relativize(path))
-            if (Files.isDirectory(path)) Files.createDirectories(target) else Files.copy(path, target)
-        }
-        return dst
-    }
-
     private companion object {
         val witnessPg: PostgreSQLContainer by lazy {
             PostgreSQLContainer("postgres:16-alpine")
@@ -772,4 +765,81 @@ class WitnessCustodyExtensionPostgresTest {
             JdbcTemplate(DriverManagerDataSource(witnessPg.jdbcUrl, witnessPg.username, witnessPg.password))
         }
     }
+}
+
+@Suppress("LongParameterList")
+private fun insertPendingRow(
+    db: java.sql.Connection,
+    extSchema: String,
+    installation: UUID,
+    evidenceId: UUID,
+    operationId: UUID,
+    siteId: UUID,
+) {
+    val sql =
+        """INSERT INTO "$extSchema".reconciliation_pending """ +
+            "(installation, evidence_id, operation_id, site_id, expected_revision) VALUES (?, ?, ?, ?, 1)"
+    db.prepareStatement(sql).use { st ->
+        var i = 1
+        st.setObject(i++, installation)
+        st.setObject(i++, evidenceId)
+        st.setObject(i++, operationId)
+        st.setObject(i, siteId)
+        st.executeUpdate()
+    }
+}
+
+private fun rehashCaptureExtension(captureDir: Path) {
+    val extDir = captureDir.resolve("custody-v1")
+    val manifest = sortedMapOf<String, String>()
+    Files.walk(extDir).use { stream ->
+        stream.filter { Files.isRegularFile(it) }.sorted().forEach { file ->
+            val rel = extDir.relativize(file).toString().replace('\\', '/')
+            manifest[rel] = sha256Hex(Files.readAllBytes(file))
+        }
+    }
+    val manifestBytes = WitnessCoordinates.encode(manifest)
+    Files.write(captureDir.resolve("extension-manifest.json"), manifestBytes)
+    val metaFile = captureDir.resolve("closure.json")
+    val meta = WitnessCoordinates.document(Files.readAllBytes(metaFile)).toMutableMap()
+    meta["extension_set_sha256"] = sha256Hex(manifestBytes)
+    Files.write(metaFile, WitnessCoordinates.encode(meta))
+}
+
+private fun sha256Hex(bytes: ByteArray): String =
+    java.util.HexFormat
+        .of()
+        .formatHex(
+            java.security.MessageDigest
+                .getInstance("SHA-256")
+                .digest(bytes),
+        )
+
+private fun reportRequest(
+    head: co.datapipelines.pages.witness.WitnessHead,
+    evidenceId: UUID,
+    workspaceId: UUID,
+    held: WorkspacePrefix,
+    manifestDigest: String = "a".repeat(64),
+): RecordReportRequest =
+    RecordReportRequest(
+        expectedHead = head,
+        evidenceId = evidenceId,
+        workspaceId = workspaceId,
+        holdGeneration = checkNotNull(held.holdGeneration),
+        holdPosition = checkNotNull(held.position),
+        markers = checkNotNull(held.markers),
+        participants = listOf(ReportParticipant("metadata", null, 0L, activeAtHold = true)),
+        manifestDigest = manifestDigest,
+    )
+
+private fun copyDir(
+    src: Path,
+    dst: Path,
+): Path {
+    Files.walk(src).forEach { path ->
+        val target = dst.resolve(src.relativize(path))
+        if (Files.isDirectory(path)) Files.createDirectories(target) else Files.copy(path, target)
+    }
+    return dst
 }

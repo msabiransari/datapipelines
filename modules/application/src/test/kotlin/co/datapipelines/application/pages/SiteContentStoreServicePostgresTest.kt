@@ -159,8 +159,8 @@ class SiteContentStoreServicePostgresTest {
         store: StoreFixture,
         service: SiteContentStoreService,
         pools: PagesContentStorePools,
-        site1: co.datapipelines.pages.SiteRecord,
-        site2: co.datapipelines.pages.SiteRecord,
+        site1: SiteHead,
+        site2: SiteHead,
     ): Pair<Long, Long> {
         val req1 =
             ContentStoreAttachRequest(
@@ -321,6 +321,67 @@ class SiteContentStoreServicePostgresTest {
         verifyD1AndD2DrainFirst(env, dirExt, startupA, wsA, wsB, pageNarrow, catalogNarrow, journal1Fleet)
         verifyD4HeldReconcile(env, peerWide, dirExt, startupA, wsA)
         verifyD5UnsupportedEnrollSeed(env, catalogNarrow)
+    }
+
+    @Test
+    fun `Test 4e Plant 7 EnrolledStartup L1 wrapper refuses RETIRING consume before revocation`() {
+        val env = EnrolledPeerRig(tempDir).also { it.enroll() }
+        rig = env
+        val peer = env.Peer("l1").also { it.start() }
+        val ws = env.workspace
+        val scope = ContinuityScope(env.identity.installation, ws)
+        val dirExt = DirectoryCustodyExtension(env.location.path, env.identity)
+        val head0 = env.authority.observe(scope).deployment
+        dirExt.writeCutoverOnce(head0)
+
+        val joined = env.authority.join(env.authority.observe(scope))
+        val held = env.authority.close(joined)
+        val eid = UUID.randomUUID()
+        val op = UUID.randomUUID()
+        dirExt.recordReport(
+            RecordReportRequest(
+                expectedHead = held.deployment,
+                evidenceId = eid,
+                workspaceId = ws,
+                holdGeneration = checkNotNull(held.holdGeneration),
+                holdPosition = checkNotNull(held.position),
+                markers = checkNotNull(held.markers),
+                participants = listOf(ReportParticipant("metadata", null, 0L, activeAtHold = true)),
+                manifestDigest = "e".repeat(64),
+            ),
+        )
+        val rep = checkNotNull(dirExt.findReport(eid))
+        dirExt.beginReconciliation(rep, UUID.randomUUID(), 1L, op)
+
+        val startup =
+            EnrolledStartup(
+                env.identity.installation,
+                co.datapipelines.pages.witness
+                    .WitnessTarget(env.location, null),
+                peer.registry,
+            )
+        val l1Port = AdmittedReconciliationPort(env.fleet, startup::checkedAdmission, dirExt)
+        // Before RETIRING: L1 admission passes (findReport returns rep).
+        l1Port.findReport(eid)?.evidenceId shouldBe eid
+
+        // Transition registry to RETIRING (pre-revocation): L1 wrapper refuses consumeReport with 0 R4 written!
+        val retiringPin =
+            env.custodian.update(env.published) { current ->
+                EnrollmentRecord(
+                    current.generation + 1,
+                    current.installation,
+                    EnrollmentPhase.RETIRING,
+                    current.mixedRouting,
+                    current.witness,
+                    current.bindings,
+                    current.history,
+                )
+            }
+        peer.mount(Files.readAllBytes(env.operator), retiringPin)
+        shouldThrow<co.datapipelines.pages.witness.WitnessUnavailableException> {
+            l1Port.consumeReport(eid, op)
+        }
+        dirExt.findReport(eid)?.consumedBy shouldBe null
     }
 
     private fun seedStaticFormat1Page(
