@@ -83,10 +83,14 @@ internal class PagesStoreRig(
     private fun startHelper(): Process {
         val dist = MatrixMetadataDb.repoRoot.toPath().resolve("modules/pages-store/build/install/dp-pages-store")
         val arguments = listOf("serve-receiver", "--socket", socket.toString(), "--allowed-user", System.getProperty("user.name"))
-        val builder = ProcessBuilder(listOf(dist.resolve("bin/dp-pages-permit-helper").toString()) + arguments)
-        builder.environment().keys.retainAll(setOf("JAVA_HOME", "PATH"))
+        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+        val command =
+            listOf(java, "-Djava.io.tmpdir=${fx.jvmTmp}") + ChildCoverage.options +
+                listOf("-cp", "${dist.resolve("lib")}/*", PermitHelperMain::class.java.name) + arguments
+        val builder = ProcessBuilder(command)
+        builder.environment().clear()
+        builder.environment()["PATH"] = System.getenv("PATH")
         builder.environment()["DP_PAGES_PERMIT_CONTROL_DIR"] = fx.root.resolve("permits").toString()
-        builder.environment()["DP_PAGES_STORE_JVM_TMPDIR"] = fx.jvmTmp.toString()
         val child = builder.redirectErrorStream(true).redirectOutput(helper.toFile()).start()
         try {
             repeat(200) {
