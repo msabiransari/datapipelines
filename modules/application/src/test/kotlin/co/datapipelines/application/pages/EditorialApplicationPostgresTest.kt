@@ -952,7 +952,9 @@ class EditorialApplicationPostgresTest {
                     env.transactions.execute {
                         env.jdbc.execute(
                             org.springframework.jdbc.core.ConnectionCallback { db ->
-                                co.datapipelines.pages.WorkspaceJournal(db).write(res) { siteRev + 1L }
+                                co.datapipelines.pages
+                                    .WorkspaceJournal(db)
+                                    .write(res) { siteRev + 1L }
                             },
                         )
                     }
