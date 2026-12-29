@@ -753,7 +753,11 @@ class EditorialApplicationPostgresTest {
             val before = persistedRecords(h, store)
             // Delay visibility of the real receipt until the lock boundary. Both stores contain the original committed operation.
             val receipts = ContentStoreContract.qualified(store.tuple.target.server.schema, "content_create_requests")
-            fun key(from: String, to: String) {
+
+            fun key(
+                from: String,
+                to: String,
+            ) {
                 val sql = "UPDATE $receipts SET idempotency_key = ? WHERE record_id = ? AND idempotency_key = ?"
                 SharedPostgres.ownerJdbc.update(sql, to, acceptedId, from) shouldBe 1
             }
