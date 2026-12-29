@@ -216,10 +216,10 @@ class EditorialDomainUnitTest {
             val values = mapOf("question" to buildNestedMap(depth))
             shouldThrow<EditorialValidationException> {
                 RecordCommand.Create("ok", pin, values, "deep")
-            }.issues.single().message shouldBe "too_deep"
+            }.issues.single().code shouldBe "too_deep"
             shouldThrow<EditorialValidationException> {
                 RecordCommand.Replace(id, 1L, "ok", pin, values)
-            }.issues.single().message shouldBe "too_deep"
+            }.issues.single().code shouldBe "too_deep"
         }
     }
 

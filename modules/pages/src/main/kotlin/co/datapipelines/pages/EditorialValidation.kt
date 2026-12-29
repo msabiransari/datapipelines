@@ -98,7 +98,9 @@ object EditorialValidation {
                 if (decoded.refusal.reason == StructuredBodyRefusalReason.TOO_MANY_BYTES) {
                     EditorialWireHelpers.payloadTooLarge(maxBytes)
                 }
-                EditorialWireHelpers.invalidJson("Body refused: ${decoded.refusal.reason.wire}")
+                val reason = decoded.refusal.reason
+                val issueCode = if (reason == StructuredBodyRefusalReason.TOO_DEEP) reason.wire else PagesErrorCodes.CONTENT_INVALID_RECORD
+                EditorialWireHelpers.invalidJson("Body refused: ${reason.wire}", issueCode)
             }
         }
     }
@@ -796,8 +798,8 @@ private object EditorialWireHelpers {
             mapOf("setting" to "max-request-bytes", "limit" to maxBytes),
         )
 
-    fun invalidJson(message: String): Nothing =
-        throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
+    fun invalidJson(message: String, issueCode: String = PagesErrorCodes.CONTENT_INVALID_RECORD): Nothing =
+        throw EditorialValidationException(listOf(RecordIssue("", issueCode, message)))
 
     fun invalidField(
         path: String,

@@ -403,7 +403,7 @@ private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
             return
         }
         if (depth > EditorialValidation.MAX_WIRE_NESTING_DEPTH) {
-            throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, "too_deep")))
+            throw EditorialValidationException(listOf(RecordIssue("", "too_deep", "too_deep")))
         }
         pending.addLast {
             when (value) {

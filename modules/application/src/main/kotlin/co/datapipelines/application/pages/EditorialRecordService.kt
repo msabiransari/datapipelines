@@ -526,7 +526,7 @@ class EditorialRecordService(
         if (existing.commandDigest != digest) {
             settlement.contentConflict("Idempotency-Key reused with a different body")
         }
-        val pin = tryPinForReplay(actor.workspaceId)
+        val pin = tryPinForReplay(actor.workspaceId, deadlineNanos)
         return if (pin?.ready?.head == before.position) {
             RecordMutationReceipt(
                 id = existing.recordId,
@@ -574,9 +574,9 @@ class EditorialRecordService(
             throw failure
         }
 
-    private fun tryPinForReplay(workspaceId: UUID): co.datapipelines.pages.WorkspaceReadPin? =
+    private fun tryPinForReplay(workspaceId: UUID, deadlineNanos: Long): co.datapipelines.pages.WorkspaceReadPin? =
         try {
-            continuity.pin(workspaceId)
+            reads.pinAt(workspaceId, deadlineNanos)
         } catch (_: WitnessHeadChangedException) {
             null
         } catch (e: DatapipelinesException) {
@@ -697,7 +697,7 @@ class EditorialRecordService(
         if (replay.existing.commandDigest != replay.submittedDigest) {
             settlement.contentConflict("Idempotency-Key reused with a different body")
         }
-        continuity.pin(workspaceId)
+        reads.pinAt(workspaceId, deadlineNanos)
         return RecordMutationReceipt(
             id = replay.existing.recordId,
             editRevision = replay.existing.originalRevision,

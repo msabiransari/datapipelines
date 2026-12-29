@@ -20,6 +20,7 @@ import co.datapipelines.pages.RecordDetail
 import co.datapipelines.pages.RecordListFilter
 import co.datapipelines.pages.RecordListPage
 import co.datapipelines.pages.RecordService
+import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.SitemapReadResult
 import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
@@ -82,10 +83,9 @@ internal class EditorialReadCoordinator(
                         visibilityTag = "${binding.bindingId}:${expectedContent.store.generation}",
                     )
                 }
-            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+            if (observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)) {
                 hooks.beforeOperatorDisclosure()
-                sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
-                checkNotExpired(deadlineNanos)
+                requireOperatorDisclosure(principal, workspaceId, siteId, recordType, deadlineNanos)
                 return page
             }
             checkDeadline(deadlineNanos)
@@ -120,10 +120,9 @@ internal class EditorialReadCoordinator(
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
                     recordService.getOperator(actor, db, binding.schemaName, recordId, shapeLookup(shapes), presentation)
                 }
-            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+            if (observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)) {
                 hooks.beforeOperatorDisclosure()
-                sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
-                checkNotExpired(deadlineNanos)
+                requireOperatorDisclosure(principal, workspaceId, siteId, recordType, deadlineNanos)
                 return detail
             }
             checkDeadline(deadlineNanos)
@@ -175,12 +174,11 @@ internal class EditorialReadCoordinator(
                         deadlineNanos = deadlineNanos,
                     )
                 }
-            val consistent = observedMarker == expectedContent && isPinStillValid(pin)
+            val consistent = observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)
             if (consistent) hooks.beforeOperatorDisclosure()
             if (consistent) {
                 requirePreviewFlags(grant, previewAuthorized, previewGrantApproved)
-                sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
-                checkNotExpired(deadlineNanos)
+                requireOperatorDisclosure(principal, workspaceId, query.siteId, query.recordType, deadlineNanos)
                 return result
             }
             checkDeadline(deadlineNanos)
@@ -211,7 +209,7 @@ internal class EditorialReadCoordinator(
             if (!grantStillValid) {
                 pageNotFound("Public record grant revoked or site disabled")
             }
-            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+            if (observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)) {
                 checkNotExpired(deadlineNanos)
                 return result
             }
@@ -267,6 +265,7 @@ internal class EditorialReadCoordinator(
                         deadlineNanos,
                     )
                 }
+            hooks.beforePublicDisclosure()
             val stillValid =
                 hasMatchingSitemapGrant(
                     deadlineNanos,
@@ -279,7 +278,7 @@ internal class EditorialReadCoordinator(
                     requireSiteEnabled,
                 )
             if (!stillValid) pageNotFound("Public record grant revoked")
-            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+            if (observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)) {
                 checkNotExpired(deadlineNanos)
                 return result
             }
@@ -306,7 +305,7 @@ internal class EditorialReadCoordinator(
             readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
                 EditorialRecordRepository(db, binding.schemaName).recordExists(siteId, recordType, recordId)
             }
-        return if (observedMarker == expectedContent && isPinStillValid(pin)) exists else null
+        return if (observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)) exists else null
     }
 
     fun waitForReadyPrefix(
@@ -383,11 +382,9 @@ internal class EditorialReadCoordinator(
         requireSiteEnabled: Boolean,
     ): Triple<WorkspaceReadPin, WorkspacePrefix, ContentStoreBinding>? {
         val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
-        // The continuity marker snapshot also reads sites. Bound admission before entering that probe.
-        localBounded(deadlineNanos) { db -> meta.readSite(db, scope.workspaceId, siteId) != null }
         val pin =
             try {
-                continuity.pin(scope.workspaceId)
+                pinAt(scope.workspaceId, deadlineNanos)
             } catch (_: WitnessHeadChangedException) {
                 return null
             } catch (e: DatapipelinesException) {
@@ -561,15 +558,30 @@ internal class EditorialReadCoordinator(
             shapes[sId to sVer] ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $sId@$sVer not found")
         }
 
-    private fun isPinStillValid(pin: WorkspaceReadPin): Boolean =
+    fun pinAt(workspaceId: UUID, deadlineNanos: Long): WorkspaceReadPin =
+        continuity.pin(workspaceId) { scope ->
+            localBounded(deadlineNanos) { db -> ServingParticipants.captured(db, scope.installationId, scope.workspaceId) }
+        }.also { checkNotExpired(deadlineNanos) }
+
+    private fun isPinStillValid(pin: WorkspaceReadPin, deadlineNanos: Long): Boolean =
         try {
-            continuity.revalidate(pin)
-            true
+            pinAt(pin.scope.workspaceId, deadlineNanos) == pin
         } catch (_: WitnessHeadChangedException) {
             false
         } catch (_: DatapipelinesException) {
             false
         }
+
+    private fun requireOperatorDisclosure(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+        deadlineNanos: Long,
+    ) {
+        sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+        localBounded(deadlineNanos) { db -> meta.readSite(db, workspaceId, siteId) ?: notFound("Site not found") }
+    }
 
     private fun remainingMs(deadlineNanos: Long): Long {
         val left = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())

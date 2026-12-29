@@ -343,12 +343,15 @@ class WorkspaceContinuity(
     private val metadata: (ContinuityScope) -> Map<UUID, MetadataMarker?>,
     private val content: (ContinuityScope, StoreParticipant) -> ContentMarker? = { _, _ -> null },
 ) {
-    fun pin(workspace: UUID): WorkspaceReadPin =
+    fun pin(
+        workspace: UUID,
+        readMetadata: (ContinuityScope) -> Map<UUID, MetadataMarker?> = metadata,
+    ): WorkspaceReadPin =
         try {
             val scope = ContinuityScope(installation, workspace)
             val observed = observe(scope)
             val before = admitted(observed)
-            val snapshot = metadata(scope)
+            val snapshot = readMetadata(scope)
             val store =
                 before.ready
                     ?.markers
