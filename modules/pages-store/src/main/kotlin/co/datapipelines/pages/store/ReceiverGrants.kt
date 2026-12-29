@@ -24,6 +24,7 @@ internal class ReceiverGrants(
             containerStartedAt = current.startedAt,
             predecessorTerminated = { runtime.ended(it, current) },
             verifySenderDrained = { prior -> probe.drained(prior, DrainProbe.RECEIVER_TAG, start) },
+            verifyObserverDrained = { orphan -> probe.drained(orphan, "dp-pages-cli-", start) },
         )
     }
 

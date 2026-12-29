@@ -6,6 +6,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 /**
@@ -92,16 +94,33 @@ object WalCustodianMain {
         archive: ArchiveStore,
         budget: Duration,
     ) {
+        val stop = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val hook =
+            Thread {
+                stop.countDown()
+                stopped.await(SHUTDOWN_GRACE_MS, TimeUnit.MILLISECONDS)
+            }
+        val runtime = Runtime.getRuntime()
+        runtime.addShutdownHook(hook)
         try {
             receivers.forEach { it.start() }
-            while (!Thread.currentThread().isInterrupted) {
-                receivers.forEach { it.cycle(archive, OperationDeadline(budget)) }
-                Thread.sleep(POLL_MS)
+            while (stop.count != 0L) {
+                for (receiver in receivers) {
+                    if (stop.count == 0L) return
+                    receiver.cycle(archive, OperationDeadline(budget))
+                }
+                stop.await(POLL_MS, TimeUnit.MILLISECONDS)
             }
+        } catch (failure: StoreRefusal) {
+            if (stop.count != 0L) throw failure
         } finally {
             receivers.forEach { runCatching { it.close() } }
+            stopped.countDown()
+            runCatching { runtime.removeShutdownHook(hook) }
         }
     }
 
+    private const val SHUTDOWN_GRACE_MS = 25_000L
     private const val POLL_MS = 1_000L
 }

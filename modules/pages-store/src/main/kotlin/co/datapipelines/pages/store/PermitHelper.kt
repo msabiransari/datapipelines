@@ -607,6 +607,7 @@ internal class PermitCoordinator(
         containerStartedAt: String? = null,
         predecessorTerminated: (PermitGrant) -> Boolean,
         verifySenderDrained: (PermitGrant) -> Boolean,
+        verifyObserverDrained: (PermitGrant) -> Boolean = verifySenderDrained,
     ): PermitGrant {
         val snapshot = store.readLatest(systemIdentifier)
         val existingForStart =
@@ -616,20 +617,27 @@ internal class PermitCoordinator(
         if (existingForStart != null) return existingForStart
 
         val priorReceiver = snapshot.activeGrants.firstOrNull { it.kind == PermitKind.RECEIVER }
-        if (priorReceiver != null) {
-            verifyPredecessorDrained(systemIdentifier, startUuid, priorReceiver, predecessorTerminated, verifySenderDrained)
-        }
+        val verified =
+            if (priorReceiver == null) {
+                emptySet()
+            } else {
+                val observers = snapshot.activeGrants.filter { it.observes(priorReceiver) }
+                requirePermit(predecessorTerminated(priorReceiver), StoreFailure.UNAVAILABLE)
+                val probe = reserveProbe(systemIdentifier, startUuid)
+                try {
+                    requirePermit(verifySenderDrained(priorReceiver) && observers.all(verifyObserverDrained), StoreFailure.UNAVAILABLE)
+                } finally {
+                    release(systemIdentifier, probe.grantId)
+                }
+                (observers + priorReceiver).toSet()
+            }
 
         return store.update(systemIdentifier) { before ->
             val res = before.reservation ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
             val sameStart = before.activeGrants.firstOrNull { it.kind == PermitKind.RECEIVER && it.operationId == startUuid }
             if (sameStart != null) return@update before to sameStart
-            val remaining =
-                if (priorReceiver != null) {
-                    before.activeGrants.filterNot { it.grantId == priorReceiver.grantId }
-                } else {
-                    before.activeGrants
-                }
+            val remaining = before.activeGrants.filterNot { it in verified }
+            requirePermit(remaining.none { it.kind == PermitKind.RECEIVER || it.observes(priorReceiver) }, StoreFailure.UNAVAILABLE)
             val grant =
                 PermitGrant(
                     grantId = UUID.randomUUID(),
@@ -654,23 +662,24 @@ internal class PermitCoordinator(
         }
     }
 
-    private fun verifyPredecessorDrained(
-        systemIdentifier: String,
-        startUuid: UUID,
-        priorReceiver: PermitGrant,
-        predecessorTerminated: (PermitGrant) -> Boolean,
-        verifySenderDrained: (PermitGrant) -> Boolean,
-    ) {
-        requirePermit(predecessorTerminated(priorReceiver), StoreFailure.UNAVAILABLE)
-        val probeGrant = acquireDrainProbe(systemIdentifier, startUuid, "drain-$startUuid")
-        val drained =
+    fun reserveProbe(
+        source: String,
+        operation: UUID,
+    ): PermitGrant {
+        val until = System.nanoTime() + Duration.ofSeconds(2).toNanos()
+        while (true) {
             try {
-                verifySenderDrained(priorReceiver)
-            } finally {
-                release(systemIdentifier, probeGrant.grantId)
+                return acquireDrainProbe(source, UUID.randomUUID(), "cli-drain-$operation")
+            } catch (failure: StoreRefusal) {
+                val occupied = read(source).activeGrants.any { it.kind == PermitKind.DRAIN_PROBE }
+                if (!occupied || System.nanoTime() >= until) throw failure
+                Thread.sleep(PROBE_POLL_MS)
             }
-        requirePermit(drained, StoreFailure.UNAVAILABLE)
+        }
     }
+
+    private fun PermitGrant.observes(prior: PermitGrant?): Boolean =
+        prior != null && kind == PermitKind.CLI && incarnationId.startsWith("${CommandBroker.OBSERVER}${prior.operationId}-")
 
     private fun requirePermit(
         condition: Boolean,
@@ -706,6 +715,10 @@ internal class PermitCoordinator(
                 before.copy(sequence = before.sequence + 1L, activeGrants = kept) to true
             }
         }
+
+    private companion object {
+        const val PROBE_POLL_MS = 50L
+    }
 
     private fun grantsFit(
         res: SourceReservation,

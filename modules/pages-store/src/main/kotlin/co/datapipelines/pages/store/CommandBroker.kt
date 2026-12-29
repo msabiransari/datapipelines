@@ -86,7 +86,8 @@ internal class CommandBroker(
                 acquired[source] = grant
             }
         } catch (failure: Exception) {
-            (acquired.keys - existing).forEach { releaseIfIdle(it, operation, incarnation) }
+            // No client has received these grants, so no session can have opened against them.
+            (acquired.keys - existing).forEach { coordinator.releaseOperation(it, operation, incarnation) }
             throw failure
         }
         return sources.map(acquired::getValue)
@@ -134,7 +135,7 @@ internal class CommandBroker(
         operation: UUID,
         grant: PermitGrant,
     ) {
-        val drain = reserveProbe(source, operation)
+        val drain = coordinator.reserveProbe(source, operation)
         try {
             val until = System.nanoTime() + Duration.ofSeconds(2).toNanos()
             while (!probe.drained(grant, "dp-pages-cli-", drain.operationId)) {
@@ -143,22 +144,6 @@ internal class CommandBroker(
             }
         } finally {
             coordinator.release(source, drain.grantId)
-        }
-    }
-
-    private fun reserveProbe(
-        source: String,
-        operation: UUID,
-    ): PermitGrant {
-        val until = System.nanoTime() + Duration.ofSeconds(2).toNanos()
-        while (true) {
-            try {
-                return coordinator.acquireDrainProbe(source, UUID.randomUUID(), "cli-drain-$operation")
-            } catch (failure: StoreRefusal) {
-                val occupied = coordinator.read(source).activeGrants.any { it.kind == PermitKind.DRAIN_PROBE }
-                if (!occupied || System.nanoTime() >= until) throw failure
-                Thread.sleep(POLL_MS)
-            }
         }
     }
 
