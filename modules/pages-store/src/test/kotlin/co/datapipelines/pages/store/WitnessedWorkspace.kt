@@ -29,6 +29,7 @@ internal class WitnessedWorkspace(
         settle({ it.advance(store = null) }) { db ->
             WorkspaceJournal(db).initialize(scope)
             design.insert(db)
+            1L
         }
     }
 
@@ -43,24 +44,34 @@ internal class WitnessedWorkspace(
                         .forEachIndexed { index, value -> insert.setObject(index + 1, value) }
                     insert.executeUpdate()
                 }
+            changeBinding(db, "'${rig.binding}'")
         }
 
-    fun detach() = settle({ it.advance(store = null) }) {}
+    fun detach() = settle({ it.advance(store = null) }) { changeBinding(it, "NULL") }
+
+    private fun changeBinding(db: Connection, binding: String): Long =
+        db.createStatement().use { statement ->
+            val change = "UPDATE public.sites SET binding_id = $binding, revision = revision + 1"
+            statement.executeQuery("$change WHERE id = '${design.site}' RETURNING revision").use { row ->
+                check(row.next())
+                row.getLong(1)
+            }
+        }
 
     /** One published content change. Each one adds a revision and moves the record's pins to it. */
-    fun publish() = settle({ it.advance(participant) }) {}
+    fun publish() = settle({ it.advance(participant) }) { null }
 
     private fun settle(
         next: (ParticipantMarkers) -> ParticipantMarkers,
-        metadata: (Connection) -> Unit,
+        metadata: (Connection) -> Long?,
     ) {
         val before = authority.observe(scope)
         val reservation = authority.reserve(before, UUID.randomUUID(), next(checkNotNull(before.markers)))
         val receipt =
             MatrixMetadataDb.runtimeConnection().use { db ->
                 db.autoCommit = false
-                metadata(db)
-                WorkspaceJournal(db).write(reservation) { null }.also { db.commit() }
+                val siteRevision = metadata(db)
+                WorkspaceJournal(db).write(reservation) { siteRevision }.also { db.commit() }
             }
         reservation.target.content?.let { content(reservation, it) }
         authority.settle(authority.observe(scope), receipt, reservation.target)

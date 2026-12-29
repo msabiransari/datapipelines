@@ -65,7 +65,7 @@ internal class ParticipantProof(
             span: ParticipantSpan,
         ): Boolean =
             if (span.store == null) {
-                reader.metadataMarker()?.copy(firstUse = null) == span.markers.metadata.copy(firstUse = null)
+                reader.metadataMarker() == span.markers.metadata
             } else {
                 reader.contentMarker() == span.markers.content
             }
