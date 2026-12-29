@@ -615,8 +615,8 @@ class CommonConventionsPlugin : Plugin<Project> {
                 // #1347: measured 1524/1791 lines (85.09%) on the module's first Kover run, minus 2, floored.
                 ":modules:pages" to 83,
                 // #1349: measured 1023/1139 lines (89.82%) on the module's first full Kover run, minus 2, floored. The operator
-                // entry points (PagesStoreMain, DirectoryWriter, HostCustody) run in a forked JVM holding the custody lock FD,
-                // which Kover does not instrument; OperatorPackageTest and the live rows drive them.
+                // entry points (PagesStoreMain, DirectoryWriter, HostCustody) run in a forked JVM holding the custody lock FD.
+                // #1350: the module's rigs hand that JVM the test JVM's own Kover agent, so its lines count here.
                 ":modules:pages-store" to 87,
                 // 7a: measured baseline 91.4 on the module's first Kover run, minus 2, floored.
                 ":modules:scripting" to 89,

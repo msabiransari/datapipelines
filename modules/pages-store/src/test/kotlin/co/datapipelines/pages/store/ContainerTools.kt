@@ -40,7 +40,8 @@ internal class ContainerTools(
     }
 
     private fun docker(vararg arguments: String): String {
-        val process = ProcessBuilder(listOf("docker", "-H", "unix://$ENGINE") + arguments).redirectErrorStream(true).start()
+        val command = listOf("sh", "-c", "exec docker -H unix://$ENGINE \"\$@\"", "sh") + arguments
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().readText()
         check(process.waitFor(LIMIT_SECONDS, TimeUnit.SECONDS) && process.exitValue() == 0) { output }
         return output

@@ -25,7 +25,7 @@ internal class ConfirmationScript(
 ) {
     fun start(vararg args: String): Process {
         val script = MatrixMetadataDb.repoRoot.toPath().resolve("deploy/pages/confirm-migration")
-        val builder = ProcessBuilder(listOf(script.toString()) + args)
+        val builder = ProcessBuilder(listOf("sh", "-c", "exec \"\$0\" \"\$@\"", script.toString()) + args)
         builder.environment().keys.retainAll(setOf("PATH", "HOME"))
         builder.environment()["DP_PAGES_STORE_PROFILE"] = profile.toString()
         builder.environment()["DP_PAGES_CUSTODY_LOCK_FILE"] = lockFile.toString()
@@ -72,11 +72,11 @@ internal class ConfirmationScript(
     }
 
     /** True when another process can take the exclusive custody lock at once. */
-    fun lockIsFree(): Boolean = flock("true").start().waitFor() == 0
+    fun lockIsFree(): Boolean = flock("true").waitFor() == 0
 
     /** Holds the exclusive custody lock in another process while [action] runs. */
     fun <T> whileHeld(action: () -> T): T {
-        val holder = flock("sh", "-c", "echo held; exec cat").start()
+        val holder = flock("sh", "-c", "echo held; exec cat")
         try {
             check(holder.inputStream.bufferedReader().readLine() == "held")
             return action()
@@ -86,7 +86,8 @@ internal class ConfirmationScript(
         }
     }
 
-    private fun flock(vararg command: String) = ProcessBuilder(listOf("flock", "-xn", lockFile.toString()) + command)
+    private fun flock(vararg command: String): Process =
+        ProcessBuilder(listOf("sh", "-c", "exec flock -xn \"\$0\" \"\$@\"", lockFile.toString()) + command).start()
 
     private fun readUntil(
         stream: InputStream,

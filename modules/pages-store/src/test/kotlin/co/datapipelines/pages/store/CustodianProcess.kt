@@ -37,8 +37,10 @@ internal class CustodianProcess(
         starts++
         val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
         val classes = MatrixMetadataDb.repoRoot.toPath().resolve("modules/pages-store/build/install/dp-pages-store/lib")
-        val options = listOf("-Duser.timezone=UTC", "-Djava.io.tmpdir=${rig.fx.jvmTmp}") + jvmOptions.split(' ').filter { it.isNotBlank() }
-        val command = listOf(java) + options + listOf("-cp", "$classes/*", "co.datapipelines.pages.store.WalCustodianMain")
+        val options = jvmOptions.split(' ').filter { it.isNotBlank() } + ChildCoverage.options
+        val command =
+            listOf(java, "-Djava.io.tmpdir=${rig.fx.jvmTmp}", "-Duser.timezone=UTC") + options +
+                listOf("-cp", "$classes/*", "co.datapipelines.pages.store.WalCustodianMain")
         val builder = ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile())
         builder.environment().clear()
         builder.environment() +=

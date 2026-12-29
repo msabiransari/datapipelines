@@ -524,7 +524,7 @@ internal class OperatorMatrixFixture(
         env["DP_PAGES_STORE_PROFILE"] = profilePath.toString()
         env["DP_PAGES_CUSTODY_LOCK_FILE"] = lockFile.toString()
         val opts =
-            listOf("-Djava.io.tmpdir=$jvmTmp", "-Duser.home=$operatorHome", javaOptsExtra)
+            (listOf("-Djava.io.tmpdir=$jvmTmp", "-Duser.home=$operatorHome", javaOptsExtra) + ChildCoverage.options)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
         env["JAVA_OPTS"] = opts

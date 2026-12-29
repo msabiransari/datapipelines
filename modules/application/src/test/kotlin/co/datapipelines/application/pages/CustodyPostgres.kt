@@ -98,9 +98,10 @@ internal class CustodyPostgres(
         private val tls: Path by lazy {
             Files.createTempDirectory("dp-custody-tls-").toRealPath().also { directory ->
                 val request =
-                    "openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost " +
+                    "req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost " +
                         "-addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout server.key -out server.crt"
-                val process = ProcessBuilder(request.split(" ")).directory(directory.toFile()).redirectErrorStream(true).start()
+                val command = listOf("openssl") + request.split(" ")
+                val process = ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start()
                 val output = process.inputStream.bufferedReader().readText()
                 check(process.waitFor(OPENSSL_SECONDS, TimeUnit.SECONDS) && process.exitValue() == 0) { "openssl failed: $output" }
             }
