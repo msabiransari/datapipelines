@@ -103,6 +103,7 @@ internal data class StoredArchiveObject(
 
 /** Append-only immutable archive backend (protected directory or versioned HTTPS S3 prefix). */
 internal interface ArchiveStore : AutoCloseable {
+    @Suppress("LongParameterList")
     fun reservePublication(
         installationId: UUID,
         workspaceId: UUID,
@@ -466,35 +467,48 @@ internal class S3ArchiveStore(
         return if (contentLength > MULTIPART_PART_BYTES) {
             putMultipart(objectId, key, stream, deadline)
         } else {
-            val bytes = stream.readAllBytes()
-            val sha = SignedManifest.sha256Hex(bytes)
-            newClient(deadline).use { client ->
-                val resp =
-                    try {
-                        client.putObject(
-                            PutObjectRequest
-                                .builder()
-                                .bucket(bucket)
-                                .key(key)
-                                .ifNoneMatch("*")
-                                .contentLength(bytes.size.toLong())
-                                .build(),
-                            RequestBody.fromBytes(bytes),
-                        )
-                    } catch (ex: S3Exception) {
-                        if (ex.statusCode() == HTTP_PRECONDITION_FAILED) {
-                            val current = readObjectBytes(objectId, sha, deadline)
-                            if (!current.contentEquals(bytes)) throw StoreRefusal(StoreFailure.CONFLICT)
-                            return StoredArchiveObject(objectId, null, sha, bytes.size.toLong())
-                        }
-                        throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                    }
-                val readback = readObjectBytes(objectId, sha, deadline)
-                if (!readback.contentEquals(bytes)) throw StoreRefusal(StoreFailure.HOLD)
-                StoredArchiveObject(objectId, resp.versionId(), sha, bytes.size.toLong())
-            }
+            putSingleObject(objectId, key, stream.readAllBytes(), deadline)
         }
     }
+
+    private fun putSingleObject(
+        objectId: String,
+        key: String,
+        bytes: ByteArray,
+        deadline: OperationDeadline,
+    ): StoredArchiveObject {
+        val sha = SignedManifest.sha256Hex(bytes)
+        val versionId =
+            newClient(deadline).use { client ->
+                putObjectIfAbsent(client, key, bytes)
+            }
+        val readback = readObjectBytes(objectId, sha, deadline)
+        if (!readback.contentEquals(bytes)) {
+            throw StoreRefusal(if (versionId == null) StoreFailure.CONFLICT else StoreFailure.HOLD)
+        }
+        return StoredArchiveObject(objectId, versionId, sha, bytes.size.toLong())
+    }
+
+    private fun putObjectIfAbsent(
+        client: S3Client,
+        key: String,
+        bytes: ByteArray,
+    ): String? =
+        try {
+            client
+                .putObject(
+                    PutObjectRequest
+                        .builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .ifNoneMatch("*")
+                        .contentLength(bytes.size.toLong())
+                        .build(),
+                    RequestBody.fromBytes(bytes),
+                ).versionId()
+        } catch (ex: S3Exception) {
+            if (ex.statusCode() == HTTP_PRECONDITION_FAILED) null else throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
 
     private fun putMultipart(
         objectId: String,
@@ -506,40 +520,75 @@ internal class S3ArchiveStore(
         var total = 0L
         val parts = mutableListOf<CompletedPart>()
         var partNum = 1
-        val uploadId =
-            newClient(deadline).use { client ->
-                client
-                    .createMultipartUpload(CreateMultipartUploadRequest.builder().bucket(bucket).key(key).build())
-                    .uploadId()
-            }
+        val uploadId = startMultipartUpload(key, deadline)
         val chunk = ByteArray(MULTIPART_PART_BYTES)
         while (true) {
             val len = readFully(stream, chunk)
             if (len == 0) break
             digest.update(chunk, 0, len)
             total += len
-            val eTag =
-                newClient(deadline).use { client ->
-                    client
-                        .uploadPart(
-                            UploadPartRequest
-                                .builder()
-                                .bucket(bucket)
-                                .key(key)
-                                .uploadId(uploadId)
-                                .partNumber(partNum)
-                                .contentLength(len.toLong())
-                                .build(),
-                            RequestBody.fromBytes(chunk.copyOf(len)),
-                        ).eTag()
-                }
-            parts.add(CompletedPart.builder().partNumber(partNum).eTag(eTag).build())
+            val eTag = uploadPart(key, uploadId, partNum, chunk.copyOf(len), deadline)
+            parts.add(
+                CompletedPart
+                    .builder()
+                    .partNumber(partNum)
+                    .eTag(eTag)
+                    .build(),
+            )
             partNum++
         }
         val sha = HEX.formatHex(digest.digest())
-        val resp =
-            newClient(deadline).use { client ->
-                client.completeMultipartUpload(
+        val versionId = finishMultipartUpload(key, uploadId, parts, deadline)
+        verifyStreamedReadback(key, sha, deadline)
+        return StoredArchiveObject(objectId, versionId, sha, total)
+    }
+
+    private fun startMultipartUpload(
+        key: String,
+        deadline: OperationDeadline,
+    ): String =
+        newClient(deadline).use { client ->
+            client
+                .createMultipartUpload(
+                    CreateMultipartUploadRequest
+                        .builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .build(),
+                ).uploadId()
+        }
+
+    private fun uploadPart(
+        key: String,
+        uploadId: String,
+        partNum: Int,
+        payload: ByteArray,
+        deadline: OperationDeadline,
+    ): String =
+        newClient(deadline).use { client ->
+            client
+                .uploadPart(
+                    UploadPartRequest
+                        .builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .uploadId(uploadId)
+                        .partNumber(partNum)
+                        .contentLength(payload.size.toLong())
+                        .build(),
+                    RequestBody.fromBytes(payload),
+                ).eTag()
+        }
+
+    private fun finishMultipartUpload(
+        key: String,
+        uploadId: String,
+        parts: List<CompletedPart>,
+        deadline: OperationDeadline,
+    ): String? =
+        newClient(deadline).use { client ->
+            client
+                .completeMultipartUpload(
                     CompleteMultipartUploadRequest
                         .builder()
                         .bucket(bucket)
@@ -547,11 +596,8 @@ internal class S3ArchiveStore(
                         .uploadId(uploadId)
                         .multipartUpload(CompletedMultipartUpload.builder().parts(parts).build())
                         .build(),
-                )
-            }
-        verifyStreamedReadback(key, sha, deadline)
-        return StoredArchiveObject(objectId, resp.versionId(), sha, total)
-    }
+                ).versionId()
+        }
 
     override fun readObjectBytes(
         objectId: String,
@@ -560,27 +606,50 @@ internal class S3ArchiveStore(
     ): ByteArray {
         val key = objectKey(sanitizeObjectId(objectId))
         val out = ByteArrayOutputStream()
-        newClient(deadline).use { client ->
-            try {
-                client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build()).use { resp ->
-                    val buf = ByteArray(IO_BUFFER)
-                    while (true) {
-                        deadline.remaining()
-                        val n = resp.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                    }
-                }
-            } catch (ex: S3Exception) {
-                if (ex.statusCode() == HTTP_NOT_FOUND) throw StoreRefusal(StoreFailure.HOLD)
-                throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            }
-        }
+        streamObject(key, deadline) { buf, len -> out.write(buf, 0, len) }
         val bytes = out.toByteArray()
         if (expectedSha256 != null && SignedManifest.sha256Hex(bytes) != expectedSha256) {
             throw StoreRefusal(StoreFailure.HOLD)
         }
         return bytes
+    }
+
+    private fun streamObject(
+        key: String,
+        deadline: OperationDeadline,
+        sink: (ByteArray, Int) -> Unit,
+    ) {
+        newClient(deadline).use { client ->
+            try {
+                client
+                    .getObject(
+                        GetObjectRequest
+                            .builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .build(),
+                    ).use { resp ->
+                        drainStream(resp, deadline, sink)
+                    }
+            } catch (ex: S3Exception) {
+                if (ex.statusCode() == HTTP_NOT_FOUND) throw StoreRefusal(StoreFailure.HOLD)
+                throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            }
+        }
+    }
+
+    private fun drainStream(
+        stream: InputStream,
+        deadline: OperationDeadline,
+        sink: (ByteArray, Int) -> Unit,
+    ) {
+        val buf = ByteArray(IO_BUFFER)
+        while (true) {
+            deadline.remaining()
+            val n = stream.read(buf)
+            if (n < 0) break
+            sink(buf, n)
+        }
     }
 
     override fun listPrefix(
@@ -617,17 +686,7 @@ internal class S3ArchiveStore(
         deadline: OperationDeadline,
     ) {
         val digest = MessageDigest.getInstance("SHA-256")
-        newClient(deadline).use { client ->
-            client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build()).use { resp ->
-                val buf = ByteArray(IO_BUFFER)
-                while (true) {
-                    deadline.remaining()
-                    val n = resp.read(buf)
-                    if (n < 0) break
-                    digest.update(buf, 0, n)
-                }
-            }
-        }
+        streamObject(key, deadline) { buf, len -> digest.update(buf, 0, len) }
         if (HEX.formatHex(digest.digest()) != expectedSha) throw StoreRefusal(StoreFailure.HOLD)
     }
 
@@ -652,7 +711,14 @@ internal class S3ArchiveStore(
     ): ByteArray? =
         newClient(deadline).use { client ->
             try {
-                client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build()).use { it.readAllBytes() }
+                client
+                    .getObject(
+                        GetObjectRequest
+                            .builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .build(),
+                    ).use { it.readAllBytes() }
             } catch (ex: S3Exception) {
                 if (ex.statusCode() == HTTP_NOT_FOUND) null else throw StoreRefusal(StoreFailure.UNAVAILABLE)
             }

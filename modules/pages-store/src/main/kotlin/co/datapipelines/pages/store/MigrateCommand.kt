@@ -7,13 +7,13 @@ import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.PhysicalTarget
 import co.datapipelines.pages.witness.RegisteredMigrationPin
 import co.datapipelines.pages.witness.RegistryPin
-import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Path
 import java.sql.Connection
+import java.sql.SQLException
 import java.util.UUID
 
 /**
@@ -55,10 +55,9 @@ internal class MigrateCommand(
         val targetAlias = requireNotNull(action.target)
         val endpoint = profile.targets[targetAlias] ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
         val sqlBundle = loadVerifiedContentSql()
-
         val sysId = readLiveSystemIdentifier(endpoint.database, migrator)
         val witnessPrimary = authority.pins["system_identifier"] as? String
-        if (witnessPrimary != null && witnessPrimary == sysId) throw StoreRefusal(StoreFailure.CONFLICT)
+        requireStore(witnessPrimary == null || witnessPrimary != sysId, StoreFailure.CONFLICT)
 
         val candidateTuple =
             BindingTuple(
@@ -68,27 +67,7 @@ internal class MigrateCommand(
                 target = PhysicalTarget(endpoint.database, sysId),
             )
         val desiredSelection = if (endpoint.settlement == 1L) SettlementPackage.V1 else SettlementPackage.ORDINARY
-
-        // Collision check across ALL current and retired reservations.
-        val existingExact = record.bindings.entries.firstOrNull { it.key == candidateTuple }
-        if (existingExact == null) {
-            val bindingCollision = record.bindings.keys.any { it.bindingId == action.binding }
-            val physicalCollision =
-                record.bindings.keys.any {
-                    it.target.systemIdentifier == sysId &&
-                        it.target.server.database == endpoint.database.database &&
-                        it.target.server.schema == endpoint.database.schema
-                }
-            if (bindingCollision || physicalCollision) throw StoreRefusal(StoreFailure.CONFLICT)
-
-            val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
-            val updated = MigrationCustody.addReservation(record, candidateTuple, desiredSelection)
-            val nextPin = MigrationCustody.publishDirect(registry, expectedPin, updated)
-            publishPeers(nextPin)
-        } else if (existingExact.value != desiredSelection) {
-            throw StoreRefusal(StoreFailure.CONFLICT)
-        }
-
+        reserveVirginBinding(record, candidateTuple, desiredSelection, sysId, endpoint.database)
         applyOrVerifyVirginContentSchema(endpoint, workspaceId, action.binding, migrator, sqlBundle)
         verifyRoleProbes(endpoint, sysId, workspaceId, action.binding, sqlBundle.checksum, reader, writer)
 
@@ -104,6 +83,32 @@ internal class MigrateCommand(
             ).decodeToString()
     }
 
+    private fun reserveVirginBinding(
+        record: EnrollmentRecord,
+        candidateTuple: BindingTuple,
+        desiredSelection: SettlementPackage,
+        sysId: String,
+        database: WitnessLocation.Postgres,
+    ) {
+        val existingExact = record.bindings.entries.firstOrNull { it.key == candidateTuple }
+        if (existingExact != null) {
+            requireStore(existingExact.value == desiredSelection, StoreFailure.CONFLICT)
+            return
+        }
+        val bindingCollision = record.bindings.keys.any { it.bindingId == candidateTuple.bindingId }
+        val physicalCollision =
+            record.bindings.keys.any {
+                it.target.systemIdentifier == sysId &&
+                    it.target.server.database == database.database &&
+                    it.target.server.schema == database.schema
+            }
+        requireStore(!bindingCollision && !physicalCollision, StoreFailure.CONFLICT)
+        val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
+        val updated = MigrationCustody.addReservation(record, candidateTuple, desiredSelection)
+        val nextPin = MigrationCustody.publishDirect(registry, expectedPin, updated)
+        publishPeers(nextPin)
+    }
+
     private fun executeRegistered(
         action: StoreAction.Migrate,
         record: EnrollmentRecord,
@@ -116,58 +121,30 @@ internal class MigrateCommand(
                 it.key.bindingId == action.binding && it.key.installationId == profile.installation
             } ?: throw StoreRefusal(StoreFailure.CONFLICT)
         val tuple = entry.key
-        val currentSelection = entry.value
         val endpoint =
             profile.targets.values.singleOrNull { it.database == tuple.target.server }
                 ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
         val desiredSelection = if (endpoint.settlement == 1L) SettlementPackage.V1 else SettlementPackage.ORDINARY
 
-        // d3 preflight BEFORE workspace reservation or any DDL when settlement_version == 1.
         if (desiredSelection == SettlementPackage.V1) {
-            val fleet =
-                try {
-                    EnrollmentFleet.read(environment)
-                } catch (_: Exception) {
-                    throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                }
-            val journalRange = fleet.schemas["witness-journal"]
-            if (journalRange == null || 2 !in journalRange) {
-                throw StoreRefusal(StoreFailure.INCOMPATIBLE)
-            }
-            val writerPort = backend.custodyWriter ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            try {
-                backend.verifyCustodyIfPresent()
-                writerPort.invoke()
-            } catch (_: Exception) {
-                throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            }
+            preflightSettlementV1()
         }
-
-        // Handle selection change via custody confirmation sidecars BEFORE any DDL.
-        if (desiredSelection != currentSelection) {
-            val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
-            val replacement = MigrationCustody.updateSelection(record, tuple, desiredSelection)
-            MigrationCustody(registry).authorizeOrPublish(
-                currentPin = expectedPin,
-                replacement = replacement,
-                affectedBinding = tuple.bindingId,
-                conversion = false,
-                publishAuthority = { pin, next -> MigrationCustody.publishDirect(registry, pin, next) },
-                distributePeers = { pin -> publishPeers(pin) },
-            )
+        if (desiredSelection != entry.value) {
+            confirmSelectionChange(record, tuple, desiredSelection)
         }
 
         val sqlBundle = loadVerifiedContentSql()
         val liveSysId = readLiveSystemIdentifier(endpoint.database, migrator)
-        if (liveSysId != tuple.target.systemIdentifier) throw StoreRefusal(StoreFailure.HOLD)
+        requireStore(liveSysId == tuple.target.systemIdentifier, StoreFailure.HOLD)
         verifyExistingContentSchema(endpoint, tuple, migrator, sqlBundle)
         verifyRoleProbes(endpoint, liveSysId, tuple.workspaceId, tuple.bindingId, sqlBundle.checksum, reader, writer)
 
-        var pinAppended = false
-        if (desiredSelection == SettlementPackage.V1) {
-            pinAppended = installAndPinSettlementV1(endpoint, tuple, migrator, writer)
-        }
-
+        val pinAppended =
+            if (desiredSelection == SettlementPackage.V1) {
+                installAndPinSettlementV1(endpoint, tuple, migrator, writer)
+            } else {
+                false
+            }
         return WitnessCoordinates
             .encode(
                 mapOf(
@@ -181,6 +158,47 @@ internal class MigrateCommand(
             ).decodeToString()
     }
 
+    private fun preflightSettlementV1() {
+        val fleet = readFleetOrRefuse()
+        val journalRange = fleet.schemas["witness-journal"]
+        requireStore(journalRange != null && 2 in journalRange, StoreFailure.INCOMPATIBLE)
+        verifyCustodyReadyOrRefuse()
+    }
+
+    private fun readFleetOrRefuse(): co.datapipelines.pages.PagesCapabilities =
+        try {
+            EnrollmentFleet.read(environment)
+        } catch (_: Exception) {
+            throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
+
+    private fun verifyCustodyReadyOrRefuse() {
+        val writerPort = backend.custodyWriter ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        try {
+            backend.verifyCustodyIfPresent()
+            writerPort.invoke()
+        } catch (_: Exception) {
+            throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
+    }
+
+    private fun confirmSelectionChange(
+        record: EnrollmentRecord,
+        tuple: BindingTuple,
+        desiredSelection: SettlementPackage,
+    ) {
+        val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
+        val replacement = MigrationCustody.updateSelection(record, tuple, desiredSelection)
+        MigrationCustody(registry).authorizeOrPublish(
+            currentPin = expectedPin,
+            replacement = replacement,
+            affectedBinding = tuple.bindingId,
+            conversion = false,
+            publishAuthority = { pin, next -> MigrationCustody.publishDirect(registry, pin, next) },
+            distributePeers = { pin -> publishPeers(pin) },
+        )
+    }
+
     private fun installAndPinSettlementV1(
         endpoint: StoreEndpoint,
         tuple: BindingTuple,
@@ -188,72 +206,30 @@ internal class MigrateCommand(
         writer: DatabaseLogin,
     ): Boolean {
         val f02 = loadVerifiedSettlementSql()
-        val scope = ContinuityScope(profile.installation, tuple.workspaceId)
-        val prefix = backend.workspaces.observe(scope)
-        val bindingGeneration = prefix.markers?.metadata?.store?.takeIf { it.bindingId == tuple.bindingId }?.generation ?: 1L
-        val custody = backend.custodyWriter?.invoke() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val port = backend.reconciliationPort?.invoke() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val prefix = backend.workspaces.observe(ContinuityScope(profile.installation, tuple.workspaceId))
+        val bindingGeneration =
+            prefix.markers
+                ?.metadata
+                ?.store
+                ?.takeIf { it.bindingId == tuple.bindingId }
+                ?.generation ?: 1L
+        val custody = requirePresent(backend.custodyWriter?.invoke(), StoreFailure.UNAVAILABLE)
+        val port = requirePresent(backend.reconciliationPort?.invoke(), StoreFailure.UNAVAILABLE)
 
-        // Install F02 if absent, then verify as migrator.
-        openConnection(endpoint.database, migrator).use { db ->
-            db.autoCommit = false
-            try {
-                val installed =
-                    db
-                        .prepareStatement(
-                            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'dp_settlement')",
-                        ).use { st -> st.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) } }
-                if (!installed) {
-                    db.createStatement().use { it.execute(f02.installSql) }
-                }
-                db.createStatement().use { it.execute(f02.verifySql) }
-                db.commit()
-            } catch (ex: Exception) {
-                runCatching { db.rollback() }
-                throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            }
-        }
-
-        // Probe actual dedicated runtime writer login: sole direct dp_settlement_runtime member + contract singleton.
-        val (installedAt, contractVersion) =
-            openConnection(endpoint.database, writer).use { db ->
-                val members =
-                    db
-                        .prepareStatement(
-                            """
-                            SELECT r.rolname
-                              FROM pg_catalog.pg_auth_members m
-                              JOIN pg_catalog.pg_roles grp ON grp.oid = m.roleid AND grp.rolname = 'dp_settlement_runtime'
-                              JOIN pg_catalog.pg_roles r ON r.oid = m.member
-                            """.trimIndent(),
-                        ).use { st ->
-                            st.executeQuery().use { rs ->
-                                buildList { while (rs.next()) add(rs.getString(1)) }
-                            }
-                        }
-                if (members != listOf(writer.username)) throw StoreRefusal(StoreFailure.HOLD)
-                db
-                    .prepareStatement("SELECT installed_at::text, writer_contract_version FROM dp_settlement.contract")
-                    .use { st ->
-                        st.executeQuery().use { rs ->
-                            if (!rs.next()) throw StoreRefusal(StoreFailure.HOLD)
-                            rs.getString(1) to rs.getInt(2)
-                        }
-                    }
-            }
-
+        installSettlementSchema(endpoint.database, migrator, f02)
+        val (installedAt, contractVersion) = probeSettlementWriter(endpoint.database, writer)
         val existingPin = port.lookupRegisteredMigrationPin(tuple.workspaceId, tuple.bindingId, bindingGeneration)
         if (existingPin != null) {
             val exact =
                 existingPin.installedAt == installedAt &&
                     existingPin.writerContractVersion == contractVersion &&
                     existingPin.dedicatedLogin == writer.username
-            if (!exact) throw StoreRefusal(StoreFailure.HOLD)
+            requireStore(exact, StoreFailure.HOLD)
             return false
         }
-
-        val head = backend.read()?.head ?: throw StoreRefusal(StoreFailure.HOLD)
-        val pin =
+        val head = requirePresent(backend.read()?.head, StoreFailure.HOLD)
+        custody.appendRegisteredMigrationPin(
+            head,
             RegisteredMigrationPin(
                 installationId = profile.installation,
                 workspaceId = tuple.workspaceId,
@@ -263,10 +239,68 @@ internal class MigrateCommand(
                 installedAt = installedAt,
                 writerContractVersion = contractVersion,
                 dedicatedLogin = writer.username,
-            )
-        custody.appendRegisteredMigrationPin(head, pin)
+            ),
+        )
         return true
     }
+
+    private fun installSettlementSchema(
+        database: WitnessLocation.Postgres,
+        migrator: DatabaseLogin,
+        f02: VerifiedSql,
+    ) {
+        openConnection(database, migrator).use { db ->
+            executeSettlementDdlTx(db, f02)
+        }
+    }
+
+    private fun executeSettlementDdlTx(
+        db: Connection,
+        f02: VerifiedSql,
+    ) {
+        db.autoCommit = false
+        try {
+            if (!namespaceExists(db, "dp_settlement")) {
+                db.createStatement().use { it.execute(f02.installSql) }
+            }
+            db.createStatement().use { it.execute(f02.verifySql) }
+            db.commit()
+        } catch (_: SQLException) {
+            runCatching { db.rollback() }
+            throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
+    }
+
+    private fun probeSettlementWriter(
+        database: WitnessLocation.Postgres,
+        writer: DatabaseLogin,
+    ): Pair<String, Int> =
+        openConnection(database, writer).use { db ->
+            val members = queryRuntimeRoleMembers(db)
+            requireStore(members == listOf(writer.username), StoreFailure.HOLD)
+            querySettlementContract(db)
+        }
+
+    private fun queryRuntimeRoleMembers(db: Connection): List<String> =
+        db
+            .prepareStatement(
+                """
+                SELECT r.rolname
+                  FROM pg_catalog.pg_auth_members m
+                  JOIN pg_catalog.pg_roles grp ON grp.oid = m.roleid AND grp.rolname = 'dp_settlement_runtime'
+                  JOIN pg_catalog.pg_roles r ON r.oid = m.member
+                """.trimIndent(),
+            ).use { st ->
+                st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+            }
+
+    private fun querySettlementContract(db: Connection): Pair<String, Int> =
+        db.prepareStatement("SELECT installed_at::text, writer_contract_version FROM dp_settlement.contract").use { st ->
+            st.executeQuery().use { rs ->
+                requireStore(rs.next(), StoreFailure.HOLD)
+                rs.getString(1) to rs.getInt(2)
+            }
+        }
 
     private fun applyOrVerifyVirginContentSchema(
         endpoint: StoreEndpoint,
@@ -275,41 +309,62 @@ internal class MigrateCommand(
         migrator: DatabaseLogin,
         sqlBundle: VerifiedSql,
     ) {
-        val schema = endpoint.database.schema
         openConnection(endpoint.database, migrator).use { db ->
-            db.autoCommit = false
-            try {
-                db.createStatement().use { it.execute("SELECT pg_catalog.pg_advisory_xact_lock(7301350, 2)") }
-                val exists =
-                    db.prepareStatement("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?)").use { st ->
-                        st.setString(1, schema)
-                        st.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
-                    }
-                if (!exists) {
-                    val rendered =
-                        sqlBundle.installSql
-                            .replace("\${contentSchema}", schema)
-                            .replace("\${workspaceId}", workspaceId.toString())
-                            .replace("\${bindingId}", bindingId.toString())
-                            .replace("\${readerRole}", endpoint.reader)
-                            .replace("\${writerRole}", endpoint.writer)
-                            .replace("\${schemaChecksum}", sqlBundle.checksum)
-                            .replaceFirst(Regex("(?m)^BEGIN;\\s*$"), "")
-                            .replaceFirst(Regex("(?m)^COMMIT;\\s*$"), "")
-                    db.createStatement().use { it.execute(rendered) }
-                } else {
-                    verifyPristineState(db, schema, workspaceId, bindingId, sqlBundle.checksum)
-                }
-                db.commit()
-            } catch (refusal: StoreRefusal) {
-                runCatching { db.rollback() }
-                throw refusal
-            } catch (_: Exception) {
-                runCatching { db.rollback() }
-                throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            }
+            executeVirginSchemaTx(db, endpoint, workspaceId, bindingId, sqlBundle)
         }
     }
+
+    private fun executeVirginSchemaTx(
+        db: Connection,
+        endpoint: StoreEndpoint,
+        workspaceId: UUID,
+        bindingId: UUID,
+        sqlBundle: VerifiedSql,
+    ) {
+        val schema = endpoint.database.schema
+        db.autoCommit = false
+        try {
+            db.createStatement().use { it.execute("SELECT pg_catalog.pg_advisory_xact_lock(7301350, 2)") }
+            if (!namespaceExists(db, schema)) {
+                val rendered = renderContentInstallSql(sqlBundle, endpoint, workspaceId, bindingId)
+                db.createStatement().use { it.execute(rendered) }
+            } else {
+                verifyPristineState(db, schema, workspaceId, bindingId, sqlBundle.checksum)
+            }
+            db.commit()
+        } catch (refusal: StoreRefusal) {
+            runCatching { db.rollback() }
+            throw refusal
+        } catch (_: Exception) {
+            runCatching { db.rollback() }
+            throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
+    }
+
+    private fun namespaceExists(
+        db: Connection,
+        schema: String,
+    ): Boolean =
+        db.prepareStatement("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?)").use { st ->
+            st.setString(1, schema)
+            st.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
+        }
+
+    private fun renderContentInstallSql(
+        sqlBundle: VerifiedSql,
+        endpoint: StoreEndpoint,
+        workspaceId: UUID,
+        bindingId: UUID,
+    ): String =
+        sqlBundle.installSql
+            .replace("\${contentSchema}", endpoint.database.schema)
+            .replace("\${workspaceId}", workspaceId.toString())
+            .replace("\${bindingId}", bindingId.toString())
+            .replace("\${readerRole}", endpoint.reader)
+            .replace("\${writerRole}", endpoint.writer)
+            .replace("\${schemaChecksum}", sqlBundle.checksum)
+            .replaceFirst(Regex("(?m)^BEGIN;\\s*$"), "")
+            .replaceFirst(Regex("(?m)^COMMIT;\\s*$"), "")
 
     private fun verifyPristineState(
         db: Connection,
@@ -319,24 +374,20 @@ internal class MigrateCommand(
         expectedChecksum: String,
     ) {
         val q = quoteIdent(schema)
-        db
-            .prepareStatement(
-                "SELECT workspace_id, binding_id, schema_version, checksum, epoch, committed_sequence FROM $q.content_store_state",
-            ).use { st ->
-                st.executeQuery().use { rs ->
-                    if (!rs.next()) throw StoreRefusal(StoreFailure.CONFLICT)
-                    val ws = rs.getObject("workspace_id", UUID::class.java)
-                    val bid = rs.getObject("binding_id", UUID::class.java)
-                    val ver = rs.getInt("schema_version")
-                    val csum = rs.getString("checksum")
-                    val epoch = rs.getLong("epoch")
-                    val seq = rs.getLong("committed_sequence")
-                    if (ver != ContentStoreContract.SCHEMA) throw StoreRefusal(StoreFailure.INCOMPATIBLE)
-                    if (ws != workspaceId || bid != bindingId || csum != expectedChecksum || epoch != 0L || seq != 0L) {
-                        throw StoreRefusal(StoreFailure.CONFLICT)
-                    }
-                }
+        val sql = "SELECT workspace_id, binding_id, schema_version, checksum, epoch, committed_sequence FROM $q.content_store_state"
+        db.prepareStatement(sql).use { st ->
+            st.executeQuery().use { rs ->
+                requireStore(rs.next(), StoreFailure.CONFLICT)
+                val ver = rs.getInt("schema_version")
+                requireStore(ver == ContentStoreContract.SCHEMA, StoreFailure.INCOMPATIBLE)
+                val identityOk =
+                    rs.getObject("workspace_id", UUID::class.java) == workspaceId &&
+                        rs.getObject("binding_id", UUID::class.java) == bindingId &&
+                        rs.getString("checksum") == expectedChecksum
+                val pristine = rs.getLong("epoch") == 0L && rs.getLong("committed_sequence") == 0L
+                requireStore(identityOk && pristine, StoreFailure.CONFLICT)
             }
+        }
     }
 
     private fun verifyExistingContentSchema(
@@ -346,26 +397,32 @@ internal class MigrateCommand(
         sqlBundle: VerifiedSql,
     ) {
         val q = quoteIdent(endpoint.database.schema)
+        val sql = "SELECT workspace_id, binding_id, schema_version, checksum FROM $q.content_store_state"
         openConnection(endpoint.database, migrator).use { db ->
-            db
-                .prepareStatement(
-                    "SELECT workspace_id, binding_id, schema_version, checksum FROM $q.content_store_state",
-                ).use { st ->
-                    st.executeQuery().use { rs ->
-                        if (!rs.next()) throw StoreRefusal(StoreFailure.HOLD)
-                        val ver = rs.getInt("schema_version")
-                        if (ver != ContentStoreContract.SCHEMA) throw StoreRefusal(StoreFailure.INCOMPATIBLE)
-                        val ws = rs.getObject("workspace_id", UUID::class.java)
-                        val bid = rs.getObject("binding_id", UUID::class.java)
-                        val csum = rs.getString("checksum")
-                        if (ws != tuple.workspaceId || bid != tuple.bindingId || csum != sqlBundle.checksum) {
-                            throw StoreRefusal(StoreFailure.HOLD)
-                        }
-                    }
-                }
+            verifyExistingStateRow(db, sql, tuple, sqlBundle.checksum)
         }
     }
 
+    private fun verifyExistingStateRow(
+        db: Connection,
+        sql: String,
+        tuple: BindingTuple,
+        expectedChecksum: String,
+    ) {
+        db.prepareStatement(sql).use { st ->
+            st.executeQuery().use { rs ->
+                requireStore(rs.next(), StoreFailure.HOLD)
+                requireStore(rs.getInt("schema_version") == ContentStoreContract.SCHEMA, StoreFailure.INCOMPATIBLE)
+                val matches =
+                    rs.getObject("workspace_id", UUID::class.java) == tuple.workspaceId &&
+                        rs.getObject("binding_id", UUID::class.java) == tuple.bindingId &&
+                        rs.getString("checksum") == expectedChecksum
+                requireStore(matches, StoreFailure.HOLD)
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
     private fun verifyRoleProbes(
         endpoint: StoreEndpoint,
         expectedSysId: String,
@@ -377,29 +434,39 @@ internal class MigrateCommand(
     ) {
         val q = quoteIdent(endpoint.database.schema)
         openConnection(endpoint.database, reader).use { db ->
-            val sysId = querySingleText(db, "SELECT $q.system_identifier()")
-            if (sysId != expectedSysId) throw StoreRefusal(StoreFailure.HOLD)
-            db.prepareStatement("SELECT workspace_id, binding_id, checksum FROM $q.workspace_marker_view").use { st ->
-                st.executeQuery().use { rs ->
-                    if (!rs.next()) throw StoreRefusal(StoreFailure.HOLD)
-                    if (rs.getObject(1, UUID::class.java) != workspaceId ||
-                        rs.getObject(2, UUID::class.java) != bindingId ||
-                        rs.getString(3) != expectedChecksum
-                    ) {
-                        throw StoreRefusal(StoreFailure.HOLD)
-                    }
-                }
-            }
-            val baseDenied =
-                runCatching {
-                    db.prepareStatement("SELECT 1 FROM $q.content_records LIMIT 1").use { it.executeQuery().close() }
-                }.isFailure
-            if (!baseDenied) throw StoreRefusal(StoreFailure.HOLD)
+            verifyReaderProbe(db, q, expectedSysId, workspaceId, bindingId, expectedChecksum)
         }
         openConnection(endpoint.database, writer).use { db ->
-            val sysId = querySingleText(db, "SELECT $q.system_identifier()")
-            if (sysId != expectedSysId) throw StoreRefusal(StoreFailure.HOLD)
+            requireStore(querySingleText(db, "SELECT $q.system_identifier()") == expectedSysId, StoreFailure.HOLD)
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyReaderProbe(
+        db: Connection,
+        quotedSchema: String,
+        expectedSysId: String,
+        workspaceId: UUID,
+        bindingId: UUID,
+        expectedChecksum: String,
+    ) {
+        requireStore(querySingleText(db, "SELECT $quotedSchema.system_identifier()") == expectedSysId, StoreFailure.HOLD)
+        val markerSql = "SELECT workspace_id, binding_id, checksum FROM $quotedSchema.workspace_marker_view"
+        db.prepareStatement(markerSql).use { st ->
+            st.executeQuery().use { rs ->
+                requireStore(rs.next(), StoreFailure.HOLD)
+                val matches =
+                    rs.getObject("workspace_id", UUID::class.java) == workspaceId &&
+                        rs.getObject("binding_id", UUID::class.java) == bindingId &&
+                        rs.getString("checksum") == expectedChecksum
+                requireStore(matches, StoreFailure.HOLD)
+            }
+        }
+        val baseDenied =
+            runCatching {
+                db.prepareStatement("SELECT 1 FROM $quotedSchema.content_records LIMIT 1").use { it.executeQuery().close() }
+            }.isFailure
+        requireStore(baseDenied, StoreFailure.HOLD)
     }
 
     private fun readLiveSystemIdentifier(
@@ -416,7 +483,7 @@ internal class MigrateCommand(
     ): String =
         db.prepareStatement(sql).use { st ->
             st.executeQuery().use { rs ->
-                if (!rs.next()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+                requireStore(rs.next(), StoreFailure.UNAVAILABLE)
                 rs.getString(1)
             }
         }
@@ -448,7 +515,7 @@ internal class MigrateCommand(
         val installBytes = readResourceBytes("/content-store/v1/install.sql")
         val actual = SignedManifest.sha256Hex(installBytes)
         val expected = parseSha256Sums(sums)["install.sql"] ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        if (actual != expected) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        requireStore(actual == expected, StoreFailure.UNAVAILABLE)
         return VerifiedSql(installBytes.decodeToString(), "", actual)
     }
 
@@ -457,11 +524,10 @@ internal class MigrateCommand(
         val parsed = parseSha256Sums(sums)
         val installBytes = readResourceBytes("/write-settlement/v1/install.sql")
         val verifyBytes = readResourceBytes("/write-settlement/v1/verify.sql")
-        if (SignedManifest.sha256Hex(installBytes) != parsed["install.sql"] ||
-            SignedManifest.sha256Hex(verifyBytes) != parsed["verify.sql"]
-        ) {
-            throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        }
+        val ok =
+            SignedManifest.sha256Hex(installBytes) == parsed["install.sql"] &&
+                SignedManifest.sha256Hex(verifyBytes) == parsed["verify.sql"]
+        requireStore(ok, StoreFailure.UNAVAILABLE)
         return VerifiedSql(installBytes.decodeToString(), verifyBytes.decodeToString(), parsed.getValue("install.sql"))
     }
 
@@ -483,6 +549,18 @@ internal class MigrateCommand(
     private fun readResourceText(path: String): String = readResourceBytes(path).decodeToString()
 
     private fun quoteIdent(ident: String): String = "\"" + ident.replace("\"", "\"\"") + "\""
+
+    private fun <T : Any> requirePresent(
+        value: T?,
+        failure: StoreFailure,
+    ): T = value ?: throw StoreRefusal(failure)
+
+    private fun requireStore(
+        condition: Boolean,
+        failure: StoreFailure,
+    ) {
+        if (!condition) throw StoreRefusal(failure)
+    }
 
     private companion object {
         const val TIMEOUT_SECONDS = 5

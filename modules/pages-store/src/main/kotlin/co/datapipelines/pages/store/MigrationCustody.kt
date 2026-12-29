@@ -62,48 +62,75 @@ internal class MigrationCustody(
         publishAuthority: (RegistryPin, EnrollmentRecord) -> RegistryPin,
         distributePeers: (RegistryPin) -> Unit,
     ): RegistryPin {
-        // 1. Recover any existing accepted operation BEFORE asking for new consent.
         if (Files.exists(acceptedFile, NOFOLLOW_LINKS)) {
-            val accepted = readSidecar(acceptedFile)
-            val resolved = recoverAccepted(accepted, currentPin, publishAuthority, distributePeers)
+            val resolved = recoverAccepted(readSidecar(acceptedFile), currentPin, publishAuthority, distributePeers)
             if (resolved != null) return resolved
         }
-
         val replacementBytes = RegistryCodec.encode(replacement)
         val replacementDigest = SignedManifest.sha256Hex(replacementBytes)
-
-        // 2. If a confirmation file is presented, validate every field against proposal AND freshly derived candidate.
         if (Files.exists(confirmFile, NOFOLLOW_LINKS)) {
-            val confirm = readSidecar(confirmFile)
-            if (!Files.exists(proposalFile, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.CONFLICT)
-            val proposal = readSidecar(proposalFile)
-            val matches =
-                confirm.operationId == proposal.operationId &&
-                    confirm.installationId == replacement.installation &&
-                    confirm.expectedGeneration == currentPin.generation &&
-                    confirm.expectedDigest == currentPin.digest &&
-                    confirm.replacementDigest == replacementDigest &&
-                    proposal.replacementDigest == replacementDigest &&
-                    confirm.replacementBytes.contentEquals(replacementBytes) &&
-                    confirm.affectedBinding == affectedBinding &&
-                    confirm.conversion == conversion
-            if (!matches) throw StoreRefusal(StoreFailure.CONFLICT)
-            // Consume confirmation once by atomic rename to acceptedFile + directory fsync (never overwrite existing).
-            if (Files.exists(acceptedFile, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.CONFLICT)
-            Files.move(confirmFile, acceptedFile, ATOMIC_MOVE)
-            syncParent()
-            val published = publishAuthority(currentPin, replacement)
-            distributePeers(published)
-            cleanupAfterCompletion()
-            return published
+            return consumeConfirmation(
+                currentPin,
+                replacement,
+                replacementBytes,
+                replacementDigest,
+                affectedBinding,
+                conversion,
+                publishAuthority,
+                distributePeers,
+            )
         }
+        publishProposal(currentPin, replacement, replacementBytes, replacementDigest, affectedBinding, conversion)
+        throw StoreRefusal(StoreFailure.CONFLICT)
+    }
 
-        // 3. No confirmation present: write/refresh proposal and refuse with code-only page.conflict.
-        val opId = UUID.randomUUID()
+    @Suppress("LongParameterList")
+    private fun consumeConfirmation(
+        currentPin: RegistryPin,
+        replacement: EnrollmentRecord,
+        replacementBytes: ByteArray,
+        replacementDigest: String,
+        affectedBinding: UUID?,
+        conversion: Boolean,
+        publishAuthority: (RegistryPin, EnrollmentRecord) -> RegistryPin,
+        distributePeers: (RegistryPin) -> Unit,
+    ): RegistryPin {
+        requireStore(Files.exists(proposalFile, NOFOLLOW_LINKS), StoreFailure.CONFLICT)
+        val confirm = readSidecar(confirmFile)
+        val proposal = readSidecar(proposalFile)
+        val metadataOk =
+            confirm.operationId == proposal.operationId &&
+                confirm.installationId == replacement.installation &&
+                confirm.expectedGeneration == currentPin.generation &&
+                confirm.expectedDigest == currentPin.digest
+        val payloadOk =
+            confirm.replacementDigest == replacementDigest &&
+                proposal.replacementDigest == replacementDigest &&
+                confirm.replacementBytes.contentEquals(replacementBytes)
+        val targetOk = confirm.affectedBinding == affectedBinding && confirm.conversion == conversion
+        requireStore(metadataOk && payloadOk && targetOk, StoreFailure.CONFLICT)
+        requireStore(!Files.exists(acceptedFile, NOFOLLOW_LINKS), StoreFailure.CONFLICT)
+        Files.move(confirmFile, acceptedFile, ATOMIC_MOVE)
+        syncParent()
+        val published = publishAuthority(currentPin, replacement)
+        distributePeers(published)
+        cleanupAfterCompletion()
+        return published
+    }
+
+    @Suppress("LongParameterList")
+    private fun publishProposal(
+        currentPin: RegistryPin,
+        replacement: EnrollmentRecord,
+        replacementBytes: ByteArray,
+        replacementDigest: String,
+        affectedBinding: UUID?,
+        conversion: Boolean,
+    ) {
         val payload =
             encodeSidecar(
                 SidecarRecord(
-                    operationId = opId,
+                    operationId = UUID.randomUUID(),
                     installationId = replacement.installation,
                     expectedGeneration = currentPin.generation,
                     expectedDigest = currentPin.digest,
@@ -114,7 +141,6 @@ internal class MigrationCustody(
                 ),
             )
         writeAtomic(proposalFile, payload)
-        throw StoreRefusal(StoreFailure.CONFLICT)
     }
 
     /** Recover an already-accepted migration operation after crash or intervening generation advance. */
@@ -126,27 +152,29 @@ internal class MigrationCustody(
     ): RegistryPin? {
         val currentRecord = RegistryReader.verified(registry, currentPin)
         val proposed = RegistryCodec.decode(accepted.replacementBytes)
-        if (currentPin.generation < accepted.expectedGeneration) throw StoreRefusal(StoreFailure.HOLD)
+        requireStore(currentPin.generation >= accepted.expectedGeneration, StoreFailure.HOLD)
         if (currentPin.generation == accepted.expectedGeneration) {
-            if (currentPin.digest != accepted.expectedDigest) throw StoreRefusal(StoreFailure.HOLD)
+            requireStore(currentPin.digest == accepted.expectedDigest, StoreFailure.HOLD)
             val published = publishAuthority(currentPin, proposed)
             distributePeers(published)
             cleanupAfterCompletion()
             return published
         }
-        // Generation advanced: check if the proposed selection/conversion already landed vs was superseded.
         val landed = checkAcceptedLanded(currentRecord, proposed, accepted)
         if (landed) {
-            if (currentPin.generation == accepted.expectedGeneration + 1L &&
-                currentPin.digest != accepted.replacementDigest
-            ) {
-                throw StoreRefusal(StoreFailure.HOLD)
-            }
+            val nextGenMismatch =
+                currentPin.generation == accepted.expectedGeneration + 1L &&
+                    currentPin.digest != accepted.replacementDigest
+            requireStore(!nextGenMismatch, StoreFailure.HOLD)
             distributePeers(currentPin)
             cleanupAfterCompletion()
             return currentPin
         }
-        // Superseded: remove matching proposal if present, rename accepted -> superseded + fsync.
+        supersedeAccepted(accepted)
+        return null
+    }
+
+    private fun supersedeAccepted(accepted: SidecarRecord) {
         if (Files.exists(proposalFile, NOFOLLOW_LINKS)) {
             val prop = runCatching { readSidecar(proposalFile) }.getOrNull()
             if (prop?.operationId == accepted.operationId) {
@@ -156,7 +184,13 @@ internal class MigrationCustody(
         }
         Files.move(acceptedFile, supersededFile, ATOMIC_MOVE, REPLACE_EXISTING)
         syncParent()
-        return null
+    }
+
+    private fun requireStore(
+        condition: Boolean,
+        failure: StoreFailure,
+    ) {
+        if (!condition) throw StoreRefusal(failure)
     }
 
     private fun checkAcceptedLanded(
@@ -197,7 +231,10 @@ internal class MigrationCustody(
         val expDig = requireNotNull(doc["expected_digest"] as? String)
         val repDig = requireNotNull(doc["replacement_digest"] as? String)
         val repB64 = requireNotNull(doc["replacement_base64"] as? String)
-        val repBytes = java.util.Base64.getDecoder().decode(repB64)
+        val repBytes =
+            java.util.Base64
+                .getDecoder()
+                .decode(repB64)
         require(SignedManifest.sha256Hex(repBytes) == repDig)
         val affected = (doc["affected_binding"] as? String)?.let(UUID::fromString)
         val conv = requireNotNull(doc["conversion"] as? Boolean)
@@ -212,7 +249,10 @@ internal class MigrationCustody(
                 "expected_generation" to record.expectedGeneration,
                 "expected_digest" to record.expectedDigest,
                 "replacement_digest" to record.replacementDigest,
-                "replacement_base64" to java.util.Base64.getEncoder().encodeToString(record.replacementBytes),
+                "replacement_base64" to
+                    java.util.Base64
+                        .getEncoder()
+                        .encodeToString(record.replacementBytes),
                 "affected_binding" to record.affectedBinding?.toString(),
                 "conversion" to record.conversion,
             ),

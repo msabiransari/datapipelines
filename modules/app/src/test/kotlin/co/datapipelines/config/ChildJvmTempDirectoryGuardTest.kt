@@ -17,10 +17,10 @@ import java.util.concurrent.TimeUnit
  * extracts `libduckdb_java*.so` and makes Tomcat work folders in the shared default temp directory.
  *
  * The walk: every tracked `.kt` and `.java` file under `modules/<m>/src/test`, `tests/<m>/src/test`,
- * `tests/<m>/src/pagesStoreHelm` and `buildSrc/src/test` (`git ls-files`). Comments and literal text are masked first; a Kotlin string template's code
- * stays code. A quoted constructor name still counts as a launch, and quoting a local identifier still counts as a
- * use of that identifier. A file the masking cannot read to its end (an unclosed comment, string or name) is not
- * trusted: every constructor match in it counts as a JVM launch that fails.
+ * `tests/<m>/src/pagesStoreHelm` and `buildSrc/src/test` (`git ls-files`). Comments and literal text are masked first;
+ * a Kotlin string template's code stays code. A quoted constructor name still counts as a launch, and quoting a local
+ * identifier still counts as a use of that identifier. A file the masking cannot read to its end (an unclosed comment,
+ * string or name) is not trusted: every constructor match in it counts as a JVM launch that fails.
  *
  * How the command of one launch is found — per launch, from that launch alone, never from its function. The admitted
  * forms are a closed list; every other form is unreadable:

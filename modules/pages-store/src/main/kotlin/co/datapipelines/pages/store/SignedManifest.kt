@@ -123,6 +123,7 @@ internal data class VerifiedManifest(
 )
 
 internal object SignedManifest {
+    private const val JWS_PART_COUNT = 3
     private val HEX = HexFormat.of()
     private val TOP_KEYS =
         setOf(
@@ -178,7 +179,7 @@ internal object SignedManifest {
         val compact = jwsBytes.toString(Charsets.UTF_8).trimEnd('\n')
         require(compact.toByteArray(Charsets.UTF_8).contentEquals(jwsBytes))
         val parts = compact.split('.')
-        require(parts.size == 3 && parts.all { it.isNotEmpty() })
+        require(parts.size == JWS_PART_COUNT && parts.all { it.isNotEmpty() })
         val jws = JsonWebSignature()
         jws.setAlgorithmConstraints(AlgorithmConstraints(AlgorithmConstraints.ConstraintType.PERMIT, AlgorithmIdentifiers.EDDSA))
         jws.compactSerialization = compact

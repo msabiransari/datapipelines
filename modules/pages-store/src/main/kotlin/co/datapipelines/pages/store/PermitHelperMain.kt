@@ -150,8 +150,10 @@ object PermitHelperMain {
                     predecessorTerminated = { prior ->
                         prior.hostOrPod == runtimeInfo.podOrHost &&
                             prior.containerId != runtimeInfo.runningContainerId &&
-                            (runtimeInfo.lastTerminatedContainerId == null ||
-                                runtimeInfo.lastTerminatedContainerId == prior.containerId)
+                            (
+                                runtimeInfo.lastTerminatedContainerId == null ||
+                                    runtimeInfo.lastTerminatedContainerId == prior.containerId
+                            )
                     },
                     verifySenderDrained = { prior -> checkWalSenderDrained(env, prior) },
                 )
@@ -202,19 +204,20 @@ object PermitHelperMain {
                 .newBuilder(uri)
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/json")
-                .timeout(Duration.ofSeconds(5))
+                .timeout(Duration.ofSeconds(HTTP_TIMEOUT_SECONDS))
                 .GET()
                 .build()
         val resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
-        if (resp.statusCode() != 200) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        requireAvailable(resp.statusCode() == HTTP_OK)
         val doc = WitnessCoordinates.document(resp.body())
         val meta = requireNotNull(doc["metadata"] as? Map<*, *>)
         val podUid = requireNotNull(meta["uid"] as? String)
         val status = requireNotNull(doc["status"] as? Map<*, *>)
         val statuses = (status["containerStatuses"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }
-        val mine = statuses.firstOrNull { it["name"] == containerName } ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val state = mine["state"] as? Map<*, *>
-        if (state?.containsKey("running") != true) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val mine = statuses.firstOrNull { it["name"] == containerName }
+        requireAvailable(mine != null)
+        val state = mine!!["state"] as? Map<*, *>
+        requireAvailable(state?.containsKey("running") == true)
         val runningId = requireNotNull(mine["containerID"] as? String)
         val lastState = mine["lastState"] as? Map<*, *>
         val terminated = lastState?.get("terminated") as? Map<*, *>
@@ -234,7 +237,7 @@ object PermitHelperMain {
         return HttpClient
             .newBuilder()
             .sslContext(ssl)
-            .connectTimeout(Duration.ofSeconds(5))
+            .connectTimeout(Duration.ofSeconds(HTTP_TIMEOUT_SECONDS))
             .build()
     }
 
@@ -243,10 +246,12 @@ object PermitHelperMain {
         prior: PermitGrant,
     ): Boolean {
         val jdbcHost = env["DP_PAGES_DRAIN_PROBE_HOST"] ?: return true
-        val jdbcPort = env["DP_PAGES_DRAIN_PROBE_PORT"]?.toIntOrNull() ?: return false
-        val jdbcDb = env["DP_PAGES_DRAIN_PROBE_DB"] ?: return false
-        val user = env["DP_PAGES_DRAIN_PROBE_USER"] ?: return false
-        val pass = env["DP_PAGES_DRAIN_PROBE_PASSWORD"] ?: return false
+        val jdbcPort = env["DP_PAGES_DRAIN_PROBE_PORT"]?.toIntOrNull()
+        val jdbcDb = env["DP_PAGES_DRAIN_PROBE_DB"]
+        val user = env["DP_PAGES_DRAIN_PROBE_USER"]
+        val pass = env["DP_PAGES_DRAIN_PROBE_PASSWORD"]
+        if (jdbcPort == null || jdbcDb == null) return false
+        if (user == null || pass == null) return false
         val ds =
             PGSimpleDataSource().apply {
                 serverNames = arrayOf(jdbcHost)
@@ -254,21 +259,27 @@ object PermitHelperMain {
                 databaseName = jdbcDb
                 this.user = user
                 password = pass
-                connectTimeout = 5
-                socketTimeout = 5
+                connectTimeout = PROBE_TIMEOUT_SECONDS
+                socketTimeout = PROBE_TIMEOUT_SECONDS
             }
         val tag = "dp-pages-wal-${prior.operationId}"
-        ds.connection.use { db ->
+        return ds.connection.use { db ->
             db
                 .prepareStatement("SELECT count(*) FROM pg_catalog.pg_stat_replication WHERE application_name = ?")
                 .use { st ->
                     st.setString(1, tag)
-                    st.executeQuery().use { rs ->
-                        return rs.next() && rs.getLong(1) == 0L
-                    }
+                    st.executeQuery().use { rs -> rs.next() && rs.getLong(1) == 0L }
                 }
         }
     }
+
+    private fun requireAvailable(condition: Boolean) {
+        if (!condition) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private const val HTTP_OK = 200
+    private const val HTTP_TIMEOUT_SECONDS = 5L
+    private const val PROBE_TIMEOUT_SECONDS = 5
 
     private fun openControlStore(env: Map<String, String>): PermitControlStore {
         val s3Endpoint = env["DP_PAGES_PERMIT_S3_ENDPOINT"]

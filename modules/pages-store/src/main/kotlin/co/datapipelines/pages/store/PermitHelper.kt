@@ -300,13 +300,13 @@ internal class S3PermitControlStore(
             .httpClient(
                 UrlConnectionHttpClient
                     .builder()
-                    .connectionTimeout(Duration.ofSeconds(5))
-                    .socketTimeout(Duration.ofSeconds(15))
+                    .connectionTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
+                    .socketTimeout(Duration.ofSeconds(SOCKET_TIMEOUT_SECONDS))
                     .build(),
             ).overrideConfiguration(
                 ClientOverrideConfiguration
                     .builder()
-                    .apiCallTimeout(Duration.ofSeconds(30))
+                    .apiCallTimeout(Duration.ofSeconds(API_CALL_TIMEOUT_SECONDS))
                     .build(),
             ).build()
 
@@ -327,44 +327,55 @@ internal class S3PermitControlStore(
         mutate: (SourcePermitState) -> Pair<SourcePermitState, T>,
     ): T {
         var attempt = 0
-        while (attempt < 8) {
+        while (attempt < MAX_CAS_ATTEMPTS) {
             attempt++
             val before = readLatest(systemIdentifier)
             val (next, result) = mutate(before)
             if (next.sequence == before.sequence) return result
             require(next.sequence == before.sequence + 1L)
             val bytes = WitnessCoordinates.encode(next.toMap())
-            val written =
-                client().use { s3 ->
-                    try {
-                        s3.putObject(
-                            PutObjectRequest
-                                .builder()
-                                .bucket(bucket)
-                                .key(seqKey(systemIdentifier, next.sequence))
-                                .ifNoneMatch("*")
-                                .contentLength(bytes.size.toLong())
-                                .build(),
-                            RequestBody.fromBytes(bytes),
-                        )
-                        true
-                    } catch (ex: S3Exception) {
-                        if (ex.statusCode() == 412) false else throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                    }
-                }
-            if (written) return result
+            if (tryPutConditional(seqKey(systemIdentifier, next.sequence), bytes)) return result
         }
         throw StoreRefusal(StoreFailure.UNAVAILABLE)
     }
+
+    private fun tryPutConditional(
+        key: String,
+        bytes: ByteArray,
+    ): Boolean =
+        client().use { s3 ->
+            try {
+                s3.putObject(
+                    PutObjectRequest
+                        .builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .ifNoneMatch("*")
+                        .contentLength(bytes.size.toLong())
+                        .build(),
+                    RequestBody.fromBytes(bytes),
+                )
+                true
+            } catch (ex: S3Exception) {
+                if (ex.statusCode() == HTTP_PRECONDITION_FAILED) false else throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            }
+        }
 
     private fun getOptional(
         s3: S3Client,
         key: String,
     ): ByteArray? =
         try {
-            s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build()).use { it.readAllBytes() }
+            s3
+                .getObject(
+                    GetObjectRequest
+                        .builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .build(),
+                ).use { it.readAllBytes() }
         } catch (ex: S3Exception) {
-            if (ex.statusCode() == 404) null else throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            if (ex.statusCode() == HTTP_NOT_FOUND) null else throw StoreRefusal(StoreFailure.UNAVAILABLE)
         }
 
     private fun seqKey(
@@ -374,6 +385,15 @@ internal class S3PermitControlStore(
         val rel = "permit-control/$sysId/%012d.json".format(seq)
         return if (cleanPrefix.isEmpty()) rel else "$cleanPrefix/$rel"
     }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_SECONDS = 5L
+        const val SOCKET_TIMEOUT_SECONDS = 15L
+        const val API_CALL_TIMEOUT_SECONDS = 30L
+        const val MAX_CAS_ATTEMPTS = 8
+        const val HTTP_NOT_FOUND = 404
+        const val HTTP_PRECONDITION_FAILED = 412
+    }
 }
 
 /** Coordinates exact-fit reservation checks, CLI/streamed-base/drain-probe grants, and receiver in-place restart fencing. */
@@ -381,11 +401,11 @@ internal class PermitCoordinator(
     private val store: PermitControlStore,
 ) {
     fun provision(reservation: SourceReservation): SourceReservation {
-        if (!reservation.fitsLimits()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        requirePermit(reservation.fitsLimits(), StoreFailure.UNAVAILABLE)
         return store.update(reservation.systemIdentifier) { before ->
             val prior = before.reservation
-            if (prior != null && reservation.generation <= prior.generation) throw StoreRefusal(StoreFailure.CONFLICT)
-            if (!grantsFit(reservation, before.activeGrants)) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            requirePermit(prior == null || reservation.generation > prior.generation, StoreFailure.CONFLICT)
+            requirePermit(grantsFit(reservation, before.activeGrants), StoreFailure.UNAVAILABLE)
             val next = before.copy(sequence = before.sequence + 1L, reservation = reservation)
             next to reservation
         }
@@ -508,15 +528,7 @@ internal class PermitCoordinator(
 
         val priorReceiver = snapshot.activeGrants.firstOrNull { it.kind == PermitKind.RECEIVER }
         if (priorReceiver != null) {
-            if (!predecessorTerminated(priorReceiver)) throw StoreRefusal(StoreFailure.UNAVAILABLE)
-            val probeGrant = acquireDrainProbe(systemIdentifier, startUuid, "drain-$startUuid")
-            val drained =
-                try {
-                    verifySenderDrained(priorReceiver)
-                } finally {
-                    release(systemIdentifier, probeGrant.grantId)
-                }
-            if (!drained) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            verifyPredecessorDrained(systemIdentifier, startUuid, priorReceiver, predecessorTerminated, verifySenderDrained)
         }
 
         return store.update(systemIdentifier) { before ->
@@ -547,9 +559,34 @@ internal class PermitCoordinator(
                     containerId = containerId,
                 )
             val nextGrants = remaining + grant
-            if (!grantsFit(res, nextGrants)) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            requirePermit(grantsFit(res, nextGrants), StoreFailure.UNAVAILABLE)
             before.copy(sequence = before.sequence + 1L, activeGrants = nextGrants) to grant
         }
+    }
+
+    private fun verifyPredecessorDrained(
+        systemIdentifier: String,
+        startUuid: UUID,
+        priorReceiver: PermitGrant,
+        predecessorTerminated: (PermitGrant) -> Boolean,
+        verifySenderDrained: (PermitGrant) -> Boolean,
+    ) {
+        requirePermit(predecessorTerminated(priorReceiver), StoreFailure.UNAVAILABLE)
+        val probeGrant = acquireDrainProbe(systemIdentifier, startUuid, "drain-$startUuid")
+        val drained =
+            try {
+                verifySenderDrained(priorReceiver)
+            } finally {
+                release(systemIdentifier, probeGrant.grantId)
+            }
+        requirePermit(drained, StoreFailure.UNAVAILABLE)
+    }
+
+    private fun requirePermit(
+        condition: Boolean,
+        failure: StoreFailure,
+    ) {
+        if (!condition) throw StoreRefusal(failure)
     }
 
     fun release(
@@ -631,6 +668,7 @@ internal class PermitSocketServer(
 
     companion object {
         private const val MAX_MSG = 65_536
+        private const val MIN_TIMEOUT_MS = 100L
 
         fun requestGrant(
             socketPath: Path,
@@ -641,7 +679,11 @@ internal class PermitSocketServer(
             SocketChannel.open(UNIX).use { channel ->
                 val timer = Executors.newSingleThreadScheduledExecutor()
                 try {
-                    timer.schedule({ runCatching { channel.close() } }, timeout.toMillis().coerceAtLeast(100L), TimeUnit.MILLISECONDS)
+                    timer.schedule(
+                        { runCatching { channel.close() } },
+                        timeout.toMillis().coerceAtLeast(MIN_TIMEOUT_MS),
+                        TimeUnit.MILLISECONDS,
+                    )
                     channel.connect(UnixDomainSocketAddress.of(socketPath))
                     writeAll(channel, ByteBuffer.allocate(Int.SIZE_BYTES).putInt(payload.size).flip())
                     writeAll(channel, ByteBuffer.wrap(payload))

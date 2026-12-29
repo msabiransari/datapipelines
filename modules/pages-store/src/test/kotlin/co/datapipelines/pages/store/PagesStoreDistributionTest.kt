@@ -30,14 +30,22 @@ class PagesStoreDistributionTest {
     fun `installDist and distTar carry byte-identical SQL packs, executable helper, and clean classpath`() {
         val requiredFiles =
             mapOf(
-                "share/write-settlement/v1/install.sql" to repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/install.sql"),
-                "share/write-settlement/v1/verify.sql" to repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/verify.sql"),
-                "share/write-settlement/v1/SHA256SUMS" to repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/SHA256SUMS"),
-                "share/content-store/v1/install.sql" to repoRoot.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"),
-                "share/content-store/v1/SHA256SUMS" to repoRoot.resolve("modules/pages-store/src/main/resources/content-store/v1/SHA256SUMS"),
-                "share/witness/custody-v1/install.sql" to repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/install.sql"),
-                "share/witness/custody-v1/verify.sql" to repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql"),
-                "share/witness/custody-v1/SHA256SUMS" to repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/SHA256SUMS"),
+                "share/write-settlement/v1/install.sql" to
+                    repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/install.sql"),
+                "share/write-settlement/v1/verify.sql" to
+                    repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/verify.sql"),
+                "share/write-settlement/v1/SHA256SUMS" to
+                    repoRoot.resolve("modules/application/src/main/resources/write-settlement/v1/SHA256SUMS"),
+                "share/content-store/v1/install.sql" to
+                    repoRoot.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"),
+                "share/content-store/v1/SHA256SUMS" to
+                    repoRoot.resolve("modules/pages-store/src/main/resources/content-store/v1/SHA256SUMS"),
+                "share/witness/custody-v1/install.sql" to
+                    repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/install.sql"),
+                "share/witness/custody-v1/verify.sql" to
+                    repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql"),
+                "share/witness/custody-v1/SHA256SUMS" to
+                    repoRoot.resolve("modules/pages-store/src/main/resources/witness/custody-v1/SHA256SUMS"),
                 "libexec/custody.sh" to repoRoot.resolve("deploy/pages/custody.sh"),
                 "bin/dp-pages-permit-helper" to repoRoot.resolve("modules/pages-store/src/main/dist/bin/dp-pages-permit-helper"),
             )
@@ -58,18 +66,28 @@ class PagesStoreDistributionTest {
         noticesText.contains("software.amazon.awssdk:s3:") shouldBe true
 
         // Zero Application classes/JARs and zero Netty JARs in installDist/lib.
-        val libDir = distDir.resolve("lib")
+        verifyCleanLibClasspath(distDir.resolve("lib"))
+        verifyDistTarContents(requiredFiles.keys)
+    }
+
+    private fun verifyCleanLibClasspath(libDir: Path) {
         val jars = Files.list(libDir).use { s -> s.filter { it.toString().endsWith(".jar") }.toList() }
         jars.none { it.fileName.toString().contains("netty", ignoreCase = true) } shouldBe true
         jars.none { it.fileName.toString().startsWith("application-") } shouldBe true
         jars.forEach { jar ->
             JarFile(jar.toFile()).use { jf ->
-                val entries = jf.entries().asSequence().map { it.name }.toList()
+                val entries =
+                    jf
+                        .entries()
+                        .asSequence()
+                        .map { it.name }
+                        .toList()
                 entries.none { it.startsWith("co/datapipelines/application/") } shouldBe true
             }
         }
+    }
 
-        // Verify distTar also contains the same files with helper executable bit set.
+    private fun verifyDistTarContents(requiredKeys: Set<String>) {
         val distTar =
             Files.list(Path.of("build/distributions").toAbsolutePath()).use { s ->
                 s.filter { it.toString().endsWith(".tar") }.findFirst().orElseThrow()
@@ -78,9 +96,7 @@ class PagesStoreDistributionTest {
         val listing = tarList.inputStream.bufferedReader().readText()
         tarList.waitFor(10, TimeUnit.SECONDS) shouldBe true
         tarList.exitValue() shouldBe 0
-        requiredFiles.keys.forEach { rel ->
-            listing.contains(rel) shouldBe true
-        }
+        requiredKeys.forEach { rel -> listing.contains(rel) shouldBe true }
         val helperLine = listing.lines().first { it.endsWith("bin/dp-pages-permit-helper") }
         helperLine.startsWith("-rwx") shouldBe true
         listing shouldNotContain "netty"

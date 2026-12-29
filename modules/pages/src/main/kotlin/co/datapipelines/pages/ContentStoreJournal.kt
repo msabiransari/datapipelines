@@ -61,15 +61,13 @@ class ContentStoreJournal(
         operationId: UUID,
     ): ContentOperationReceipt {
         check(!db.autoCommit && sequence > 0 && epoch > 0)
-        val locked = lockState(scope, participant) ?: throw ContinuityHold()
+        val locked = requireLockedState(scope, participant)
         val existing = readOperation(operationId)
         if (existing != null) {
-            if (existing.reservedSequence == sequence && locked.committedSequence == sequence && locked.epoch == epoch) {
-                return existing
-            }
-            throw ContinuityHold()
+            requireContinuity(existing.reservedSequence == sequence && locked.committedSequence == sequence && locked.epoch == epoch)
+            return existing
         }
-        if (locked.committedSequence != 0L || locked.epoch != 0L) throw ContinuityHold()
+        requireContinuity(locked.committedSequence == 0L && locked.epoch == 0L)
         val receipt = ContentOperationReceipt(operationId, sequence, epoch, OperationOutcome.COMMITTED)
         insertOperation(receipt)
         updateState(sequence, epoch, expectedSequence = 0L)
@@ -170,15 +168,16 @@ class ContentStoreJournal(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         db.prepareStatement(sql).use { st ->
-            st.setObject(1, receipt.bindingId)
-            st.setObject(2, receipt.siteId)
-            st.setString(3, receipt.recordType)
-            st.setString(4, receipt.stableActor)
-            st.setString(5, receipt.channelActorRevision)
-            st.setString(6, receipt.idempotencyKey)
-            st.setString(7, receipt.commandDigest)
-            st.setObject(8, receipt.recordId)
-            st.setLong(9, receipt.originalRevision)
+            var idx = 1
+            st.setObject(idx++, receipt.bindingId)
+            st.setObject(idx++, receipt.siteId)
+            st.setString(idx++, receipt.recordType)
+            st.setString(idx++, receipt.stableActor)
+            st.setString(idx++, receipt.channelActorRevision)
+            st.setString(idx++, receipt.idempotencyKey)
+            st.setString(idx++, receipt.commandDigest)
+            st.setObject(idx++, receipt.recordId)
+            st.setLong(idx, receipt.originalRevision)
             check(st.executeUpdate() == 1)
         }
     }
@@ -203,12 +202,13 @@ class ContentStoreJournal(
                AND stable_actor = ? AND channel_actor_revision = ? AND idempotency_key = ?
             """.trimIndent()
         return db.prepareStatement(sql).use { st ->
-            st.setObject(1, bindingId)
-            st.setObject(2, siteId)
-            st.setString(3, recordType)
-            st.setString(4, stableActor)
-            st.setString(5, channelActorRevision)
-            st.setString(6, idempotencyKey)
+            var idx = 1
+            st.setObject(idx++, bindingId)
+            st.setObject(idx++, siteId)
+            st.setString(idx++, recordType)
+            st.setString(idx++, stableActor)
+            st.setString(idx++, channelActorRevision)
+            st.setString(idx, idempotencyKey)
             st.executeQuery().use { rs ->
                 if (!rs.next()) return null
                 ContentCreateReceipt(
@@ -274,20 +274,21 @@ class ContentStoreJournal(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         db.prepareStatement(sql).use { st ->
-            st.setObject(1, receipt.operationId)
-            st.setLong(2, receipt.reservedSequence)
-            st.setLong(3, receipt.committedEpoch)
-            st.setString(4, receipt.outcome.name)
-            st.setString(5, receipt.auditActor)
-            st.setString(6, receipt.clientId)
-            st.setString(7, receipt.delegatedActor)
-            st.setString(8, receipt.commandId)
-            st.setObject(9, receipt.decisionId)
-            st.setString(10, receipt.commandDigest)
-            st.setObject(11, receipt.recordId)
-            if (receipt.resultRevision == null) st.setNull(12, Types.BIGINT) else st.setLong(12, receipt.resultRevision)
-            st.setString(13, receipt.refusalCode)
-            st.setObject(14, receipt.receiptRef)
+            var idx = 1
+            st.setObject(idx++, receipt.operationId)
+            st.setLong(idx++, receipt.reservedSequence)
+            st.setLong(idx++, receipt.committedEpoch)
+            st.setString(idx++, receipt.outcome.name)
+            st.setString(idx++, receipt.auditActor)
+            st.setString(idx++, receipt.clientId)
+            st.setString(idx++, receipt.delegatedActor)
+            st.setString(idx++, receipt.commandId)
+            st.setObject(idx++, receipt.decisionId)
+            st.setString(idx++, receipt.commandDigest)
+            st.setObject(idx++, receipt.recordId)
+            if (receipt.resultRevision == null) st.setNull(idx++, Types.BIGINT) else st.setLong(idx++, receipt.resultRevision)
+            st.setString(idx++, receipt.refusalCode)
+            st.setObject(idx, receipt.receiptRef)
             check(st.executeUpdate() == 1)
         }
     }
@@ -300,11 +301,21 @@ class ContentStoreJournal(
         val table = ContentStoreContract.qualified(schema, "content_store_state")
         val sql = "UPDATE $table SET committed_sequence = ?, epoch = ? WHERE singleton AND committed_sequence = ?"
         db.prepareStatement(sql).use { st ->
-            st.setLong(1, sequence)
-            st.setLong(2, epoch)
-            st.setLong(3, expectedSequence)
+            var idx = 1
+            st.setLong(idx++, sequence)
+            st.setLong(idx++, epoch)
+            st.setLong(idx, expectedSequence)
             check(st.executeUpdate() == 1)
         }
+    }
+
+    private fun requireLockedState(
+        scope: ContinuityScope,
+        participant: StoreParticipant,
+    ): ContentMarker = lockState(scope, participant) ?: throw ContinuityHold()
+
+    private fun requireContinuity(condition: Boolean) {
+        if (!condition) throw ContinuityHold()
     }
 
     private fun ResultSet.toOperationReceipt(): ContentOperationReceipt =

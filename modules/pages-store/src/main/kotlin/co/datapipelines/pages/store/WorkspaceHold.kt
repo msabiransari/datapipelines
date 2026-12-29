@@ -17,6 +17,7 @@ internal class WorkspaceHold(
         authority: WorkspaceAuthority,
         evidence: (ContinuityScope) -> WorkspaceObservation,
     ) : this(authority, { _, _ -> null }, evidence)
+
     fun apply(scope: ContinuityScope): String {
         val before = authority.observe(scope)
         if (before.state == WorkspacePrefix.State.UNUSED) requireSettled(evidence(scope).exists)

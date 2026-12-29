@@ -84,128 +84,71 @@ class PagesStoreIntegrationTest {
         val sysId = "7700000000000000001"
 
         // 13/3 refuses; 14/2 refuses; 14/3 succeeds.
-        runFixture(
-            script,
-            "run-helper",
-            distDir.toString(),
-            tmp.toString(),
-            control.toString(),
-            "--",
-            "provision-reservation",
-            "--system-identifier",
-            sysId,
-            "--generation",
-            "1",
-            "--usable-connections",
-            "13",
-            "--usable-wal-senders",
-            "3",
-            "--runtime-allowance",
-            "8",
-            "--cli-allowance",
-            "2",
-        ).exitCode shouldBe 1
-
-        runFixture(
-            script,
-            "run-helper",
-            distDir.toString(),
-            tmp.toString(),
-            control.toString(),
-            "--",
-            "provision-reservation",
-            "--system-identifier",
-            sysId,
-            "--generation",
-            "1",
-            "--usable-connections",
-            "14",
-            "--usable-wal-senders",
-            "2",
-            "--runtime-allowance",
-            "8",
-            "--cli-allowance",
-            "2",
-        ).exitCode shouldBe 1
-
-        val ok =
-            runFixture(
-                script,
-                "run-helper",
-                distDir.toString(),
-                tmp.toString(),
-                control.toString(),
-                "--",
-                "provision-reservation",
-                "--system-identifier",
-                sysId,
-                "--generation",
-                "1",
-                "--usable-connections",
-                "14",
-                "--usable-wal-senders",
-                "3",
-                "--runtime-allowance",
-                "8",
-                "--cli-allowance",
-                "2",
-            )
+        provisionPermit(script, tmp, control, sysId, connections = "13", senders = "3").exitCode shouldBe 1
+        provisionPermit(script, tmp, control, sysId, connections = "14", senders = "2").exitCode shouldBe 1
+        val ok = provisionPermit(script, tmp, control, sysId, connections = "14", senders = "3")
         ok.exitCode shouldBe 0
         ok.stdout shouldContain sysId
 
         // 2 CLI grants pass, 3rd refused (0 opens).
-        val g1 =
-            runFixture(
-                script,
-                "run-helper",
-                distDir.toString(),
-                tmp.toString(),
-                control.toString(),
-                "--",
-                "acquire-cli",
-                "--system-identifier",
-                sysId,
-                "--operation-id",
-                UUID.randomUUID().toString(),
-                "--incarnation-id",
-                "cli-1",
-            )
-        g1.exitCode shouldBe 0
-        val g2 =
-            runFixture(
-                script,
-                "run-helper",
-                distDir.toString(),
-                tmp.toString(),
-                control.toString(),
-                "--",
-                "acquire-cli",
-                "--system-identifier",
-                sysId,
-                "--operation-id",
-                UUID.randomUUID().toString(),
-                "--incarnation-id",
-                "cli-2",
-            )
-        g2.exitCode shouldBe 0
-        val g3 =
-            runFixture(
-                script,
-                "run-helper",
-                distDir.toString(),
-                tmp.toString(),
-                control.toString(),
-                "--",
-                "acquire-cli",
-                "--system-identifier",
-                sysId,
-                "--operation-id",
-                UUID.randomUUID().toString(),
-                "--incarnation-id",
-                "cli-3",
-            )
-        g3.exitCode shouldBe 1
+        acquireCliPermit(script, tmp, control, sysId, "cli-1").exitCode shouldBe 0
+        acquireCliPermit(script, tmp, control, sysId, "cli-2").exitCode shouldBe 0
+        acquireCliPermit(script, tmp, control, sysId, "cli-3").exitCode shouldBe 1
     }
+
+    @Suppress("LongParameterList")
+    private fun provisionPermit(
+        script: Path,
+        tmp: Path,
+        control: Path,
+        sysId: String,
+        connections: String,
+        senders: String,
+    ): FixtureResult =
+        runFixture(
+            script,
+            "run-helper",
+            distDir.toString(),
+            tmp.toString(),
+            control.toString(),
+            "--",
+            "provision-reservation",
+            "--system-identifier",
+            sysId,
+            "--generation",
+            "1",
+            "--usable-connections",
+            connections,
+            "--usable-wal-senders",
+            senders,
+            "--runtime-allowance",
+            "8",
+            "--cli-allowance",
+            "2",
+        )
+
+    private fun acquireCliPermit(
+        script: Path,
+        tmp: Path,
+        control: Path,
+        sysId: String,
+        incarnation: String,
+    ): FixtureResult =
+        runFixture(
+            script,
+            "run-helper",
+            distDir.toString(),
+            tmp.toString(),
+            control.toString(),
+            "--",
+            "acquire-cli",
+            "--system-identifier",
+            sysId,
+            "--operation-id",
+            UUID.randomUUID().toString(),
+            "--incarnation-id",
+            incarnation,
+        )
 
     @Test
     fun `packageSelectionSurvivesOrdinaryAttach Gate 3 calibrated strace proves zero operator profile opens`(

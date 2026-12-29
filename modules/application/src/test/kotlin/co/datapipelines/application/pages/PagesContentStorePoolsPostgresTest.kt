@@ -105,48 +105,53 @@ class PagesContentStorePoolsPostgresTest {
             it.reservedCapacity() shouldBe 12
 
             // Rotate store1 under active load: hold one reader session, rotate drains old pools, revokes old password, new serves.
-            val held = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val worker = Executors.newSingleThreadExecutor()
-            val activeRead =
-                worker.submit {
-                    it.withConnection(store1.tuple.bindingId, StoreRole.READER) { db ->
-                        held.countDown()
-                        release.await(5, TimeUnit.SECONDS)
-                        db.prepareStatement("SELECT 1").use { st -> st.executeQuery().use { rs -> rs.next() } }
-                    }
-                }
-            held.await(5, TimeUnit.SECONDS) shouldBe true
-
-            // Rotate password on same role identities on PostgreSQL, release active query, rotate pools.
-            val newReaderPass = "rot_reader_${UUID.randomUUID().toString().take(8)}"
-            val newWriterPass = "rot_writer_${UUID.randomUUID().toString().take(8)}"
-            SharedPostgres.ownerJdbc.execute("""ALTER ROLE "${store1.reader.username}" PASSWORD '$newReaderPass'""")
-            SharedPostgres.ownerJdbc.execute("""ALTER ROLE "${store1.writer.username}" PASSWORD '$newWriterPass'""")
-            val rotReader = StoreLogin(store1.reader.username, newReaderPass.toCharArray())
-            val rotWriter = StoreLogin(store1.writer.username, newWriterPass.toCharArray())
-
-            val rotateTask =
-                Executors.newSingleThreadExecutor().submit {
-                    it.rotate(store1.tuple, 2L, fleet, rotReader, rotWriter)
-                }
-            Thread.sleep(100)
-            release.countDown()
-            activeRead.get(5, TimeUnit.SECONDS)
-            rotateTask.get(10, TimeUnit.SECONDS)
-            worker.shutdownNow()
-
-            // Revoked old credential fails fresh connection; rotated pool serves within 12.
-            shouldThrow<SQLException> {
-                store1.reader.useSecret { u, p -> DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, u, p).close() }
-            }
-            it.reservedCapacity() shouldBe 12
-            it.withConnection(store1.tuple.bindingId, StoreRole.READER) { db ->
-                db.prepareStatement("SELECT 1").use { st -> st.executeQuery().use { rs -> rs.next() shouldBe true } }
-            }
-            rotReader.close()
-            rotWriter.close()
+            verifyRotateUnderLoad(it, store1)
         }
+    }
+
+    private fun verifyRotateUnderLoad(
+        pools: PagesContentStorePools,
+        store1: ProvisionedStore,
+    ) {
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val activeRead =
+            worker.submit {
+                pools.withConnection(store1.tuple.bindingId, StoreRole.READER) { db ->
+                    held.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    db.prepareStatement("SELECT 1").use { st -> st.executeQuery().use { rs -> rs.next() } }
+                }
+            }
+        held.await(5, TimeUnit.SECONDS) shouldBe true
+
+        val newReaderPass = "rot_reader_${UUID.randomUUID().toString().take(8)}"
+        val newWriterPass = "rot_writer_${UUID.randomUUID().toString().take(8)}"
+        SharedPostgres.ownerJdbc.execute("""ALTER ROLE "${store1.reader.username}" PASSWORD '$newReaderPass'""")
+        SharedPostgres.ownerJdbc.execute("""ALTER ROLE "${store1.writer.username}" PASSWORD '$newWriterPass'""")
+        val rotReader = StoreLogin(store1.reader.username, newReaderPass.toCharArray())
+        val rotWriter = StoreLogin(store1.writer.username, newWriterPass.toCharArray())
+
+        val rotateTask =
+            Executors.newSingleThreadExecutor().submit {
+                pools.rotate(store1.tuple, 2L, fleet, rotReader, rotWriter)
+            }
+        Thread.sleep(100)
+        release.countDown()
+        activeRead.get(5, TimeUnit.SECONDS)
+        rotateTask.get(10, TimeUnit.SECONDS)
+        worker.shutdownNow()
+
+        shouldThrow<SQLException> {
+            store1.reader.useSecret { u, p -> DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, u, p).close() }
+        }
+        pools.reservedCapacity() shouldBe 12
+        pools.withConnection(store1.tuple.bindingId, StoreRole.READER) { db ->
+            db.prepareStatement("SELECT 1").use { st -> st.executeQuery().use { rs -> rs.next() shouldBe true } }
+        }
+        rotReader.close()
+        rotWriter.close()
     }
 
     @Test
@@ -266,7 +271,12 @@ class PagesContentStorePoolsPostgresTest {
             store.tuple.copy(
                 target =
                     PhysicalTarget(
-                        WitnessLocation.Postgres("127.0.0.1", unusedPort, store.tuple.target.server.database, store.tuple.target.server.schema),
+                        WitnessLocation.Postgres(
+                            "127.0.0.1",
+                            unusedPort,
+                            store.tuple.target.server.database,
+                            store.tuple.target.server.schema,
+                        ),
                         store.tuple.target.systemIdentifier,
                     ),
             )
@@ -337,20 +347,30 @@ class PagesContentStorePoolsPostgresTest {
         val installation = UUID.randomUUID()
         val store = provisionStore(installation, "a1sql")
         val schema = store.tuple.target.server.schema
+        verifyReaderSqlConfinement(store, schema)
+        verifyOutsiderIdentityDenied(schema)
+        verifyWriterDdlAndCreateReceipts(store, schema)
+    }
 
-        // Reader selects both views; denied on all 6 base tables and DML.
+    private fun verifyReaderSqlConfinement(
+        store: ProvisionedStore,
+        schema: String,
+    ) {
         store.reader.useSecret { u, p ->
             DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, u, p).use { db ->
-                db.prepareStatement("SELECT count(*) FROM ${ContentStoreContract.qualified(schema, ContentStoreContract.PUBLISHED_VIEW)}").use {
+                val pubView = ContentStoreContract.qualified(schema, ContentStoreContract.PUBLISHED_VIEW)
+                db.prepareStatement("SELECT count(*) FROM $pubView").use {
                     it.executeQuery().use { rs -> rs.next() shouldBe true }
                 }
-                db.prepareStatement("SELECT workspace_id FROM ${ContentStoreContract.qualified(schema, ContentStoreContract.MARKER_VIEW)}").use {
+                val markerView = ContentStoreContract.qualified(schema, ContentStoreContract.MARKER_VIEW)
+                db.prepareStatement("SELECT workspace_id FROM $markerView").use {
                     it.executeQuery().use { rs ->
                         rs.next() shouldBe true
                         rs.getObject(1, UUID::class.java) shouldBe store.tuple.workspaceId
                     }
                 }
-                db.prepareStatement("SELECT ${ContentStoreContract.qualified(schema, ContentStoreContract.IDENTITY_FUNCTION)}()").use {
+                val idFn = ContentStoreContract.qualified(schema, ContentStoreContract.IDENTITY_FUNCTION)
+                db.prepareStatement("SELECT $idFn()").use {
                     it.executeQuery().use { rs ->
                         rs.next() shouldBe true
                         rs.getString(1) shouldBe store.tuple.target.systemIdentifier
@@ -365,8 +385,9 @@ class PagesContentStorePoolsPostgresTest {
                 }
             }
         }
+    }
 
-        // Unrelated sibling/PUBLIC login cannot call system_identifier even with schema USAGE.
+    private fun verifyOutsiderIdentityDenied(schema: String) {
         val outsider = "dp_p4_outsider_${UUID.randomUUID().toString().take(8)}"
         createdRoles.add(outsider)
         SharedPostgres.ownerJdbc.execute("""CREATE ROLE "$outsider" LOGIN PASSWORD 'outpass'""")
@@ -380,15 +401,17 @@ class PagesContentStorePoolsPostgresTest {
                 }
             err.sqlState shouldBe "42501"
         }
+    }
 
-        // Writer can insert records and 6-part create receipts (unique across channel_actor_revision, NOT NULL), denied CREATE/ALTER TABLE.
+    private fun verifyWriterDdlAndCreateReceipts(
+        store: ProvisionedStore,
+        schema: String,
+    ) {
         store.writer.useSecret { u, p ->
             DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, u, p).use { db ->
-                val ddlErr =
-                    shouldThrow<SQLException> {
-                        db.prepareStatement("""CREATE TABLE "$schema".forbid (id int)""").use { it.execute() }
-                    }
-                ddlErr.sqlState shouldBe "42501"
+                shouldThrow<SQLException> {
+                    db.prepareStatement("""CREATE TABLE "$schema".forbid (id int)""").use { it.execute() }
+                }.sqlState shouldBe "42501"
 
                 val siteId = UUID.randomUUID()
                 val journal = ContentStoreJournal(db, schema)
@@ -397,8 +420,8 @@ class PagesContentStorePoolsPostgresTest {
                     channels.map { ch ->
                         val recId = UUID.randomUUID()
                         seedRecord(db, schema, recId, siteId)
-                        val digest = "a".repeat(64)
-                        val cr = ContentCreateReceipt(store.tuple.bindingId, siteId, "faq", "actor-1", ch, "idem-1", digest, recId, 1L)
+                        val cr =
+                            ContentCreateReceipt(store.tuple.bindingId, siteId, "faq", "actor-1", ch, "idem-1", "a".repeat(64), recId, 1L)
                         journal.insertCreateReceipt(cr)
                         cr
                     }
@@ -412,17 +435,16 @@ class PagesContentStorePoolsPostgresTest {
                         expected.idempotencyKey,
                     ) shouldBe expected
                 }
-                // Duplicate 6-part key rejected (23505).
                 val dupRec = UUID.randomUUID()
                 seedRecord(db, schema, dupRec, siteId)
                 shouldThrow<SQLException> {
                     journal.insertCreateReceipt(records.first().copy(recordId = dupRec))
                 }.sqlState shouldBe "23505"
-                // NULL channel_actor_revision rejected (23502).
                 val nullSql =
                     """
                     INSERT INTO ${ContentStoreContract.qualified(schema, "content_create_requests")}
-                    (binding_id, site_id, record_type, stable_actor, channel_actor_revision, idempotency_key, command_digest, record_id, original_revision)
+                    (binding_id, site_id, record_type, stable_actor, channel_actor_revision, idempotency_key,
+                     command_digest, record_id, original_revision)
                     VALUES (?, ?, 'faq', 'actor-1', NULL, 'idem-2', '${"b".repeat(64)}', ?, 1)
                     """.trimIndent()
                 shouldThrow<SQLException> {
@@ -443,7 +465,9 @@ class PagesContentStorePoolsPostgresTest {
         val store = provisionStore(installation, "d5ver")
         val schema = store.tuple.target.server.schema
         // Mutate schema_version check and value to 2 (unsupported by released content-store=[1,1]).
-        SharedPostgres.ownerJdbc.execute("""ALTER TABLE "$schema".content_store_state DROP CONSTRAINT content_store_state_schema_version_check""")
+        SharedPostgres.ownerJdbc.execute(
+            """ALTER TABLE "$schema".content_store_state DROP CONSTRAINT content_store_state_schema_version_check""",
+        )
         SharedPostgres.ownerJdbc.execute("""UPDATE "$schema".content_store_state SET schema_version = 2""")
 
         PagesContentStorePools(connectionLimit = 6, defaultDeadlineMs = 500).use { pools ->
@@ -613,7 +637,8 @@ class PagesContentStorePoolsPostgresTest {
             conn.createStatement().use { it.execute(rendered) }
         }
 
-        val sysId = checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
+        val sysId =
+            checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
         val server = WitnessLocation.Postgres(SharedPostgres.postgres.host, SharedPostgres.postgres.firstMappedPort, dbName, schema)
         val tuple = BindingTuple(installation, workspaceId, bindingId, PhysicalTarget(server, sysId))
         return ProvisionedStore(tuple, StoreLogin(reader, rdrPass.toCharArray()), StoreLogin(writer, wtrPass.toCharArray()))

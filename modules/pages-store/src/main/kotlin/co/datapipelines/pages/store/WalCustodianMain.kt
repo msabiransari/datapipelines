@@ -66,7 +66,12 @@ object WalCustodianMain {
             val oneShot = env["DP_PAGES_WAL_ONESHOT"] == "true"
             BackupCommand.openArchiveStore(profile, mounts).use { archive ->
                 sources.forEach { src ->
-                    ensureReplicationSlot(src, "dp_pages_${profile.installation.toString().replace("-", "").take(12)}")
+                    val suffix =
+                        profile.installation
+                            .toString()
+                            .replace("-", "")
+                            .take(SLOT_SUFFIX_LENGTH)
+                    ensureReplicationSlot(src, "dp_pages_$suffix")
                 }
                 if (oneShot) {
                     uploadCompletedWal(spoolDir, archive, cycleBudget)
@@ -112,54 +117,48 @@ object WalCustodianMain {
     private fun readSystemIdentifier(
         endpoint: WitnessLocation.Postgres,
         login: DatabaseLogin,
-    ): String =
-        PGSimpleDataSource()
-            .apply {
-                serverNames = arrayOf(endpoint.host)
-                portNumbers = intArrayOf(endpoint.port)
-                databaseName = endpoint.database
-                user = login.username
-                password = login.password
-                connectTimeout = 5
-                socketTimeout = 5
-            }.connection
-            .use { db ->
-                db.prepareStatement("SELECT system_identifier::text FROM pg_catalog.pg_control_system()").use { st ->
-                    st.executeQuery().use { rs ->
-                        if (!rs.next()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                        rs.getString(1)
-                    }
-                }
+    ): String = openDataSource(endpoint, login).connection.use(::querySystemIdentifier)
+
+    private fun querySystemIdentifier(db: java.sql.Connection): String =
+        db.prepareStatement("SELECT system_identifier::text FROM pg_catalog.pg_control_system()").use { st ->
+            st.executeQuery().use { rs ->
+                if (!rs.next()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+                rs.getString(1)
             }
+        }
 
     private fun ensureReplicationSlot(
         source: PhysicalSource,
         slotName: String,
     ) {
-        PGSimpleDataSource()
-            .apply {
-                serverNames = arrayOf(source.endpoint.host)
-                portNumbers = intArrayOf(source.endpoint.port)
-                databaseName = source.endpoint.database
-                user = source.login.username
-                password = source.login.password
-                connectTimeout = 5
-                socketTimeout = 5
-            }.connection
-            .use { db ->
-                val exists =
-                    db.prepareStatement("SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = ?").use { st ->
-                        st.setString(1, slotName)
-                        st.executeQuery().use { it.next() }
-                    }
-                if (!exists) {
-                    db.prepareStatement("SELECT pg_catalog.pg_create_physical_replication_slot(?, true)").use { st ->
-                        st.setString(1, slotName)
-                        st.executeQuery().close()
-                    }
+        openDataSource(source.endpoint, source.login).connection.use { db ->
+            val exists =
+                db.prepareStatement("SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = ?").use { st ->
+                    st.setString(1, slotName)
+                    st.executeQuery().use { it.next() }
+                }
+            if (!exists) {
+                db.prepareStatement("SELECT pg_catalog.pg_create_physical_replication_slot(?, true)").use { st ->
+                    st.setString(1, slotName)
+                    st.executeQuery().close()
                 }
             }
+        }
     }
+
+    private fun openDataSource(
+        endpoint: WitnessLocation.Postgres,
+        login: DatabaseLogin,
+    ): PGSimpleDataSource =
+        PGSimpleDataSource().apply {
+            serverNames = arrayOf(endpoint.host)
+            portNumbers = intArrayOf(endpoint.port)
+            databaseName = endpoint.database
+            user = login.username
+            password = login.password
+            connectTimeout = DB_TIMEOUT_SECONDS
+            socketTimeout = DB_TIMEOUT_SECONDS
+        }
 
     private fun runSupervisionLoop(
         sources: List<PhysicalSource>,
@@ -192,12 +191,16 @@ object WalCustodianMain {
             while (!Thread.currentThread().isInterrupted) {
                 if (processes.any { !it.isAlive }) throw StoreRefusal(StoreFailure.UNAVAILABLE)
                 uploadCompletedWal(spoolDir, archive, cycleBudget)
-                Thread.sleep(1_000L)
+                Thread.sleep(SUPERVISION_POLL_MS)
             }
         } finally {
             processes.forEach { runCatching { it.destroyForcibly() } }
         }
     }
+
+    private const val SLOT_SUFFIX_LENGTH = 12
+    private const val DB_TIMEOUT_SECONDS = 5
+    private const val SUPERVISION_POLL_MS = 1_000L
 
     private fun uploadCompletedWal(
         spoolDir: Path,

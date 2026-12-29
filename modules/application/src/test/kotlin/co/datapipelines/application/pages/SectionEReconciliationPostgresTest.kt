@@ -108,26 +108,32 @@ class SectionEReconciliationPostgresTest {
     @EnumSource(Backend::class)
     fun `Test 3(i) monotone lattice, paused C9 timeout late commit and abort, withdrawn C2, and C8 refusals`(backend: Backend) {
         val fx = setupWitness(backend, "t3i")
-        val ws = seedWorkspace(fx.identity.installation)
+        val ws = seedWorkspace()
         val site = seedSite(ws, revision = 5L)
         val scope = ContinuityScope(fx.identity.installation, ws)
 
         val joined = fx.custodyAuthority.join(fx.custodyAuthority.observe(scope))
         seedContinuity(fx.identity.installation, ws, checkNotNull(joined.markers).metadata)
         val held = fx.custodyAuthority.close(joined)
-
         val e1 = UUID.randomUUID()
         fx.custodyWriter.recordReport(reportRequest(held.deployment, e1, ws, held, manifest = "1".repeat(64)))
 
-        // Late-commit history: pause C9 consume so caller times out (503) while pre-commit readback is (1,0,0),
-        // then let C9 commit -> retry with withdrawn authority gives 403 (0 witness calls), then admitted retry gives (1,1,1).
         val decision = AtomicReference(ReconcileAuthority.Decision.ADMINISTRATOR)
+        verifyLateCommitAndC2C8(fx, scope, site, e1, decision)
+        verifyAbortC9AndPreR4Supersession(fx, scope, ws, site, decision)
+    }
+
+    private fun verifyLateCommitAndC2C8(
+        fx: WitnessFx,
+        scope: ContinuityScope,
+        site: UUID,
+        e1: UUID,
+        decision: AtomicReference<ReconcileAuthority.Decision>,
+    ) {
         val witnessCalls = AtomicInteger(0)
         val enteredC9 = CountDownLatch(1)
         val releaseC9 = CountDownLatch(1)
         val pauseConsume = AtomicBoolean(true)
-        val commitAfterPause = AtomicBoolean(true)
-
         val gatedPort =
             object : WitnessReconciliationPort by fx.runtimePort {
                 override fun findReport(evidenceId: UUID): WitnessReportRecord? {
@@ -142,52 +148,58 @@ class SectionEReconciliationPostgresTest {
                     if (pauseConsume.compareAndSet(true, false)) {
                         enteredC9.countDown()
                         releaseC9.await(5, TimeUnit.SECONDS)
-                        if (commitAfterPause.get()) {
-                            fx.runtimePort.consumeReport(evidenceId, operationId)
-                        }
+                        fx.runtimePort.consumeReport(evidenceId, operationId)
                         throw WitnessUnavailableException("simulated C9 timeout")
                     }
                     fx.runtimePort.consumeReport(evidenceId, operationId)
                 }
             }
-
         val recon = buildReconciliation(fx, gatedPort, decision)
         val bg = Executors.newSingleThreadExecutor()
-        val firstCall =
-            bg.submit<DatapipelinesException> {
-                shouldThrow<DatapipelinesException> { recon.reconcile(site, 5L, e1) }
-            }
-        enteredC9.await(30, TimeUnit.SECONDS) shouldBe true
-        // Before C9 commits: durable state is (1, 0, 0).
-        val opBound = fx.runtimePort.pendingOperation(e1).shouldNotBeNull()
-        fx.runtimePort.findReport(e1).shouldNotBeNull().consumedBy.shouldBeNull()
-        fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.HELD
+        try {
+            val firstCall = bg.submit<DatapipelinesException> { shouldThrow { recon.reconcile(site, 5L, e1) } }
+            enteredC9.await(30, TimeUnit.SECONDS) shouldBe true
+            val opBound = fx.runtimePort.pendingOperation(e1).shouldNotBeNull()
+            fx.runtimePort
+                .findReport(e1)
+                .shouldNotBeNull()
+                .consumedBy
+                .shouldBeNull()
+            fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.HELD
 
-        // Let C9 commit late; first caller still sees 503.
-        releaseC9.countDown()
-        firstCall.get(30, TimeUnit.SECONDS).code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-        fx.runtimePort.findReport(e1).shouldNotBeNull().consumedBy shouldBe opBound
+            releaseC9.countDown()
+            firstCall.get(30, TimeUnit.SECONDS).code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            fx.runtimePort
+                .findReport(e1)
+                .shouldNotBeNull()
+                .consumedBy shouldBe opBound
 
-        // Withdraw ReconcileAuthority -> C2 returns 403 with 0 witness calls.
-        decision.set(ReconcileAuthority.Decision.NOT_ADMINISTRATOR)
-        val callsBefore = witnessCalls.get()
-        shouldThrow<DatapipelinesException> { recon.reconcile(site, 5L, e1) }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
-        witnessCalls.get() shouldBe callsBefore
+            decision.set(ReconcileAuthority.Decision.NOT_ADMINISTRATOR)
+            val callsBefore = witnessCalls.get()
+            shouldThrow<DatapipelinesException> { recon.reconcile(site, 5L, e1) }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
+            witnessCalls.get() shouldBe callsBefore
 
-        // Consumed (1,1,0) retry failing at C8 (wrong revision mutated between C4 and C8) stays (1,1,0) with 0 releases.
-        decision.set(ReconcileAuthority.Decision.ADMINISTRATOR)
-        val c8Recon = buildReconciliation(fx, fx.runtimePort, decision)
-        metaJdbc.update("UPDATE sites SET revision = 6 WHERE id = ?", site)
-        shouldThrow<DatapipelinesException> { c8Recon.reconcile(site, 5L, e1) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
-        fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.HELD
-        metaJdbc.update("UPDATE sites SET revision = 5 WHERE id = ?", site)
+            decision.set(ReconcileAuthority.Decision.ADMINISTRATOR)
+            val c8Recon = buildReconciliation(fx, fx.runtimePort, decision)
+            metaJdbc.update("UPDATE sites SET revision = 6 WHERE id = ?", site)
+            shouldThrow<DatapipelinesException> { c8Recon.reconcile(site, 5L, e1) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+            fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.HELD
+            metaJdbc.update("UPDATE sites SET revision = 5 WHERE id = ?", site)
 
-        // Admitted retry finishes (1,1,1) with same opBound.
-        val done = c8Recon.reconcile(site, 5L, e1)
-        done.operationId shouldBe opBound
-        fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.READY
+            c8Recon.reconcile(site, 5L, e1).operationId shouldBe opBound
+            fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.READY
+        } finally {
+            bg.shutdownNow()
+        }
+    }
 
-        // Now run abort-C9 history on a fresh hold of the same workspace.
+    private fun verifyAbortC9AndPreR4Supersession(
+        fx: WitnessFx,
+        scope: ContinuityScope,
+        ws: UUID,
+        site: UUID,
+        decision: AtomicReference<ReconcileAuthority.Decision>,
+    ) {
         val held2 = fx.custodyAuthority.close(fx.custodyAuthority.observe(scope))
         val e2 = UUID.randomUUID()
         fx.custodyWriter.recordReport(reportRequest(held2.deployment, e2, ws, held2, manifest = "2".repeat(64)))
@@ -199,25 +211,25 @@ class SectionEReconciliationPostgresTest {
                     evidenceId: UUID,
                     operationId: UUID,
                 ) {
-                    if (tripped.compareAndSet(false, true)) {
-                        throw WitnessUnavailableException("simulated C9 abort before commit")
-                    }
+                    if (tripped.compareAndSet(false, true)) throw WitnessUnavailableException("simulated C9 abort before commit")
                     fx.runtimePort.consumeReport(evidenceId, operationId)
                 }
             }
         val abortRecon = buildReconciliation(fx, abortPort, decision)
         shouldThrow<DatapipelinesException> { abortRecon.reconcile(site, 5L, e2) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         val op2 = fx.runtimePort.pendingOperation(e2).shouldNotBeNull()
-        fx.runtimePort.findReport(e2).shouldNotBeNull().consumedBy.shouldBeNull()
-        // Pre-R4 supersession after R2 -> C3(d) 409 keeping (1,0,0) on e2.
+        fx.runtimePort
+            .findReport(e2)
+            .shouldNotBeNull()
+            .consumedBy
+            .shouldBeNull()
+
         val e2Sup = UUID.randomUUID()
         fx.custodyWriter.recordReport(reportRequest(held2.deployment, e2Sup, ws, held2, manifest = "3".repeat(64)))
         shouldThrow<DatapipelinesException> { abortRecon.reconcile(site, 5L, e2) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         fx.runtimePort.pendingOperation(e2) shouldBe op2
-        // Retry with live e2Sup succeeds cleanly -> (1,1,1).
         abortRecon.reconcile(site, 5L, e2Sup).workspaceId shouldBe ws
         fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.READY
-        bg.shutdownNow()
     }
 
     @ParameterizedTest
@@ -226,8 +238,8 @@ class SectionEReconciliationPostgresTest {
         backend: Backend,
     ) {
         val fx = setupWitness(backend, "t3ii")
-        val wsA = seedWorkspace(fx.identity.installation)
-        val wsB = seedWorkspace(fx.identity.installation)
+        val wsA = seedWorkspace()
+        val wsB = seedWorkspace()
         val siteA = seedSite(wsA, revision = 3L)
         val siteA2 = seedSite(wsA, revision = 3L)
         val siteB = seedSite(wsB, revision = 4L)
@@ -253,34 +265,38 @@ class SectionEReconciliationPostgresTest {
         val decision = AtomicReference(ReconcileAuthority.Decision.ADMINISTRATOR)
         val recon = buildReconciliation(fx, countingPort, decision)
 
-        // C1 on missing site -> 404 with 0 witness/find calls.
+        val eA = verifyC3PreFindAndPostRows(fx, scopeA, wsA, siteA, eB, recon, findCalls)
+        verifySiblingAndTwoPeerC10Race(fx, scopeA, scopeB, siteA, siteA2, siteB, eA, decision, recon)
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyC3PreFindAndPostRows(
+        fx: WitnessFx,
+        scopeA: ContinuityScope,
+        wsA: UUID,
+        siteA: UUID,
+        eB: UUID,
+        recon: SiteReconciliation,
+        findCalls: AtomicInteger,
+    ): UUID {
         shouldThrow<DatapipelinesException> { recon.reconcile(UUID.randomUUID(), 1L, eB) }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
         findCalls.get() shouldBe 0
-
-        // C3(b): READY -> 409 pre-find (0 find calls).
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, eB) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         findCalls.get() shouldBe 0
 
-        // C3(b): PENDING (unsettled reserve) -> 409 pre-find (0 find calls).
         val freshA = fx.runtimeAuthority.observe(scopeA)
         val metaA = checkNotNull(freshA.markers).metadata
         val pendingA =
-            fx.runtimeAuthority.reserve(
-                freshA,
-                UUID.randomUUID(),
-                ParticipantMarkers(metaA.copy(committedSequence = 1, epoch = 1), null),
-            )
+            fx.runtimeAuthority.reserve(freshA, UUID.randomUUID(), ParticipantMarkers(metaA.copy(committedSequence = 1, epoch = 1), null))
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, eB) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         findCalls.get() shouldBe 0
 
-        // C3(c) / POST Row 3: HELD && pending != null -> 503 pre-find (0 find calls) for absent E AND live foreign E_B!
         val heldUnsettledA = fx.custodyAuthority.close(fx.custodyAuthority.observe(scopeA))
         heldUnsettledA.pending.shouldNotBeNull()
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, UUID.randomUUID()) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, eB) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         findCalls.get() shouldBe 0
 
-        // Settle A's pending reservation so A is settled-held.
         val settledHeldA =
             fx.runtimeAuthority.settle(
                 heldUnsettledA,
@@ -291,15 +307,28 @@ class SectionEReconciliationPostgresTest {
         val eA = UUID.randomUUID()
         fx.custodyWriter.recordReport(reportRequest(settledHeldA.deployment, eA, wsA, settledHeldA, manifest = "a".repeat(64)))
 
-        // POST Row 6: A settled-held with absent E vs live foreign E_B -> identical 409, 1 find call each, 0 B mutations.
         findCalls.set(0)
-        shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, UUID.randomUUID()) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, UUID.randomUUID()) }.code shouldBe
+            PagesErrorCodes.PAGE_RECOVERY_HOLD
         findCalls.get() shouldBe 1
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 3L, eB) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         findCalls.get() shouldBe 2
         fx.runtimePort.pendingOperation(eB).shouldBeNull()
+        return eA
+    }
 
-        // Bind R2[eA] on siteA, then test sibling siteA2 -> C7 409, and stale rev -> C4 409 page.conflict keeping R2[eA].
+    @Suppress("LongParameterList")
+    private fun verifySiblingAndTwoPeerC10Race(
+        fx: WitnessFx,
+        scopeA: ContinuityScope,
+        scopeB: ContinuityScope,
+        siteA: UUID,
+        siteA2: UUID,
+        siteB: UUID,
+        eA: UUID,
+        decision: AtomicReference<ReconcileAuthority.Decision>,
+        recon: SiteReconciliation,
+    ) {
         val repA = fx.runtimePort.findReport(eA).shouldNotBeNull()
         val opA = UUID.randomUUID()
         fx.runtimePort.beginReconciliation(repA, siteA, 3L, opA) shouldBe opA
@@ -307,7 +336,6 @@ class SectionEReconciliationPostgresTest {
         shouldThrow<DatapipelinesException> { recon.reconcile(siteA, 99L, eA) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         fx.runtimePort.pendingOperation(eA) shouldBe opA
 
-        // Consume eA so both peers are past C9 -> two-peer C10 race (Plant 10a): one Result winner, one 409 loser.
         fx.runtimePort.consumeReport(eA, opA)
         val preAppendUnavailable =
             object : WitnessReconciliationPort by fx.runtimePort {
@@ -322,7 +350,6 @@ class SectionEReconciliationPostgresTest {
         }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         fx.runtimeAuthority.observe(scopeA).state shouldBe WorkspacePrefix.State.HELD
 
-        // Inject a subsequent HOLD between J commit and :106 replay (Plant 10b): winner still returns Result!
         val holdAfterReleasePort =
             object : WitnessReconciliationPort by fx.runtimePort {
                 override fun reconciledRelease(
@@ -337,13 +364,14 @@ class SectionEReconciliationPostgresTest {
             }
         val winner = buildReconciliation(fx, holdAfterReleasePort, decision).reconcile(siteA, 3L, eA)
         winner.operationId shouldBe opA
-        val opView = fx.runtimePort.operationView(operationId = opA).shouldNotBeNull()
-        opView.releasedAtSequence.shouldNotBeNull()
-        // Loser attempting C10 after winner committed gets 409 (Plant 10a).
+        fx.runtimePort
+            .operationView(operationId = opA)
+            .shouldNotBeNull()
+            .releasedAtSequence
+            .shouldNotBeNull()
         shouldThrow<DatapipelinesException> {
             buildReconciliation(fx, fx.runtimePort, decision).reconcile(siteA, 3L, eA)
         }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
-        // Ensure siteB was untouched.
         fx.runtimeAuthority.observe(scopeB).state shouldBe WorkspacePrefix.State.HELD
         metaJdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteB) shouldBe 4L
     }
@@ -352,38 +380,15 @@ class SectionEReconciliationPostgresTest {
     @EnumSource(Backend::class)
     fun `Test 3(iv) activeParticipants B 519 A-detach-rebind-B opens 0 A conns and separates C6 vs C8 mismatch`(backend: Backend) {
         val fx = setupWitness(backend, "t3iv")
-        val ws = seedWorkspace(fx.identity.installation)
+        val ws = seedWorkspace()
         val site = seedSite(ws, revision = 2L)
         val scope = ContinuityScope(fx.identity.installation, ws)
         val retiredA = UUID.randomUUID()
         val activeB = UUID.randomUUID()
 
-        val joined = fx.custodyAuthority.join(fx.custodyAuthority.observe(scope))
-        val m0 = checkNotNull(joined.markers).metadata
-        val boundMeta = m0.copy(committedSequence = 1, epoch = 1, store = StoreParticipant(activeB, 2L))
-        val boundContent = ContentMarker(scope, StoreParticipant(activeB, 2L), 1L, 1L)
-        val boundTarget = ParticipantMarkers(boundMeta, boundContent)
-        val boundRes = fx.runtimeAuthority.reserve(joined, UUID.randomUUID(), boundTarget)
-        fx.runtimeAuthority.settle(
-            fx.runtimeAuthority.observe(scope),
-            WorkspaceReceipt(boundRes.operationId, boundMeta, OperationOutcome.COMMITTED),
-            boundTarget,
-        )
-        seedActiveStore(ws, activeB, epoch = 1L)
-        seedContinuity(fx.identity.installation, ws, boundMeta)
-        val held = fx.custodyAuthority.close(fx.custodyAuthority.observe(scope))
-
-        val participants =
-            listOf(
-                ReportParticipant("metadata", null, 0L, activeAtHold = true),
-                ReportParticipant("content", retiredA, 1L, activeAtHold = false),
-                ReportParticipant("content", activeB, 2L, activeAtHold = true),
-            )
-        val eId = UUID.randomUUID()
-        fx.custodyWriter.recordReport(reportRequest(held.deployment, eId, ws, held, participants = participants))
-
+        val eId = prepareBoundHoldWithRetiredA(fx, scope, ws, retiredA, activeB)
         val probedBindings = mutableListOf<UUID>()
-        val liveContentEpoch = AtomicReference(99L) // mismatch first -> C6 refuses at (0,0,0) (Plant 9a)!
+        val liveContentEpoch = AtomicReference(99L)
         val probe =
             ContentMarkerProbe { _, bindingId ->
                 probedBindings.add(bindingId)
@@ -392,12 +397,10 @@ class SectionEReconciliationPostgresTest {
         val decision = AtomicReference(ReconcileAuthority.Decision.ADMINISTRATOR)
         val recon = buildReconciliation(fx, fx.runtimePort, decision, probe)
 
-        // C6 mismatch refuses with 409 BEFORE begin -> 0 R2 writes, and 0 probes to retiredA!
         shouldThrow<DatapipelinesException> { recon.reconcile(site, 2L, eId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         fx.runtimePort.pendingOperation(eId).shouldBeNull()
         probedBindings shouldBe listOf(activeB)
 
-        // C8 mismatch (flip epoch after C7 begin): C7 binds R2, then C8 refuses at (1,0,0) with 0 R4/J (Plant 9b).
         val flipAfterBeginPort =
             object : WitnessReconciliationPort by fx.runtimePort {
                 override fun beginReconciliation(
@@ -417,12 +420,14 @@ class SectionEReconciliationPostgresTest {
             buildReconciliation(fx, flipAfterBeginPort, decision, probe).reconcile(site, 2L, eId)
         }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
         fx.runtimePort.pendingOperation(eId).shouldNotBeNull()
-        fx.runtimePort.findReport(eId).shouldNotBeNull().consumedBy.shouldBeNull()
+        fx.runtimePort
+            .findReport(eId)
+            .shouldNotBeNull()
+            .consumedBy
+            .shouldBeNull()
         probedBindings.all { it == activeB } shouldBe true
 
-        // Restore liveContentEpoch = 1L -> completes cleanly with 0 probes to retiredA.
         liveContentEpoch.set(1L)
-        // Plant 9b: active B's site_content_stores.epoch differs from held content epoch -> C6/C8 refuses 409!
         val origEpoch = metaJdbc.queryForObject("SELECT epoch FROM site_content_stores WHERE binding_id = ?", Long::class.java, activeB)
         metaJdbc.update("UPDATE site_content_stores SET epoch = 99 WHERE binding_id = ?", activeB)
         shouldThrow<DatapipelinesException> { recon.reconcile(site, 2L, eId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
@@ -434,9 +439,45 @@ class SectionEReconciliationPostgresTest {
         fx.runtimeAuthority.observe(scope).state shouldBe WorkspacePrefix.State.READY
     }
 
+    private fun prepareBoundHoldWithRetiredA(
+        fx: WitnessFx,
+        scope: ContinuityScope,
+        ws: UUID,
+        retiredA: UUID,
+        activeB: UUID,
+    ): UUID {
+        val joined = fx.custodyAuthority.join(fx.custodyAuthority.observe(scope))
+        val m0 = checkNotNull(joined.markers).metadata
+        val boundMeta = m0.copy(committedSequence = 1, epoch = 1, store = StoreParticipant(activeB, 2L))
+        val boundContent = ContentMarker(scope, StoreParticipant(activeB, 2L), 1L, 1L)
+        val boundTarget = ParticipantMarkers(boundMeta, boundContent)
+        val boundRes = fx.runtimeAuthority.reserve(joined, UUID.randomUUID(), boundTarget)
+        fx.runtimeAuthority.settle(
+            fx.runtimeAuthority.observe(scope),
+            WorkspaceReceipt(boundRes.operationId, boundMeta, OperationOutcome.COMMITTED),
+            boundTarget,
+        )
+        seedActiveStore(ws, activeB, epoch = 1L)
+        seedContinuity(fx.identity.installation, ws, boundMeta)
+        val held = fx.custodyAuthority.close(fx.custodyAuthority.observe(scope))
+        val participants =
+            listOf(
+                ReportParticipant("metadata", null, 0L, activeAtHold = true),
+                ReportParticipant("content", retiredA, 1L, activeAtHold = false),
+                ReportParticipant("content", activeB, 2L, activeAtHold = true),
+            )
+        val eId = UUID.randomUUID()
+        fx.custodyWriter.recordReport(reportRequest(held.deployment, eId, ws, held, participants = participants))
+        return eId
+    }
+
     @Test
     fun `Test 3(v) DirectoryTransitionWriter ordinary sock RPCs and Test 4(f) PG pre-ENROLL cutover (-1, NULL)`() {
-        // Part 1: real Unix domain socket ordinary.sock RPC round-trip via DirectoryTransitionWriter + DirectoryRuntime.
+        verifyOrdinarySockRpcs()
+        verifyPgPreEnrollCutover()
+    }
+
+    private fun verifyOrdinarySockRpcs() {
         val root = Files.createTempDirectory(Path.of("/tmp"), "dsw")
         try {
             Files.createFile(root.resolve("writer.lock"))
@@ -447,67 +488,67 @@ class SectionEReconciliationPostgresTest {
             ext.writeCutoverOnce(enrollHead)
             val auth = WorkspaceAuthority(dw)
             val ws = UUID.randomUUID()
-            val scope = ContinuityScope(identity.installation, ws)
-            val held = auth.close(auth.join(auth.observe(scope)))
+            val held = auth.close(auth.join(auth.observe(ContinuityScope(identity.installation, ws))))
             val eid = UUID.randomUUID()
             ext.recordReport(reportRequest(held.deployment, eid, ws, held))
 
             val currentUser = Files.getOwner(Path.of("/proc/self").toRealPath()).name
             val location = WitnessLocation.Directory(root)
             val exec = Executors.newSingleThreadExecutor()
-            // Plant 11b (Dir): servingUser == directory owner can write custody-v1 -> ordinary.sock refuses UNAVAILABLE!
-            DirectoryTransitionWriter(location, identity, currentUser).use { sameUserWriter ->
-                val t = exec.submit { runCatching { sameUserWriter.serveOne() } }
-                shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
-                t.get(5, TimeUnit.SECONDS)
+            try {
+                DirectoryTransitionWriter(location, identity, currentUser).use { sameUserWriter ->
+                    val t = exec.submit { runCatching { sameUserWriter.serveOne() } }
+                    shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
+                    t.get(5, TimeUnit.SECONDS)
+                }
+                val cutFile = root.resolve("custody-v1/cutover")
+                val writable =
+                    java.nio.file.attribute.PosixFilePermissions
+                        .fromString("rw-rw----")
+                val readOnly =
+                    java.nio.file.attribute.PosixFilePermissions
+                        .fromString("rw-r-----")
+                Files.setPosixFilePermissions(cutFile, writable)
+                DirectoryTransitionWriter(location, identity, "nobody").use { writableWriter ->
+                    val t = exec.submit { runCatching { writableWriter.serveOne() } }
+                    shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
+                    t.get(5, TimeUnit.SECONDS)
+                }
+                Files.setPosixFilePermissions(cutFile, readOnly)
+                DirectoryTransitionWriter(location, identity, "nobody").use { writer ->
+                    val serverTask = exec.submit { while (!Thread.currentThread().isInterrupted) runCatching { writer.serveOne() } }
+                    val runtime = DirectoryRuntime(location, identity)
+                    runtime.probeWriterProtocol() shouldBe 2
+                    shouldThrow<WitnessUnavailableException> { runtime.reconciliationPort().findReport(eid) }
+                    serverTask.cancel(true)
+                }
+            } finally {
+                exec.shutdownNow()
             }
-            // Plant 11b (Dir): group-writable custody-v1 file refuses UNAVAILABLE even with distinct servingUser!
-            val cutFile = root.resolve("custody-v1/cutover")
-            Files.setPosixFilePermissions(cutFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw----"))
-            DirectoryTransitionWriter(location, identity, "nobody").use { writableWriter ->
-                val t = exec.submit { runCatching { writableWriter.serveOne() } }
-                shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
-                t.get(5, TimeUnit.SECONDS)
-            }
-            Files.setPosixFilePermissions(cutFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"))
-
-            // Distinct servingUser != owner -> real ordinary.sock probe returns protocol version 2, while non-servingUser
-            // runtime write RPCs are rejected via SO_PEERCRED (D1b)!
-            DirectoryTransitionWriter(location, identity, "nobody").use { writer ->
-                val serverTask =
-                    exec.submit {
-                        while (!Thread.currentThread().isInterrupted) {
-                            runCatching { writer.serveOne() }
-                        }
-                    }
-                val runtime = DirectoryRuntime(location, identity)
-                runtime.probeWriterProtocol() shouldBe 2
-                shouldThrow<WitnessUnavailableException> { runtime.reconciliationPort().findReport(eid) }
-                serverTask.cancel(true)
-            }
-            exec.shutdownNow()
         } finally {
             root.toFile().deleteRecursively()
         }
+    }
 
-        // Part 2: Test 4(f) PG pre-ENROLL cutover == (-1, NULL): R1 at head.sequence passes, head.sequence + 1 refuses (Plant 14f).
+    private fun verifyPgPreEnrollCutover() {
         val preEnroll = setupPreEnrollPostgres("t4f")
         val preWs = UUID.randomUUID()
         val preScope = ContinuityScope(preEnroll.identity.installation, preWs)
         preEnroll.opExt.readCutover().sequence shouldBe -1L
-        preEnroll.opExt.readCutover().digest.shouldBeNull()
+        preEnroll.opExt
+            .readCutover()
+            .digest
+            .shouldBeNull()
         val preHeld = preEnroll.opAuth.close(preEnroll.opAuth.join(preEnroll.opAuth.observe(preScope)))
         val preEid = UUID.randomUUID()
         preEnroll.opExt.recordReport(reportRequest(preHeld.deployment, preEid, preWs, preHeld)) shouldBe preEid
         preEnroll.opExt.verifyConsistency() shouldBe true
 
-        // Plant R1.recorded_sequence = head.sequence + 1 as owner -> verifyConsistency() flips false & operationView refuses!
         DriverManager.getConnection(witnessPg.jdbcUrl, preEnroll.owner, preEnroll.pass).use { db ->
-            db.createStatement().use { st ->
-                st.executeUpdate(
-                    """UPDATE "${preEnroll.extSchema}".recovery_reports SET recorded_sequence = recorded_sequence + 1 WHERE evidence_id = '$preEid'""",
-                )
-            }
+            val sql =
+                """UPDATE "${preEnroll.extSchema}".recovery_reports """ +
+                    "SET recorded_sequence = recorded_sequence + 1 WHERE evidence_id = '$preEid'"
+            db.createStatement().use { st -> st.executeUpdate(sql) }
         }
         preEnroll.opExt.verifyConsistency() shouldBe false
         shouldThrow<WitnessUnavailableException> { preEnroll.rtExt.operationView(evidenceId = preEid) }
@@ -543,7 +584,7 @@ class SectionEReconciliationPostgresTest {
         )
     }
 
-    private fun seedWorkspace(installation: UUID): UUID {
+    private fun seedWorkspace(): UUID {
         val ws = UUID.randomUUID()
         createdWorkspaces.add(ws)
         metaJdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'SecE')", ws, "sece-$ws")
@@ -670,17 +711,25 @@ class SectionEReconciliationPostgresTest {
             }
 
             Backend.POSTGRES -> {
-                val (opBase, rtBase, opExt, rtExt) = provisionPgWitness(identity, tag, enrollFirst = true)
-                WitnessFx(identity, WorkspaceAuthority(opBase), WorkspaceAuthority(rtBase), opExt, rtExt)
+                val bundle = provisionPgWitness(identity, tag, enrollFirst = true)
+                WitnessFx(identity, WorkspaceAuthority(bundle.opBase), WorkspaceAuthority(bundle.rtBase), bundle.opExt, bundle.rtExt)
             }
         }
     }
 
     private fun setupPreEnrollPostgres(tag: String): PreEnrollPg {
         val identity = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
-        val (opBase, _, opExt, rtExt, owner, pass, extSchema) = provisionPgWitness(identity, tag, enrollFirst = false)
-        opBase.provision(1L, "enrolled".toByteArray())
-        return PreEnrollPg(identity, owner, pass, extSchema, WorkspaceAuthority(opBase), opExt, rtExt)
+        val bundle = provisionPgWitness(identity, tag, enrollFirst = false)
+        bundle.opBase.provision(1L, "enrolled".toByteArray())
+        return PreEnrollPg(
+            identity,
+            bundle.owner,
+            bundle.pass,
+            bundle.extSchema,
+            WorkspaceAuthority(bundle.opBase),
+            bundle.opExt,
+            bundle.rtExt,
+        )
     }
 
     private data class PgBundle(
@@ -706,14 +755,47 @@ class SectionEReconciliationPostgresTest {
         val pass = "pw_$suffix"
         createdSchemas.add(baseSchema)
         createdRoles.addAll(listOf(runtime, operator, owner))
+        bootstrapPgWitnessSchema(identity, baseSchema, owner, runtime, operator, pass)
 
-        val admin = witnessAdmin
+        val sysId =
+            checkNotNull(
+                witnessAdmin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java),
+            )
+        val metaSysId = if (sysId == "9999999999999999999") "9999999999999999998" else "9999999999999999999"
+        val loc = WitnessLocation.Postgres(witnessPg.host, witnessPg.firstMappedPort, witnessPg.databaseName, baseSchema)
+        val opDs = DriverManagerDataSource(witnessPg.jdbcUrl, operator, pass)
+        val rtDs = DriverManagerDataSource(witnessPg.jdbcUrl, runtime, pass)
+        val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, setOf(metaSysId))
+        val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, setOf(metaSysId))
+        val opBase = PostgresWitness(opDs, opPin)
+        val rtBase = PostgresWitness(rtDs, rtPin)
+        if (enrollFirst) opBase.provision(1L, "enrolled".toByteArray())
+        installPgCustodyExtension(owner, pass)
+        return PgBundle(
+            opBase,
+            rtBase,
+            PostgresCustodyExtension(opDs, opPin),
+            PostgresCustodyExtension(rtDs, rtPin),
+            owner,
+            pass,
+            "${baseSchema}_custody_v1",
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun bootstrapPgWitnessSchema(
+        identity: WitnessIdentity,
+        baseSchema: String,
+        owner: String,
+        runtime: String,
+        operator: String,
+        pass: String,
+    ) {
         val dbName = witnessPg.databaseName
-        admin.execute("""CREATE ROLE "$owner" LOGIN PASSWORD '$pass'""")
-        admin.execute("""CREATE ROLE "$runtime" LOGIN PASSWORD '$pass'""")
-        admin.execute("""CREATE ROLE "$operator" LOGIN PASSWORD '$pass'""")
-        admin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$owner"""")
-
+        witnessAdmin.execute("""CREATE ROLE "$owner" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""CREATE ROLE "$runtime" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""CREATE ROLE "$operator" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$owner"""")
         val bootSql =
             TestRepoFiles
                 .read("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql")
@@ -725,33 +807,28 @@ class SectionEReconciliationPostgresTest {
         DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
             db.createStatement().use { it.execute(bootSql) }
         }
-        val sysId = checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
-        val metaSysId = if (sysId == "9999999999999999999") "9999999999999999998" else "9999999999999999999"
-        val loc = WitnessLocation.Postgres(witnessPg.host, witnessPg.firstMappedPort, dbName, baseSchema)
-        val opDs = DriverManagerDataSource(witnessPg.jdbcUrl, operator, pass)
-        val rtDs = DriverManagerDataSource(witnessPg.jdbcUrl, runtime, pass)
-        val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, setOf(metaSysId))
-        val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, setOf(metaSysId))
-        val opBase = PostgresWitness(opDs, opPin)
-        val rtBase = PostgresWitness(rtDs, rtPin)
-        if (enrollFirst) opBase.provision(1L, "enrolled".toByteArray())
+    }
 
+    private fun installPgCustodyExtension(
+        owner: String,
+        pass: String,
+    ) {
         val installSql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/install.sql")
         val verifySql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql")
         DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
             db.autoCommit = false
+            var committed = false
             try {
                 db.createStatement().use { st ->
                     st.execute(installSql)
                     st.execute(verifySql)
                 }
                 db.commit()
-            } catch (ex: Throwable) {
-                runCatching { db.rollback() }
-                throw ex
+                committed = true
+            } finally {
+                if (!committed) runCatching { db.rollback() }
             }
         }
-        return PgBundle(opBase, rtBase, PostgresCustodyExtension(opDs, opPin), PostgresCustodyExtension(rtDs, rtPin), owner, pass, "${baseSchema}_custody_v1")
     }
 
     companion object {

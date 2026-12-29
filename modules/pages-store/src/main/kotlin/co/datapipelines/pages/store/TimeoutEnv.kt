@@ -17,10 +17,11 @@ internal object TimeoutEnv {
     fun parseUploadCycle(environment: Map<String, String>): Duration = parseSeconds(environment[UPLOAD_CYCLE_ENV])
 
     fun parseSeconds(raw: String?): Duration {
-        if (raw.isNullOrEmpty() || !ASCII_DIGITS.matches(raw)) throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        if (raw.length > 1 && raw[0] == '0') throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val seconds = raw.toLongOrNull() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        if (seconds !in 1L..Int.MAX_VALUE.toLong()) throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val validShape = !raw.isNullOrEmpty() && ASCII_DIGITS.matches(raw) && !(raw.length > 1 && raw[0] == '0')
+        val seconds = if (validShape) raw!!.toLongOrNull() else null
+        if (seconds == null || seconds !in 1L..Int.MAX_VALUE.toLong()) {
+            throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
         return Duration.ofSeconds(seconds)
     }
 }

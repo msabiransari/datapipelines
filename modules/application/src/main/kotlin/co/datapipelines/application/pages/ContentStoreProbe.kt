@@ -17,6 +17,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import java.net.URI
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.SQLException
 import java.util.Properties
 import java.util.UUID
 
@@ -29,6 +30,7 @@ import java.util.UUID
  */
 object ContentStoreProbe {
     /** Resolves and verifies the active current reservation tuple from the admission-verified registry copy. */
+    @Suppress("LongParameterList")
     fun requireReservedTuple(
         record: EnrollmentRecord,
         installationId: UUID,
@@ -66,7 +68,6 @@ object ContentStoreProbe {
     ): ContentStoreProbeResult {
         val supported = fleet.schemas["content-store"] ?: throw incompatible(tuple.bindingId, "content-store capability absent")
         val target = tuple.target
-        val scope = ContinuityScope(tuple.installationId, tuple.workspaceId)
         val participant = StoreParticipant(tuple.bindingId, generation)
 
         val readerObs =
@@ -114,7 +115,7 @@ object ContentStoreProbe {
             props.setProperty("connectTimeout", bounded)
             props.setProperty("socketTimeout", bounded)
             DriverManager.getConnection(jdbcUrl(server), props)
-        } catch (ex: Exception) {
+        } catch (ex: SQLException) {
             throw ContentStoreUnavailableException("Content store probe connection failed", ex)
         }
 
@@ -135,29 +136,39 @@ object ContentStoreProbe {
     ): CommonProbe {
         val schema = tuple.target.server.schema
         val actualUser = singleString(db, "SELECT current_user::text")
-        if (actualUser != expectedUser) throw ContentStoreUnavailableException("Unexpected database role identity")
+        requireAvailable(actualUser == expectedUser, "Unexpected database role identity")
 
         val fn = ContentStoreContract.qualified(schema, ContentStoreContract.IDENTITY_FUNCTION)
         val liveSystemId = singleString(db, "SELECT $fn()")
-        if (liveSystemId != tuple.target.systemIdentifier) {
-            throw ContentStoreUnavailableException("Live server system_identifier disagrees with enrollment reservation")
-        }
+        requireAvailable(
+            liveSystemId == tuple.target.systemIdentifier,
+            "Live server system_identifier disagrees with enrollment reservation",
+        )
+        return readAndValidateMarker(db, schema, tuple, participant, supportedSchemas, expectedChecksum)
+    }
 
+    @Suppress("LongParameterList")
+    private fun readAndValidateMarker(
+        db: Connection,
+        schema: String,
+        tuple: BindingTuple,
+        participant: StoreParticipant,
+        supportedSchemas: IntRange,
+        expectedChecksum: String?,
+    ): CommonProbe {
         val view = ContentStoreContract.qualified(schema, ContentStoreContract.MARKER_VIEW)
         val sql = "SELECT workspace_id, binding_id, schema_version, checksum, epoch, committed_sequence FROM $view"
         return db.prepareStatement(sql).use { st ->
             st.executeQuery().use { rs ->
-                if (!rs.next()) throw ContentStoreUnavailableException("Missing workspace marker row")
+                requireAvailable(rs.next(), "Missing workspace marker row")
                 val ws = rs.getObject("workspace_id", UUID::class.java)
                 val bid = rs.getObject("binding_id", UUID::class.java)
                 val version = rs.getInt("schema_version")
                 val checksum = rs.getString("checksum")
                 val epoch = rs.getLong("epoch")
                 val seq = rs.getLong("committed_sequence")
-                if (rs.next()) throw ContentStoreUnavailableException("Multiple workspace marker rows")
-                if (ws != tuple.workspaceId || bid != tuple.bindingId) {
-                    throw ContentStoreUnavailableException("Content marker identity mismatch")
-                }
+                requireAvailable(!rs.next(), "Multiple workspace marker rows")
+                requireAvailable(ws == tuple.workspaceId && bid == tuple.bindingId, "Content marker identity mismatch")
                 if (version !in supportedSchemas) {
                     throw incompatible(
                         tuple.bindingId,
@@ -165,13 +176,18 @@ object ContentStoreProbe {
                             "dp-pages-store migrate --binding ${tuple.bindingId} --migrator-secret-ref <ref>",
                     )
                 }
-                if (expectedChecksum != null && checksum != expectedChecksum) {
-                    throw ContentStoreUnavailableException("Content store checksum mismatch")
-                }
+                requireAvailable(expectedChecksum == null || checksum == expectedChecksum, "Content store checksum mismatch")
                 val marker = ContentMarker(ContinuityScope(tuple.installationId, tuple.workspaceId), participant, seq, epoch)
                 CommonProbe(version, checksum, marker)
             }
         }
+    }
+
+    private fun requireAvailable(
+        condition: Boolean,
+        message: String,
+    ) {
+        if (!condition) throw ContentStoreUnavailableException(message)
     }
 
     private fun verifyReaderConfinement(
@@ -219,20 +235,21 @@ object ContentStoreProbe {
              WHERE n.nspname = ? AND p.proname = ?
             """.trimIndent()
         db.prepareStatement(sql).use { st ->
-            st.setString(1, readerRole)
-            st.setString(2, schema)
-            st.setString(3, ContentStoreContract.IDENTITY_FUNCTION)
+            var idx = 1
+            st.setString(idx++, readerRole)
+            st.setString(idx++, schema)
+            st.setString(idx, ContentStoreContract.IDENTITY_FUNCTION)
             st.executeQuery().use { rs ->
-                if (!rs.next()) throw ContentStoreUnavailableException("Missing content store identity routine")
+                requireAvailable(rs.next(), "Missing content store identity routine")
                 val secDef = rs.getBoolean("prosecdef")
                 val owner = rs.getString("owner_name")
                 val pubExec = rs.getBoolean("pub_exec")
                 val readerExec = rs.getBoolean("reader_exec")
                 val config = (rs.getArray("proconfig")?.array as? Array<*>)?.map { it.toString() }.orEmpty()
                 val pinnedSearchPath = config.any { it.startsWith("search_path=") && "pg_catalog" in it }
-                if (!secDef || pubExec || !readerExec || !pinnedSearchPath || owner == readerRole || owner == writerRole) {
-                    throw ContentStoreUnavailableException("Content store identity routine metadata invalid")
-                }
+                val privilegesOk = secDef && !pubExec && readerExec && pinnedSearchPath
+                val ownerOk = owner != readerRole && owner != writerRole
+                requireAvailable(privilegesOk && ownerOk, "Content store identity routine metadata invalid")
             }
         }
     }

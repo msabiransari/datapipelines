@@ -100,41 +100,12 @@ class PagesContentStorePools(
             { t, g, f, r, w -> ContentStoreProbe.verify(t, g, f, r, w, expectedChecksum = expectedChecksum) },
     ): ContentStoreProbeResult {
         val bindingId = tuple.bindingId
-        val existing =
-            synchronized(lock) {
-                if (shutdown.get()) throw ContentStoreUnavailableException("Instance pools are shutting down")
-                val current = active[bindingId]
-                if (current != null) {
-                    if (current.tuple == tuple && current.generation == generation) return@synchronized current
-                    throw ContentStoreUnavailableException("Conflicting active binding state")
-                }
-                if (bindingId in provisional) throw ContentStoreUnavailableException("Binding attach already in progress")
-                val projected = (active.size + draining.size + provisional.size + 1) * GENERATION_CAPACITY
-                if (projected > connectionLimit) {
-                    throw ContentStoreUnavailableException("Instance connection-limit $connectionLimit exceeded ($projected)")
-                }
-                provisional.add(bindingId)
-                null
-            }
+        val existing = reserveAttachSlot(tuple, generation)
         if (existing != null) {
             return probe(tuple, generation, fleet, readerLogin, writerLogin)
         }
-        return try {
-            val verified = probe(tuple, generation, fleet, readerLogin, writerLogin)
-            val created = createGeneration(tuple, generation, readerLogin, writerLogin)
-            synchronized(lock) {
-                if (shutdown.get()) {
-                    provisional.remove(bindingId)
-                    created.closeNow()
-                    throw ContentStoreUnavailableException("Instance pools shut down during attach")
-                }
-                provisional.remove(bindingId)
-                active[bindingId] = created
-            }
-            verified
-        } catch (failure: Throwable) {
-            synchronized(lock) { provisional.remove(bindingId) }
-            throw failure
+        return installProvisional(bindingId, tuple, generation, readerLogin, writerLogin) {
+            probe(tuple, generation, fleet, readerLogin, writerLogin)
         }
     }
 
@@ -154,32 +125,76 @@ class PagesContentStorePools(
             { t, g, f, r, w -> ContentStoreProbe.verify(t, g, f, r, w) },
     ): ContentStoreProbeResult {
         val bindingId = tuple.bindingId
-        val retiring =
-            synchronized(lock) {
-                if (shutdown.get()) throw ContentStoreUnavailableException("Instance pools are shutting down")
-                val current = active.remove(bindingId) ?: throw ContentStoreUnavailableException("Binding not attached for rotation")
-                current.markDisposed()
-                draining.add(current)
-                current
-            }
+        val retiring = beginRetireForRotation(bindingId)
         drainAndClose(retiring, handoffToProvisional = bindingId)
-        return try {
-            val verified = probe(tuple, newGeneration, fleet, newReaderLogin, newWriterLogin)
-            val created = createGeneration(tuple, newGeneration, newReaderLogin, newWriterLogin)
+        return installProvisional(bindingId, tuple, newGeneration, newReaderLogin, newWriterLogin) {
+            probe(tuple, newGeneration, fleet, newReaderLogin, newWriterLogin)
+        }
+    }
+
+    private fun reserveAttachSlot(
+        tuple: BindingTuple,
+        generation: Long,
+    ): StoreGeneration? =
+        synchronized(lock) {
+            requireAvailable(!shutdown.get(), "Instance pools are shutting down")
+            val bindingId = tuple.bindingId
+            val current = active[bindingId]
+            if (current != null) {
+                requireAvailable(current.tuple == tuple && current.generation == generation, "Conflicting active binding state")
+                return@synchronized current
+            }
+            requireAvailable(bindingId !in provisional, "Binding attach already in progress")
+            val projected = (active.size + draining.size + provisional.size + 1) * GENERATION_CAPACITY
+            requireAvailable(projected <= connectionLimit, "Instance connection-limit $connectionLimit exceeded ($projected)")
+            provisional.add(bindingId)
+            null
+        }
+
+    private fun beginRetireForRotation(bindingId: UUID): StoreGeneration =
+        synchronized(lock) {
+            requireAvailable(!shutdown.get(), "Instance pools are shutting down")
+            val current = active.remove(bindingId) ?: throw ContentStoreUnavailableException("Binding not attached for rotation")
+            current.markDisposed()
+            draining.add(current)
+            current
+        }
+
+    @Suppress("LongParameterList")
+    private fun installProvisional(
+        bindingId: UUID,
+        tuple: BindingTuple,
+        generation: Long,
+        readerLogin: StoreLogin,
+        writerLogin: StoreLogin,
+        runProbe: () -> ContentStoreProbeResult,
+    ): ContentStoreProbeResult {
+        var installed = false
+        try {
+            val verified = runProbe()
+            val created = createGeneration(tuple, generation, readerLogin, writerLogin)
             synchronized(lock) {
                 if (shutdown.get()) {
-                    provisional.remove(bindingId)
                     created.closeNow()
-                    throw ContentStoreUnavailableException("Instance pools shut down during rotation")
+                    throw ContentStoreUnavailableException("Instance pools shut down during attach")
                 }
                 provisional.remove(bindingId)
                 active[bindingId] = created
+                installed = true
             }
-            verified
-        } catch (failure: Throwable) {
-            synchronized(lock) { provisional.remove(bindingId) }
-            throw failure
+            return verified
+        } finally {
+            if (!installed) {
+                synchronized(lock) { provisional.remove(bindingId) }
+            }
         }
+    }
+
+    private fun requireAvailable(
+        condition: Boolean,
+        message: String,
+    ) {
+        if (!condition) throw ContentStoreUnavailableException(message)
     }
 
     /** Disposes one binding's pools (detach, disable, hold) after active queries finish, releasing its `6` units. */
@@ -258,7 +273,6 @@ class PagesContentStorePools(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun borrowBounded(
         gen: StoreGeneration,
         slot: RolePool,
@@ -276,19 +290,32 @@ class PagesContentStorePools(
                     conn
                 },
             )
-        return try {
-            future.get(deadlineMs, TimeUnit.MILLISECONDS)
-        } catch (timeout: TimeoutException) {
-            future.cancel(true)
-            throw classifyFailure(gen, slot, timeout, timedOut = true)
-        } catch (interrupted: InterruptedException) {
-            future.cancel(true)
-            Thread.currentThread().interrupt()
-            throw classifyFailure(gen, slot, interrupted, timedOut = true)
-        } catch (exec: java.util.concurrent.ExecutionException) {
-            val cause = exec.cause ?: exec
-            if (cause is ContentStoreUnavailableException || cause is ContentStoreBusyException) throw cause
-            throw classifyFailure(gen, slot, cause, timedOut = cause is SQLTransientConnectionException)
+        val failure =
+            try {
+                return future.get(deadlineMs, TimeUnit.MILLISECONDS)
+            } catch (timeout: TimeoutException) {
+                future.cancel(true)
+                classifyFailure(gen, slot, timeout, timedOut = true)
+            } catch (interrupted: InterruptedException) {
+                future.cancel(true)
+                Thread.currentThread().interrupt()
+                classifyFailure(gen, slot, interrupted, timedOut = true)
+            } catch (exec: java.util.concurrent.ExecutionException) {
+                unwrapExecutionFailure(gen, slot, exec)
+            }
+        throw failure
+    }
+
+    private fun unwrapExecutionFailure(
+        gen: StoreGeneration,
+        slot: RolePool,
+        exec: java.util.concurrent.ExecutionException,
+    ): Throwable {
+        val cause = exec.cause ?: exec
+        return if (cause is ContentStoreUnavailableException || cause is ContentStoreBusyException) {
+            cause
+        } else {
+            classifyFailure(gen, slot, cause, timedOut = cause is SQLTransientConnectionException)
         }
     }
 
@@ -320,14 +347,14 @@ class PagesContentStorePools(
         writerLogin: StoreLogin,
     ): StoreGeneration {
         val reader = buildPool(tuple, generation, StoreRole.READER, READER_MAX_POOL_SIZE, readerLogin)
-        val writer =
-            try {
-                buildPool(tuple, generation, StoreRole.WRITER, WRITER_MAX_POOL_SIZE, writerLogin)
-            } catch (failure: Throwable) {
-                runCatching { reader.dataSource.close() }
-                throw failure
-            }
-        return StoreGeneration(tuple, generation, reader, writer)
+        var writerCreated = false
+        try {
+            val writer = buildPool(tuple, generation, StoreRole.WRITER, WRITER_MAX_POOL_SIZE, writerLogin)
+            writerCreated = true
+            return StoreGeneration(tuple, generation, reader, writer)
+        } finally {
+            if (!writerCreated) runCatching { reader.dataSource.close() }
+        }
     }
 
     private fun buildPool(

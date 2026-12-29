@@ -123,7 +123,10 @@ class ImageLoaderPathSpecDriftTest {
         opDockerfile.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
         val opCompose = repoFile("deploy/compose.pages-store.yml").readLines().filterNot { it.trim().startsWith("#") }
         opCompose.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
-        val opHelm = repoFile("deploy/helm/datapipelines/templates/pages-wal-custodian.yaml").readLines().filterNot { it.trim().startsWith("#") }
+        val opHelm =
+            repoFile(
+                "deploy/helm/datapipelines/templates/pages-wal-custodian.yaml",
+            ).readLines().filterNot { it.trim().startsWith("#") }
         opHelm.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
     }
 

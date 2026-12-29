@@ -40,28 +40,12 @@ internal class BackupCommand(
         val deadline = OperationDeadline(TimeoutEnv.parseJobTimeout(environment))
         val destination = canonicalPath(action.manifest)
         val verificationKeys = loadVerificationKeys(profile)
-        val signerRef = profile.backupSignerRef() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val keyId = profile.backupKeyId() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val previous =
-            action.previous?.let { prevPath ->
-                val raw = readRegularBytes(prevPath)
-                val verified = SignedManifest.verify(raw, verificationKeys)
-                if (verified.payload.installationId != profile.installation ||
-                    verified.payload.workspaceId != action.workspace
-                ) {
-                    throw StoreRefusal(StoreFailure.HOLD)
-                }
-                verified
-            }
+        val signerRef = requirePresent(profile.backupSignerRef())
+        val keyId = requirePresent(profile.backupKeyId())
+        val previous = verifyPreviousManifest(action, verificationKeys)
 
         openArchiveStore(profile, mounts).use { archive ->
-            val scope = ContinuityScope(profile.installation, action.workspace)
-            val prefix = backend.workspaces.observe(scope)
-            if (previous == null && prefix.state != WorkspacePrefix.State.READY) {
-                throw StoreRefusal(StoreFailure.HOLD)
-            }
-            if (prefix.pending != null) throw StoreRefusal(StoreFailure.HOLD)
-
+            val prefix = observeReadyPrefix(action.workspace, previous != null)
             val claimResult =
                 archive.reservePublication(
                     installationId = profile.installation,
@@ -74,64 +58,116 @@ internal class BackupCommand(
                     headSequence = prefix.deployment.sequence,
                     deadline = deadline,
                 )
-
-            // Exact retry on a completed claim returns original operation ID & verified manifest bytes.
-            val existingDone = claimResult.completion
-            if (existingDone != null) {
-                val manifestBytes = archive.readObjectBytes(existingDone.manifestObjectId, existingDone.manifestSha256, deadline)
-                val verified = SignedManifest.verify(manifestBytes, verificationKeys)
-                writeAtomic(destination, manifestBytes)
-                return WitnessCoordinates
-                    .encode(
-                        mapOf(
-                            "operation_id" to existingDone.operationId.toString(),
-                            "manifest_digest" to verified.jwsSha256,
-                            "head_digest" to verified.payload.headDigest,
-                            "sequence" to verified.payload.sequence,
-                        ),
-                    ).decodeToString()
+            claimResult.completion?.let { done ->
+                return replayCompletedManifest(archive, done, destination, verificationKeys, deadline)
             }
-
             val claim = claimResult.claim
             val participants = captureParticipants(action, record, logins, prefix, claim, archive, deadline)
-            val payload =
-                BackupManifestPayload(
-                    installationId = profile.installation,
-                    workspaceId = action.workspace,
-                    headEpoch = claim.headEpoch,
-                    sequence = claim.headSequence,
-                    operationId = claim.operationId,
-                    headDigest = claim.headDigest,
-                    previousDigest = claim.previousDigest,
-                    participants = BackupManifestPayload.sortedParticipants(participants),
-                )
-            val signedJws =
-                mounts.withSecretBytes(CredentialPurpose.SIGNER, signerRef) { keyBytes ->
-                    val privateKey = SignedManifest.decodePrivateKey(keyBytes)
-                    SignedManifest.sign(payload, keyId, privateKey)
-                }
-            val verified = SignedManifest.verify(signedJws, verificationKeys)
-            val manifestObjectId = "manifests/${action.workspace}/${claim.operationId}.jws"
-            val stored =
-                archive.putImmutableObject(
-                    manifestObjectId,
-                    ByteArrayInputStream(signedJws),
-                    signedJws.size.toLong(),
-                    deadline,
-                )
-            archive.completePublication(claim, stored.objectId, stored.versionId, verified.jwsSha256, deadline)
-            writeAtomic(destination, signedJws)
-            return WitnessCoordinates
-                .encode(
-                    mapOf(
-                        "operation_id" to claim.operationId.toString(),
-                        "manifest_digest" to verified.jwsSha256,
-                        "head_digest" to payload.headDigest,
-                        "sequence" to payload.sequence,
-                    ),
-                ).decodeToString()
+            return publishNewManifest(archive, claim, participants, signerRef, keyId, verificationKeys, destination, deadline)
         }
     }
+
+    private fun verifyPreviousManifest(
+        action: StoreAction.Backup,
+        verificationKeys: Map<String, PublicKey>,
+    ): VerifiedManifest? =
+        action.previous?.let { prevPath ->
+            val verified = SignedManifest.verify(readRegularBytes(prevPath), verificationKeys)
+            val sameScope =
+                verified.payload.installationId == profile.installation &&
+                    verified.payload.workspaceId == action.workspace
+            if (!sameScope) throw StoreRefusal(StoreFailure.HOLD)
+            verified
+        }
+
+    private fun observeReadyPrefix(
+        workspaceId: UUID,
+        hasPrevious: Boolean,
+    ): WorkspacePrefix {
+        val prefix = backend.workspaces.observe(ContinuityScope(profile.installation, workspaceId))
+        val invalid = (!hasPrevious && prefix.state != WorkspacePrefix.State.READY) || prefix.pending != null
+        if (invalid) throw StoreRefusal(StoreFailure.HOLD)
+        return prefix
+    }
+
+    private fun replayCompletedManifest(
+        archive: ArchiveStore,
+        existingDone: ArchivePublicationCompletion,
+        destination: Path,
+        verificationKeys: Map<String, PublicKey>,
+        deadline: OperationDeadline,
+    ): String {
+        val manifestBytes = archive.readObjectBytes(existingDone.manifestObjectId, existingDone.manifestSha256, deadline)
+        val verified = SignedManifest.verify(manifestBytes, verificationKeys)
+        writeAtomic(destination, manifestBytes)
+        return encodeBackupReply(existingDone.operationId, verified.jwsSha256, verified.payload.headDigest, verified.payload.sequence)
+    }
+
+    @Suppress("LongParameterList")
+    private fun publishNewManifest(
+        archive: ArchiveStore,
+        claim: ArchivePublicationClaim,
+        participants: List<ManifestParticipant>,
+        signerRef: String,
+        keyId: String,
+        verificationKeys: Map<String, PublicKey>,
+        destination: Path,
+        deadline: OperationDeadline,
+    ): String {
+        val payload =
+            BackupManifestPayload(
+                installationId = profile.installation,
+                workspaceId = claim.workspaceId,
+                headEpoch = claim.headEpoch,
+                sequence = claim.headSequence,
+                operationId = claim.operationId,
+                headDigest = claim.headDigest,
+                previousDigest = claim.previousDigest,
+                participants = BackupManifestPayload.sortedParticipants(participants),
+            )
+        val signedJws =
+            mounts.withSecretBytes(CredentialPurpose.SIGNER, signerRef) { keyBytes ->
+                SignedManifest.sign(payload, keyId, SignedManifest.decodePrivateKey(keyBytes))
+            }
+        val verified = SignedManifest.verify(signedJws, verificationKeys)
+        val manifestObjectId = "manifests/${claim.workspaceId}/${claim.operationId}.jws"
+        val stored = archive.putImmutableObject(manifestObjectId, ByteArrayInputStream(signedJws), signedJws.size.toLong(), deadline)
+        archive.completePublication(claim, stored.objectId, stored.versionId, verified.jwsSha256, deadline)
+        writeAtomic(destination, signedJws)
+        return encodeBackupReply(claim.operationId, verified.jwsSha256, payload.headDigest, payload.sequence)
+    }
+
+    private fun encodeBackupReply(
+        operationId: UUID,
+        manifestDigest: String,
+        headDigest: String,
+        sequence: Long,
+    ): String =
+        WitnessCoordinates
+            .encode(
+                mapOf(
+                    "operation_id" to operationId.toString(),
+                    "manifest_digest" to manifestDigest,
+                    "head_digest" to headDigest,
+                    "sequence" to sequence,
+                ),
+            ).decodeToString()
+
+    private fun requirePresent(value: String?): String = value ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+
+    private data class ParticipantSpec(
+        val target: WitnessLocation.Postgres,
+        val login: DatabaseLogin,
+        val role: String,
+        val bindingId: UUID?,
+        val generation: Long,
+    )
+
+    private data class ControlPosition(
+        val sysId: String,
+        val timeline: Long,
+        val lsn: String,
+    )
 
     private fun captureParticipants(
         action: StoreAction.Backup,
@@ -144,8 +180,8 @@ internal class BackupCommand(
     ): List<ManifestParticipant> {
         val result = mutableListOf<ManifestParticipant>()
         val metaLogin = logins["metadata"] ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val metaSnap = captureSingleParticipant(profile.metadata.database, metaLogin, "metadata", null, 0L, claim, archive, deadline)
-        result.add(metaSnap)
+        val metaSpec = ParticipantSpec(profile.metadata.database, metaLogin, "metadata", null, 0L)
+        result.add(captureSingleParticipant(metaSpec, claim, archive, deadline))
 
         val activeStore = prefix.markers?.metadata?.store
         val wsBindings = record.bindings.keys.filter { it.installationId == profile.installation && it.workspaceId == action.workspace }
@@ -153,54 +189,41 @@ internal class BackupCommand(
             val targetEntry = profile.targets.entries.singleOrNull { it.value.database == tuple.target.server } ?: return@forEach
             val contentLogin = logins["content/${targetEntry.key}"] ?: return@forEach
             val gen = if (activeStore?.bindingId == tuple.bindingId) activeStore.generation else 0L
-            result.add(
-                captureSingleParticipant(
-                    targetEntry.value.database,
-                    contentLogin,
-                    "content",
-                    tuple.bindingId,
-                    gen,
-                    claim,
-                    archive,
-                    deadline,
-                ),
-            )
+            val spec = ParticipantSpec(targetEntry.value.database, contentLogin, "content", tuple.bindingId, gen)
+            result.add(captureSingleParticipant(spec, claim, archive, deadline))
         }
         return result
     }
 
     private fun captureSingleParticipant(
-        target: WitnessLocation.Postgres,
-        login: DatabaseLogin,
-        role: String,
-        bindingId: UUID?,
-        generation: Long,
+        spec: ParticipantSpec,
         claim: ArchivePublicationClaim,
         archive: ArchiveStore,
         deadline: OperationDeadline,
     ): ManifestParticipant {
-        val (sysId, timeline, startLsn, endLsn) =
-            openConnection(target, login).use { db ->
-                val sid = querySingle(db, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
-                val tl = querySingle(db, "SELECT timeline_id::text FROM pg_catalog.pg_control_checkpoint()").toLong()
-                val lsn = querySingle(db, "SELECT pg_catalog.pg_current_wal_lsn()::text")
-                listOf(sid, tl.toString(), lsn, lsn)
+        val pos =
+            openConnection(spec.target, spec.login).use { db ->
+                ControlPosition(
+                    sysId = querySingle(db, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()"),
+                    timeline = querySingle(db, "SELECT timeline_id::text FROM pg_catalog.pg_control_checkpoint()").toLong(),
+                    lsn = querySingle(db, "SELECT pg_catalog.pg_current_wal_lsn()::text"),
+                )
             }
         val snapshotPayload =
             WitnessCoordinates.encode(
                 mapOf(
-                    "role" to role,
-                    "binding_id" to bindingId?.toString(),
-                    "system_identifier" to sysId,
-                    "timeline" to timeline.toLong(),
-                    "start_lsn" to startLsn,
-                    "end_lsn" to endLsn,
+                    "role" to spec.role,
+                    "binding_id" to spec.bindingId?.toString(),
+                    "system_identifier" to pos.sysId,
+                    "timeline" to pos.timeline,
+                    "start_lsn" to pos.lsn,
+                    "end_lsn" to pos.lsn,
                     "operation_id" to claim.operationId.toString(),
                     "head_digest" to claim.headDigest,
                 ),
             )
-        val partKey = bindingId?.toString() ?: "metadata"
-        val objectId = "backups/${claim.workspaceId}/${claim.operationId}/$role-$partKey.snap.json"
+        val partKey = spec.bindingId?.toString() ?: "metadata"
+        val objectId = "backups/${claim.workspaceId}/${claim.operationId}/${spec.role}-$partKey.snap.json"
         val stored =
             archive.putImmutableObject(
                 objectId,
@@ -209,13 +232,13 @@ internal class BackupCommand(
                 deadline,
             )
         return ManifestParticipant(
-            role = role,
-            bindingId = bindingId,
-            generation = generation,
-            systemIdentifier = sysId,
-            timeline = timeline.toLong(),
-            startLsn = startLsn,
-            endLsn = endLsn,
+            role = spec.role,
+            bindingId = spec.bindingId,
+            generation = spec.generation,
+            systemIdentifier = pos.sysId,
+            timeline = pos.timeline,
+            startLsn = pos.lsn,
+            endLsn = pos.lsn,
             objects = listOf(ManifestObjectRef(stored.objectId, stored.sha256)),
             receipts = null,
         )

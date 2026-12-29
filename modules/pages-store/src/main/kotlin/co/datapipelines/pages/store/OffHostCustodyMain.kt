@@ -34,105 +34,11 @@ object OffHostCustodyMain {
             val identity = WitnessIdentity(UUID.fromString(opts.req("--installation")), UUID.fromString(opts.req("--witness")))
             val reply =
                 when (cmd) {
-                    "open-interval" -> {
-                        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
-                        val nextId = opts["--interval-id"]?.toLong() ?: ((history.lastOrNull()?.intervalId ?: 0L) + 1L)
-                        val rec =
-                            DirectoryCustodyClosure.appendIntervalEvent(
-                                offHost,
-                                identity,
-                                nextId,
-                                "open",
-                                history.lastOrNull()?.eventDigest,
-                            )
-                        WitnessCoordinates
-                            .encode(
-                                mapOf(
-                                    "interval_id" to rec.intervalId,
-                                    "event" to rec.event,
-                                    "event_digest" to rec.eventDigest,
-                                ),
-                            ).decodeToString()
-                    }
-
-                    "close-interval" -> {
-                        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
-                        val last = history.lastOrNull() ?: throw StoreRefusal(StoreFailure.HOLD)
-                        val captureId = opts.req("--capture-id")
-                        val captureDir = offHost.resolve("captures").resolve(captureId)
-                        val closure =
-                            DirectoryCustodyClosure.capture(
-                                Path.of(opts.req("--witness-root")),
-                                identity,
-                                captureDir,
-                                opts.req("--exclusion-record"),
-                            )
-                        val rec =
-                            DirectoryCustodyClosure.appendIntervalEvent(
-                                offHost,
-                                identity,
-                                last.intervalId,
-                                "close",
-                                last.eventDigest,
-                                captureRef = captureId,
-                                headDigest = closure.head.digest,
-                                extensionSetSha256 = closure.extensionSetSha256,
-                            )
-                        WitnessCoordinates
-                            .encode(
-                                mapOf(
-                                    "interval_id" to rec.intervalId,
-                                    "capture_id" to captureId,
-                                    "head_digest" to closure.head.digest,
-                                    "sequence" to closure.head.sequence,
-                                    "extension_set_sha256" to closure.extensionSetSha256,
-                                ),
-                            ).decodeToString()
-                    }
-
-                    "read-admission" -> {
-                        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
-                        val last = history.lastOrNull()
-                        WitnessCoordinates
-                            .encode(
-                                mapOf(
-                                    "count" to history.size.toLong(),
-                                    "last_interval" to last?.intervalId,
-                                    "last_event" to last?.event,
-                                    "last_capture" to last?.captureRef,
-                                ),
-                            ).decodeToString()
-                    }
-
-                    "reinstate-prefix" -> {
-                        val captureId = opts.req("--capture-id")
-                        val captureDir = offHost.resolve("captures").resolve(captureId)
-                        val closure = DirectoryCustodyClosure.verifyCapture(captureDir, identity)
-                        val isFinal = DirectoryCustodyClosure.provesLastIntervalClosed(offHost, identity, closure, captureId)
-                        val exclusionOk = opts["--exclusion-proof"] == "uninterrupted"
-                        val copied =
-                            DirectoryCustodyClosure.reinstateOrVerifyDescendant(
-                                Path.of(opts.req("--witness-root")),
-                                identity,
-                                captureDir,
-                                lastIntervalFinal = isFinal,
-                                uninterruptedExclusion = exclusionOk,
-                                nextEpoch = opts["--next-epoch"]?.toLong(),
-                            )
-                        WitnessCoordinates
-                            .encode(
-                                mapOf(
-                                    "copied" to copied,
-                                    "sequence" to closure.head.sequence,
-                                    "fence" to closure.head.fence,
-                                    "digest" to closure.head.digest,
-                                ),
-                            ).decodeToString()
-                    }
-
-                    else -> {
-                        throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                    }
+                    "open-interval" -> openInterval(offHost, identity, opts)
+                    "close-interval" -> closeInterval(offHost, identity, opts)
+                    "read-admission" -> readAdmission(offHost, identity)
+                    "reinstate-prefix" -> reinstatePrefix(offHost, identity, opts)
+                    else -> throw StoreRefusal(StoreFailure.UNAVAILABLE)
                 }
             out(reply)
             0
@@ -143,6 +49,110 @@ object OffHostCustodyMain {
             err("""{"code":"page.recovery_hold"}""")
             1
         }
+    }
+
+    private fun openInterval(
+        offHost: Path,
+        identity: WitnessIdentity,
+        opts: Map<String, String>,
+    ): String {
+        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
+        val nextId = opts["--interval-id"]?.toLong() ?: ((history.lastOrNull()?.intervalId ?: 0L) + 1L)
+        val rec = DirectoryCustodyClosure.appendIntervalEvent(offHost, identity, nextId, "open", history.lastOrNull()?.eventDigest)
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "interval_id" to rec.intervalId,
+                    "event" to rec.event,
+                    "event_digest" to rec.eventDigest,
+                ),
+            ).decodeToString()
+    }
+
+    private fun closeInterval(
+        offHost: Path,
+        identity: WitnessIdentity,
+        opts: Map<String, String>,
+    ): String {
+        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
+        val last = history.lastOrNull() ?: throw StoreRefusal(StoreFailure.HOLD)
+        val captureId = opts.req("--capture-id")
+        val captureDir = offHost.resolve("captures").resolve(captureId)
+        val closure =
+            DirectoryCustodyClosure.capture(
+                Path.of(opts.req("--witness-root")),
+                identity,
+                captureDir,
+                opts.req("--exclusion-record"),
+            )
+        val rec =
+            DirectoryCustodyClosure.appendIntervalEvent(
+                offHost,
+                identity,
+                last.intervalId,
+                "close",
+                last.eventDigest,
+                captureRef = captureId,
+                headDigest = closure.head.digest,
+                extensionSetSha256 = closure.extensionSetSha256,
+            )
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "interval_id" to rec.intervalId,
+                    "capture_id" to captureId,
+                    "head_digest" to closure.head.digest,
+                    "sequence" to closure.head.sequence,
+                    "extension_set_sha256" to closure.extensionSetSha256,
+                ),
+            ).decodeToString()
+    }
+
+    private fun readAdmission(
+        offHost: Path,
+        identity: WitnessIdentity,
+    ): String {
+        val history = DirectoryCustodyClosure.readIntervalHistory(offHost, identity)
+        val last = history.lastOrNull()
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "count" to history.size.toLong(),
+                    "last_interval" to last?.intervalId,
+                    "last_event" to last?.event,
+                    "last_capture" to last?.captureRef,
+                ),
+            ).decodeToString()
+    }
+
+    private fun reinstatePrefix(
+        offHost: Path,
+        identity: WitnessIdentity,
+        opts: Map<String, String>,
+    ): String {
+        val captureId = opts.req("--capture-id")
+        val captureDir = offHost.resolve("captures").resolve(captureId)
+        val closure = DirectoryCustodyClosure.verifyCapture(captureDir, identity)
+        val isFinal = DirectoryCustodyClosure.provesLastIntervalClosed(offHost, identity, closure, captureId)
+        val exclusionOk = opts["--exclusion-proof"] == "uninterrupted"
+        val copied =
+            DirectoryCustodyClosure.reinstateOrVerifyDescendant(
+                Path.of(opts.req("--witness-root")),
+                identity,
+                captureDir,
+                lastIntervalFinal = isFinal,
+                uninterruptedExclusion = exclusionOk,
+                nextEpoch = opts["--next-epoch"]?.toLong(),
+            )
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "copied" to copied,
+                    "sequence" to closure.head.sequence,
+                    "fence" to closure.head.fence,
+                    "digest" to closure.head.digest,
+                ),
+            ).decodeToString()
     }
 
     private fun parse(args: List<String>): Map<String, String> {

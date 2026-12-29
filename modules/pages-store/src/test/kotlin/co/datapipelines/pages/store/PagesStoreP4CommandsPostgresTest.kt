@@ -36,9 +36,10 @@ import java.util.concurrent.TimeUnit
  * - SignedManifest RFC 8785 + EdDSA compact JWS (algorithm pin, canonical bytes, unknown kid)
  * - TimeoutEnv strict ASCII decimal validation (`1..2147483647`)
  * - DirectoryArchiveStore claim coordination, competing predecessor conflict (code-only `page.conflict`), exact retry
- * - PermitCoordinator & PermitSocketServer (`d6`: exact fit `14/3` vs `13/3` & `14/2`, CLI concurrency, streamed base, receiver restart + drain)
- * - A1 `migrate` (virgin & registered), `d3` preflight (`witness-journal=[1,1]` -> `page.incompatible`, missing -> `page.unavailable`, `[1,2]` -> F02 + level-2 pin),
- *   `MigrationCustody` + `deploy/pages/confirm-migration`, A3 `backup` + `recovery-evidence`, `OffHostCustodyMain`, and Test 6(a) virgin stray-file control.
+ * - PermitCoordinator & PermitSocketServer (`d6`: exact fit `14/3` vs `13/3` & `14/2`, CLI cap, streamed base, receiver restart + drain)
+ * - A1 `migrate` (virgin & registered), `d3` preflight (`witness-journal=[1,1]` -> `page.incompatible`, missing -> `page.unavailable`,
+ *   `[1,2]` -> F02 + level-2 pin), `MigrationCustody` + `deploy/pages/confirm-migration`, A3 `backup` + `recovery-evidence`,
+ *   `OffHostCustodyMain`, and Test 6(a) virgin stray-file control.
  */
 class PagesStoreP4CommandsPostgresTest {
     @Test
@@ -122,7 +123,17 @@ class PagesStoreP4CommandsPostgresTest {
         cont1.completion shouldBe null
         val conflict =
             shouldThrow<StoreRefusal> {
-                archive.reservePublication(inst, ws, "/dest/cont2.jws", manifestObj.sha256, UUID.randomUUID(), "c".repeat(64), 1L, 2L, deadline)
+                archive.reservePublication(
+                    inst,
+                    ws,
+                    "/dest/cont2.jws",
+                    manifestObj.sha256,
+                    UUID.randomUUID(),
+                    "c".repeat(64),
+                    1L,
+                    2L,
+                    deadline,
+                )
             }
         conflict.envelope() shouldBe """{"code":"page.conflict"}"""
     }
@@ -155,6 +166,13 @@ class PagesStoreP4CommandsPostgresTest {
         coord.release(sysId, b1.grantId)
 
         // Receiver in-place restart over SO_PEERCRED Unix socket: peak charge = 1, requires terminated predecessor + drain!
+        verifyReceiverRestartOverSocket(coord, sysId)
+    }
+
+    private fun verifyReceiverRestartOverSocket(
+        coord: PermitCoordinator,
+        sysId: String,
+    ) {
         val sockDir = Files.createTempDirectory(Path.of("/tmp"), "perm")
         try {
             val sock = sockDir.resolve("helper.sock")
@@ -179,25 +197,18 @@ class PagesStoreP4CommandsPostgresTest {
             }.use { srv ->
                 val task = exec.submit { repeat(4) { srv.serveOne() } }
                 val start1 = UUID.randomUUID()
-                val r1 = PermitSocketServer.requestGrant(sock, mapOf("system_identifier" to sysId, "start_uuid" to start1.toString()), Duration.ofSeconds(5))
-                r1["status"] shouldBe "ok"
+                requestSocketGrant(sock, sysId, start1)["status"] shouldBe "ok"
                 coord.read(sysId).activeGrants.count { it.kind == PermitKind.RECEIVER } shouldBe 1
 
-                // Restart without terminated predecessor -> refused!
                 val start2 = UUID.randomUUID()
-                val r2 = PermitSocketServer.requestGrant(sock, mapOf("system_identifier" to sysId, "start_uuid" to start2.toString()), Duration.ofSeconds(5))
-                r2["status"] shouldBe "refused"
+                requestSocketGrant(sock, sysId, start2)["status"] shouldBe "refused"
 
-                // Predecessor terminated, but WAL sender NOT drained -> refused!
                 runningCid = "cid-2"
                 terminatedCid = "cid-1"
-                val r3 = PermitSocketServer.requestGrant(sock, mapOf("system_identifier" to sysId, "start_uuid" to start2.toString()), Duration.ofSeconds(5))
-                r3["status"] shouldBe "refused"
+                requestSocketGrant(sock, sysId, start2)["status"] shouldBe "refused"
 
-                // Predecessor terminated AND WAL sender drained -> admitted, peak charge stays 1!
                 drained = true
-                val r4 = PermitSocketServer.requestGrant(sock, mapOf("system_identifier" to sysId, "start_uuid" to start2.toString()), Duration.ofSeconds(5))
-                r4["status"] shouldBe "ok"
+                requestSocketGrant(sock, sysId, start2)["status"] shouldBe "ok"
                 val activeRecv = coord.read(sysId).activeGrants.filter { it.kind == PermitKind.RECEIVER }
                 activeRecv.size shouldBe 1
                 activeRecv.single().operationId shouldBe start2
@@ -209,6 +220,17 @@ class PagesStoreP4CommandsPostgresTest {
         }
     }
 
+    private fun requestSocketGrant(
+        sock: Path,
+        sysId: String,
+        startUuid: UUID,
+    ): Map<String, Any?> =
+        PermitSocketServer.requestGrant(
+            sock,
+            mapOf("system_identifier" to sysId, "start_uuid" to startUuid.toString()),
+            Duration.ofSeconds(5),
+        )
+
     @Test
     fun `A1 virgin and registered migrate with d3 preflight, A3 backup and recovery-evidence, OffHostCustody, and Test 6(a)`(
         @TempDir temp: Path,
@@ -218,7 +240,44 @@ class PagesStoreP4CommandsPostgresTest {
         val ws = UUID.randomUUID()
         val binding = UUID.randomUUID()
 
-        // Test 6(a) Virgin directory stray-file control (page.unavailable vs clean ENROLL + cutover (0, d0)).
+        verifyVirginStrayFileControl(temp, inst, wit)
+        val env = setupOperatorFixture(temp, inst, wit)
+
+        // 1. Virgin migrate + 2. Registered migrate with d3 preflight & F02 + level-2 pin.
+        val rec3 = verifyVirginAndRegisteredMigrate(temp, env, ws, binding)
+        // 3. A3 backup -> hold -> recovery-evidence -> records R1 on witness.
+        verifyBackupAndRecoveryEvidence(temp, env, rec3, ws, binding)
+        // 4. OffHostCustodyMain open-interval / close-interval / read-admission round-trip.
+        verifyOffHostCustodyRoundTrip(temp, env.witDir, inst, wit)
+        // 5. P-12 step 5: WorkspaceHold on BOUND workspace vs UNBOUND P3 control.
+        verifyBoundAndUnboundWorkspaceHold(env.dw, inst)
+    }
+
+    private data class OperatorFixture(
+        val inst: UUID,
+        val wit: UUID,
+        val witDir: Path,
+        val dw: DirectoryWitness,
+        val ext: DirectoryCustodyExtension,
+        val registry: Path,
+        val peer1: Path,
+        val initRec: EnrollmentRecord,
+        val opAuthFields: Map<String, Any>,
+        val profile: StoreProfile,
+        val mounts: MountedCredentials,
+        val authority: EnrollmentAuthority,
+        val backend: DeploymentWitness,
+        val reader: String,
+        val writer: String,
+        val migrator: String,
+        val pass: String,
+    )
+
+    private fun verifyVirginStrayFileControl(
+        temp: Path,
+        inst: UUID,
+        wit: UUID,
+    ) {
         val strayRoot = Files.createDirectory(temp.resolve("virgin-stray"))
         Files.createFile(strayRoot.resolve("writer.lock"))
         val stray = Files.createFile(strayRoot.resolve("stray-file"))
@@ -231,14 +290,80 @@ class PagesStoreP4CommandsPostgresTest {
         strayExt.writeCutoverOnce(h0)
         strayExt.readCutover().sequence shouldBe 0L
         strayExt.readCutover().digest shouldBe h0.digest
+    }
 
-        // Provision PG roles for content target + settlement_version = 1.
-        val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+    private fun setupOperatorFixture(
+        temp: Path,
+        inst: UUID,
+        wit: UUID,
+    ): OperatorFixture {
+        val suffix =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val schema = "cs_$suffix"
         val migrator = "dp_cm_$suffix"
         val reader = "dp_cr_$suffix"
         val writer = "dp_cw_$suffix"
         val pass = "pw_$suffix"
+        createPgRolesForTarget(migrator, reader, writer, pass)
+
+        val witDir = Files.createDirectory(temp.resolve("wit"))
+        Files.createFile(witDir.resolve("writer.lock"))
+        val identity = WitnessIdentity(inst, wit)
+        val dw = DirectoryWitness(witDir, identity)
+        val enrollHead = dw.provision(1L, "enrolled".toByteArray())
+        val ext = DirectoryCustodyExtension(witDir, identity)
+        ext.writeCutoverOnce(enrollHead)
+
+        val regDir = Files.createDirectory(temp.resolve("reg"))
+        val registry = regDir.resolve("enrollment.json")
+        val peer1 = regDir.resolve("peer1.json")
+        val initRec = EnrollmentRecord(2L, inst, EnrollmentPhase.ACTIVE, false, WitnessLocation.Directory(witDir), emptyMap(), emptyList())
+        val regBytes = RegistryCodec.encode(initRec)
+        Files.write(registry, regBytes)
+        Files.write(peer1, regBytes)
+        val pin2 = RegistryReader.pin(initRec)
+
+        val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val secrets = Files.createDirectory(temp.resolve("secrets"))
+        val opAuthFields = buildOpAuthFields(inst, wit, witDir, pin2, peer1, registry)
+        writeFixtureSecrets(secrets, reader, writer, migrator, pass, kp.private.encoded, opAuthFields)
+
+        val archiveDir = Files.createDirectory(temp.resolve("archive"))
+        val profile = buildFixtureProfile(inst, registry, witDir, schema, reader, writer, archiveDir, kp.public.encoded)
+        val mounts = MountedCredentials(secrets)
+        val authority = EnrollmentAuthority.verified(mounts.operator("op"), profile)
+        val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
+        return OperatorFixture(
+            inst,
+            wit,
+            witDir,
+            dw,
+            ext,
+            registry,
+            peer1,
+            initRec,
+            opAuthFields,
+            profile,
+            mounts,
+            authority,
+            backend,
+            reader,
+            writer,
+            migrator,
+            pass,
+        )
+    }
+
+    private fun createPgRolesForTarget(
+        migrator: String,
+        reader: String,
+        writer: String,
+        pass: String,
+    ) {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { db ->
             db.createStatement().use { st ->
                 st.execute("""CREATE ROLE "$migrator" LOGIN PASSWORD '$pass'""")
@@ -257,269 +382,305 @@ class PagesStoreP4CommandsPostgresTest {
                 st.execute("""GRANT dp_settlement_runtime TO "$writer"""")
             }
         }
+    }
 
-        // Build directory witness + enrollment registry + secrets root.
-        val witDir = Files.createDirectory(temp.resolve("wit"))
-        Files.createFile(witDir.resolve("writer.lock"))
-        val identity = WitnessIdentity(inst, wit)
-        val dw = DirectoryWitness(witDir, identity)
-        val enrollHead = dw.provision(1L, "enrolled".toByteArray())
-        val ext = DirectoryCustodyExtension(witDir, identity)
-        ext.writeCutoverOnce(enrollHead)
+    @Suppress("LongParameterList")
+    private fun buildOpAuthFields(
+        inst: UUID,
+        wit: UUID,
+        witDir: Path,
+        pin2: co.datapipelines.pages.witness.RegistryPin,
+        peer1: Path,
+        registry: Path,
+    ): Map<String, Any> =
+        mapOf(
+            "format" to 1L,
+            "history" to "enrolled",
+            "witness_pin" to
+                mapOf(
+                    "installation_id" to inst.toString(),
+                    "witness_id" to wit.toString(),
+                    "witness_target" to mapOf("kind" to "directory", "path" to witDir.toString()),
+                ),
+            "epoch" to 1L,
+            "admission" to 1L,
+            "generation" to pin2.generation,
+            "digest" to pin2.digest,
+            "peers" to listOf(peer1.toString()),
+            "enrollment_file" to registry.toString(),
+            "fenced" to true,
+        )
 
-        val regDir = Files.createDirectory(temp.resolve("reg"))
-        val registry = regDir.resolve("enrollment.json")
-        val peer1 = regDir.resolve("peer1.json")
-        val initRec = EnrollmentRecord(2L, inst, EnrollmentPhase.ACTIVE, false, WitnessLocation.Directory(witDir), emptyMap(), emptyList())
-        val regBytes = RegistryCodec.encode(initRec)
-        Files.write(registry, regBytes)
-        Files.write(peer1, regBytes)
-        val pin2 = RegistryReader.pin(initRec)
-
-        val secrets = Files.createDirectory(temp.resolve("secrets"))
-        val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
-        fun writeSecret(
+    @Suppress("LongParameterList")
+    private fun writeFixtureSecrets(
+        secrets: Path,
+        reader: String,
+        writer: String,
+        migrator: String,
+        pass: String,
+        privateKey: ByteArray,
+        opAuthFields: Map<String, Any>,
+    ) {
+        fun put(
             dir: String,
             name: String,
             bytes: ByteArray,
         ) {
-            val d = Files.createDirectories(secrets.resolve(dir))
-            Files.write(d.resolve(name), bytes)
+            Files.write(Files.createDirectories(secrets.resolve(dir)).resolve(name), bytes)
         }
-        writeSecret("reader", "r1", WitnessCoordinates.encode(mapOf("username" to reader, "password" to pass)))
-        writeSecret("writer", "w1", WitnessCoordinates.encode(mapOf("username" to writer, "password" to pass)))
-        writeSecret("migrator", "m1", WitnessCoordinates.encode(mapOf("username" to migrator, "password" to pass)))
-        writeSecret("metadata", "meta", WitnessCoordinates.encode(mapOf("username" to pg.username, "password" to pg.password)))
-        writeSecret("replication", "repl", WitnessCoordinates.encode(mapOf("username" to pg.username, "password" to pg.password)))
-        writeSecret("signer", "s1", kp.private.encoded)
-        val opAuthFields =
-            mapOf(
-                "format" to 1L,
-                "history" to "enrolled",
-                "witness_pin" to mapOf("installation_id" to inst.toString(), "witness_id" to wit.toString(), "witness_target" to mapOf("kind" to "directory", "path" to witDir.toString())),
-                "epoch" to 1L,
-                "admission" to 1L,
-                "generation" to pin2.generation,
-                "digest" to pin2.digest,
-                "peers" to listOf(peer1.toString()),
-                "enrollment_file" to registry.toString(),
-                "fenced" to true,
-            )
-        writeSecret("operator", "op", WitnessCoordinates.encode(opAuthFields))
+        put("reader", "r1", WitnessCoordinates.encode(mapOf("username" to reader, "password" to pass)))
+        put("writer", "w1", WitnessCoordinates.encode(mapOf("username" to writer, "password" to pass)))
+        put("migrator", "m1", WitnessCoordinates.encode(mapOf("username" to migrator, "password" to pass)))
+        put("metadata", "meta", WitnessCoordinates.encode(mapOf("username" to pg.username, "password" to pg.password)))
+        put("replication", "repl", WitnessCoordinates.encode(mapOf("username" to pg.username, "password" to pg.password)))
+        put("signer", "s1", privateKey)
+        put("operator", "op", WitnessCoordinates.encode(opAuthFields))
+    }
 
-        val archiveDir = Files.createDirectory(temp.resolve("archive"))
-        val profileMap =
-            mapOf(
-                "installation_id" to inst.toString(),
-                "enrollment_file" to registry.toString(),
-                "operator_secret_ref" to "op",
-                "witness_target" to mapOf("kind" to "directory", "path" to witDir.toString()),
-                "metadata_target" to mapOf("host" to pg.host, "port" to pg.firstMappedPort.toLong(), "database" to pg.databaseName, "schema" to "public", "credential_ref" to "meta", "replication_secret_ref" to "repl"),
-                "targets" to mapOf(
-                    "t1" to mapOf(
-                        "host" to pg.host,
-                        "port" to pg.firstMappedPort.toLong(),
-                        "database" to pg.databaseName,
-                        "schema" to schema,
-                        "reader_role" to reader,
-                        "writer_role" to writer,
-                        "reader_secret_ref" to "r1",
-                        "writer_secret_ref" to "w1",
-                        "replication_secret_ref" to "repl",
-                        "settlement_version" to 1L,
-                    ),
+    @Suppress("LongParameterList")
+    private fun buildFixtureProfile(
+        inst: UUID,
+        registry: Path,
+        witDir: Path,
+        schema: String,
+        reader: String,
+        writer: String,
+        archiveDir: Path,
+        publicKey: ByteArray,
+    ): StoreProfile =
+        StoreProfile.decode(
+            WitnessCoordinates.encode(
+                mapOf(
+                    "installation_id" to inst.toString(),
+                    "enrollment_file" to registry.toString(),
+                    "operator_secret_ref" to "op",
+                    "witness_target" to mapOf("kind" to "directory", "path" to witDir.toString()),
+                    "metadata_target" to
+                        mapOf(
+                            "host" to pg.host,
+                            "port" to pg.firstMappedPort.toLong(),
+                            "database" to pg.databaseName,
+                            "schema" to "public",
+                            "credential_ref" to "meta",
+                            "replication_secret_ref" to "repl",
+                        ),
+                    "targets" to
+                        mapOf(
+                            "t1" to
+                                mapOf(
+                                    "host" to pg.host,
+                                    "port" to pg.firstMappedPort.toLong(),
+                                    "database" to pg.databaseName,
+                                    "schema" to schema,
+                                    "reader_role" to reader,
+                                    "writer_role" to writer,
+                                    "reader_secret_ref" to "r1",
+                                    "writer_secret_ref" to "w1",
+                                    "replication_secret_ref" to "repl",
+                                    "settlement_version" to 1L,
+                                ),
+                        ),
+                    "archive_target" to mapOf("kind" to "directory", "path" to archiveDir.toString()),
+                    "backup_signer_ref" to "s1",
+                    "backup_key_id" to "k1",
+                    "backup_verification_keys" to mapOf("k1" to Base64.getEncoder().encodeToString(publicKey)),
                 ),
-                "archive_target" to mapOf("kind" to "directory", "path" to archiveDir.toString()),
-                "backup_signer_ref" to "s1",
-                "backup_key_id" to "k1",
-                "backup_verification_keys" to mapOf("k1" to Base64.getEncoder().encodeToString(kp.public.encoded)),
-            )
-        val profile = StoreProfile.decode(WitnessCoordinates.encode(profileMap))
-        val mounts = MountedCredentials(secrets)
-        val authority = EnrollmentAuthority.verified(mounts.operator("op"), profile)
-        val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
+            ),
+        )
 
-        // 1. Virgin migrate (NO fleet env needed per d3!).
-        val logins = mapOf("reader" to DatabaseLogin(reader, pass), "writer" to DatabaseLogin(writer, pass), "migrator" to DatabaseLogin(migrator, pass))
+    private fun verifyVirginAndRegisteredMigrate(
+        temp: Path,
+        env: OperatorFixture,
+        ws: UUID,
+        binding: UUID,
+    ): EnrollmentRecord {
+        val logins =
+            mapOf(
+                "reader" to DatabaseLogin(env.reader, env.pass),
+                "writer" to DatabaseLogin(env.writer, env.pass),
+                "migrator" to DatabaseLogin(env.migrator, env.pass),
+            )
         val virginOut =
-            MigrateCommand(profile, authority, backend, emptyMap(), registry) { nextPin ->
-                Files.write(peer1, Files.readAllBytes(registry))
-                listOf(peer1)
-            }.execute(StoreAction.Migrate(binding, "m1", ws, "t1"), initRec, logins)
+            MigrateCommand(env.profile, env.authority, env.backend, emptyMap(), env.registry) {
+                Files.write(env.peer1, Files.readAllBytes(env.registry))
+                listOf(env.peer1)
+            }.execute(StoreAction.Migrate(binding, "m1", ws, "t1"), env.initRec, logins)
         WitnessCoordinates.document(virginOut.toByteArray())["binding_id"] shouldBe binding.toString()
 
-        // Reload updated registry (gen 3) + authority.
-        val rec3 = RegistryCodec.decode(Files.readAllBytes(registry))
+        val rec3 = RegistryCodec.decode(Files.readAllBytes(env.registry))
         val pin3 = RegistryReader.pin(rec3)
-        val auth3 = EnrollmentAuthority.verified(opAuthFields + mapOf("generation" to pin3.generation, "digest" to pin3.digest), profile)
+        val auth3 =
+            EnrollmentAuthority.verified(env.opAuthFields + mapOf("generation" to pin3.generation, "digest" to pin3.digest), env.profile)
 
-        // 2. d3 preflight on registered migrate (settlement_version == 1):
-        // Missing fleet -> page.unavailable; witness-journal=[1,1] -> page.incompatible (0 pins); [1,2] -> installs F02 + appends 1 pin!
-        val headBeforeD3 = dw.read().head
+        val headBeforeD3 = env.dw.read().head
         shouldThrow<StoreRefusal> {
-            MigrateCommand(profile, auth3, backend, emptyMap(), registry) { listOf(peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, emptyMap(), env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         }.envelope() shouldBe """{"code":"page.unavailable"}"""
 
-        val buildJson = PagesCapabilities::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)!!.readAllBytes().decodeToString()
-        val narrowFleet = temp.resolve("fleet-narrow.json")
+        val buildJson =
+            PagesCapabilities::class.java
+                .getResourceAsStream(PagesCapabilities.RESOURCE)!!
+                .readAllBytes()
+                .decodeToString()
         val narrowJson = buildJson.replace(Regex("\"witness-journal\"\\s*:\\s*\\[1,\\s*2]"), "\"witness-journal\":[1,1]")
-        require(narrowJson != buildJson) { "Expected witness-journal [1,2] in build-capabilities.json" }
-        val narrowBytes = narrowJson.toByteArray()
-        Files.write(narrowFleet, narrowBytes)
-        val narrowEnv =
-            mapOf(
-                "DP_PAGES_FLEET_CAPABILITIES_FILE" to narrowFleet.toString(),
-                "DP_PAGES_FLEET_CAPABILITIES_SHA256" to SignedManifest.sha256Hex(narrowBytes),
-            )
+        require(narrowJson != buildJson)
+        val narrowEnv = writeFleetEnv(temp.resolve("fleet-narrow.json"), narrowJson.toByteArray())
         shouldThrow<StoreRefusal> {
-            MigrateCommand(profile, auth3, backend, narrowEnv, registry) { listOf(peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, narrowEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         }.envelope() shouldBe """{"code":"page.incompatible"}"""
-        dw.read().head shouldBe headBeforeD3
+        env.dw.read().head shouldBe headBeforeD3
 
-        val wideFleet = temp.resolve("fleet-wide.json")
-        val wideBytes = buildJson.toByteArray()
-        Files.write(wideFleet, wideBytes)
-        val wideEnv =
-            mapOf(
-                "DP_PAGES_FLEET_CAPABILITIES_FILE" to wideFleet.toString(),
-                "DP_PAGES_FLEET_CAPABILITIES_SHA256" to SignedManifest.sha256Hex(wideBytes),
-            )
+        val wideEnv = writeFleetEnv(temp.resolve("fleet-wide.json"), buildJson.toByteArray())
         val regOut =
-            MigrateCommand(profile, auth3, backend, wideEnv, registry) { listOf(peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, wideEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
-        val regDoc = WitnessCoordinates.document(regOut.toByteArray())
-        regDoc["pin_appended"] shouldBe true
-        ext.lookupRegisteredMigrationPin(ws, binding, 1L).shouldNotBeNull().dedicatedLogin shouldBe writer
+        WitnessCoordinates.document(regOut.toByteArray())["pin_appended"] shouldBe true
+        env.ext
+            .lookupRegisteredMigrationPin(ws, binding, 1L)
+            .shouldNotBeNull()
+            .dedicatedLogin shouldBe env.writer
 
-        // Exact retry appends 0 duplicates!
         val retryOut =
-            MigrateCommand(profile, auth3, backend, wideEnv, registry) { listOf(peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, wideEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         WitnessCoordinates.document(retryOut.toByteArray())["pin_appended"] shouldBe false
+        return rec3
+    }
 
-        // 3. A3 backup (missing timeout -> page.unavailable; valid timeout -> signed manifest) -> hold -> recovery-evidence!
-        val scope = ContinuityScope(inst, ws)
-        val wsAuth = WorkspaceAuthority(dw)
+    private fun writeFleetEnv(
+        path: Path,
+        bytes: ByteArray,
+    ): Map<String, String> {
+        Files.write(path, bytes)
+        return mapOf(
+            "DP_PAGES_FLEET_CAPABILITIES_FILE" to path.toString(),
+            "DP_PAGES_FLEET_CAPABILITIES_SHA256" to SignedManifest.sha256Hex(bytes),
+        )
+    }
+
+    private fun verifyBackupAndRecoveryEvidence(
+        temp: Path,
+        env: OperatorFixture,
+        rec3: EnrollmentRecord,
+        ws: UUID,
+        binding: UUID,
+    ) {
+        val scope = ContinuityScope(env.inst, ws)
+        val wsAuth = WorkspaceAuthority(env.dw)
         wsAuth.join(wsAuth.observe(scope))
         val manifestFile = temp.resolve("base.jws")
-        val backupLogins = mapOf("metadata" to DatabaseLogin(pg.username, pg.password), "content/t1" to DatabaseLogin(pg.username, pg.password))
+        val backupLogins =
+            mapOf(
+                "metadata" to DatabaseLogin(pg.username, pg.password),
+                "content/t1" to DatabaseLogin(pg.username, pg.password),
+            )
         shouldThrow<StoreRefusal> {
-            BackupCommand(profile, mounts, backend, emptyMap()).execute(StoreAction.Backup(ws, manifestFile, null), rec3, backupLogins)
+            BackupCommand(env.profile, env.mounts, env.backend, emptyMap())
+                .execute(StoreAction.Backup(ws, manifestFile, null), rec3, backupLogins)
         }.envelope() shouldBe """{"code":"page.unavailable"}"""
 
         val backupOut =
-            BackupCommand(profile, mounts, backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
+            BackupCommand(env.profile, env.mounts, env.backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
                 .execute(StoreAction.Backup(ws, manifestFile, null), rec3, backupLogins)
         val backupDoc = WitnessCoordinates.document(backupOut.toByteArray())
         Files.isRegularFile(manifestFile) shouldBe true
 
-        // Hold workspace & run recovery-evidence -> records R1 on witness!
         wsAuth.close(wsAuth.observe(scope))
         val evOut =
-            RecoveryEvidenceCommand(profile, mounts, backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
+            RecoveryEvidenceCommand(env.profile, env.mounts, env.backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
                 .execute(StoreAction.Evidence(ws, manifestFile, listOf(binding)))
         val evId = UUID.fromString(WitnessCoordinates.document(evOut.toByteArray())["evidence_id"] as String)
-        val recordedR1 = ext.findReport(evId).shouldNotBeNull()
-        recordedR1.manifestDigest shouldBe backupDoc["manifest_digest"]
+        env.ext
+            .findReport(evId)
+            .shouldNotBeNull()
+            .manifestDigest shouldBe backupDoc["manifest_digest"]
+    }
 
-        // 4. OffHostCustodyMain open-interval / close-interval / read-admission round-trip.
+    private fun verifyOffHostCustodyRoundTrip(
+        temp: Path,
+        witDir: Path,
+        inst: UUID,
+        wit: UUID,
+    ) {
         val offHost = Files.createDirectory(temp.resolve("offhost"))
         val oOut = mutableListOf<String>()
         val oErr = mutableListOf<String>()
+        val baseArgs = arrayOf("--off-host-root", offHost.toString(), "--installation", inst.toString(), "--witness", wit.toString())
+        OffHostCustodyMain.execute(arrayOf("open-interval", *baseArgs, "--interval-id", "1"), oOut::add, oErr::add) shouldBe 0
         OffHostCustodyMain.execute(
-            arrayOf("open-interval", "--off-host-root", offHost.toString(), "--installation", inst.toString(), "--witness", wit.toString(), "--interval-id", "1"),
+            arrayOf(
+                "close-interval",
+                *baseArgs,
+                "--witness-root",
+                witDir.toString(),
+                "--capture-id",
+                "cap-1",
+                "--exclusion-record",
+                "fenced",
+            ),
             oOut::add,
             oErr::add,
         ) shouldBe 0
-        OffHostCustodyMain.execute(
-            arrayOf("close-interval", "--off-host-root", offHost.toString(), "--installation", inst.toString(), "--witness", wit.toString(), "--witness-root", witDir.toString(), "--capture-id", "cap-1", "--exclusion-record", "fenced"),
-            oOut::add,
-            oErr::add,
-        ) shouldBe 0
-        OffHostCustodyMain.execute(
-            arrayOf("read-admission", "--off-host-root", offHost.toString(), "--installation", inst.toString(), "--witness", wit.toString()),
-            oOut::add,
-            oErr::add,
-        ) shouldBe 0
+        OffHostCustodyMain.execute(arrayOf("read-admission", *baseArgs), oOut::add, oErr::add) shouldBe 0
         WitnessCoordinates.document(oOut.last().toByteArray())["last_capture"] shouldBe "cap-1"
-        // 5. P-12 step 5: WorkspaceHold on a BOUND workspace verifies drained content marker (and refuses unsettled),
-        // beside an UNBOUND member control (P3 behavior).
+    }
+
+    private fun verifyBoundAndUnboundWorkspaceHold(
+        dw: DirectoryWitness,
+        inst: UUID,
+    ) {
+        val wsAuth = WorkspaceAuthority(dw)
         val wsBound = UUID.randomUUID()
         val wsUnbound = UUID.randomUUID()
         val bindingId = UUID.randomUUID()
         val boundScope = ContinuityScope(inst, wsBound)
         val unboundScope = ContinuityScope(inst, wsUnbound)
         val storePart = co.datapipelines.pages.StoreParticipant(bindingId, 1L)
-        val boundMeta =
-            co.datapipelines.pages.MetadataMarker(
-                scope = boundScope,
-                committedSequence = 1L,
-                epoch = 1L,
-                store = storePart,
-            )
-        val boundContent =
-            co.datapipelines.pages.ContentMarker(
-                scope = boundScope,
-                store = storePart,
-                committedSequence = 1L,
-                epoch = 1L,
-            )
-        val unboundMeta =
-            co.datapipelines.pages.MetadataMarker(
-                scope = unboundScope,
-                committedSequence = 1L,
-                epoch = 1L,
-                store = null,
-            )
-        // Join & settle markers on both workspaces in witness.
-        wsAuth.join(wsAuth.observe(boundScope))
-        wsAuth.join(wsAuth.observe(unboundScope))
-        val opBound = UUID.randomUUID()
-        val boundParticipants = co.datapipelines.pages.ParticipantMarkers(boundMeta, boundContent)
-        wsAuth.reserve(wsAuth.observe(boundScope), opBound, boundParticipants)
-        wsAuth.settle(
-            wsAuth.observe(boundScope),
-            co.datapipelines.pages.WorkspaceReceipt(opBound, boundMeta, co.datapipelines.pages.OperationOutcome.COMMITTED),
-            boundParticipants,
-        )
-        val opUnbound = UUID.randomUUID()
-        val unboundParticipants = co.datapipelines.pages.ParticipantMarkers(unboundMeta, null)
-        wsAuth.reserve(wsAuth.observe(unboundScope), opUnbound, unboundParticipants)
-        wsAuth.settle(
-            wsAuth.observe(unboundScope),
-            co.datapipelines.pages.WorkspaceReceipt(opUnbound, unboundMeta, co.datapipelines.pages.OperationOutcome.COMMITTED),
-            unboundParticipants,
-        )
+        val boundMeta = co.datapipelines.pages.MetadataMarker(boundScope, 1L, 1L, storePart)
+        val boundContent = co.datapipelines.pages.ContentMarker(boundScope, storePart, 1L, 1L)
+        val unboundMeta = co.datapipelines.pages.MetadataMarker(unboundScope, 1L, 1L, null)
 
-        // Unsettled/mismatched content store probe on bound workspace -> refuses page.recovery_hold!
+        settleWorkspaceMarkers(wsAuth, boundScope, boundMeta, boundContent)
+        settleWorkspaceMarkers(wsAuth, unboundScope, unboundMeta, null)
+
         val staleContentHold =
-            WorkspaceHold(
-                wsAuth,
-                { _, _ -> boundContent.copy(committedSequence = 0L) },
-            ) { WorkspaceObservation(exists = true, operational = true, marker = boundMeta) }
+            WorkspaceHold(wsAuth, { _, _ -> boundContent.copy(committedSequence = 0L) }) {
+                WorkspaceObservation(exists = true, operational = true, marker = boundMeta)
+            }
         shouldThrow<StoreRefusal> { staleContentHold.apply(boundScope) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
 
-        // Drained content store probe matching witness content marker -> succeeds & acknowledges hold_generation!
         val drainedBoundHold =
-            WorkspaceHold(
-                wsAuth,
-                { _, b ->
-                    b shouldBe bindingId
-                    boundContent
-                },
-            ) { WorkspaceObservation(exists = true, operational = true, marker = boundMeta) }
+            WorkspaceHold(wsAuth, { _, b ->
+                b shouldBe bindingId
+                boundContent
+            }) { WorkspaceObservation(exists = true, operational = true, marker = boundMeta) }
         val boundReply = WitnessCoordinates.document(drainedBoundHold.apply(boundScope).toByteArray())
         boundReply["workspace_id"] shouldBe wsBound.toString()
         (boundReply["hold_generation"] as String).isNotBlank() shouldBe true
 
-        // Unbound member control beside it -> succeeds with null content marker (P3 control)!
-        val unboundHold =
-            WorkspaceHold(wsAuth) { WorkspaceObservation(exists = true, operational = true, marker = unboundMeta) }
+        val unboundHold = WorkspaceHold(wsAuth) { WorkspaceObservation(exists = true, operational = true, marker = unboundMeta) }
         val unboundReply = WitnessCoordinates.document(unboundHold.apply(unboundScope).toByteArray())
         unboundReply["workspace_id"] shouldBe wsUnbound.toString()
         (unboundReply["hold_generation"] as String).isNotBlank() shouldBe true
+    }
+
+    private fun settleWorkspaceMarkers(
+        wsAuth: WorkspaceAuthority,
+        scope: ContinuityScope,
+        meta: co.datapipelines.pages.MetadataMarker,
+        content: co.datapipelines.pages.ContentMarker?,
+    ) {
+        wsAuth.join(wsAuth.observe(scope))
+        val op = UUID.randomUUID()
+        val participants = co.datapipelines.pages.ParticipantMarkers(meta, content)
+        wsAuth.reserve(wsAuth.observe(scope), op, participants)
+        wsAuth.settle(
+            wsAuth.observe(scope),
+            co.datapipelines.pages.WorkspaceReceipt(op, meta, co.datapipelines.pages.OperationOutcome.COMMITTED),
+            participants,
+        )
     }
 
     companion object {

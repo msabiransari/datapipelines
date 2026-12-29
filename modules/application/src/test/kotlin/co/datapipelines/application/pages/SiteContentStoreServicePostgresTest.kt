@@ -85,22 +85,56 @@ class SiteContentStoreServicePostgresTest {
         rig = env
         val peerA = env.Peer("a").also { it.start() }
         val peerB = env.Peer("b").also { it.start() }
+        val siteCommands = createSiteCommands(env, peerA)
+        val site1 = siteCommands.createDisabled(env.workspace, "site-one")
+        val site2 = siteCommands.createDisabled(env.workspace, "site-two")
 
-        // Create two disabled sites in the enrolled workspace.
-        val designWriter =
+        val store = provisionAndRegisterStore(env, peerA, peerB, "b519")
+        val mountDir = Files.createDirectory(tempDir.resolve("runtime-store-secrets")).toRealPath()
+        writeSecret(mountDir, "r1", store.reader)
+        writeSecret(mountDir, "w1", store.writer)
+        val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
+        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1000)
+
+        pools.use {
+            val startup =
+                EnrolledStartup(
+                    env.identity.installation,
+                    co.datapipelines.pages.witness
+                        .WitnessTarget(env.location, null),
+                    peerA.registry,
+                )
+            val continuity = startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe())
+            val service =
+                SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
+            val (rev1, rev2) = verifyAttachAndSessionWrite(env, store, service, pools, site1, site2)
+            verifyDetachBlockersAndSiblingDetach(env, service, pools, store, site1.id, rev1, site2.id, rev2)
+            verifyBoundRecoverySweep(env, continuity, service, pools, store)
+            verifyLastDetachRetiresStore(env, service, pools, store, site1.id, rev1)
+        }
+    }
+
+    private fun createSiteCommands(
+        env: EnrolledPeerRig,
+        peer: EnrolledPeerRig.Peer,
+    ): SiteCommands =
+        SiteCommands(
             DesignWriter(
                 MetadataWriterGuard.NONE,
                 env.transactions,
                 env.jdbc,
                 DesignFleetFence(env.jdbc, 4),
-                DesignCompatibility(env.fleet, peerA.continuity(), env.authority),
-            )
-        val siteCommands = SiteCommands(designWriter)
-        val site1 = siteCommands.createDisabled(env.workspace, "site-one")
-        val site2 = siteCommands.createDisabled(env.workspace, "site-two")
+                DesignCompatibility(env.fleet, peer.continuity(), env.authority),
+            ),
+        )
 
-        // Provision a real content store on SharedPostgres and reserve it in the custody registry.
-        val store = provisionContentStore(env.identity.installation, env.workspace, "b519")
+    private fun provisionAndRegisterStore(
+        env: EnrolledPeerRig,
+        peerA: EnrolledPeerRig.Peer,
+        peerB: EnrolledPeerRig.Peer,
+        tag: String,
+    ): StoreFixture {
+        val store = provisionContentStore(env.identity.installation, env.workspace, tag)
         val nextPin =
             env.custodian.update(env.published) { current ->
                 EnrollmentRecord(
@@ -116,138 +150,149 @@ class SiteContentStoreServicePostgresTest {
         env.published = nextPin
         peerA.mount(Files.readAllBytes(env.operator), nextPin)
         peerB.mount(Files.readAllBytes(env.operator), nextPin)
+        return store
+    }
 
-        val mountDir = Files.createDirectory(tempDir.resolve("runtime-store-secrets")).toRealPath()
-        writeSecret(mountDir, "r1", store.reader)
-        writeSecret(mountDir, "w1", store.writer)
-        val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
-        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1000)
+    @Suppress("LongParameterList")
+    private fun verifyAttachAndSessionWrite(
+        env: EnrolledPeerRig,
+        store: StoreFixture,
+        service: SiteContentStoreService,
+        pools: PagesContentStorePools,
+        site1: co.datapipelines.pages.SiteRecord,
+        site2: co.datapipelines.pages.SiteRecord,
+    ): Pair<Long, Long> {
+        val req1 =
+            ContentStoreAttachRequest(
+                env.workspace,
+                site1.id,
+                site1.revision,
+                store.tuple.bindingId,
+                store.tuple.target.server.host,
+                store.tuple.target.server.port,
+                store.tuple.target.server.database,
+                store.tuple.target.server.schema,
+                "r1",
+                "w1",
+            )
+        val rev1 = service.attach(req1, env.fleet)
+        rev1 shouldBe 2L
+        pools.reservedCapacity() shouldBe 6
 
-        pools.use {
-            val startup =
-                EnrolledStartup(
-                    env.identity.installation,
-                    co.datapipelines.pages.witness.WitnessTarget(env.location, null),
-                    peerA.registry,
-                )
-            val continuity = startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe())
-            val service =
-                SiteContentStoreService(
-                    continuity,
-                    env.authority,
-                    env.transactions,
-                    env.jdbc,
-                    creds,
-                    pools,
-                    startup::verifiedRegistry,
-                )
+        val attachedPrefix = env.prefix()
+        attachedPrefix.state shouldBe WorkspacePrefix.State.READY
+        attachedPrefix.markers?.content?.committedSequence shouldBe attachedPrefix.markers?.metadata?.committedSequence
+        attachedPrefix.markers?.content?.epoch shouldBe 1L
 
-            // 1. First attach advances pristine (0,0) content marker to reserved sequence.
-            val req1 =
-                ContentStoreAttachRequest(
-                    env.workspace,
-                    site1.id,
-                    site1.revision,
-                    store.tuple.bindingId,
-                    store.tuple.target.server.host,
-                    store.tuple.target.server.port,
-                    store.tuple.target.server.database,
-                    store.tuple.target.server.schema,
-                    "r1",
-                    "w1",
-                )
-            val rev1 = service.attach(req1, env.fleet)
-            rev1 shouldBe 2L
-            pools.reservedCapacity() shouldBe 6
+        val rev2 = service.attach(req1.copy(siteId = site2.id, expectedRevision = site2.revision), env.fleet)
+        rev2 shouldBe 2L
+        pools.reservedCapacity() shouldBe 6
 
-            val attachedPrefix = env.prefix()
-            attachedPrefix.state shouldBe WorkspacePrefix.State.READY
-            attachedPrefix.markers?.content?.committedSequence shouldBe attachedPrefix.markers?.metadata?.committedSequence
-            attachedPrefix.markers?.content?.epoch shouldBe 1L
-
-            // 2. Sibling attach verifies current markers and adds 0 pool capacity.
-            val rev2 = service.attach(req1.copy(siteId = site2.id, expectedRevision = site2.revision), env.fleet)
-            rev2 shouldBe 2L
-            pools.reservedCapacity() shouldBe 6
-
-            // 3. Ordinary session write commits receipt and advances both markers.
-            val recordId = UUID.randomUUID()
-            val opId = UUID.randomUUID()
-            val sessionReceipt =
-                service.writeSession(env.workspace, opId, auditActor = "author-1") { db ->
-                    insertRecord(db, store.tuple.target.server.schema, recordId, site1.id)
-                    recordId to 1L
-                }
-            sessionReceipt.outcome shouldBe OperationOutcome.COMMITTED
-            sessionReceipt.recordId shouldBe recordId
-            pools.withConnection(store.tuple.bindingId, StoreRole.READER) { db ->
-                ContentStoreJournal(db, store.tuple.target.server.schema).observeMarker(
+        val recordId = UUID.randomUUID()
+        val sessionReceipt =
+            service.writeSession(env.workspace, UUID.randomUUID(), auditActor = "author-1") { db ->
+                insertRecord(db, store.tuple.target.server.schema, recordId, site1.id)
+                recordId to 1L
+            }
+        sessionReceipt.outcome shouldBe OperationOutcome.COMMITTED
+        sessionReceipt.recordId shouldBe recordId
+        pools.withConnection(store.tuple.bindingId, StoreRole.READER) { db ->
+            ContentStoreJournal(db, store.tuple.target.server.schema)
+                .observeMarker(
                     ContinuityScope(env.identity.installation, env.workspace),
                     StoreParticipant(store.tuple.bindingId, 1L),
-                )?.committedSequence shouldBe env.prefix().markers?.metadata?.committedSequence
-            }
-
-            // 4. Detach of site1 refused while site1 retains records.
-            shouldThrow<DatapipelinesException> {
-                service.detach(env.workspace, site1.id, rev1)
-            }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
-
-            // 5. Detach of empty sibling site2 succeeds and preserves site1 & pools.
-            val detach2Rev = service.detach(env.workspace, site2.id, rev2)
-            detach2Rev shouldBe 3L
-            pools.isAttached(store.tuple.bindingId) shouldBe true
-            pools.reservedCapacity() shouldBe 6
-
-            // 6. Bound PagesRecoverySweep settles an interrupted bound reservation (d6).
-            val beforePending = env.prefix()
-            val prevMarkers = checkNotNull(beforePending.markers)
-            val prevMeta = prevMarkers.metadata
-            val prevContent = checkNotNull(prevMarkers.content)
-            val abandonedOp = UUID.randomUUID()
-            val abandonedTarget =
-                ParticipantMarkers(
-                    prevMeta.copy(committedSequence = prevMeta.committedSequence + 1, epoch = prevMeta.epoch + 1),
-                    prevContent.copy(committedSequence = prevContent.committedSequence + 1, epoch = prevContent.epoch + 1),
-                )
-            env.authority.reserve(beforePending, abandonedOp, abandonedTarget)
-            val sweepCompat = DesignCompatibility(env.fleet, continuity, env.authority, contentStores = service)
-            var clock = 0L
-            val sweep =
-                PagesRecoverySweep(
-                    sweepCompat,
-                    env.transactions,
-                    env.jdbc,
-                    Duration.ofSeconds(30),
-                    clock = { clock },
-                    boundRecovery = { res -> service.recoverBound(res) },
-                )
-            sweep.tick().awaiting shouldBe 1
-            clock += Duration.ofSeconds(35).toNanos()
-            val recovered = sweep.tick()
-            recovered.recovered shouldBe 1
-            env.prefix().state shouldBe WorkspacePrefix.State.READY
-            // Second peer reads back the cancellation tombstone in content_operations by original operation ID.
-            val tombstone =
-                pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
-                    ContentStoreJournal(db, store.tuple.target.server.schema).readOperation(abandonedOp)
-                }
-            tombstone?.outcome shouldBe OperationOutcome.CANCELLED
-            tombstone?.recordId shouldBe null
-            tombstone?.resultRevision shouldBe null
-
-            // 7. Remove site1's retained record -> last detach settles store=null, retires site_content_stores, disposes pools.
-            SharedPostgres.ownerJdbc.execute("""TRUNCATE "${store.tuple.target.server.schema}".content_records CASCADE""")
-            val detach1Rev = service.detach(env.workspace, site1.id, rev1)
-            detach1Rev shouldBe 3L
-            pools.isAttached(store.tuple.bindingId) shouldBe false
-            pools.reservedCapacity() shouldBe 0
-            env.prefix().markers?.metadata?.store shouldBe null
-            env.jdbc.queryForObject(
-                "SELECT retired_at IS NOT NULL FROM site_content_stores WHERE workspace_id = ?",
-                Boolean::class.java,
-                env.workspace,
-            ) shouldBe true
+                )?.committedSequence shouldBe
+                env
+                    .prefix()
+                    .markers
+                    ?.metadata
+                    ?.committedSequence
         }
+        return rev1 to rev2
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyDetachBlockersAndSiblingDetach(
+        env: EnrolledPeerRig,
+        service: SiteContentStoreService,
+        pools: PagesContentStorePools,
+        store: StoreFixture,
+        site1Id: UUID,
+        rev1: Long,
+        site2Id: UUID,
+        rev2: Long,
+    ) {
+        shouldThrow<DatapipelinesException> { service.detach(env.workspace, site1Id, rev1) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        service.detach(env.workspace, site2Id, rev2) shouldBe 3L
+        pools.isAttached(store.tuple.bindingId) shouldBe true
+        pools.reservedCapacity() shouldBe 6
+    }
+
+    private fun verifyBoundRecoverySweep(
+        env: EnrolledPeerRig,
+        continuity: co.datapipelines.pages.WorkspaceContinuity,
+        service: SiteContentStoreService,
+        pools: PagesContentStorePools,
+        store: StoreFixture,
+    ) {
+        val beforePending = env.prefix()
+        val prevMarkers = checkNotNull(beforePending.markers)
+        val prevMeta = prevMarkers.metadata
+        val prevContent = checkNotNull(prevMarkers.content)
+        val abandonedOp = UUID.randomUUID()
+        val abandonedTarget =
+            ParticipantMarkers(
+                prevMeta.copy(committedSequence = prevMeta.committedSequence + 1, epoch = prevMeta.epoch + 1),
+                prevContent.copy(committedSequence = prevContent.committedSequence + 1, epoch = prevContent.epoch + 1),
+            )
+        env.authority.reserve(beforePending, abandonedOp, abandonedTarget)
+        val sweepCompat = DesignCompatibility(env.fleet, continuity, env.authority, contentStores = service)
+        var clock = 0L
+        val sweep =
+            PagesRecoverySweep(
+                sweepCompat,
+                env.transactions,
+                env.jdbc,
+                Duration.ofSeconds(30),
+                clock = { clock },
+                boundRecovery = { res -> service.recoverBound(res) },
+            )
+        sweep.tick().awaiting shouldBe 1
+        clock += Duration.ofSeconds(35).toNanos()
+        sweep.tick().recovered shouldBe 1
+        env.prefix().state shouldBe WorkspacePrefix.State.READY
+        val tombstone =
+            pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+                ContentStoreJournal(db, store.tuple.target.server.schema).readOperation(abandonedOp)
+            }
+        tombstone?.outcome shouldBe OperationOutcome.CANCELLED
+        tombstone?.recordId shouldBe null
+        tombstone?.resultRevision shouldBe null
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyLastDetachRetiresStore(
+        env: EnrolledPeerRig,
+        service: SiteContentStoreService,
+        pools: PagesContentStorePools,
+        store: StoreFixture,
+        site1Id: UUID,
+        rev1: Long,
+    ) {
+        SharedPostgres.ownerJdbc.execute("""TRUNCATE "${store.tuple.target.server.schema}".content_records CASCADE""")
+        service.detach(env.workspace, site1Id, rev1) shouldBe 3L
+        pools.isAttached(store.tuple.bindingId) shouldBe false
+        pools.reservedCapacity() shouldBe 0
+        env
+            .prefix()
+            .markers
+            ?.metadata
+            ?.store shouldBe null
+        env.jdbc.queryForObject(
+            "SELECT retired_at IS NOT NULL FROM site_content_stores WHERE workspace_id = ?",
+            Boolean::class.java,
+            env.workspace,
+        ) shouldBe true
     }
 
     @Test
@@ -258,11 +303,31 @@ class SiteContentStoreServicePostgresTest {
         val wsB = env.workspace("ws-b")
         val peerWide = env.Peer("wide").also { it.start() }
 
-        // Write cutover for Directory witness so level-2 pin & custody-v1 are active.
         val dirExt = DirectoryCustodyExtension(env.location.path, env.identity)
         dirExt.writeCutoverOnce(env.authority.observe(ContinuityScope(env.identity.installation, wsA)).deployment)
+        seedStaticFormat1Page(env, peerWide, wsA)
 
-        // Compatible format-1 page in wsA first (compatible-first control for d2).
+        val pageNarrow = decodeFleet(env.fleet.catalogIds, env.fleet.schemas + ("page" to 1..1), env.fleet.writers + ("page" to 1..1))
+        val journal1Fleet = decodeFleet(env.fleet.catalogIds, env.fleet.schemas + ("witness-journal" to 1..1), env.fleet.writers)
+        val catalogNarrow = decodeFleet(env.fleet.catalogIds - "single-column@1", env.fleet.schemas, env.fleet.writers)
+
+        val startupA =
+            EnrolledStartup(
+                env.identity.installation,
+                co.datapipelines.pages.witness
+                    .WitnessTarget(env.location, null),
+                peerWide.registry,
+            )
+        verifyD1AndD2DrainFirst(env, dirExt, startupA, wsA, wsB, pageNarrow, catalogNarrow, journal1Fleet)
+        verifyD4HeldReconcile(env, peerWide, dirExt, startupA, wsA)
+        verifyD5UnsupportedEnrollSeed(env, catalogNarrow)
+    }
+
+    private fun seedStaticFormat1Page(
+        env: EnrolledPeerRig,
+        peerWide: EnrolledPeerRig.Peer,
+        wsA: UUID,
+    ) {
         val wideWriter =
             DesignWriter(
                 MetadataWriterGuard.NONE,
@@ -279,7 +344,8 @@ class SiteContentStoreServicePostgresTest {
                     mockk(relaxed = true),
                     ClosedDesignReader(),
                     co.datapipelines.pages.DesignLimits(),
-                    co.datapipelines.pages.PagesPresentations.productionDefault(null),
+                    co.datapipelines.pages.PagesPresentations
+                        .productionDefault(null),
                 ),
                 DesignCompatibility(env.fleet, peerWide.continuity(), env.authority),
                 authoring = true,
@@ -294,29 +360,19 @@ class SiteContentStoreServicePostgresTest {
              "parameters":{},"bindings":{}}
             """.trimIndent().toByteArray(Charsets.UTF_8)
         wideCommands.save(DesignEdit(DesignAddress(wsA, DesignKind.PAGE, UUID.randomUUID()), UUID.randomUUID(), null), staticPageBody)
+    }
 
-        // Build fleets: page-narrow ([1,1], witness-journal=[1,2]) and journal-1 ([1,2], witness-journal=[1,1]).
-        val pageNarrow =
-            decodeFleet(
-                env.fleet.catalogIds,
-                env.fleet.schemas + ("page" to 1..1),
-                env.fleet.writers + ("page" to 1..1),
-            )
-        val journal1Fleet =
-            decodeFleet(
-                env.fleet.catalogIds,
-                env.fleet.schemas + ("witness-journal" to 1..1),
-                env.fleet.writers,
-            )
-        val catalogNarrow =
-            decodeFleet(
-                env.fleet.catalogIds - "single-column@1",
-                env.fleet.schemas,
-                env.fleet.writers,
-            )
-
-        // d1: append a level-2 registered-migration-pin for wsB; design-narrow (witness-journal=[1,2]) survivor still
-        // reads & settles format-1 edits in wsA, while witness-journal=[1,1] peer refuses wsA read & write (0 reservations).
+    @Suppress("LongParameterList")
+    private fun verifyD1AndD2DrainFirst(
+        env: EnrolledPeerRig,
+        dirExt: DirectoryCustodyExtension,
+        startupA: EnrolledStartup,
+        wsA: UUID,
+        wsB: UUID,
+        pageNarrow: PagesCapabilities,
+        catalogNarrow: PagesCapabilities,
+        journal1Fleet: PagesCapabilities,
+    ) {
         val headBeforePin = env.authority.observe(ContinuityScope(env.identity.installation, wsA)).deployment
         val pinEntry =
             RegisteredMigrationPin(
@@ -331,46 +387,36 @@ class SiteContentStoreServicePostgresTest {
             )
         dirExt.appendRegisteredMigrationPin(headBeforePin, pinEntry)
 
-        val startupA = EnrolledStartup(env.identity.installation, co.datapipelines.pages.witness.WitnessTarget(env.location, null), peerWide.registry)
         val pageNarrowCont = startupA.continuity(pageNarrow, env.jdbc)
         val catalogNarrowCont = startupA.continuity(catalogNarrow, env.jdbc)
         val journal1Cont = startupA.continuity(journal1Fleet, env.jdbc)
-
-        // Page-narrow & catalog-narrow with witness-journal=[1,2] still read wsA after wsB's level-2 pin.
         DesignBrowser(env.jdbc, true, pageNarrowCont).count(wsA) shouldBe 1
         DesignBrowser(env.jdbc, true, catalogNarrowCont).count(wsA) shouldBe 1
-        // Journal-1 peer refuses wsA read after level-2 pin!
-        shouldThrow<DatapipelinesException> {
-            DesignBrowser(env.jdbc, true, journal1Cont).count(wsA)
-        }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        shouldThrow<DatapipelinesException> { DesignBrowser(env.jdbc, true, journal1Cont).count(wsA) }.code shouldBe
+            PagesErrorCodes.PAGE_UNAVAILABLE
 
-        // d2: narrow reboot global scan refuses when retained table has an incompatible format-2/catalog row after a compatible row.
-        val stagedReal = PromotionStagedVersionRepository(org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(env.jdbc))
-        // Compatible-first wsA uses single-column@1; catalogNarrow reboot fails verifyRetained globally!
-        shouldThrow<IllegalStateException> {
-            DesignCompatibility(catalogNarrow).verifyRetained(env.jdbc, stagedReal)
-        }
-        // Wide fleet passes verifyRetained.
-        DesignCompatibility(env.fleet).verifyRetained(env.jdbc, stagedReal)
-
-        // d4: settled HELD workspace -> ready pin returns 409 page.recovery_hold while SiteReconciliation (L1 + observe + C10) releases once.
-        val siteWriter =
-            DesignWriter(
-                MetadataWriterGuard.NONE,
-                env.transactions,
-                env.jdbc,
-                DesignFleetFence(env.jdbc, 4),
-                DesignCompatibility(env.fleet, peerWide.continuity(), env.authority),
+        val stagedReal =
+            PromotionStagedVersionRepository(
+                org.springframework.jdbc.core.namedparam
+                    .NamedParameterJdbcTemplate(env.jdbc),
             )
-        val siteA = SiteCommands(siteWriter).createDisabled(wsA, "held-site")
+        shouldThrow<IllegalStateException> { DesignCompatibility(catalogNarrow).verifyRetained(env.jdbc, stagedReal) }
+        DesignCompatibility(env.fleet).verifyRetained(env.jdbc, stagedReal)
+    }
+
+    private fun verifyD4HeldReconcile(
+        env: EnrolledPeerRig,
+        peerWide: EnrolledPeerRig.Peer,
+        dirExt: DirectoryCustodyExtension,
+        startupA: EnrolledStartup,
+        wsA: UUID,
+    ) {
+        val siteA = createSiteCommands(env, peerWide).createDisabled(wsA, "held-site")
         val heldPrefix = env.authority.close(env.authority.observe(ContinuityScope(env.identity.installation, wsA)))
         val wideCont = startupA.continuity(env.fleet, env.jdbc)
-        shouldThrow<DatapipelinesException> {
-            wideCont.pin(wsA)
-        }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        shouldThrow<DatapipelinesException> { wideCont.pin(wsA) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
 
         val evidenceId = UUID.randomUUID()
-        val digest = "c".repeat(64)
         dirExt.recordReport(
             RecordReportRequest(
                 expectedHead = heldPrefix.deployment,
@@ -380,11 +426,9 @@ class SiteContentStoreServicePostgresTest {
                 holdPosition = checkNotNull(heldPrefix.position),
                 markers = checkNotNull(heldPrefix.markers),
                 participants = listOf(ReportParticipant("metadata", null, 0L, activeAtHold = true)),
-                manifestDigest = digest,
+                manifestDigest = "c".repeat(64),
             ),
         )
-        val reconPort = dirExt
-        val evidence = WitnessRecoveryEvidenceAdapter(reconPort)
         val reconcile =
             SiteReconciliation(
                 wideCont,
@@ -392,46 +436,63 @@ class SiteContentStoreServicePostgresTest {
                 env.transactions,
                 env.jdbc,
                 ReconcileAuthority { ReconcileAuthority.Decision.ADMINISTRATOR },
-                evidence,
-                reconPort,
+                WitnessRecoveryEvidenceAdapter(dirExt),
+                dirExt,
             )
-        val result = reconcile.reconcile(siteA.id, siteA.revision, evidenceId)
-        result.siteId shouldBe siteA.id
+        reconcile.reconcile(siteA.id, siteA.revision, evidenceId).siteId shouldBe siteA.id
         env.prefix(wsA).state shouldBe WorkspacePrefix.State.READY
+    }
 
-        // d5(2): unsupported ENROLL seed (schema_floors page=2) refused on page-narrow fleet with 0 higher rows/pins.
+    private fun verifyD5UnsupportedEnrollSeed(
+        env: EnrolledPeerRig,
+        catalogNarrow: PagesCapabilities,
+    ) {
         val seedRoot = Files.createTempDirectory("d5-seed-").toRealPath()
-        val seedDir = Files.createDirectories(seedRoot.resolve("wit"))
-        val seedReg = seedRoot.resolve("d5-reg.json")
-        val seedInst = UUID.randomUUID()
-        val seedWit = UUID.randomUUID()
-        val seedIdentity = co.datapipelines.pages.witness.WitnessIdentity(seedInst, seedWit)
-        val seedLoc = co.datapipelines.pages.witness.WitnessLocation.Directory(seedDir)
-        Files.createFile(seedDir.resolve("writer.lock"))
-        val seedDw = co.datapipelines.pages.witness.DirectoryWitness(seedDir, seedIdentity)
-        val enrollingRec =
-            co.datapipelines.pages.witness.EnrollmentRecord(
-                1L,
-                seedInst,
-                co.datapipelines.pages.witness.EnrollmentPhase.ENROLLING,
-                false,
-                seedLoc,
-                emptyMap(),
-                emptyList(),
-            )
-        val custodian = co.datapipelines.pages.witness.RegistryCustodian(seedReg)
-        val enrollingPin = custodian.first(enrollingRec)
-        val activeRec =
-            co.datapipelines.pages.witness.EnrollmentRecord(
-                2L,
-                seedInst,
-                co.datapipelines.pages.witness.EnrollmentPhase.ACTIVE,
-                false,
-                seedLoc,
-                emptyMap(),
-                emptyList(),
-            )
-        val seedPin = custodian.update(enrollingPin) { activeRec }
+        try {
+            val seedDir = Files.createDirectories(seedRoot.resolve("wit"))
+            val seedReg = seedRoot.resolve("d5-reg.json")
+            val seedInst = UUID.randomUUID()
+            val seedWit = UUID.randomUUID()
+            val seedIdentity =
+                co.datapipelines.pages.witness
+                    .WitnessIdentity(seedInst, seedWit)
+            val seedLoc =
+                co.datapipelines.pages.witness.WitnessLocation
+                    .Directory(seedDir)
+            Files.createFile(seedDir.resolve("writer.lock"))
+            val seedDw =
+                co.datapipelines.pages.witness
+                    .DirectoryWitness(seedDir, seedIdentity)
+            val custodian =
+                co.datapipelines.pages.witness
+                    .RegistryCustodian(seedReg)
+            val enrollingPin =
+                custodian.first(
+                    EnrollmentRecord(1L, seedInst, EnrollmentPhase.ENROLLING, false, seedLoc, emptyMap(), emptyList()),
+                )
+            val seedPin =
+                custodian.update(enrollingPin) {
+                    EnrollmentRecord(2L, seedInst, EnrollmentPhase.ACTIVE, false, seedLoc, emptyMap(), emptyList())
+                }
+            val missingId = env.fleet.catalogIds.first { it !in catalogNarrow.catalogIds }
+            seedDw.provision(1L, encodeD5EnrollPayload(seedInst, seedWit, enrollingPin, seedPin, missingId))
+            val seedAdmission =
+                co.datapipelines.pages.witness
+                    .ServingAdmission(seedReg, seedPin, seedIdentity, seedLoc, 1L, 1L, seedDw::replay)
+            shouldThrow<IllegalStateException> { seedAdmission.verify(catalogNarrow) { _, _ -> } }
+            seedAdmission.verify(env.fleet) { _, _ -> }
+        } finally {
+            seedRoot.toFile().deleteRecursively()
+        }
+    }
+
+    private fun encodeD5EnrollPayload(
+        seedInst: UUID,
+        seedWit: UUID,
+        enrollingPin: co.datapipelines.pages.witness.RegistryPin,
+        seedPin: co.datapipelines.pages.witness.RegistryPin,
+        requiredCatalogId: String,
+    ): ByteArray {
         val attemptId = UUID.randomUUID().toString()
         val seedDoc =
             mapOf(
@@ -439,48 +500,30 @@ class SiteContentStoreServicePostgresTest {
                 "installation_id" to seedInst.toString(),
                 "attempt_id" to attemptId,
                 "predecessor_digest" to null,
-                "required_ids" to listOf(env.fleet.catalogIds.first { it !in catalogNarrow.catalogIds }),
+                "required_ids" to listOf(requiredCatalogId),
                 "schema_floors" to emptyMap<String, Long>(),
                 "writer_floors" to emptyMap<String, Long>(),
                 "active_pins" to emptyList<String>(),
                 "rollback_pins" to emptyList<String>(),
             )
-        val enrollPayload =
-            WitnessCoordinates.encode(
-                mapOf(
-                    "format" to 1L,
-                    "installation_id" to seedInst.toString(),
-                    "witness_id" to seedWit.toString(),
-                    "attempt_id" to attemptId,
-                    "predecessor_sequence" to null,
-                    "predecessor_fence" to null,
-                    "predecessor_digest" to null,
-                    "epoch" to 1L,
-                    "admission_generation" to 1L,
-                    "before_generation" to enrollingPin.generation,
-                    "before_digest" to enrollingPin.digest,
-                    "after_generation" to seedPin.generation,
-                    "after_digest" to seedPin.digest,
-                    "seed" to seedDoc,
-                ),
-            )
-        seedDw.provision(1L, enrollPayload)
-        val seedAdmission =
-            co.datapipelines.pages.witness.ServingAdmission(
-                seedReg,
-                seedPin,
-                seedIdentity,
-                seedLoc,
-                1L,
-                1L,
-                seedDw::replay,
-            )
-        try {
-            shouldThrow<IllegalStateException> { seedAdmission.verify(catalogNarrow) { _, _ -> } }
-            seedAdmission.verify(env.fleet) { _, _ -> }
-        } finally {
-            seedRoot.toFile().deleteRecursively()
-        }
+        return WitnessCoordinates.encode(
+            mapOf(
+                "format" to 1L,
+                "installation_id" to seedInst.toString(),
+                "witness_id" to seedWit.toString(),
+                "attempt_id" to attemptId,
+                "predecessor_sequence" to null,
+                "predecessor_fence" to null,
+                "predecessor_digest" to null,
+                "epoch" to 1L,
+                "admission_generation" to 1L,
+                "before_generation" to enrollingPin.generation,
+                "before_digest" to enrollingPin.digest,
+                "after_generation" to seedPin.generation,
+                "after_digest" to seedPin.digest,
+                "seed" to seedDoc,
+            ),
+        )
     }
 
     private fun decodeFleet(
@@ -597,7 +640,8 @@ class SiteContentStoreServicePostgresTest {
         DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, migrator, migPass).use { conn ->
             conn.createStatement().use { it.execute(rendered) }
         }
-        val sysId = checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
+        val sysId =
+            checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
         val server = WitnessLocation.Postgres(SharedPostgres.postgres.host, SharedPostgres.postgres.firstMappedPort, dbName, schema)
         return StoreFixture(
             BindingTuple(installation, workspaceId, bindingId, PhysicalTarget(server, sysId)),

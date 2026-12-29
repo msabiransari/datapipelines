@@ -38,48 +38,72 @@ internal class StoreOperator(
             return retire()
         }
         val record = existing()
-        if (action is StoreAction.Enroll) {
-            return enroll(record)
-        }
+        if (action is StoreAction.Enroll) return enroll(record)
         if (record == null) {
             checkVirgin()
             throw StoreRefusal(StoreFailure.REQUIRED)
         }
-        if (action is StoreAction.RestoreWitness) {
-            require(action.installation == profile.installation)
-            return reconstruct(record)
-        }
-        verifyActive(record)
-        if (action is StoreAction.Hold) {
-            val hold =
-                WorkspaceHold(
-                    backend.workspaces,
-                    { scope, bindingId -> probeBoundContentMarker(record, scope, bindingId) },
-                ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
-            return hold.apply(ContinuityScope(profile.installation, action.workspace))
-        }
-        if (action is StoreAction.Successor) {
-            val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
-            var output: String? = null
-            SuccessorDispatch(mounts) { cmd, logins ->
-                output =
-                    when (cmd) {
-                        is StoreAction.Migrate ->
-                            MigrateCommand(profile, authority, backend, environment, registry, ::publish)
-                                .execute(cmd, record, logins)
+        return performEnrolled(action, record, args)
+    }
 
-                        is StoreAction.Backup ->
-                            BackupCommand(profile, mounts, backend, environment)
-                                .execute(cmd, record, logins)
+    private fun performEnrolled(
+        action: StoreAction,
+        record: EnrollmentRecord,
+        args: Array<String>,
+    ): String =
+        when (action) {
+            is StoreAction.RestoreWitness -> {
+                require(action.installation == profile.installation)
+                reconstruct(record)
+            }
 
-                        is StoreAction.Evidence ->
-                            RecoveryEvidenceCommand(profile, mounts, backend, environment)
-                                .execute(cmd)
+            is StoreAction.Hold -> {
+                verifyActive(record)
+                val hold =
+                    WorkspaceHold(
+                        backend.workspaces,
+                        { scope, bindingId -> probeBoundContentMarker(record, scope, bindingId) },
+                    ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
+                hold.apply(ContinuityScope(profile.installation, action.workspace))
+            }
+
+            is StoreAction.Successor -> {
+                verifyActive(record)
+                performSuccessor(record, args)
+            }
+
+            else -> {
+                verifyActive(record)
+                throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            }
+        }
+
+    private fun performSuccessor(
+        record: EnrollmentRecord,
+        args: Array<String>,
+    ): String {
+        val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
+        var output: String? = null
+        SuccessorDispatch(mounts) { cmd, logins ->
+            output =
+                when (cmd) {
+                    is StoreAction.Migrate -> {
+                        MigrateCommand(profile, authority, backend, environment, registry, ::publish)
+                            .execute(cmd, record, logins)
                     }
-            }.dispatch(args, profile, current)
-            return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        }
-        throw StoreRefusal(StoreFailure.UNAVAILABLE)
+
+                    is StoreAction.Backup -> {
+                        BackupCommand(profile, mounts, backend, environment)
+                            .execute(cmd, record, logins)
+                    }
+
+                    is StoreAction.Evidence -> {
+                        RecoveryEvidenceCommand(profile, mounts, backend, environment)
+                            .execute(cmd)
+                    }
+                }
+        }.dispatch(args, profile, current)
+        return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
     }
 
     private fun probeBoundContentMarker(
@@ -100,8 +124,8 @@ internal class StoreOperator(
                     portNumbers = intArrayOf(endpoint.database.port)
                     databaseName = endpoint.database.database
                     targetServerType = "primary"
-                    connectTimeout = 5
-                    socketTimeout = 5
+                    connectTimeout = PROBE_TIMEOUT_SECONDS
+                    socketTimeout = PROBE_TIMEOUT_SECONDS
                 }
             val q = "\"" + endpoint.database.schema.replace("\"", "\"\"") + "\""
             ds.getConnection(user, password).use { db ->
@@ -281,5 +305,6 @@ internal class StoreOperator(
     private companion object {
         const val DERIVATION_SECONDS = 30L
         const val MAX_RECORD = 1_048_576
+        const val PROBE_TIMEOUT_SECONDS = 5
     }
 }

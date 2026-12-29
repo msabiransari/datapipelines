@@ -189,7 +189,8 @@ class WitnessCustodyExtensionPostgresTest {
             fx.custodyWriter.recordReport(reportRequest(h1.deployment, UUID.randomUUID(), ws1, h1, manifestDigest = "c".repeat(64)))
         }
 
-        // Test 4a: incomplete reconstruction barrier (complete=false) refuses R1 on a fresh settled-held ws3 until complete=true (Plant 4b).
+        // Test 4a: incomplete reconstruction barrier (complete=false) refuses R1 on a fresh settled-held ws3
+        // until complete=true (Plant 4b).
         val ws3 = UUID.randomUUID()
         val scope3 = ContinuityScope(fx.identity.installation, ws3)
         val h3 = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(scope3)))
@@ -229,11 +230,14 @@ class WitnessCustodyExtensionPostgresTest {
         val fx = setupWitness(backend, "t57")
         val ws1 = UUID.randomUUID()
         val ws2 = UUID.randomUUID()
-        val s1 = ContinuityScope(fx.identity.installation, ws1)
-        val s2 = ContinuityScope(fx.identity.installation, ws2)
-
-        val h1 = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(s1)))
-        val h2 = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(s2)))
+        val h1 =
+            fx.custodyAuthority.close(
+                fx.custodyAuthority.join(fx.custodyAuthority.observe(ContinuityScope(fx.identity.installation, ws1))),
+            )
+        val h2 =
+            fx.custodyAuthority.close(
+                fx.custodyAuthority.join(fx.custodyAuthority.observe(ContinuityScope(fx.identity.installation, ws2))),
+            )
         val e1 = UUID.randomUUID()
         val e2 = UUID.randomUUID()
         fx.custodyWriter.recordReport(reportRequest(h2.deployment, e1, ws1, h1))
@@ -241,81 +245,96 @@ class WitnessCustodyExtensionPostgresTest {
         val r1 = fx.runtimePort.findReport(e1).shouldNotBeNull()
         val r2 = fx.runtimePort.findReport(e2).shouldNotBeNull()
 
-        // D2a-arg: wrong manifestDigest -> REFUSED, 0 R2 written.
         shouldThrow<WitnessRefusedException> {
             fx.runtimePort.beginReconciliation(r1.copy(manifestDigest = "f".repeat(64)), UUID.randomUUID(), 1L, UUID.randomUUID())
         }
         fx.runtimePort.pendingOperation(e1).shouldBeNull()
 
-        // Test 7(b): CyclicBarrier(2) racing same operation O on live E1 != E2 binds exactly one winner (R3-1, R8-1).
         val sharedOp = UUID.randomUUID()
         val site1 = UUID.randomUUID()
         val site2 = UUID.randomUUID()
-        val barrier = CyclicBarrier(2)
-        val exec = Executors.newFixedThreadPool(2)
-        val wins = AtomicInteger(0)
-        val refusals = AtomicInteger(0)
-        val f1 =
-            exec.submit {
-                barrier.await(5, TimeUnit.SECONDS)
-                try {
-                    fx.runtimePort.beginReconciliation(r1, site1, 1L, sharedOp)
-                    wins.incrementAndGet()
-                } catch (_: WitnessRefusedException) {
-                    refusals.incrementAndGet()
-                }
-            }
-        val f2 =
-            exec.submit {
-                barrier.await(5, TimeUnit.SECONDS)
-                try {
-                    fx.runtimePort.beginReconciliation(r2, site2, 1L, sharedOp)
-                    wins.incrementAndGet()
-                } catch (_: WitnessRefusedException) {
-                    refusals.incrementAndGet()
-                }
-            }
-        f1.get(10, TimeUnit.SECONDS)
-        f2.get(10, TimeUnit.SECONDS)
-        exec.shutdownNow()
-        wins.get() shouldBe 1
-        refusals.get() shouldBe 1
+        raceConcurrentBegin(fx, r1, r2, site1, site2, sharedOp)
 
         val winnerE = if (fx.runtimePort.pendingOperation(e1) == sharedOp) e1 else e2
         val loserE = if (winnerE == e1) e2 else e1
         val loserR = if (loserE == e1) r1 else r2
+        val winnerR = if (winnerE == e1) r1 else r2
         val winnerSite = if (winnerE == e1) site1 else site2
         val winnerWs = if (winnerE == e1) ws1 else ws2
         fx.runtimePort.pendingOperation(loserE).shouldBeNull()
 
-        // Sequential retry of sharedOp on loserE returns L4 REFUSED; fresh O2 succeeds on loserE.
         shouldThrow<WitnessRefusedException> { fx.runtimePort.beginReconciliation(loserR, site2, 1L, sharedOp) }
         val op2 = UUID.randomUUID()
         fx.runtimePort.beginReconciliation(loserR, site2, 1L, op2) shouldBe op2
-
-        // D2a-arg: sibling site on existing R2[winnerE] -> REFUSED (Plant 8a); same (site, rev) returns sharedOp.
-        val winnerR = if (winnerE == e1) r1 else r2
-        shouldThrow<WitnessRefusedException> {
-            fx.runtimePort.beginReconciliation(winnerR, UUID.randomUUID(), 1L, UUID.randomUUID())
-        }
+        shouldThrow<WitnessRefusedException> { fx.runtimePort.beginReconciliation(winnerR, UUID.randomUUID(), 1L, UUID.randomUUID()) }
         fx.runtimePort.beginReconciliation(winnerR, winnerSite, 1L, UUID.randomUUID()) shouldBe sharedOp
+        verifyR3StepBoundsAndPostR4(fx, winnerWs, winnerE, sharedOp)
+    }
 
-        // Test 7(c): write-once R3 steps, liveOperation, bounds, and post-R4 refusal (Plant 12).
+    @Suppress("LongParameterList")
+    private fun raceConcurrentBegin(
+        fx: WitnessFixture,
+        r1: co.datapipelines.pages.witness.WitnessReportRecord,
+        r2: co.datapipelines.pages.witness.WitnessReportRecord,
+        site1: UUID,
+        site2: UUID,
+        sharedOp: UUID,
+    ) {
+        val barrier = CyclicBarrier(2)
+        val exec = Executors.newFixedThreadPool(2)
+        val wins = AtomicInteger(0)
+        val refusals = AtomicInteger(0)
+        try {
+            val f1 =
+                exec.submit {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    try {
+                        fx.runtimePort.beginReconciliation(r1, site1, 1L, sharedOp)
+                        wins.incrementAndGet()
+                    } catch (_: WitnessRefusedException) {
+                        refusals.incrementAndGet()
+                    }
+                }
+            val f2 =
+                exec.submit {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    try {
+                        fx.runtimePort.beginReconciliation(r2, site2, 1L, sharedOp)
+                        wins.incrementAndGet()
+                    } catch (_: WitnessRefusedException) {
+                        refusals.incrementAndGet()
+                    }
+                }
+            f1.get(10, TimeUnit.SECONDS)
+            f2.get(10, TimeUnit.SECONDS)
+        } finally {
+            exec.shutdownNow()
+        }
+        wins.get() shouldBe 1
+        refusals.get() shouldBe 1
+    }
+
+    private fun verifyR3StepBoundsAndPostR4(
+        fx: WitnessFixture,
+        winnerWs: UUID,
+        winnerE: UUID,
+        sharedOp: UUID,
+    ) {
         fx.runtimePort.liveOperation(winnerWs)?.operationId shouldBe sharedOp
         val v1 = "step-v1".toByteArray()
         val v2 = "step-v2".toByteArray()
         fx.runtimePort.recordStep(sharedOp, "phase.1", v1)
-        // Idempotent repeat succeeds; conflicting value refused.
         fx.runtimePort.recordStep(sharedOp, "phase.1", v1)
         shouldThrow<WitnessRefusedException> { fx.runtimePort.recordStep(sharedOp, "phase.1", v2) }
-        // Exceeding 512-byte value or invalid key refused.
-        shouldThrow<WitnessRefusedException> { fx.runtimePort.recordStep(sharedOp, "phase.big", ByteArray(ReconciliationStepBounds.MAX_VALUE_BYTES + 1)) }
+        shouldThrow<WitnessRefusedException> {
+            fx.runtimePort.recordStep(sharedOp, "phase.big", ByteArray(ReconciliationStepBounds.MAX_VALUE_BYTES + 1))
+        }
         shouldThrow<WitnessRefusedException> { fx.runtimePort.recordStep(sharedOp, "INVALID KEY!", v1) }
-
-        val opView = fx.runtimePort.operationView(operationId = sharedOp).shouldNotBeNull()
-        opView.steps["phase.1"]?.contentEquals(v1) shouldBe true
-
-        // Consume winnerE -> further step writes refused (D2a-state).
+        fx.runtimePort
+            .operationView(operationId = sharedOp)
+            .shouldNotBeNull()
+            .steps["phase.1"]
+            ?.contentEquals(v1) shouldBe true
         fx.runtimePort.consumeReport(winnerE, sharedOp)
         shouldThrow<WitnessRefusedException> { fx.runtimePort.recordStep(sharedOp, "phase.2", v1) }
     }
@@ -327,38 +346,49 @@ class WitnessCustodyExtensionPostgresTest {
         val ws = UUID.randomUUID()
         val scope = ContinuityScope(fx.identity.installation, ws)
 
-        // Test 6(b): post-cutover direct custody WorkspaceAuthority.release is refused by SESSION_USER <> witnessRuntime trigger (R19-1 / Plant 14e)!
-        val joined = fx.custodyAuthority.join(fx.custodyAuthority.observe(scope))
-        val held = fx.custodyAuthority.close(joined)
+        // Test 6(b): post-cutover direct custody release is refused by SESSION_USER <> witnessRuntime trigger (Plant 14e).
+        val held = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(scope)))
         val headAtN = held.deployment
         shouldThrow<Exception> { fx.custodyAuthority.release(held) }
         fx.custodyAuthority.observe(scope).deployment shouldBe headAtN
 
-        // D1a: cross-caller privileges denied (42501) on ext_nsp routines and direct table DML.
+        verifyPgD1aCrossCallerDenied(fx, pg, ws)
+        verifyPgD3PositiveAndNegativeControls(fx, pg)
+    }
+
+    private fun verifyPgD1aCrossCallerDenied(
+        fx: WitnessFixture,
+        pg: PgDetails,
+        ws: UUID,
+    ) {
         DriverManager.getConnection(witnessPg.jdbcUrl, pg.runtimeRole, pg.pass).use { db ->
             shouldThrow<SQLException> {
                 db.prepareStatement("""SELECT * FROM "${pg.extSchema}".recovery_reports""").use { it.executeQuery() }
             }.sqlState shouldBe "42501"
             shouldThrow<SQLException> {
-                db
-                    .prepareStatement(
-                        """SELECT "${pg.extSchema}".record_report(?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, ''::bytea, '{}'::jsonb, ?, ?)""",
-                    ).use { st ->
-                        st.setObject(1, fx.identity.installation)
-                        st.setObject(2, fx.identity.witness)
-                        st.setBytes(3, ByteArray(32))
-                        st.setObject(4, UUID.randomUUID())
-                        st.setObject(5, ws)
-                        st.setObject(6, UUID.randomUUID())
-                        st.setObject(7, UUID.randomUUID())
-                        st.setString(8, "a".repeat(64))
-                        st.setString(9, "a".repeat(64))
-                        st.executeQuery()
-                    }
+                val sql =
+                    """SELECT "${pg.extSchema}".record_report(?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, ''::bytea, '{}'::jsonb, ?, ?)"""
+                db.prepareStatement(sql).use { st ->
+                    var idx = 1
+                    st.setObject(idx++, fx.identity.installation)
+                    st.setObject(idx++, fx.identity.witness)
+                    st.setBytes(idx++, ByteArray(32))
+                    st.setObject(idx++, UUID.randomUUID())
+                    st.setObject(idx++, ws)
+                    st.setObject(idx++, UUID.randomUUID())
+                    st.setObject(idx++, UUID.randomUUID())
+                    st.setString(idx++, "a".repeat(64))
+                    st.setString(idx, "a".repeat(64))
+                    st.executeQuery()
+                }
             }.sqlState shouldBe "42501"
         }
+    }
 
-        // D3 positive controls: unrelated reporting-schema default grant, unrelated BYPASSRLS login, and inert membership PASS E-2!
+    private fun verifyPgD3PositiveAndNegativeControls(
+        fx: WitnessFixture,
+        pg: PgDetails,
+    ) {
         val admin = witnessAdmin
         val reportingSchema = "rep_${pg.suffix}"
         val unrelated = "dp_unrel_${pg.suffix}"
@@ -372,28 +402,30 @@ class WitnessCustodyExtensionPostgresTest {
         admin.execute("""GRANT pg_read_all_data TO "$inertGrp"""")
         admin.execute("""GRANT "$inertGrp" TO "$unrelated" WITH INHERIT FALSE, SET FALSE, ADMIN FALSE""")
         admin.execute("""CREATE SCHEMA "$reportingSchema" AUTHORIZATION "${pg.ownerRole}"""")
-        admin.execute("""ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "$reportingSchema" GRANT SELECT ON TABLES TO "$unrelated"""")
+        admin.execute(
+            """ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "$reportingSchema" GRANT SELECT ON TABLES TO "$unrelated"""",
+        )
+        val rtExt = fx.runtimePort as PostgresCustodyExtension
+        rtExt.verifyInstalled()
 
-        // E-2 passes with all three harmless settings present!
-        (fx.runtimePort as PostgresCustodyExtension).verifyInstalled()
+        admin.execute(
+            """ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "${pg.extSchema}" GRANT SELECT ON TABLES TO "$unrelated"""",
+        )
+        shouldThrow<WitnessUnavailableException> { rtExt.verifyInstalled() }
+        admin.execute(
+            """ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "${pg.extSchema}" REVOKE SELECT ON TABLES FROM "$unrelated"""",
+        )
+        rtExt.verifyInstalled()
 
-        // D3 negative 1 (Plant 11a): moving default table-read grant to IN SCHEMA ext_nsp -> UNAVAILABLE; revoke restores.
-        admin.execute("""ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "${pg.extSchema}" GRANT SELECT ON TABLES TO "$unrelated"""")
-        shouldThrow<WitnessUnavailableException> { fx.runtimePort.verifyInstalled() }
-        admin.execute("""ALTER DEFAULT PRIVILEGES FOR ROLE "${pg.ownerRole}" IN SCHEMA "${pg.extSchema}" REVOKE SELECT ON TABLES FROM "$unrelated"""")
-        fx.runtimePort.verifyInstalled()
-
-        // D3 negative 2 (Plant 11a): column attacl on ext_nsp -> UNAVAILABLE; revoke restores.
         admin.execute("""GRANT SELECT (evidence_id) ON "${pg.extSchema}".recovery_reports TO "$inertGrp"""")
-        shouldThrow<WitnessUnavailableException> { fx.runtimePort.verifyInstalled() }
+        shouldThrow<WitnessUnavailableException> { rtExt.verifyInstalled() }
         admin.execute("""REVOKE SELECT (evidence_id) ON "${pg.extSchema}".recovery_reports FROM "$inertGrp"""")
-        fx.runtimePort.verifyInstalled()
+        rtExt.verifyInstalled()
 
-        // D3 negative 3 (Plant 11b): SET TRUE membership to pg_read_all_data group -> UNAVAILABLE; revoke restores.
         admin.execute("""GRANT "$inertGrp" TO "$unrelated" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE""")
-        shouldThrow<WitnessUnavailableException> { fx.runtimePort.verifyInstalled() }
+        shouldThrow<WitnessUnavailableException> { rtExt.verifyInstalled() }
         admin.execute("""REVOKE "$inertGrp" FROM "$unrelated"""")
-        fx.runtimePort.verifyInstalled()
+        rtExt.verifyInstalled()
     }
 
     @Test
@@ -405,18 +437,15 @@ class WitnessCustodyExtensionPostgresTest {
         val scope = ContinuityScope(fx.identity.installation, ws)
         val offHost = Files.createDirectory(tempDir.resolve("offhost-t4g"))
 
-        // Open interval 1, commit hold at N, record R1, begin O, step, consume.
         val open1 = DirectoryCustodyClosure.appendIntervalEvent(offHost, fx.identity, 1L, "open", null)
         val held = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(scope)))
         val eid = UUID.randomUUID()
         val op = UUID.randomUUID()
         dirExt.recordReport(reportRequest(held.deployment, eid, ws, held))
-        val rep = dirExt.findReport(eid).shouldNotBeNull()
-        dirExt.beginReconciliation(rep, UUID.randomUUID(), 1L, op)
+        dirExt.beginReconciliation(dirExt.findReport(eid).shouldNotBeNull(), UUID.randomUUID(), 1L, op)
         dirExt.recordStep(op, "probe", "v1".toByteArray())
         dirExt.consumeReport(eid, op)
 
-        // Capture C_consumed at N and close interval 1.
         val cConsumedDir = offHost.resolve("cap-consumed")
         val cConsumed = DirectoryCustodyClosure.capture(dirRoot, fx.identity, cConsumedDir, "fence-1")
         val close1 =
@@ -432,32 +461,53 @@ class WitnessCustodyExtensionPostgresTest {
             )
         DirectoryCustodyClosure.provesLastIntervalClosed(offHost, fx.identity, cConsumed, "cap-consumed") shouldBe true
 
-        // Rewind to a fresh copy missing extension files; reinstate refuses without continuous exclusion!
+        val rewound = verifyRewindAndReinstate(dirRoot, cConsumedDir, fx.identity, op)
+        verifyClosureTamperChecks(cConsumedDir, rewound, offHost, fx, held, eid, op, close1, cConsumed)
+    }
+
+    private fun verifyRewindAndReinstate(
+        dirRoot: Path,
+        cConsumedDir: Path,
+        identity: WitnessIdentity,
+        op: UUID,
+    ): Path {
         val rewound = copyDir(dirRoot, tempDir.resolve("rewound-dir"))
         Files.walk(rewound.resolve("custody-v1")).sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
         shouldThrow<WitnessRefusedException> {
             DirectoryCustodyClosure.reinstateOrVerifyDescendant(
                 rewound,
-                fx.identity,
+                identity,
                 cConsumedDir,
                 lastIntervalFinal = true,
                 uninterruptedExclusion = false,
             )
         }
-        // Valid reinstatement succeeds and restores consumed=true and step("probe"="v1").
         DirectoryCustodyClosure.reinstateOrVerifyDescendant(
             rewound,
-            fx.identity,
+            identity,
             cConsumedDir,
             lastIntervalFinal = true,
             uninterruptedExclusion = true,
         ) shouldBe true
-        val restoredExt = DirectoryCustodyExtension(rewound, fx.identity)
-        val restoredView = restoredExt.operationView(operationId = op).shouldNotBeNull()
+        val restoredView = DirectoryCustodyExtension(rewound, identity).operationView(operationId = op).shouldNotBeNull()
         restoredView.consumed shouldBe true
         restoredView.steps["probe"]?.decodeToString() shouldBe "v1"
+        return rewound
+    }
 
-        // 4g(i) 1-byte tamper in R1[E] manifest_digest (still valid JSON) keeping manifest & extension_set_sha256 untouched -> E-12(i-a) fails (Plant 14a).
+    @Suppress("LongParameterList")
+    private fun verifyClosureTamperChecks(
+        cConsumedDir: Path,
+        rewound: Path,
+        offHost: Path,
+        fx: WitnessFixture,
+        held: WorkspacePrefix,
+        eid: UUID,
+        op: UUID,
+        close1: co.datapipelines.pages.witness.AdmissionIntervalRecord,
+        cConsumed: co.datapipelines.pages.witness.DirectoryClosureMetadata,
+    ) {
+        // 4g(i) 1-byte tamper in R1[E] manifest_digest keeping manifest & extension_set_sha256 untouched (Plant 14a).
         val tamperedR1 = copyDir(cConsumedDir, tempDir.resolve("cap-tamper-r1"))
         val r1File = tamperedR1.resolve("custody-v1/reports/$eid.json")
         val r1Text = Files.readString(r1File)
@@ -465,16 +515,17 @@ class WitnessCustodyExtensionPostgresTest {
         Files.writeString(r1File, flippedDigest)
         shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(tamperedR1, fx.identity) }
 
-        // 4g(ii) remove R3 step from BOTH disk AND manifest while keeping capture.json extension_set_sha256 untouched -> E-12(i-b) fails (Plant 14b).
+        // 4g(ii) remove R3 step from disk AND manifest keeping capture.json extension_set_sha256 untouched (Plant 14b).
         val tamperedR3 = copyDir(cConsumedDir, tempDir.resolve("cap-tamper-r3"))
         Files.walk(tamperedR3.resolve("custody-v1/steps")).filter { Files.isRegularFile(it) }.forEach { Files.delete(it) }
         val manifestNoStep =
-            WitnessCoordinates.document(Files.readAllBytes(tamperedR3.resolve("extension-manifest.json")))
+            WitnessCoordinates
+                .document(Files.readAllBytes(tamperedR3.resolve("extension-manifest.json")))
                 .filterKeys { !it.startsWith("steps/") }
         Files.write(tamperedR3.resolve("extension-manifest.json"), WitnessCoordinates.encode(manifestNoStep))
         shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(tamperedR3, fx.identity) }
 
-        // 4g(iii) digest-valid capture after post-cutover RELEASE missing R2 & R4 -> E-12(ii) checkReleases fails (Plant 14c).
+        // 4g(iii) digest-valid capture after post-cutover RELEASE missing R2 & R4 (Plant 14c).
         val releasedRoot = copyDir(rewound, tempDir.resolve("dir-post-rel"))
         val relExt = DirectoryCustodyExtension(releasedRoot, fx.identity)
         val relPayload = WorkspacePrefix.releasePayload(eid, checkNotNull(held.position), checkNotNull(held.markers))
@@ -488,17 +539,14 @@ class WitnessCustodyExtensionPostgresTest {
         rehashCaptureExtension(missingAttr)
         shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(missingAttr, fx.identity) }
 
-        // 4g(iv) digest-valid capture omitting R1[E] while keeping R2[E->O] -> E-12(ii)(c) r2Ok fails (Plant 14d-dir).
+        // 4g(iv) digest-valid capture omitting R1[E] while keeping R2[E->O] (Plant 14d-dir).
         val orphanR2 = copyDir(cConsumedDir, tempDir.resolve("cap-orphan-r2"))
         Files.delete(orphanR2.resolve("custody-v1/reports/$eid.json"))
         Files.delete(orphanR2.resolve("custody-v1/consumed/$eid.json"))
         rehashCaptureExtension(orphanR2)
         shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(orphanR2, fx.identity) }
 
-        // Plant 14e (Dir): post-cutover direct custody WorkspaceAuthority.release refuses!
         shouldThrow<WitnessRefusedException> { fx.custodyAuthority.release(held) }
-
-        // Open interval 2 (unclosed) -> provesLastIntervalClosed becomes false!
         DirectoryCustodyClosure.appendIntervalEvent(offHost, fx.identity, 2L, "open", close1.eventDigest)
         DirectoryCustodyClosure.provesLastIntervalClosed(offHost, fx.identity, cConsumed, "cap-consumed") shouldBe false
     }
@@ -521,7 +569,13 @@ class WitnessCustodyExtensionPostgresTest {
     }
 
     private fun sha256Hex(bytes: ByteArray): String =
-        java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+        java.util.HexFormat
+            .of()
+            .formatHex(
+                java.security.MessageDigest
+                    .getInstance("SHA-256")
+                    .digest(bytes),
+            )
 
     private fun reportRequest(
         head: co.datapipelines.pages.witness.WitnessHead,
@@ -570,103 +624,125 @@ class WitnessCustodyExtensionPostgresTest {
     ): WitnessFixture {
         val identity = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
         return when (backend) {
-            Backend.DIRECTORY -> {
-                val root = Files.createDirectory(tempDir.resolve("dir-$tag-${UUID.randomUUID().toString().take(6)}"))
-                Files.createFile(root.resolve("writer.lock"))
-                val dw = DirectoryWitness(root, identity)
-                val enrollHead = dw.provision(1L, "enrolled".toByteArray())
-                val ext = DirectoryCustodyExtension(root, identity)
-                ext.writeCutoverOnce(enrollHead)
-                val auth = WorkspaceAuthority(dw)
-                WitnessFixture(
-                    identity = identity,
-                    custodyAuthority = auth,
-                    runtimeAuthority = auth,
-                    reconstruction = WitnessReconstruction(dw),
-                    custodyWriter = ext,
-                    runtimePort = ext,
-                    retireWitness = { expected -> dw.advance(expected, expected.fence, WitnessKind.RETIRE, "retired".toByteArray()) },
-                    dirRoot = root,
-                )
-            }
+            Backend.DIRECTORY -> setupDirectoryWitness(identity, tag)
+            Backend.POSTGRES -> setupPostgresWitness(identity, tag, preCutoverRelease)
+        }
+    }
 
-            Backend.POSTGRES -> {
-                val suffix = "${tag}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
-                val baseSchema = "w_$suffix"
-                val owner = "dp_wo_$suffix"
-                val runtime = "dp_wr_$suffix"
-                val operator = "dp_wc_$suffix"
-                val pass = "pw_$suffix"
-                createdSchemas.add(baseSchema)
-                createdRoles.addAll(listOf(runtime, operator, owner))
+    private fun setupDirectoryWitness(
+        identity: WitnessIdentity,
+        tag: String,
+    ): WitnessFixture {
+        val root = Files.createDirectory(tempDir.resolve("dir-$tag-${UUID.randomUUID().toString().take(6)}"))
+        Files.createFile(root.resolve("writer.lock"))
+        val dw = DirectoryWitness(root, identity)
+        val enrollHead = dw.provision(1L, "enrolled".toByteArray())
+        val ext = DirectoryCustodyExtension(root, identity)
+        ext.writeCutoverOnce(enrollHead)
+        val auth = WorkspaceAuthority(dw)
+        return WitnessFixture(
+            identity = identity,
+            custodyAuthority = auth,
+            runtimeAuthority = auth,
+            reconstruction = WitnessReconstruction(dw),
+            custodyWriter = ext,
+            runtimePort = ext,
+            retireWitness = { expected -> dw.advance(expected, expected.fence, WitnessKind.RETIRE, "retired".toByteArray()) },
+            dirRoot = root,
+        )
+    }
 
-                val admin = witnessAdmin
-                val dbName = witnessPg.databaseName
-                admin.execute("""CREATE ROLE "$owner" LOGIN PASSWORD '$pass'""")
-                admin.execute("""CREATE ROLE "$runtime" LOGIN PASSWORD '$pass'""")
-                admin.execute("""CREATE ROLE "$operator" LOGIN PASSWORD '$pass'""")
-                admin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$owner"""")
+    private fun setupPostgresWitness(
+        identity: WitnessIdentity,
+        tag: String,
+        preCutoverRelease: Boolean,
+    ): WitnessFixture {
+        val suffix = "${tag}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val baseSchema = "w_$suffix"
+        val owner = "dp_wo_$suffix"
+        val runtime = "dp_wr_$suffix"
+        val operator = "dp_wc_$suffix"
+        val pass = "pw_$suffix"
+        createdSchemas.add(baseSchema)
+        createdRoles.addAll(listOf(runtime, operator, owner))
+        bootstrapPgSchema(identity, baseSchema, owner, runtime, operator, pass)
 
-                val bootSql =
-                    TestRepoFiles
-                        .read("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql")
-                        .replace("\${witnessSchema}", baseSchema)
-                        .replace("\${witnessRuntime}", runtime)
-                        .replace("\${witnessOperator}", operator)
-                        .replace("\${installation}", identity.installation.toString())
-                        .replace("\${witness}", identity.witness.toString())
-                DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
-                    db.createStatement().use { it.execute(bootSql) }
+        val sysId =
+            checkNotNull(
+                witnessAdmin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java),
+            )
+        val metaSysId = if (sysId == "9999999999999999999") "9999999999999999998" else "9999999999999999999"
+        val loc = WitnessLocation.Postgres(witnessPg.host, witnessPg.firstMappedPort, witnessPg.databaseName, baseSchema)
+        val opDs = DriverManagerDataSource(witnessPg.jdbcUrl, operator, pass)
+        val rtDs = DriverManagerDataSource(witnessPg.jdbcUrl, runtime, pass)
+        val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, setOf(metaSysId))
+        val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, setOf(metaSysId))
+        val opBase = PostgresWitness(opDs, opPin)
+        val rtBase = PostgresWitness(rtDs, rtPin)
+        opBase.provision(1L, "enrolled".toByteArray())
+        if (preCutoverRelease) {
+            val preAuth = WorkspaceAuthority(opBase)
+            val preHeld = preAuth.close(preAuth.join(preAuth.observe(ContinuityScope(identity.installation, UUID.randomUUID()))))
+            preAuth.release(preHeld)
+        }
+        installCustodyV1(owner, pass)
+        return WitnessFixture(
+            identity = identity,
+            custodyAuthority = WorkspaceAuthority(opBase),
+            runtimeAuthority = WorkspaceAuthority(rtBase),
+            reconstruction = WitnessReconstruction(opBase),
+            custodyWriter = PostgresCustodyExtension(opDs, opPin),
+            runtimePort = PostgresCustodyExtension(rtDs, rtPin),
+            retireWitness = { expected -> opBase.advance(expected, expected.fence, WitnessKind.RETIRE, "retired".toByteArray()) },
+            pg = PgDetails(suffix, baseSchema, "${baseSchema}_custody_v1", owner, runtime, operator, pass),
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun bootstrapPgSchema(
+        identity: WitnessIdentity,
+        baseSchema: String,
+        owner: String,
+        runtime: String,
+        operator: String,
+        pass: String,
+    ) {
+        val dbName = witnessPg.databaseName
+        witnessAdmin.execute("""CREATE ROLE "$owner" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""CREATE ROLE "$runtime" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""CREATE ROLE "$operator" LOGIN PASSWORD '$pass'""")
+        witnessAdmin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$owner"""")
+        val bootSql =
+            TestRepoFiles
+                .read("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql")
+                .replace("\${witnessSchema}", baseSchema)
+                .replace("\${witnessRuntime}", runtime)
+                .replace("\${witnessOperator}", operator)
+                .replace("\${installation}", identity.installation.toString())
+                .replace("\${witness}", identity.witness.toString())
+        DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
+            db.createStatement().use { it.execute(bootSql) }
+        }
+    }
+
+    private fun installCustodyV1(
+        owner: String,
+        pass: String,
+    ) {
+        val installSql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/install.sql")
+        val verifySql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql")
+        DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
+            db.autoCommit = false
+            var committed = false
+            try {
+                db.createStatement().use { st ->
+                    st.execute(installSql)
+                    st.execute(verifySql)
                 }
-
-                val sysId =
-                    checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
-                val metaSysId = if (sysId == "9999999999999999999") "9999999999999999998" else "9999999999999999999"
-                val loc = WitnessLocation.Postgres(witnessPg.host, witnessPg.firstMappedPort, dbName, baseSchema)
-                val opDs = DriverManagerDataSource(witnessPg.jdbcUrl, operator, pass)
-                val rtDs = DriverManagerDataSource(witnessPg.jdbcUrl, runtime, pass)
-                val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, setOf(metaSysId))
-                val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, setOf(metaSysId))
-                val opBase = PostgresWitness(opDs, opPin)
-                val rtBase = PostgresWitness(rtDs, rtPin)
-                opBase.provision(1L, "enrolled".toByteArray())
-
-                if (preCutoverRelease) {
-                    val preScope = ContinuityScope(identity.installation, UUID.randomUUID())
-                    val preAuth = WorkspaceAuthority(opBase)
-                    val preHeld = preAuth.close(preAuth.join(preAuth.observe(preScope)))
-                    preAuth.release(preHeld)
-                }
-
-                // Install custody-v1 + verify.sql as owner_oid.
-                val installSql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/install.sql")
-                val verifySql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql")
-                DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
-                    db.autoCommit = false
-                    try {
-                        db.createStatement().use { st ->
-                            st.execute(installSql)
-                            st.execute(verifySql)
-                        }
-                        db.commit()
-                    } catch (ex: Throwable) {
-                        runCatching { db.rollback() }
-                        throw ex
-                    }
-                }
-
-                val opExt = PostgresCustodyExtension(opDs, opPin)
-                val rtExt = PostgresCustodyExtension(rtDs, rtPin)
-                WitnessFixture(
-                    identity = identity,
-                    custodyAuthority = WorkspaceAuthority(opBase),
-                    runtimeAuthority = WorkspaceAuthority(rtBase),
-                    reconstruction = WitnessReconstruction(opBase),
-                    custodyWriter = opExt,
-                    runtimePort = rtExt,
-                    retireWitness = { expected -> opBase.advance(expected, expected.fence, WitnessKind.RETIRE, "retired".toByteArray()) },
-                    pg = PgDetails(suffix, baseSchema, "${baseSchema}_custody_v1", owner, runtime, operator, pass),
-                )
+                db.commit()
+                committed = true
+            } finally {
+                if (!committed) runCatching { db.rollback() }
             }
         }
     }

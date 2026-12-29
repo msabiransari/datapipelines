@@ -1,6 +1,7 @@
 package co.datapipelines.pages.store
 
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.witness.RecordReportRequest
 import co.datapipelines.pages.witness.ReportParticipant
 import co.datapipelines.pages.witness.WitnessCoordinates
@@ -22,11 +23,52 @@ internal class RecoveryEvidenceCommand(
 ) {
     fun execute(action: StoreAction.Evidence): String {
         val deadline = OperationDeadline(TimeoutEnv.parseJobTimeout(environment))
-        val verificationKeys = BackupCommand.loadVerificationKeys(profile)
-        if (verificationKeys.isEmpty()) throw StoreRefusal(StoreFailure.HOLD)
+        val verified = loadVerifiedManifest(action)
+        val held = observeHeldWorkspace(action.workspace)
+        verifyArchiveObjects(verified.payload, deadline)
 
+        val activeBinding =
+            held.markers.metadata.store
+                ?.bindingId
+        verifyBindingCoverage(verified.payload, action.bindings.toSet(), activeBinding)
+        val reportParticipants = buildReportParticipants(verified.payload, activeBinding)
+        val custody = backend.custodyWriter?.invoke() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val evidenceId =
+            custody.recordReport(
+                RecordReportRequest(
+                    expectedHead = held.prefix.deployment,
+                    evidenceId = UUID.randomUUID(),
+                    workspaceId = action.workspace,
+                    holdGeneration = held.holdGeneration,
+                    holdPosition = held.holdPosition,
+                    markers = held.markers,
+                    participants = reportParticipants,
+                    manifestDigest = verified.jwsSha256,
+                ),
+            )
+        return WitnessCoordinates
+            .encode(
+                mapOf(
+                    "evidence_id" to evidenceId.toString(),
+                    "workspace_id" to action.workspace.toString(),
+                    "hold_generation" to held.holdGeneration.toString(),
+                    "manifest_digest" to verified.jwsSha256,
+                ),
+            ).decodeToString()
+    }
+
+    private data class HeldSnapshot(
+        val prefix: WorkspacePrefix,
+        val holdGeneration: UUID,
+        val holdPosition: Long,
+        val markers: ParticipantMarkers,
+    )
+
+    private fun loadVerifiedManifest(action: StoreAction.Evidence): VerifiedManifest {
+        val verificationKeys = BackupCommand.loadVerificationKeys(profile)
+        requireHold(verificationKeys.isNotEmpty())
         val manifestPath = action.manifest.toAbsolutePath().normalize()
-        if (!Files.isRegularFile(manifestPath, NOFOLLOW_LINKS)) throw StoreRefusal(StoreFailure.HOLD)
+        requireHold(Files.isRegularFile(manifestPath, NOFOLLOW_LINKS))
         val rawManifest = Files.readAllBytes(manifestPath)
         val verified =
             try {
@@ -35,20 +77,24 @@ internal class RecoveryEvidenceCommand(
                 throw StoreRefusal(StoreFailure.HOLD)
             }
         val payload = verified.payload
-        if (payload.installationId != profile.installation || payload.workspaceId != action.workspace) {
-            throw StoreRefusal(StoreFailure.HOLD)
-        }
+        requireHold(payload.installationId == profile.installation && payload.workspaceId == action.workspace)
+        return verified
+    }
 
-        val scope = ContinuityScope(profile.installation, action.workspace)
-        val held = backend.workspaces.observe(scope)
-        if (held.state != WorkspacePrefix.State.HELD || held.pending != null) {
-            throw StoreRefusal(StoreFailure.HOLD)
-        }
-        val holdGen = held.holdGeneration ?: throw StoreRefusal(StoreFailure.HOLD)
-        val holdPos = held.position ?: throw StoreRefusal(StoreFailure.HOLD)
-        val markers = held.markers ?: throw StoreRefusal(StoreFailure.HOLD)
+    private fun observeHeldWorkspace(workspaceId: UUID): HeldSnapshot {
+        val held = backend.workspaces.observe(ContinuityScope(profile.installation, workspaceId))
+        requireHold(held.state == WorkspacePrefix.State.HELD && held.pending == null)
+        val holdGen = held.holdGeneration
+        val holdPos = held.position
+        val markers = held.markers
+        requireHold(holdGen != null && holdPos != null && markers != null)
+        return HeldSnapshot(held, checkNotNull(holdGen), checkNotNull(holdPos), checkNotNull(markers))
+    }
 
-        // Verify all manifest objects exist in archive with exact byte SHA-256 digests.
+    private fun verifyArchiveObjects(
+        payload: BackupManifestPayload,
+        deadline: OperationDeadline,
+    ) {
         BackupCommand.openArchiveStore(profile, mounts).use { archive ->
             payload.participants.forEach { part ->
                 part.objects.forEach { obj ->
@@ -56,57 +102,35 @@ internal class RecoveryEvidenceCommand(
                 }
             }
         }
+    }
 
-        // Verify requested bindings and active store match manifest participants.
+    private fun verifyBindingCoverage(
+        payload: BackupManifestPayload,
+        requestedBindings: Set<UUID>,
+        activeBinding: UUID?,
+    ) {
         val manifestBindings = payload.participants.mapNotNull { it.bindingId }.toSet()
-        val requestedBindings = action.bindings.toSet()
-        val activeBinding = markers.metadata.store?.bindingId
-        if (!manifestBindings.containsAll(requestedBindings)) throw StoreRefusal(StoreFailure.HOLD)
-        if (activeBinding != null && activeBinding !in manifestBindings) throw StoreRefusal(StoreFailure.HOLD)
-        if (activeBinding == null && requestedBindings.isNotEmpty() && !manifestBindings.containsAll(requestedBindings)) {
-            throw StoreRefusal(StoreFailure.HOLD)
+        requireHold(manifestBindings.containsAll(requestedBindings))
+        requireHold(activeBinding == null || activeBinding in manifestBindings)
+    }
+
+    private fun buildReportParticipants(
+        payload: BackupManifestPayload,
+        activeBinding: UUID?,
+    ): List<ReportParticipant> =
+        payload.participants.map { p ->
+            val isActive = p.role == "metadata" || (p.bindingId != null && p.bindingId == activeBinding)
+            ReportParticipant(
+                role = p.role,
+                bindingId = p.bindingId,
+                generation = p.generation,
+                activeAtHold = isActive,
+                startLsn = p.startLsn,
+                endLsn = p.endLsn,
+            )
         }
 
-        val reportParticipants =
-            payload.participants.map { p ->
-                val isActive =
-                    when (p.role) {
-                        "metadata" -> true
-                        else -> p.bindingId != null && p.bindingId == activeBinding
-                    }
-                ReportParticipant(
-                    role = p.role,
-                    bindingId = p.bindingId,
-                    generation = p.generation,
-                    activeAtHold = isActive,
-                    startLsn = p.startLsn,
-                    endLsn = p.endLsn,
-                )
-            }
-
-        val custody = backend.custodyWriter?.invoke() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val evidenceId =
-            custody.recordReport(
-                RecordReportRequest(
-                    expectedHead = held.deployment,
-                    evidenceId = UUID.randomUUID(),
-                    workspaceId = action.workspace,
-                    holdGeneration = holdGen,
-                    holdPosition = holdPos,
-                    markers = markers,
-                    participants = reportParticipants,
-                    manifestDigest = verified.jwsSha256,
-                ),
-            )
-
-        return WitnessCoordinates
-            .encode(
-                mapOf(
-                    "evidence_id" to evidenceId.toString(),
-                    "workspace_id" to action.workspace.toString(),
-                    "hold_generation" to holdGen.toString(),
-                    "manifest_digest" to verified.jwsSha256,
-                ),
-            ).decodeToString()
+    private fun requireHold(condition: Boolean) {
+        if (!condition) throw StoreRefusal(StoreFailure.HOLD)
     }
 }
