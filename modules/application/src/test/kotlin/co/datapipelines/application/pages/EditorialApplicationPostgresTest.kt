@@ -410,7 +410,7 @@ class EditorialApplicationPostgresTest {
         v1RowUnderV2.values["summary"].shouldBeNull()
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun verifyMappingAuthority(
         env: EnrolledPeerRig,
         h: AppHarness,
@@ -421,20 +421,34 @@ class EditorialApplicationPostgresTest {
         author: AuthenticatedPrincipal,
     ) {
         val before = countOps(env, store)
+        val metadataBefore = editorialMetadataState(env)
+        val contentBefore = persistedRecords(h, store)
+        val siteBefore = mappingSiteState(env, siteId)
+
+        fun unchanged() {
+            mappingSiteState(env, siteId) shouldBe siteBefore
+            editorialMetadataState(env) shouldBe metadataBefore
+            persistedRecords(h, store) shouldBe contentBefore
+        }
+
         val approval = PublicWideningApproval(env.workspace, siteId, "faq", pin, setOf("summary"))
 
         fun change(
             actor: AuthenticatedPrincipal?,
-            grant: PublicWideningApproval,
+            grant: PublicWideningApproval?,
         ) = h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, principal = actor, approval = grant)
         val blocked = listOf(author, seedUser(env, WorkspaceRole.VIEWER, false), seedUser(env, WorkspaceRole.PROMOTER, false))
         for (actor in blocked) {
             shouldThrow<DatapipelinesException> { change(actor, approval) }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+            unchanged()
         }
+        shouldThrow<DatapipelinesException> { change(null, approval) }.code shouldBe EditorialSessionAuthority.AUTH_SESSION_REQUIRED
+        unchanged()
         for (method in listOf(AuthMethod.API_KEY, AuthMethod.PROMOTION, AuthMethod.SYSTEM)) {
             shouldThrow<DatapipelinesException> {
                 change(h.mappingAdmin.copy(authMethod = method), approval)
             }.code shouldBe EditorialSessionAuthority.AUTH_SESSION_REQUIRED
+            unchanged()
         }
         listOf(
             approval.copy(workspaceId = UUID.randomUUID()),
@@ -443,11 +457,14 @@ class EditorialApplicationPostgresTest {
             approval.copy(shapePin = pin.copy(shapeVersion = 1)),
         ).forEach { wrong ->
             shouldThrow<DatapipelinesException> { change(h.mappingAdmin, wrong) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+            unchanged()
         }
-        countOps(env, store) shouldBe before
+        shouldThrow<DatapipelinesException> { change(h.mappingAdmin, null) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        unchanged()
         shouldThrow<DatapipelinesException> {
             change(h.mappingAdmin, approval.copy(addedPublicFields = setOf("editor_note")))
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        unchanged()
 
         fun status(value: String) {
             val discarded = if (value == "DISCARDED") java.sql.Timestamp.from(java.time.Instant.now()) else null
@@ -459,6 +476,7 @@ class EditorialApplicationPostgresTest {
                 pin.shapeVersion,
             )
         }
+        var cancelled: UUID? = null
         try {
             shouldThrow<DatapipelinesException> {
                 h.mapping.setMapping(
@@ -469,14 +487,27 @@ class EditorialApplicationPostgresTest {
                     pin,
                     principal = h.mappingAdmin,
                     approval = approval,
-                    hooks = EditorMappingHooks(beforeMetadataLock = { status("DISCARDED") }),
+                    hooks =
+                        EditorMappingHooks(beforeMetadataLock = {
+                            cancelled = it.operationId
+                            status("DISCARDED")
+                        }),
                 )
             }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         } finally {
             status("RELEASED")
         }
-        env.jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe revision
+        mappingSiteState(env, siteId) shouldBe siteBefore
+        countOps(env, store) shouldBe (before.first + 1 to before.second + 1)
+        verifyEditorialJournalOutcome(env, h, store, cancelled.shouldNotBeNull(), OperationOutcome.CANCELLED)
     }
+
+    private fun mappingSiteState(env: EnrolledPeerRig, siteId: UUID): List<String?> =
+        listOf(
+            "SELECT revision::text FROM sites WHERE id = ?",
+            "SELECT jsonb_agg(to_jsonb(m) ORDER BY m.record_type)::text FROM site_editor_shapes m WHERE m.site_id = ?",
+            "SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)::text FROM site_exposure_grants g WHERE g.site_id = ?",
+        ).map { env.owner.queryForObject(it, String::class.java, siteId) }
 
     private fun releasePromotedNoteShape(
         h: AppHarness,
