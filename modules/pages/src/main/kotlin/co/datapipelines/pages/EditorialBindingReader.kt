@@ -25,12 +25,16 @@ class EditorialBindingReader(
     fun readWorkingBindingRows(
         query: RecordBindingQuery,
         presentation: PagesPresentation,
-        activeShape: EditorialShape = query.shape,
-        shapeLoader: ((UUID, Int) -> EditorialShape)? = null,
+        activeShape: EditorialShape,
+        shapeLoader: (UUID, Int) -> EditorialShape,
         deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
-        EditorialValidation.validateBindingDescriptors(query.shape, query.fields, presentation)
-        if (!EditorialValidation.isWorkingPreviewCompatible(activeShape, query.shape, query.fields)) {
+        val pin = query.shape.pin
+        val target = shapeLoader(pin.shapeId, pin.shapeVersion)
+        if (target.pin != pin || target.publicIds != query.shape.publicIds) bindingInvalid("Untrusted working projection")
+        val trusted = query.copy(shape = target)
+        EditorialValidation.validateBindingDescriptors(target, trusted.fields, presentation)
+        if (!EditorialValidation.isWorkingPreviewCompatible(activeShape, target, trusted.fields)) {
             bindingInvalid("Working preview fields are not approved by active editor mapping")
         }
         val limit = fetchLimit(query)
@@ -43,7 +47,7 @@ class EditorialBindingReader(
                 "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
                 "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
                 "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
-        val ctx = StreamContext(query, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
+        val ctx = StreamContext(trusted, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
         return streamBindingRows(sql, ctx, limit, offset)
     }
 
@@ -209,8 +213,8 @@ class EditorialBindingReader(
         ctx: StreamContext,
     ) {
         if (!ctx.includeShapePin) return
-        val active = ctx.activeShape ?: return
-        val loader = ctx.shapeLoader ?: return
+        val active = checkNotNull(ctx.activeShape)
+        val loader = checkNotNull(ctx.shapeLoader)
         val revShapeId = rs.getObject("shape_id", UUID::class.java)
         val revShapeVersion = rs.getInt("shape_version")
         val revShape = loader(revShapeId, revShapeVersion)

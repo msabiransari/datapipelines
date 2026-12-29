@@ -204,7 +204,7 @@ class PagesEditorialBoundaryProbe private constructor(
                     db.commit()
                     val previewQ =
                         RecordBindingQuery(siteId, "faq", shape, listOf("question", "answer"), many = true, required = true)
-                    recordService.readWorkingPreview(actor, db, probe.schema, previewQ, presentation)
+                    recordService.readWorkingPreview(actor, db, probe.schema, previewQ, presentation, shape, { _, _ -> shape })
                     db.rollback()
                 } finally {
                     runCatching { db.rollback() }

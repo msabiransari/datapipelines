@@ -41,6 +41,15 @@ import java.io.InputStream
 import java.sql.Connection
 import java.util.UUID
 
+/** Exact released projection presented to both working preview authorization checks. */
+data class WorkingPreviewScope(
+    val workspaceId: UUID,
+    val siteId: UUID,
+    val recordType: String,
+    val shapePin: RecordShapePin,
+    val fields: List<String>,
+)
+
 /** Deterministic test hooks for B 519/531/534/555 lock interleavings, cancellation interrupts, and pending-wait proofs. */
 data class EditorialHooks(
     val onPendingWait: () -> Unit = {},
@@ -301,8 +310,8 @@ class EditorialRecordService(
         principal: AuthenticatedPrincipal,
         workspaceId: UUID,
         query: RecordBindingQuery,
-        previewAuthorized: () -> Boolean,
-        previewGrantApproved: () -> Boolean,
+        previewAuthorized: (WorkingPreviewScope) -> Boolean,
+        previewGrantApproved: (WorkingPreviewScope) -> Boolean,
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorialHooks = EditorialHooks.NONE,
     ): RecordBindingResult {

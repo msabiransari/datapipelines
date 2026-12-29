@@ -133,20 +133,20 @@ internal class EditorialReadCoordinator(
         principal: AuthenticatedPrincipal,
         workspaceId: UUID,
         query: RecordBindingQuery,
-        previewAuthorized: () -> Boolean,
-        previewGrantApproved: () -> Boolean,
+        previewAuthorized: (WorkingPreviewScope) -> Boolean,
+        previewGrantApproved: (WorkingPreviewScope) -> Boolean,
         deadlineNanos: Long,
         hooks: EditorialHooks,
     ): RecordBindingResult {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
-            requirePreviewFlags(previewAuthorized, previewGrantApproved)
             sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled = false)
-            requirePreviewFlags(previewAuthorized, previewGrantApproved)
             val actor = sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
             val pm = loadTrustedPreviewMeta(workspaceId, query)
-            val trustedQuery = query.copy(shape = pm.targetShape)
+            val trustedQuery = query.copy(shape = pm.targetShape, fields = java.util.List.copyOf(query.fields))
+            val grant = WorkingPreviewScope(workspaceId, query.siteId, query.recordType, pm.targetShape.pin, trustedQuery.fields)
+            requirePreviewFlags(grant, previewAuthorized, previewGrantApproved)
             validatePreviewProjection(pm.activeShape, trustedQuery)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
@@ -164,7 +164,8 @@ internal class EditorialReadCoordinator(
                 }
             val consistent = observedMarker == expectedContent && isPinStillValid(pin)
             if (consistent) hooks.beforeOperatorDisclosure()
-            if (consistent && previewAuthorized() && previewGrantApproved()) {
+            if (consistent) {
+                requirePreviewFlags(grant, previewAuthorized, previewGrantApproved)
                 sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
                 checkNotExpired(deadlineNanos)
                 return result
@@ -409,13 +410,14 @@ internal class EditorialReadCoordinator(
     }
 
     private fun requirePreviewFlags(
-        previewAuthorized: () -> Boolean,
-        previewGrantApproved: () -> Boolean,
+        grant: WorkingPreviewScope,
+        previewAuthorized: (WorkingPreviewScope) -> Boolean,
+        previewGrantApproved: (WorkingPreviewScope) -> Boolean,
     ) {
-        if (!previewAuthorized()) {
+        if (!previewAuthorized(grant)) {
             throw DatapipelinesException(EditorialSessionAuthority.AUTH_FORBIDDEN, "Preview unauthorized")
         }
-        if (!previewGrantApproved()) {
+        if (!previewGrantApproved(grant)) {
             pageNotFound("Preview source grant absent")
         }
     }

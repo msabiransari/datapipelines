@@ -252,6 +252,28 @@ class EditorialApplicationPostgresTest {
 
         // 1. Tampered caller-constructed EditorialShape adding editor_note to publicIds is refused before disclosure.
         val realV1 = EditorialValidation.decodeShape(shapeV1, faqShapeV1Json(), presentation)
+        val allowed = WorkingPreviewScope(env.workspace, siteId, "faq", realV1.pin, listOf("question"))
+        fun preview(fields: List<String>, grant: WorkingPreviewScope) =
+            h.editorial.readWorkingPreview(
+                author,
+                env.workspace,
+                RecordBindingQuery(siteId, "faq", realV1, fields, many = true, required = true),
+                previewAuthorized = { it == allowed },
+                previewGrantApproved = { it == grant },
+            )
+        preview(allowed.fields, allowed).rows.single().values.keys shouldBe setOf("question")
+        shouldThrow<DatapipelinesException> {
+            preview(listOf("question", "answer"), allowed)
+        }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+        listOf(
+            allowed.copy(workspaceId = UUID.randomUUID()),
+            allowed.copy(siteId = UUID.randomUUID()),
+            allowed.copy(recordType = "other"),
+            allowed.copy(shapePin = shapeV2),
+            allowed.copy(fields = listOf("answer")),
+        ).forEach { wrong ->
+            shouldThrow<DatapipelinesException> { preview(allowed.fields, wrong) }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        }
         val tamperedV1 = realV1.copy(publicIds = listOf("question", "answer", "editor_note"))
         val tamperedQ = RecordBindingQuery(siteId, "faq", tamperedV1, listOf("question", "editor_note"), many = true, required = true)
         val prevErr =

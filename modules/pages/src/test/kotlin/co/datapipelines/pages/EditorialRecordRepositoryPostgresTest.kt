@@ -452,6 +452,8 @@ class EditorialRecordRepositoryPostgresTest {
                         maxRows = 10,
                     ),
                     presentation,
+                    activeShape = faqV1,
+                    shapeLoader = { _, _ -> faqV1 },
                 )
             many.rows shouldHaveSize 2
             many.hasNext shouldBe true
@@ -463,10 +465,20 @@ class EditorialRecordRepositoryPostgresTest {
                     store.schema,
                     RecordBindingQuery(siteId, "faq", faqV1, listOf("question", "answer"), many = true, required = true, maxRows = 10),
                     presentation,
+                    activeShape = faqV1,
+                    shapeLoader = { _, _ -> faqV1 },
                 )
             allWorking.rows shouldHaveSize 3
             allWorking.rows.any { it.recordId == r1Id && it.values["question"] == PagesValue.Text("Q-alpha-working") } shouldBe true
 
+            val forged = faqV1.copy(publicIds = faqV1.publicIds + "editor_note")
+            val query = RecordBindingQuery(siteId, "faq", forged, listOf("question", "editor_note"), many = true, required = true)
+            val failure =
+                shouldThrow<DatapipelinesException> {
+                    service.readWorkingPreview(actor, db, store.schema, query, presentation, faqV1, { _, _ -> faqV1 })
+                }
+            failure.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+            failure.message.orEmpty().contains("editor_note") shouldBe false
             // Equal working slug "gamma" (shared by r1 and r3) gives invalid binding on ONE cardinality.
             shouldThrow<DatapipelinesException> {
                 service.readWorkingPreview(
@@ -483,10 +495,12 @@ class EditorialRecordRepositoryPostgresTest {
                         slug = "gamma",
                     ),
                     presentation,
+                    activeShape = faqV1,
+                    shapeLoader = { _, _ -> faqV1 },
                 )
             }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
         }
-        service.counters.workingReads.get() shouldBe before + 3L
+        service.counters.workingReads.get() shouldBe before + 4L
     }
 
     private fun verifyPublishedBindingAndErrors(

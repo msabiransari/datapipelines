@@ -164,8 +164,8 @@ class RecordService(
         schema: String,
         query: RecordBindingQuery,
         presentation: PagesPresentation,
-        activeShape: EditorialShape = query.shape,
-        shapeLoader: ((UUID, Int) -> EditorialShape)? = null,
+        activeShape: EditorialShape,
+        shapeLoader: (UUID, Int) -> EditorialShape,
         deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
         requireCapability(actor, EditorialCapability.READ)
