@@ -18,6 +18,17 @@ val settlementInputs by configurations.creating {
     isTransitive = false
 }
 
+val pagesStoreDistribution by configurations.creating {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+}
+
+artifacts {
+    add(pagesStoreDistribution.name, tasks.installDist.map { it.destinationDir }) {
+        builtBy(tasks.installDist)
+    }
+}
+
 dependencies {
     implementation(project(":modules:pages"))
     implementation(libs.postgresql)

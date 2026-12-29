@@ -1,3 +1,8 @@
 # Trivy ignore baseline for the DP Pages operator image (modules/pages-store/Dockerfile, #1350).
 # Kept strictly separate from the root server image .trivyignore and .trivyignore.egress-proxy.
 # Every entry carries its triage reason and date.
+
+# 2026-12-28 (#1350): The operator image runs short-lived CLI commands (`dp-pages-store`, `dp-pages-permit-helper`)
+# or the supervised `pages-wal-custodian` receiver without an HTTP health listener; Kubernetes probes and the
+# permit-helper restart loop govern liveness rather than a Docker HEALTHCHECK instruction.
+DS-0026

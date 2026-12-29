@@ -16,8 +16,8 @@ import java.util.concurrent.TimeUnit
  * §9.7). A system property is not inherited and a JVM ignores `$TMPDIR`, so a child started without the flag
  * extracts `libduckdb_java*.so` and makes Tomcat work folders in the shared default temp directory.
  *
- * The walk: every tracked `.kt` and `.java` file under `modules/<m>/src/test`, `tests/<m>/src/test` and
- * `buildSrc/src/test` (`git ls-files`). Comments and literal text are masked first; a Kotlin string template's code
+ * The walk: every tracked `.kt` and `.java` file under `modules/<m>/src/test`, `tests/<m>/src/test`,
+ * `tests/<m>/src/pagesStoreHelm` and `buildSrc/src/test` (`git ls-files`). Comments and literal text are masked first; a Kotlin string template's code
  * stays code. A quoted constructor name still counts as a launch, and quoting a local identifier still counts as a
  * use of that identifier. A file the masking cannot read to its end (an unclosed comment, string or name) is not
  * trusted: every constructor match in it counts as a JVM launch that fails.
@@ -375,7 +375,8 @@ private object ChildJvmLaunches {
     /** Builder calls after which the chain holds a process or the environment map, no longer the builder. */
     private val LEAVING_CALLS = setOf("start", "environment")
     private const val FLAG = "-Djava.io.tmpdir="
-    private val SCANNED = Regex("""^(?:modules/[^/]+/src/test/|tests/[^/]+/src/test/|buildSrc/src/test/).*\.(?:kt|java)$""")
+    private val SCANNED =
+        Regex("""^(?:modules/[^/]+/src/test/|tests/[^/]+/src/(?:test|pagesStoreHelm)/|buildSrc/src/test/).*\.(?:kt|java)$""")
     private val LAUNCH = Regex("""(?<![\w$])(?:`ProcessBuilder`|ProcessBuilder)\s*\(""")
     private val LIST =
         Regex("""\G\s*(?:listOf|mutableListOf|arrayListOf|arrayOf|(?:java\.util\.)?List\.of|(?:java\.util\.)?Arrays\.asList)\s*\(""")

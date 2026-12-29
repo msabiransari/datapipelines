@@ -74,7 +74,7 @@ class PagesStoreDistributionTest {
             Files.list(Path.of("build/distributions").toAbsolutePath()).use { s ->
                 s.filter { it.toString().endsWith(".tar") }.findFirst().orElseThrow()
             }
-        val tarList = ProcessBuilder("tar", "-tvf", distTar.toString()).start()
+        val tarList = ProcessBuilder("sh", "-c", "tar -tvf \"\$1\"", "sh", distTar.toString()).start()
         val listing = tarList.inputStream.bufferedReader().readText()
         tarList.waitFor(10, TimeUnit.SECONDS) shouldBe true
         tarList.exitValue() shouldBe 0

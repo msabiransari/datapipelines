@@ -357,7 +357,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:app", ":modules:web", ":modules:auth", ":modules:pipeline-contract", ":modules:dependency-contract",
         ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family",
         // #1347 — test-only `pages` and `locale`: the reservation parity, compiler contexts and production-authority boot.
-        ":modules:pages", ":modules:locale",
+        // #1350 — test-only `pages-store` distribution input (installDist artifact only, never compiled onto test classpath).
+        ":modules:pages", ":modules:locale", ":modules:pages-store",
     ),
     // #987 — test-only `js-rendered` (module-structure §5.12); #1291 Gate 2 — test-only `promotion-test-family`.
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered", ":modules:promotion-test-family"),

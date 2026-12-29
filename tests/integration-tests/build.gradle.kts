@@ -2,7 +2,29 @@
 // modules whose types a contract suite composes directly.
 plugins { id("datapipelines.common-conventions") }
 
+val pagesStoreDist by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
+val pagesStoreHelmSourceSet =
+    sourceSets.create("pagesStoreHelm") {
+        java.srcDir("src/pagesStoreHelm/kotlin")
+        resources.srcDir("src/test/resources")
+        compileClasspath += sourceSets["main"].output + sourceSets["test"].output
+        runtimeClasspath += output + compileClasspath
+    }
+
+configurations.named(pagesStoreHelmSourceSet.implementationConfigurationName) {
+    extendsFrom(configurations["testImplementation"])
+}
+configurations.named(pagesStoreHelmSourceSet.runtimeOnlyConfigurationName) {
+    extendsFrom(configurations["testRuntimeOnly"])
+}
+
 dependencies {
+    pagesStoreDist(project(path = ":modules:pages-store", configuration = "pagesStoreDistribution"))
     testImplementation(project(":modules:app"))
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
@@ -161,6 +183,35 @@ tasks.named<Test>("test") {
     // #1290 (P01a): pass the built bootJar path so PromotionFamilyExtensionIntegrationTest verifies test-module exclusion
     // without walking up to the repository root.
     systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
+    inputs.files(pagesStoreDist)
+    doFirst {
+        systemProperty("dp.pagesStore.distDir", pagesStoreDist.singleFile.absolutePath)
+    }
+}
+
+// #1350: dedicated live-cluster Helm verification task (compiled by check, never executed by check/koverXmlReport).
+tasks.register<Test>("pagesStoreHelmTest") {
+    group = "verification"
+    description = "Live Kind/Helm rehearsal for DP Pages WAL custodian restart, own-Pod RBAC, and enroll (#1350)."
+    testClassesDirs = pagesStoreHelmSourceSet.output.classesDirs
+    classpath = pagesStoreHelmSourceSet.runtimeClasspath
+    outputs.upToDateWhen { false }
+    inputs.files(pagesStoreDist)
+    doFirst {
+        systemProperty("dp.pagesStore.distDir", pagesStoreDist.singleFile.absolutePath)
+    }
+}
+
+kover {
+    currentProject {
+        instrumentation {
+            disabledForTestTasks.add("pagesStoreHelmTest")
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(tasks.named(pagesStoreHelmSourceSet.classesTaskName))
 }
 
 // #345 — the gate's security-assurance classes run in THEIR OWN task, never as a filtered

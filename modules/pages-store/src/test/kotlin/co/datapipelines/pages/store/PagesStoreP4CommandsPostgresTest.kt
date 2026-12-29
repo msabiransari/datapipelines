@@ -444,6 +444,82 @@ class PagesStoreP4CommandsPostgresTest {
             oErr::add,
         ) shouldBe 0
         WitnessCoordinates.document(oOut.last().toByteArray())["last_capture"] shouldBe "cap-1"
+        // 5. P-12 step 5: WorkspaceHold on a BOUND workspace verifies drained content marker (and refuses unsettled),
+        // beside an UNBOUND member control (P3 behavior).
+        val wsBound = UUID.randomUUID()
+        val wsUnbound = UUID.randomUUID()
+        val bindingId = UUID.randomUUID()
+        val boundScope = ContinuityScope(inst, wsBound)
+        val unboundScope = ContinuityScope(inst, wsUnbound)
+        val storePart = co.datapipelines.pages.StoreParticipant(bindingId, 1L)
+        val boundMeta =
+            co.datapipelines.pages.MetadataMarker(
+                scope = boundScope,
+                committedSequence = 1L,
+                epoch = 1L,
+                store = storePart,
+            )
+        val boundContent =
+            co.datapipelines.pages.ContentMarker(
+                scope = boundScope,
+                store = storePart,
+                committedSequence = 1L,
+                epoch = 1L,
+            )
+        val unboundMeta =
+            co.datapipelines.pages.MetadataMarker(
+                scope = unboundScope,
+                committedSequence = 1L,
+                epoch = 1L,
+                store = null,
+            )
+        // Join & settle markers on both workspaces in witness.
+        wsAuth.join(wsAuth.observe(boundScope))
+        wsAuth.join(wsAuth.observe(unboundScope))
+        val opBound = UUID.randomUUID()
+        val boundParticipants = co.datapipelines.pages.ParticipantMarkers(boundMeta, boundContent)
+        wsAuth.reserve(wsAuth.observe(boundScope), opBound, boundParticipants)
+        wsAuth.settle(
+            wsAuth.observe(boundScope),
+            co.datapipelines.pages.WorkspaceReceipt(opBound, boundMeta, co.datapipelines.pages.OperationOutcome.COMMITTED),
+            boundParticipants,
+        )
+        val opUnbound = UUID.randomUUID()
+        val unboundParticipants = co.datapipelines.pages.ParticipantMarkers(unboundMeta, null)
+        wsAuth.reserve(wsAuth.observe(unboundScope), opUnbound, unboundParticipants)
+        wsAuth.settle(
+            wsAuth.observe(unboundScope),
+            co.datapipelines.pages.WorkspaceReceipt(opUnbound, unboundMeta, co.datapipelines.pages.OperationOutcome.COMMITTED),
+            unboundParticipants,
+        )
+
+        // Unsettled/mismatched content store probe on bound workspace -> refuses page.recovery_hold!
+        val staleContentHold =
+            WorkspaceHold(
+                wsAuth,
+                { _, _ -> boundContent.copy(committedSequence = 0L) },
+            ) { WorkspaceObservation(exists = true, operational = true, marker = boundMeta) }
+        shouldThrow<StoreRefusal> { staleContentHold.apply(boundScope) }.envelope() shouldBe """{"code":"page.recovery_hold"}"""
+
+        // Drained content store probe matching witness content marker -> succeeds & acknowledges hold_generation!
+        val drainedBoundHold =
+            WorkspaceHold(
+                wsAuth,
+                { _, b ->
+                    b shouldBe bindingId
+                    boundContent
+                },
+            ) { WorkspaceObservation(exists = true, operational = true, marker = boundMeta) }
+        val boundReply = WitnessCoordinates.document(drainedBoundHold.apply(boundScope).toByteArray())
+        boundReply["workspace_id"] shouldBe wsBound.toString()
+        (boundReply["hold_generation"] as String).isNotBlank() shouldBe true
+
+        // Unbound member control beside it -> succeeds with null content marker (P3 control)!
+        val unboundHold =
+            WorkspaceHold(wsAuth) { WorkspaceObservation(exists = true, operational = true, marker = unboundMeta) }
+        val unboundReply = WitnessCoordinates.document(unboundHold.apply(unboundScope).toByteArray())
+        unboundReply["workspace_id"] shouldBe wsUnbound.toString()
+        (unboundReply["hold_generation"] as String).isNotBlank() shouldBe true
     }
 
     companion object {
