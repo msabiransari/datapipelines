@@ -655,7 +655,7 @@ class EditorialApplicationPostgresTest {
                 if (depth == 64) {
                     refusal.issues.any { it.path == "/values/question" } shouldBe true
                 } else {
-                    refusal.issues.single().message shouldBe "too_deep"
+                    refusal.issues.single().code shouldBe "too_deep"
                 }
                 unchanged()
             }
@@ -725,10 +725,7 @@ class EditorialApplicationPostgresTest {
                 if (depth == 64) {
                     err.issues.any { it.path == "/values/question" } shouldBe true
                 } else {
-                    err.issues
-                        .single()
-                        .message
-                        .contains("too_deep") shouldBe true
+                    err.issues.single().code shouldBe "too_deep"
                 }
                 unchanged()
             }
@@ -1179,6 +1176,7 @@ class EditorialApplicationPostgresTest {
                 }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
             }
         }
+        verifyDisclosureDeadlineLocks(env, h, author, q, pubRec.id)
         // After releasing external table locks, all 5 read paths succeed cleanly.
         h.editorial
             .listOperator(author, env.workspace, siteId, "faq")
@@ -1204,6 +1202,61 @@ class EditorialApplicationPostgresTest {
                 "/faq/",
                 requireSiteEnabled = false,
             ).complete shouldBe true
+    }
+
+    private fun verifyDisclosureDeadlineLocks(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        author: AuthenticatedPrincipal,
+        query: RecordBindingQuery,
+        recordId: UUID,
+    ) {
+        val site = query.siteId
+        val type = query.recordType
+        val pin = query.shape.pin
+        val budgetMs = 450L
+        val readers =
+            listOf<(EditorialHooks) -> Any>(
+                { h.editorial.listOperator(author, env.workspace, site, type, deadlineMs = budgetMs, hooks = it) },
+                { h.editorial.getOperator(author, env.workspace, site, type, recordId, deadlineMs = budgetMs, hooks = it) },
+                { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, deadlineMs = budgetMs, hooks = it) },
+                { h.editorial.readPublicBinding(env.workspace, query, requireSiteEnabled = false, deadlineMs = budgetMs, hooks = it) },
+                {
+                    h.editorial.readPublicSitemap(
+                        env.workspace,
+                        site,
+                        type,
+                        pin.shapeId,
+                        pin.shapeVersion,
+                        query.fields,
+                        "/faq/",
+                        requireSiteEnabled = false,
+                        deadlineMs = budgetMs,
+                        hooks = it,
+                    )
+                },
+            )
+        readers.forEach { read ->
+            checkNotNull(env.owner.dataSource).connection.use { lock ->
+                lock.autoCommit = false
+                var reached = false
+                val blockDisclosure = {
+                    lock.createStatement().use { st ->
+                        st.execute("SET LOCAL lock_timeout = '500ms'")
+                        st.execute("SET LOCAL idle_in_transaction_session_timeout = '2000ms'")
+                        st.execute("LOCK TABLE sites IN ACCESS EXCLUSIVE MODE")
+                    }
+                    reached = true
+                }
+                val hooks = EditorialHooks(beforeOperatorDisclosure = blockDisclosure, beforePublicDisclosure = blockDisclosure)
+                try {
+                    shouldThrow<DatapipelinesException> { read(hooks) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    reached shouldBe true
+                } finally {
+                    lock.rollback()
+                }
+            }
+        }
     }
 
     @Suppress("LongParameterList", "LongMethod")
