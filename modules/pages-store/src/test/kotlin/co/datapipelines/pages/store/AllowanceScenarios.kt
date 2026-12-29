@@ -38,6 +38,9 @@ internal class AllowanceScenarios(
         listOf(rig.contentSource, rig.metadataSource).forEachIndexed { index, source ->
             // A running custodian has contacts of its own, so none may be counted beside the refused command's.
             recovery.custodian.stop()
+            listOf(rig.contentSource, rig.metadataSource).forEach { id ->
+                rig.permits.read(id).activeGrants.none { it.incarnationId.startsWith(CommandBroker.OBSERVER) } shouldBe true
+            }
             admittedAfterRelease(source, recovery.custodian::start) { recovery.backup("base-$index") }
         }
         recovery.custodian.awaitActive()
@@ -49,7 +52,7 @@ internal class AllowanceScenarios(
         beforeRetry: () -> Unit = {},
         command: () -> CliResult,
     ) {
-        val held = (1..CLI_ALLOWANCE).map { rig.permits.acquireCli(source, UUID.randomUUID(), "held-$it") }
+        val held = (1..CLI_ALLOWANCE).map { hold(source, it) }
         val contacts = contacts()
         val third = command()
         third.exitCode shouldBe 1
@@ -75,9 +78,28 @@ internal class AllowanceScenarios(
         remaining.size shouldBe 0
     }
 
+    private fun hold(
+        source: String,
+        index: Int,
+    ): PermitGrant {
+        val operation = UUID.randomUUID()
+        val until = System.nanoTime() + java.time.Duration.ofSeconds(2).toNanos()
+        while (true) {
+            try {
+                return rig.permits.acquireCli(source, operation, "held-$index")
+            } catch (failure: StoreRefusal) {
+                val grants = rig.permits.read(source).activeGrants.filter { it.cliConnections > 0 }
+                val transient = grants.any { it.incarnationId.startsWith(CommandBroker.OBSERVER) }
+                if (!recovery.custodian.alive || !transient || System.nanoTime() >= until) throw failure
+                Thread.sleep(POLL_MS)
+            }
+        }
+    }
+
     private fun contacts() = listOf(rig.contentEndpoint.connections, rig.metadataEndpoint.connections)
 
     private companion object {
+        const val POLL_MS = 50L
         const val CLI_ALLOWANCE = 2
     }
 }

@@ -17,11 +17,13 @@ internal class CustodianProcess(
     val spool: Path = Files.createDirectories(rig.fx.root.resolve("wal-spool"))
     val slot: String = WalSlot.name(rig.fx.installation)
     private val sockets = Files.createTempDirectory(Path.of("/tmp"), "dpw-", PRIVATE)
-    private val socket = sockets.resolve("permit.sock")
+    val socket = sockets.resolve("permit.sock")
     private val output = rig.fx.root.resolve("custodian.log")
     private val permits = PermitSocketServer(socket, System.getProperty("user.name"), handleGrant = ::grant)
     private var process: Process? = null
     private var starts = 0
+    @Volatile
+    var afterObserverCommit: (Map<String, Any?>) -> Unit = {}
 
     init {
         thread(isDaemon = true, name = "custodian-permits") {
@@ -104,7 +106,11 @@ internal class CustodianProcess(
     private fun grant(request: Map<String, Any?>): Map<String, Any?> {
         if ("action" in request) {
             val broker = Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET"))
-            return PermitSocketServer.requestGrant(broker, request, java.time.Duration.ofSeconds(GRANT_WAIT_SECONDS))
+            val reply = PermitSocketServer.requestGrant(broker, request, java.time.Duration.ofSeconds(GRANT_WAIT_SECONDS))
+            if (request["action"] == "acquire-command" && (request["incarnation_id"] as String).startsWith(CommandBroker.OBSERVER)) {
+                afterObserverCommit(request)
+            }
+            return reply
         }
         val grant =
             rig.permits.acquireReceiver(
@@ -114,10 +120,22 @@ internal class CustodianProcess(
                 containerId = "custodian-$starts",
                 containerStartedAt = null,
                 predecessorTerminated = { true },
-                verifySenderDrained = { true },
+                verifySenderDrained = { drained(it, DrainProbe.RECEIVER_TAG) },
+                verifyObserverDrained = { drained(it, "dp-pages-cli-") },
             )
         return mapOf("status" to "ok", "grant" to grant.toMap())
     }
+
+    private fun drained(
+        grant: PermitGrant,
+        prefix: String,
+    ): Boolean =
+        connections().any { connect ->
+            connect().use { db ->
+                db.single("SELECT system_identifier::text FROM pg_control_system()") == grant.systemIdentifier &&
+                    db.single("SELECT count(*) FROM pg_stat_activity WHERE application_name = '$prefix${grant.operationId}'") == "0"
+            }
+        }
 
     class Slot(
         val active: Boolean,

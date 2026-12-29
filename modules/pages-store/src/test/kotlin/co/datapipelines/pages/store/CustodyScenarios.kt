@@ -92,7 +92,7 @@ internal class CustodyScenarios(
             }
             Unit
         }
-        recovery.receiver(barrier).use { receiver ->
+        recovery.receiver(barrier = barrier).use { receiver ->
             receiver.prepare(recovery.archive, deadline())
             receiver.start()
             custodian.await("receiver attached") { slot()?.active == true }

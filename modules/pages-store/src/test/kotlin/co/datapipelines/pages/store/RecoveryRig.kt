@@ -65,7 +65,10 @@ internal class RecoveryRig(
     }
 
     /** The receiver of the metadata primary, as one more start of the custodian would build it. */
-    fun receiver(barrier: () -> Unit = {}): WalReceiver {
+    fun receiver(
+        socket: Path = Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET")),
+        barrier: () -> Unit = {},
+    ): WalReceiver {
         val metadata = profile.metadata
         val reference = checkNotNull(metadata.replication)
         val login = MountedCredentials(rig.fx.secretsDir).login(CredentialPurpose.REPLICATION, reference, ::DatabaseLogin)
@@ -74,7 +77,7 @@ internal class RecoveryRig(
             custodian.slot,
             UUID.randomUUID(),
             custodian.spool,
-            Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET")),
+            socket,
             barrier,
         )
     }
