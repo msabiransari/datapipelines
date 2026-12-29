@@ -215,7 +215,7 @@ fun classifyContinuity(
         }
 
         WorkspacePrefix.State.PENDING -> {
-            val recoverable = prefix.pending?.recoverable(prefix, local, pendingRows) ?: false
+            val recoverable = prefix.pending?.recoverable(prefix, local, pendingRows, observedContent) ?: false
             if (recoverable) ContinuityState.INTERRUPTED else ContinuityState.CONTRADICTED
         }
 
@@ -279,16 +279,51 @@ private fun WorkspaceReservation.recoverable(
     prefix: WorkspacePrefix,
     local: MetadataMarker?,
     rows: List<ReceiptRow>,
+    observedContent: ContentMarker?,
 ): Boolean {
-    if (predecessor.markers.content != null || target.content != null) return false
+    val hasBoundContent = predecessor.markers.content != null || target.content != null
+    if (hasBoundContent && observedContent == null) return false
+    val (metaOk, outcome) = metadataMatchesPending(prefix, local, rows)
+    return metaOk && (!hasBoundContent || contentMatchesPending(observedContent, outcome))
+}
+
+private fun WorkspaceReservation.metadataMatchesPending(
+    prefix: WorkspacePrefix,
+    local: MetadataMarker?,
+    rows: List<ReceiptRow>,
+): Pair<Boolean, OperationOutcome?> {
     if (rows.isEmpty()) {
         val before = predecessor.markers.metadata
         val zero = before.committedSequence == 0L && before.epoch == 0L
-        return local == before || (zero && local.resumable(prefix, operationId))
+        return (local == before || (zero && local.resumable(prefix, operationId))) to null
     }
-    val receipt = rows.singleOrNull()?.strict(target.metadata.scope) ?: return false
+    val receipt = rows.singleOrNull()?.strict(target.metadata.scope) ?: return false to null
     val expected = if (receipt.outcome == OperationOutcome.CANCELLED) cancelledMarker() else target.metadata
-    return receipt.operationId == operationId && receipt.metadata == expected && local == expected
+    val ok = receipt.operationId == operationId && receipt.metadata == expected && local == expected
+    return ok to receipt.outcome
+}
+
+private fun WorkspaceReservation.contentMatchesPending(
+    observed: ContentMarker?,
+    outcome: OperationOutcome?,
+): Boolean {
+    if (observed == null) return false
+    val prior = predecessor.markers.content
+    val next = target.content
+    val cancelled = prior?.copy(committedSequence = target.metadata.committedSequence)
+    val pristine =
+        if (prior == null && next != null) {
+            ContentMarker(next.scope, next.store, 0L, 0L)
+        } else {
+            null
+        }
+    val allowed =
+        when (outcome) {
+            null -> listOfNotNull(prior, next, cancelled, pristine)
+            OperationOutcome.CANCELLED -> listOfNotNull(prior, cancelled, pristine)
+            OperationOutcome.COMMITTED, OperationOutcome.REFUSED -> listOfNotNull(prior, next, pristine)
+        }
+    return observed in allowed
 }
 
 /** A nonmember is a positive observation at a verified enrollment, never a fallback from failed replay. */

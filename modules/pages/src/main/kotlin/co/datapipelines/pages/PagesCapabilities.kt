@@ -37,7 +37,7 @@ class PagesCapabilities private constructor(
             DesignFormat.formats +
                 mapOf(
                     "workspace-continuity" to WorkspaceJournal.WRITER..WorkspaceJournal.WRITER,
-                    "content-session" to ContentStoreContract.WRITER..ContentStoreContract.WRITER,
+                    "content-session" to RecordService.WRITER_PROTOCOL_VERSION..RecordService.WRITER_PROTOCOL_VERSION,
                 )
         private val fields = setOf("catalogIds", "schemas", "writers")
         private val identifier = Regex("[a-z][a-z0-9-]*@[1-9][0-9]*")

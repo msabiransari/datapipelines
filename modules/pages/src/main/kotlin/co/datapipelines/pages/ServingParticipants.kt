@@ -36,7 +36,12 @@ class ServingParticipants(
         val observed = inventory(witnessed.mapNotNull { (workspace, prefix) -> prefix.pending?.let { workspace to it } }.toMap())
         for (workspace in witnessed.keys + observed.markers.keys) {
             val prefix = witnessed[workspace] ?: admission.prefix(ContinuityScope(deployment.installation, workspace), expected)
-            val bound = prefix.markers?.metadata?.store
+            val bound =
+                prefix.pending?.let {
+                    it.target.content?.store ?: it.predecessor.markers.content
+                        ?.store
+                }
+                    ?: prefix.markers?.metadata?.store
             val remote = bound?.let { content(prefix.scope, it) }
             check(classifyContinuity(prefix, observed.markers, observed.receipts[workspace].orEmpty(), remote).starts)
         }
