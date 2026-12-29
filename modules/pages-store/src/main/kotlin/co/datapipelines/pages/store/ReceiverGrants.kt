@@ -23,7 +23,7 @@ internal class ReceiverGrants(
             containerId = current.containerId,
             containerStartedAt = current.startedAt,
             predecessorTerminated = { runtime.ended(it, current) },
-            verifySenderDrained = probe::drained,
+            verifySenderDrained = { prior -> probe.drained(prior, DrainProbe.RECEIVER_TAG, start) },
         )
     }
 
@@ -67,19 +67,27 @@ internal class ReceiverGrants(
 internal class DrainProbe(
     private val env: Map<String, String>,
 ) {
-    fun drained(prior: PermitGrant): Boolean = drained(prior, RECEIVER_TAG)
+    fun configured(source: String): Boolean {
+        val scoped = "DP_PAGES_DRAIN_PROBE_${source}_"
+        return env.keys.any { key -> key.startsWith(scoped) || DEFAULT_FIELDS.any { key == "DP_PAGES_DRAIN_PROBE_$it" } }
+    }
 
-    fun configured(source: String): Boolean = endpoint(source) != null
-
-    fun drained(prior: PermitGrant, tag: String): Boolean =
+    fun drained(
+        prior: PermitGrant,
+        tag: String,
+        probeId: UUID = prior.operationId,
+    ): Boolean =
         try {
-            endpoint(prior.systemIdentifier)?.connection?.use { observe(it, prior, tag) } == true
+            endpoint(prior.systemIdentifier, probeId)?.connection?.use { observe(it, prior, tag) } == true
         } catch (_: Exception) {
             false
         }
 
     /** One default endpoint, and a named one for each further physical source of the same receiver. */
-    private fun endpoint(source: String): PGSimpleDataSource? {
+    private fun endpoint(
+        source: String,
+        probeId: UUID,
+    ): PGSimpleDataSource? {
         val scoped = "DP_PAGES_DRAIN_PROBE_${source}_"
         val prefix = if (env["${scoped}HOST"].isNullOrBlank()) "DP_PAGES_DRAIN_PROBE_" else scoped
 
@@ -96,6 +104,7 @@ internal class DrainProbe(
             databaseName = database
             user = login
             password = secret
+            applicationName = "dp-pages-drain-$probeId"
             targetServerType = "primary"
             connectTimeout = TIMEOUT_SECONDS
             socketTimeout = TIMEOUT_SECONDS
@@ -119,6 +128,7 @@ internal class DrainProbe(
     companion object {
         /** Prefix of the tag every receiver session carries. The rest is the start that was granted. */
         const val RECEIVER_TAG = "dp-pages-wal-"
+        private val DEFAULT_FIELDS = setOf("HOST", "PORT", "DB", "USER", "PASSWORD")
         private const val TIMEOUT_SECONDS = 5
         private const val STATE =
             "SELECT (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) AS source, " +

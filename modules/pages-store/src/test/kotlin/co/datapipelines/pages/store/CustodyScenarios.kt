@@ -72,9 +72,14 @@ internal class CustodyScenarios(
             val state = coordinator.read(source)
             val drain = coordinator.acquireDrainProbe(source, java.util.UUID.randomUUID(), "independent")
             try {
-                val tags = MatrixMetadataDb.adminConnection().use { db ->
-                    db.single("SELECT string_agg(application_name, ',') FROM pg_stat_activity WHERE application_name LIKE 'dp-pages-%'")
-                }.split(',')
+                val tags =
+                    MatrixMetadataDb
+                        .adminConnection()
+                        .use { db ->
+                            db.single(
+                                "SELECT string_agg(application_name, ',') FROM pg_stat_activity WHERE application_name LIKE 'dp-pages-%'",
+                            )
+                        }.split(',')
                 val charged = state.activeGrants.sumOf { it.cliConnections + it.receiverConnections }
                 tags.size shouldBe charged
                 tags.any { it.startsWith("dp-pages-wal-") } shouldBe true

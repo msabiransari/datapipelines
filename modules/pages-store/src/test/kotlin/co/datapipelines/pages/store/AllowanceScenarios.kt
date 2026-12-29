@@ -17,7 +17,10 @@ internal class AllowanceScenarios(
         val socket = environment.remove("DP_PAGES_PERMIT_SOCKET")
         val before = contacts()
         try {
-            environment["DP_PAGES_PERMIT_CONTROL_DIR"] = rig.fx.root.resolve("permits").toString()
+            environment["DP_PAGES_PERMIT_CONTROL_DIR"] =
+                rig.fx.root
+                    .resolve("permits")
+                    .toString()
             val refused = rig.migrateVirgin()
             refused.exitCode shouldBe 1
             refused.stderr.trim() shouldBe """{"code":"page.unavailable"}"""
@@ -60,10 +63,16 @@ internal class AllowanceScenarios(
         admitted.stderr shouldBe ""
         admitted.exitCode shouldBe 0
         rig.permits.release(source, held.last().grantId) shouldBe true
-        rig.permits
-            .read(source)
-            .activeGrants
-            .count { it.kind != PermitKind.RECEIVER } shouldBe 0
+        var remaining = emptyList<PermitGrant>()
+        recovery.custodian.await("all ordinary grants returned") {
+            remaining =
+                rig.permits
+                    .read(source)
+                    .activeGrants
+                    .filter { it.kind != PermitKind.RECEIVER }
+            remaining.isEmpty()
+        }
+        remaining.size shouldBe 0
     }
 
     private fun contacts() = listOf(rig.contentEndpoint.connections, rig.metadataEndpoint.connections)

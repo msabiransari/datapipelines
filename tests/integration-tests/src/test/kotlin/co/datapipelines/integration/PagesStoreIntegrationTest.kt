@@ -232,6 +232,7 @@ class PagesStoreIntegrationTest {
                     limitSeconds = 150,
                 )
             withClue(result.stdout + result.stderr) { result.exitCode shouldBe 0 }
+            result.stdout shouldContain "COMMAND_IDLE replay=1 generation=1 release=drained"
             result.stdout.lines().filter { it.startsWith("SUCCESSOR") } shouldBe
                 listOf("SUCCESSOR_BLOCKED", "SUCCESSOR_ADMITTED same container, one receiver charge")
         }

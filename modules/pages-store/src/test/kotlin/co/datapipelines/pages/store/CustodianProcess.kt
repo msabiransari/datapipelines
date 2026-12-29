@@ -98,7 +98,8 @@ internal class CustodianProcess(
         sockets.toFile().deleteRecursively()
     }
 
-    private fun connections(): List<() -> Connection> = listOf(rig::admin, MatrixMetadataDb::adminConnection)
+    private fun connections(): List<() -> Connection> =
+        if (rig.shared) listOf(rig::admin) else listOf(rig::admin, MatrixMetadataDb::adminConnection)
 
     private fun grant(request: Map<String, Any?>): Map<String, Any?> {
         if ("action" in request) return CommandBroker(rig.permits, DrainProbe(emptyMap())).handle(request)

@@ -126,6 +126,69 @@ print(" ".join(g[sys.argv[1]] for g in json.load(sys.stdin)["active_grants"] if 
     server=$!
     for _ in $(seq 100); do [[ -S $sockets/helper.sock ]] && break; sleep 0.1; done
 
+    # Exercise the installed broker independently of the receiver. The requester gets only the socket.
+    operation=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    command_request() {
+      env -i PATH="$PATH" python3 - "$sockets/helper.sock" "$source" "$operation" "$@" <<'PYTHON'
+import json, socket, struct, sys
+path, system, operation, action = sys.argv[1:5]
+request = dict(action=action, operation_id=operation, incarnation_id="fixture-command",
+               system_identifier=system, kind="CLI", targets=[dict(target="pg.invalid:5432", system_identifier=system)])
+body = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(12)
+    client.connect(path)
+    client.sendall(struct.pack(">I",len(body)) + body)
+    client.shutdown(socket.SHUT_WR)
+    if action == "acquire-command" and "lost" in sys.argv:
+        sys.exit(0)
+    with client.makefile("rb") as result:
+        length, = struct.unpack(">I",result.read(4))
+        reply = json.loads(result.read(length))
+if "pending" in sys.argv:
+    assert reply == {"status":"refused"}
+    sys.exit(0)
+assert set(reply) == {"status", "grants"} and reply["status"] == "ok", reply.get("status")
+if action == "acquire-command":
+    grant, = reply["grants"]
+    assert grant["operation_id"] == operation and grant["system_identifier"] == system
+    assert grant["generation"] == 1 and grant["cli_connections"] == 1
+    print(grant["grant_id"])
+PYTHON
+    }
+    verify_command() {
+      helper read-reservation --system-identifier "$source" | python3 -c '
+import json, sys
+grants = [g for g in json.load(sys.stdin)["active_grants"] if g["operation_id"] == sys.argv[1]]
+assert len(grants) == int(sys.argv[2])
+for grant in grants:
+    assert (grant["incarnation_id"], grant["cli_connections"],grant["generation"]) == ("fixture-command",1,1)
+    assert grant["system_identifier"] == sys.argv[3]' "$operation" "$1" "$source"
+    }
+    command_request acquire-command lost
+    first_reply=$(command_request acquire-command)
+    [[ $first_reply == "$(command_request acquire-command)" ]]
+    # A live tagged backend keeps the charge, even on an authenticated early release request.
+    docker exec -d -e "PGAPPNAME=dp-pages-cli-$operation" "$postgres" psql -U "$pg_user" -d "$pg_database" -c "SELECT pg_sleep(40)"
+    count_cli="SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dp-pages-cli-$operation'"
+    for _ in $(seq 100); do
+      [[ $(session "$count_cli") == 1 ]] && break
+      sleep 0.1
+    done
+    [[ $(session "$count_cli") == 1 ]]
+    command_request release-operation pending
+    verify_command 1
+    session "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'dp-pages-cli-$operation'" >/dev/null
+    for _ in $(seq 100); do
+      [[ $(session "$count_cli") == 0 ]] && break
+      sleep 0.1
+    done
+    [[ $(session "$count_cli") == 0 ]]
+    verify_command 1
+    command_request release-operation
+    verify_command 0
+    echo "COMMAND_IDLE replay=1 generation=1 release=drained"
+
     compose up -d >/dev/null 2>&1; ended
     id=$(engine '{{.Id}}'); first=$(charged operation_id); first_started=$(charged container_started_at)
     [[ $first =~ ^[0-9a-f-]{36}$ && $(charged container_id) == "$id" && $(instant "$first_started") == "$(started)" ]]

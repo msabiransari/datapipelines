@@ -52,6 +52,7 @@ internal class PagesStoreRig(
     root: Path,
     private val database: PostgreSQLContainer = MatrixContentDb.container,
 ) : AutoCloseable {
+    val shared = database === MatrixMetadataDb.container
     val fx = OperatorMatrixFixture(backend, root)
     val workspace: UUID = UUID.randomUUID()
     val binding: UUID = UUID.randomUUID()
@@ -69,26 +70,43 @@ internal class PagesStoreRig(
     val archive: Path = Files.createDirectories(fx.root.resolve("archive"))
     private val signer = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val script = ConfirmationScript(fx.profilePath, fx.lockFile)
-    val contentEndpoint = SwitchableEndpoint(database.host, database.firstMappedPort)
     val metadataEndpoint = SwitchableEndpoint(MatrixMetadataDb.container.host, MatrixMetadataDb.container.firstMappedPort)
+    val contentEndpoint = if (shared) metadataEndpoint else SwitchableEndpoint(database.host, database.firstMappedPort)
     val permits = PermitCoordinator(DirectoryPermitControlStore(fx.root.resolve("permits")))
     val contentSource: String by lazy { admin().use { it.single("SELECT system_identifier::text FROM pg_control_system()") } }
     val metadataSource: String get() = MatrixMetadataDb.systemIdentifier
 
     private val socket = Files.createTempDirectory("p4-").resolve("helper.sock")
-    private val commands = CommandBroker(permits, DrainProbe(emptyMap()))
-    private val server = PermitSocketServer(socket, System.getProperty("user.name")) { commands.handle(it) }
-    private val worker = kotlin.concurrent.thread(isDaemon = true) {
-        while (runCatching { server.serveOne() }.isSuccess) {
-                // One authenticated exchange per connection.
+    private val helper = fx.root.resolve("helper.log")
+    private val process: Process
+
+    private fun startHelper(): Process {
+        val dist = MatrixMetadataDb.repoRoot.toPath().resolve("modules/pages-store/build/install/dp-pages-store")
+        val arguments = listOf("serve-receiver", "--socket", socket.toString(), "--allowed-user", System.getProperty("user.name"))
+        val builder = ProcessBuilder(listOf(dist.resolve("bin/dp-pages-permit-helper").toString()) + arguments)
+        builder.environment().keys.retainAll(setOf("JAVA_HOME", "PATH"))
+        builder.environment()["DP_PAGES_PERMIT_CONTROL_DIR"] = fx.root.resolve("permits").toString()
+        builder.environment()["DP_PAGES_STORE_JVM_TMPDIR"] = fx.jvmTmp.toString()
+        val child = builder.redirectErrorStream(true).redirectOutput(helper.toFile()).start()
+        try {
+            repeat(200) {
+                if (Files.exists(socket)) return child
+                check(child.isAlive) { Files.readString(helper) }
+                Thread.sleep(50)
             }
+            error("Permit server did not bind")
+        } catch (failure: Exception) {
+            child.destroyForcibly()
+            throw failure
+        }
     }
 
     init {
         fx.metadataAddress = SwitchableEndpoint.HOST to metadataEndpoint.port
         fx.environment += "DP_PAGES_PERMIT_SOCKET" to socket.toString()
-        reserve(contentSource, contentEndpoint)
+        if (!shared) reserve(contentSource, contentEndpoint)
         reserve(metadataSource, metadataEndpoint)
+        process = startHelper()
         provisionContentRoles()
         provisionReplication()
         listOf(CredentialPurpose.READER to reader, CredentialPurpose.WRITER to writer, CredentialPurpose.MIGRATOR to migrator)
@@ -184,7 +202,9 @@ internal class PagesStoreRig(
     }
 
     private fun provisionReplication() {
-        listOf(admin(), MatrixMetadataDb.adminConnection()).forEach { connection ->
+        val primary = if (shared) listOf(::admin) else listOf(::admin, MatrixMetadataDb::adminConnection)
+        primary.forEach { connect ->
+            val connection = connect()
             connection.use { db ->
                 db.createStatement().use { st ->
                     st.execute("CREATE ROLE \"$replicator\" LOGIN REPLICATION PASSWORD '$password'")
@@ -197,8 +217,9 @@ internal class PagesStoreRig(
 
     /** Drops this installation's content so the next one starts from the primary's own shared objects. */
     override fun close() {
-        server.close()
-        worker.join(2000)
+        process.destroy()
+        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+        Files.deleteIfExists(socket)
         Files.deleteIfExists(socket.parent)
         runCatching {
             admin().use { db ->
@@ -209,7 +230,7 @@ internal class PagesStoreRig(
                 }
             }
         }
-        contentEndpoint.close()
+        if (!shared) contentEndpoint.close()
         metadataEndpoint.close()
         fx.close()
     }

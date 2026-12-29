@@ -22,10 +22,11 @@ internal class SourceSessions(
         bindings: Collection<BindingTuple>,
     ) = grants().admitOrdinary(targets, bindings)
 
-    fun admitStreamedBase(
-        targets: Collection<WitnessLocation.Postgres>,
+    fun admitCapture(
+        bases: Collection<WitnessLocation.Postgres>,
+        ordinary: Collection<WitnessLocation.Postgres>,
         bindings: Collection<BindingTuple>,
-    ) = grants().admitStreamedBase(targets, bindings)
+    ) = grants().admitCapture(bases, ordinary, bindings)
 
     fun open(
         target: WitnessLocation.Postgres,

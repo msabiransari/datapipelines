@@ -26,43 +26,49 @@ internal class SourceGrants(
         bindings: Collection<BindingTuple>,
     ) = admit(targets, bindings, PermitKind.CLI)
 
-    /** A base capture takes its ordinary session, both base connections and both senders in one decision per source. */
-    fun admitStreamedBase(
-        targets: Collection<WitnessLocation.Postgres>,
-        bindings: Collection<BindingTuple>,
-    ) = admit(targets, bindings, PermitKind.STREAMED_BASE)
-
     /** The physical identity this command was charged for. A target without a live charge is never contacted. */
     fun source(target: WitnessLocation.Postgres): String =
         sources[alias(target)]?.takeIf { it in charged } ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+
+    fun admitCapture(
+        bases: Collection<WitnessLocation.Postgres>,
+        ordinary: Collection<WitnessLocation.Postgres>,
+        bindings: Collection<BindingTuple>,
+    ) = admit(bases + ordinary, bindings, PermitKind.CLI, bases)
 
     private fun admit(
         targets: Collection<WitnessLocation.Postgres>,
         bindings: Collection<BindingTuple>,
         kind: PermitKind,
+        bases: Collection<WitnessLocation.Postgres> = emptyList(),
     ) {
-        val remaining = targets.distinctBy(::alias).filter { target ->
-            val existing = sources[alias(target)]
-            if (existing != null) {
-                require(charged[existing] == kind || charged[existing] == PermitKind.STREAMED_BASE)
-                val expected = bindings.filter { alias(it.target.server) == alias(target) }
-                require(expected.all { it.target.systemIdentifier == existing })
+        val remaining =
+            targets.distinctBy(::alias).filter { target ->
+                val existing = sources[alias(target)]
+                if (existing != null) {
+                    require(charged[existing] == kind || charged[existing] == PermitKind.STREAMED_BASE)
+                    val expected = bindings.filter { alias(it.target.server) == alias(target) }
+                    require(expected.all { it.target.systemIdentifier == existing })
+                }
+                existing == null
             }
-            existing == null
-        }
         if (remaining.isEmpty()) return
-        val requests = remaining.map { target ->
-            val name = alias(target)
-            val expected = bindings.filter { alias(it.target.server) == name }.map { it.target.systemIdentifier }.distinct()
-            require(expected.size <= 1)
-            mapOf("target" to name, "system_identifier" to expected.singleOrNull())
-        }
+        val requests =
+            remaining.map { target ->
+                val name = alias(target)
+                val expected = bindings.filter { alias(it.target.server) == name }.map { it.target.systemIdentifier }.distinct()
+                require(expected.size <= 1)
+                val requested = if (bases.any { alias(it) == name }) PermitKind.STREAMED_BASE else kind
+                mapOf("target" to name, "system_identifier" to expected.singleOrNull(), "kind" to requested.name)
+            }
         val grants = CommandBroker.request(socket, operation, incarnation, kind, requests)
         requests.zip(grants).forEach { (request, grant) ->
             val source = grant.systemIdentifier
-            require(grant.operationId == operation && grant.incarnationId == incarnation && grant.kind == kind)
+            require(grant.operationId == operation && grant.incarnationId == incarnation)
+            require(grant.kind.name == request["kind"] || grant.kind == PermitKind.STREAMED_BASE)
+            require(grant.systemIdentifier.isNotBlank() && grant.generation > 0L)
             require(request["system_identifier"] == null || request["system_identifier"] == source)
-            charged[source] = kind
+            charged[source] = grant.kind
             sources[requireNotNull(request["target"])] = source
         }
     }
@@ -78,7 +84,10 @@ internal class SourceGrants(
     companion object {
         fun open(environment: Map<String, String>): SourceGrants =
             try {
-                SourceGrants(java.nio.file.Path.of(environment.getValue("DP_PAGES_PERMIT_SOCKET").also { require(it.isNotBlank()) }))
+                SourceGrants(
+                    java.nio.file.Path
+                        .of(environment.getValue("DP_PAGES_PERMIT_SOCKET").also { require(it.isNotBlank()) }),
+                )
             } catch (_: Exception) {
                 throw StoreRefusal(StoreFailure.UNAVAILABLE)
             }
