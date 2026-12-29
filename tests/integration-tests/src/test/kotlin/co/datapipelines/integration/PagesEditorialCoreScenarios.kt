@@ -873,11 +873,12 @@ internal object PagesEditorialCoreScenarios {
                 Int::class.java,
                 rA.id,
             ) shouldBe 1
-            editorialRowCounts(store) shouldBe EditorialRowCounts(
-                beforeRows.records + 1,
-                beforeRows.revisions + 1,
-                beforeRows.createReceipts + 1,
-            )
+            editorialRowCounts(store) shouldBe
+                EditorialRowCounts(
+                    beforeRows.records + 1,
+                    beforeRows.revisions + 1,
+                    beforeRows.createReceipts + 1,
+                )
             val ordered = race.reservations.values.sortedBy { it.target.metadata.committedSequence }
             checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe beforeSequence + ordered.size
             ordered

@@ -214,11 +214,12 @@ internal object PagesEditorialMappingRaces {
         peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", rec.id) shouldBe persisted
         peerB.editorial.listOperator(author, c.workspaceId, siteId, "faq").items shouldHaveSize 1
 
-        editorialRowCounts(store) shouldBe EditorialRowCounts(
-            rowsBeforeCreate.records + 1,
-            rowsBeforeCreate.revisions + 1,
-            rowsBeforeCreate.createReceipts + 1,
-        )
+        editorialRowCounts(store) shouldBe
+            EditorialRowCounts(
+                rowsBeforeCreate.records + 1,
+                rowsBeforeCreate.revisions + 1,
+                rowsBeforeCreate.createReceipts + 1,
+            )
 
         val prePinOp = UUID.randomUUID()
         val stalePinCmd = RecordCommand.Create("stale", incompat, mapOf("question" to "Q", "required_extra" to "X"), "k-sp")

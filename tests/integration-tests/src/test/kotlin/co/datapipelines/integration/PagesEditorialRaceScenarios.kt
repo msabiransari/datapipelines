@@ -641,7 +641,11 @@ internal object PagesEditorialRaceScenarios {
     }
 }
 
-internal data class EditorialRowCounts(val records: Int, val revisions: Int, val createReceipts: Int)
+internal data class EditorialRowCounts(
+    val records: Int,
+    val revisions: Int,
+    val createReceipts: Int,
+)
 
 internal fun editorialRowCounts(store: ProvisionedContentStore): EditorialRowCounts {
     fun count(table: String): Int {
