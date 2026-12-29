@@ -11,12 +11,12 @@ import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.RecordCommand
 import co.datapipelines.pages.RecordMutationReceipt
-import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
@@ -107,7 +107,15 @@ internal class EditorialWriteSettlement(
             try {
                 EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(probeDeadline))
                 val op = ContentStoreJournal(db, binding.schemaName).readOperation(operationId)
-                val pubRev = op?.takeIf { it.outcome == OperationOutcome.COMMITTED }?.let { resolvePublishedPointer(db, binding, command, it) }
+                val pubRev =
+                    op?.takeIf { it.outcome == OperationOutcome.COMMITTED }?.let {
+                        resolvePublishedPointer(
+                            db,
+                            binding,
+                            command,
+                            it,
+                        )
+                    }
                 db.rollback()
                 op?.let { it to pubRev }
             } finally {
@@ -136,6 +144,17 @@ internal class EditorialWriteSettlement(
         unavailable()
     }
 
+    private fun provesCancellation(
+        reservation: WorkspaceReservation,
+        metaReceipt: WorkspaceReceipt,
+        contentReceipt: ContentOperationReceipt,
+    ): Boolean {
+        val priorContent = checkNotNull(reservation.predecessor.markers.content)
+        val noEffect = contentReceipt.recordId == null && contentReceipt.resultRevision == null && contentReceipt.refusalCode == null
+        val cancelledMarkers = metaReceipt.metadata == reservation.cancelledMarker() && contentReceipt.committedEpoch == priorContent.epoch
+        return noEffect && cancelledMarkers
+    }
+
     private fun evaluateSettledProof(
         reservation: WorkspaceReservation,
         witnessed: OperationOutcome,
@@ -144,7 +163,6 @@ internal class EditorialWriteSettlement(
         publishedRev: Long?,
     ): RecordMutationReceipt {
         val targetSeq = reservation.target.metadata.committedSequence
-        val priorContent = checkNotNull(reservation.predecessor.markers.content)
         val targetContent = checkNotNull(reservation.target.content)
         val idsMatch =
             metaReceipt.operationId == reservation.operationId &&
@@ -156,9 +174,7 @@ internal class EditorialWriteSettlement(
             witnessed == OperationOutcome.CANCELLED &&
                 metaReceipt.outcome == OperationOutcome.CANCELLED &&
                 contentReceipt.outcome == OperationOutcome.CANCELLED
-        val noEffect = contentReceipt.recordId == null && contentReceipt.resultRevision == null && contentReceipt.refusalCode == null
-        val cancelledMarkers = metaReceipt.metadata == reservation.cancelledMarker() && contentReceipt.committedEpoch == priorContent.epoch
-        if (allCancelled && noEffect && cancelledMarkers) {
+        if (allCancelled && provesCancellation(reservation, metaReceipt, contentReceipt)) {
             contentConflict("Record write reservation was cancelled")
         }
         val allCommitted =
@@ -169,6 +185,7 @@ internal class EditorialWriteSettlement(
             metaReceipt.metadata == reservation.target.metadata &&
                 contentReceipt.committedEpoch == targetContent.epoch
         if (!allCommitted || !markersCommitted) unavailable()
+        if (contentReceipt.refusalCode != null) unavailable()
         return RecordMutationReceipt(
             id = contentReceipt.recordId ?: unavailable(),
             editRevision = contentReceipt.resultRevision ?: unavailable(),

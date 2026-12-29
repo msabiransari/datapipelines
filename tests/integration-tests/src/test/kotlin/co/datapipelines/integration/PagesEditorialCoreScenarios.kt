@@ -6,11 +6,6 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.BindingValues
 import co.datapipelines.pages.BodyOrigin
-import co.datapipelines.pages.PageNavigation
-import co.datapipelines.pages.RecordBindingResult
-import co.datapipelines.pages.RenderAssets
-import co.datapipelines.pages.RenderRequest
-import co.datapipelines.pages.RenderResult
 import co.datapipelines.pages.CompileContext
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.ContentStoreContract
@@ -24,15 +19,20 @@ import co.datapipelines.pages.EditorialLimits
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.EditorialValidationException
 import co.datapipelines.pages.ObjectReference
+import co.datapipelines.pages.PageNavigation
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PipelineResolution
 import co.datapipelines.pages.RecordBindingQuery
+import co.datapipelines.pages.RecordBindingResult
 import co.datapipelines.pages.RecordCommand
 import co.datapipelines.pages.RecordListFilter
 import co.datapipelines.pages.RecordShapePin
+import co.datapipelines.pages.RenderAssets
+import co.datapipelines.pages.RenderRequest
+import co.datapipelines.pages.RenderResult
 import co.datapipelines.pages.ShapeResolution
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
@@ -534,10 +534,21 @@ internal object PagesEditorialCoreScenarios {
             """.trimIndent()
         val ctx =
             CompileContext(
-                c.workspaceId.toString(), DesignKind.PAGE, DesignOperation.VALIDATE, BodyOrigin.SUBMITTED,
-                DesignLimits(), singleShapeResolver(pin, faqV1Json()), ClosedDesignReader(), c.presentation,
+                c.workspaceId.toString(),
+                DesignKind.PAGE,
+                DesignOperation.VALIDATE,
+                BodyOrigin.SUBMITTED,
+                DesignLimits(),
+                singleShapeResolver(pin, faqV1Json()),
+                ClosedDesignReader(),
+                c.presentation,
             )
-        fun render(source: String, path: String, values: BindingValues.Rows): String {
+
+        fun render(
+            source: String,
+            path: String,
+            values: BindingValues.Rows,
+        ): String {
             val compiled = Pages.compiler().compile(source.toByteArray(), ctx) as CompileResult.Compiled
             val assets = RenderAssets(null, null, "/_pages/runtime/${"a".repeat(64)}.js")
             val nav = PageNavigation("faq", 1, path)
@@ -710,7 +721,7 @@ internal object PagesEditorialCoreScenarios {
         (row["updated_at"] as java.sql.Timestamp).toInstant() shouldBe before.updatedAt
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun runFreeSlugSaveVsPublishRace(
         c: EditorialCluster,
         peerA: PeerNode,
@@ -723,6 +734,7 @@ internal object PagesEditorialCoreScenarios {
         val before = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId)
         before.editRevision shouldBe 1L
         val hooks = bothBeforeReservation()
+        val beforeSequence = checkNotNull(c.prefix().markers).metadata.committedSequence
         val pool = Executors.newFixedThreadPool(2)
         try {
             val start = CountDownLatch(1)
@@ -745,7 +757,14 @@ internal object PagesEditorialCoreScenarios {
                 pool.submit<Result<Any>> {
                     start.await(5, TimeUnit.SECONDS)
                     runCatching {
-                        peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recordId, 1L), hooks = hooks)
+                        peerB.editorial.executeSession(
+                            author,
+                            c.workspaceId,
+                            siteId,
+                            "faq",
+                            RecordCommand.Publish(recordId, 1L),
+                            hooks = hooks,
+                        )
                     }
                 }
             start.countDown()
@@ -764,6 +783,9 @@ internal object PagesEditorialCoreScenarios {
             persisted.createdAt shouldBe before.createdAt
             (persisted.updatedAt >= before.updatedAt) shouldBe true
             c.prefix().state shouldBe co.datapipelines.pages.witness.WorkspacePrefix.State.READY
+            checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe beforeSequence + 2L
+            persisted.working.values.getValue("question") shouldBe PagesValue.Text(if (replaced) "NewFree" else "FR")
+            persisted.published?.values?.get("question") shouldBe if (replaced) null else PagesValue.Text("FR")
             persisted.createdBy shouldBe author.userId.toString()
             persisted.updatedBy shouldBe author.userId.toString()
         } finally {
@@ -773,7 +795,9 @@ internal object PagesEditorialCoreScenarios {
 
     private fun bothBeforeReservation(): co.datapipelines.application.pages.EditorialHooks {
         val barrier = java.util.concurrent.CyclicBarrier(2)
-        val arrived = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+        val arrived =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<Thread>()
         return co.datapipelines.application.pages.EditorialHooks(
             beforeContentReservation = {
                 if (arrived.add(Thread.currentThread())) barrier.await(5, TimeUnit.SECONDS)
@@ -822,6 +846,13 @@ internal object PagesEditorialCoreScenarios {
             cnt shouldBe 1
             listOf(rA, rB).count { it.created } shouldBe 1
             listOf(rA, rB).count { it.replayed } shouldBe 1
+            val records = ContentStoreContract.qualified(store.schema, "content_records")
+            EditorialMetaDb.adminJdbc.queryForObject(
+                "SELECT count(*) FROM $records WHERE site_id = ? AND id = ?",
+                Int::class.java,
+                siteId,
+                rA.id,
+            ) shouldBe 1
             val accepted = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", rA.id)
             accepted.editRevision shouldBe 1L
             accepted.working.revision shouldBe 1L
@@ -920,8 +951,13 @@ internal object PagesEditorialCoreScenarios {
             )
         peerA.editorial.executeSession(author, c.workspaceId, site1Id, "faq-two", RecordCommand.Publish(t2Rec.id, 1L))
 
-        val typeQuery = RecordBindingQuery(site1Id, "faq-two", faqShape, listOf("question"), many = false, required = true, slug = "dup-slug")
-        val second = peerB.editorial.readPublicBinding(c.workspaceId, typeQuery, requireSiteEnabled = false).rows.single()
+        val typeQuery =
+            RecordBindingQuery(site1Id, "faq-two", faqShape, listOf("question"), many = false, required = true, slug = "dup-slug")
+        val second =
+            peerB.editorial
+                .readPublicBinding(c.workspaceId, typeQuery, requireSiteEnabled = false)
+                .rows
+                .single()
         second.recordId shouldBe t2Rec.id
         second.values["question"] shouldBe PagesValue.Text("Type2Q")
 
@@ -991,10 +1027,13 @@ internal object PagesEditorialCoreScenarios {
         // Stale + foreign caller/site/type/filter operator cursors refused before rows on Peer B.
         val page1 = peerB.editorial.listOperator(author, c.workspaceId, site1Id, "faq", RecordListFilter.ALL, limit = 1)
         val cursor = page1.nextCursor.shouldNotBeNull()
-        peerB.editorial.listOperator(author, c.workspaceId, site1Id, "faq", RecordListFilter.ALL, limit = 1, cursor = cursor)
-            .items.isNotEmpty() shouldBe true
+        peerB.editorial
+            .listOperator(author, c.workspaceId, site1Id, "faq", RecordListFilter.ALL, limit = 1, cursor = cursor)
+            .items
+            .isNotEmpty() shouldBe true
         verifyWorkspaceCursor(c, peerB, store, author, site1Id, cursor)
         val otherUser = c.seedUser(WorkspaceRole.AUTHOR)
+
         fun refuse(
             actor: AuthenticatedPrincipal = author,
             site: UUID = site1Id,
@@ -1057,15 +1096,27 @@ internal object PagesEditorialCoreScenarios {
     ) {
         val actor =
             co.datapipelines.pages.ScopedActor(
-                c.workspaceId, siteId, "faq", author.userId.toString(), EditorialLimits.SESSION_CHANNEL_ACTOR_REVISION,
-                setOf(co.datapipelines.pages.EditorialCapability.READ), true,
+                c.workspaceId,
+                siteId,
+                "faq",
+                author.userId.toString(),
+                EditorialLimits.SESSION_CHANNEL_ACTOR_REVISION,
+                setOf(co.datapipelines.pages.EditorialCapability.READ),
+                true,
             )
         val marker = checkNotNull(c.prefix().markers?.content)
         val tag = "${store.bindingId}:${marker.store.generation}"
         store.openWriterConnection().use { db ->
             fun resume(workspace: UUID) =
                 peer.recordService.listOperator(
-                    actor.copy(workspaceId = workspace), db, store.schema, RecordListFilter.ALL, 1, cursor, marker.committedSequence, tag,
+                    actor.copy(workspaceId = workspace),
+                    db,
+                    store.schema,
+                    RecordListFilter.ALL,
+                    1,
+                    cursor,
+                    marker.committedSequence,
+                    tag,
                 )
             resume(c.workspaceId).items.isNotEmpty() shouldBe true
             shouldThrow<DatapipelinesException> { resume(UUID.randomUUID()) }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST

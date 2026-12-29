@@ -1,7 +1,6 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.auth.AuthenticatedPrincipal
-import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.ContentOperationReceipt
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
@@ -25,6 +24,7 @@ import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
@@ -61,7 +61,10 @@ data class PublicWideningApproval(
     val recordType: String,
     val shapePin: RecordShapePin,
     val addedPublicFields: Set<String>,
-)
+) {
+    fun matches(workspace: UUID, site: UUID, type: String, pin: RecordShapePin?): Boolean =
+        workspaceId == workspace && siteId == site && recordType == type && shapePin == pin
+}
 
 /**
  * Keyed `site_editor_shapes` writer (B 255, 265, 378, 519; P5 P-3 & A3).
@@ -108,10 +111,7 @@ class EditorShapeMappingService(
         outside()
         val actor = sessionAuthority.authorizeSiteManage(principal, workspaceId)
         val approved = approval?.copy(addedPublicFields = approval.addedPublicFields.toSet())
-        if (approved != null &&
-            (approved.workspaceId != workspaceId || approved.siteId != siteId || approved.recordType != recordType ||
-                approved.shapePin != shapePin)
-        ) {
+        if (approved != null && !approved.matches(workspaceId, siteId, recordType, shapePin)) {
             mappingConflict("Public widening approval does not match the requested mapping")
         }
         if (!SiteNames.valid(recordType)) {
@@ -400,22 +400,30 @@ class EditorShapeMappingService(
         }
     }
 
+    private fun verifyPeerProof(reservation: WorkspaceReservation, witnessed: OperationOutcome, contentOutcome: ContentOperationReceipt?) {
+        val seq = reservation.target.metadata.committedSequence
+        val previous = reservation.predecessor.markers.content
+        val epoch = if (witnessed == OperationOutcome.CANCELLED) previous?.epoch else reservation.target.content?.epoch
+        if (previous != null) {
+            val peer = contentOutcome ?: unavailable()
+            val hasEffect = peer.recordId != null || peer.resultRevision != null || peer.refusalCode != null
+            if (peer.operationId != reservation.operationId || peer.reservedSequence != seq) unavailable()
+            if (
+                peer.outcome != witnessed || peer.committedEpoch != epoch ||
+                hasEffect
+            ) {
+                unavailable()
+            }
+        }
+    }
+
     private fun evaluateMappingPostDeadline(
         reservation: WorkspaceReservation,
         witnessed: OperationOutcome,
         metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
         contentOutcome: ContentOperationReceipt?,
     ): Long {
-        val seq = reservation.target.metadata.committedSequence
-        val previous = reservation.predecessor.markers.content
-        val epoch = if (witnessed == OperationOutcome.CANCELLED) previous?.epoch else reservation.target.content?.epoch
-        if (previous != null) {
-            val peer = contentOutcome ?: unavailable()
-            if (peer.operationId != reservation.operationId || peer.reservedSequence != seq ||
-                peer.outcome != witnessed || peer.committedEpoch != epoch ||
-                peer.recordId != null || peer.resultRevision != null || peer.refusalCode != null
-            ) unavailable()
-        }
+        verifyPeerProof(reservation, witnessed, contentOutcome)
         if (metaReceipt.operationId != reservation.operationId || metaReceipt.outcome != witnessed) unavailable()
         if (witnessed == OperationOutcome.CANCELLED && metaReceipt.metadata == reservation.cancelledMarker()) {
             mappingConflict("Editor shape mapping reservation was cancelled")
@@ -424,7 +432,7 @@ class EditorShapeMappingService(
             metaReceipt.outcome == OperationOutcome.COMMITTED &&
             metaReceipt.metadata == reservation.target.metadata
         ) {
-            return checkNotNull(metaReceipt.resultingSiteRevision)
+            return metaReceipt.resultingSiteRevision ?: unavailable()
         }
         unavailable()
     }

@@ -64,7 +64,10 @@ class EditorialSessionAuthority(
     }
 
     /** Mapping changes require an active administrator in the selected workspace and a live MFA session. */
-    fun authorizeSiteManage(principal: AuthenticatedPrincipal?, workspaceId: UUID): AuthenticatedPrincipal {
+    fun authorizeSiteManage(
+        principal: AuthenticatedPrincipal?,
+        workspaceId: UUID,
+    ): AuthenticatedPrincipal {
         if (principal == null) throw DatapipelinesException(AUTH_SESSION_REQUIRED, "Interactive session required")
         val (role, admin) = liveRole(principal, workspaceId)
         if (!admin && role != WorkspaceRole.WORKSPACE_ADMIN) forbidden("Site management requires administrator access")
@@ -72,7 +75,10 @@ class EditorialSessionAuthority(
         return principal
     }
 
-    private fun liveRole(principal: AuthenticatedPrincipal, workspaceId: UUID): Pair<WorkspaceRole?, Boolean> {
+    private fun liveRole(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): Pair<WorkspaceRole?, Boolean> {
         requireInteractiveSessionChannel(principal)
         if (principal.workspace?.id != workspaceId) workspaceNotFound()
         val liveUser =

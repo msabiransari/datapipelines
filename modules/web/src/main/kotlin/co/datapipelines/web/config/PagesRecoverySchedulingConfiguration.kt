@@ -14,6 +14,7 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /**
  * The Pages recovery sweep's internal maintenance registration (#1349 A3; auth.md §8.6.1).
@@ -46,7 +47,7 @@ class PagesRecoverySchedulingConfiguration {
             bounds: ReleaseBounds,
             clock: () -> Long = System::nanoTime,
             onReport: (PagesRecoveryReport) -> Unit = {},
-            recoveryDeadlineMs: Long = RECOVERY_TIMEOUT_SECONDS * 1000L,
+            recoveryDeadlineMs: Long = TimeUnit.SECONDS.toMillis(RECOVERY_TIMEOUT_SECONDS.toLong()),
         ): PagesRecoveryScheduler =
             PagesRecoveryScheduler(
                 PagesRecoverySweep(
@@ -55,7 +56,10 @@ class PagesRecoverySchedulingConfiguration {
                     BoundedJdbc.bounded(jdbc, RECOVERY_TIMEOUT_SECONDS, "pages.recovery").jdbcOperations,
                     minimumAge(bounds),
                     clock = clock,
-                    boundRecovery = compatibility.contentStores?.let { stores -> { res, deadline -> stores.recoverBoundAt(res, deadline) } },
+                    boundRecovery =
+                        compatibility.contentStores?.let { stores ->
+                            { res, deadline -> stores.recoverBoundAt(res, deadline) }
+                        },
                     recoveryDeadlineMs = recoveryDeadlineMs,
                 ),
                 onReport,

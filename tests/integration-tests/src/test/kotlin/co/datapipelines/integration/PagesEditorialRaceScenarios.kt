@@ -484,7 +484,8 @@ internal object PagesEditorialRaceScenarios {
         val opReady = UUID.randomUUID()
         shouldThrow<IllegalStateException> {
             val cmd = RecordCommand.Replace(committedId, 2L, "post-int", faqPin, mapOf("question" to "PI2", "answer" to "PI2"))
-            val hook = EditorialHooks(afterWitnessReady = {
+            val hook =
+                EditorialHooks(afterWitnessReady = {
                     interrupted = it
                     EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                     error("Lost reply after READY")
@@ -599,56 +600,6 @@ internal object PagesEditorialRaceScenarios {
         }
     }
 
-    /** Read each receipt by the original UUID, then compare the two stored markers to the independently observed ready head. */
-    fun verifySettledOperation(
-        c: EditorialCluster,
-        peer: PeerNode,
-        store: ProvisionedContentStore,
-        reservation: WorkspaceReservation,
-        outcome: OperationOutcome,
-    ) {
-        val prefix = peer.continuity.observe(c.scope)
-        prefix.state shouldBe WorkspacePrefix.State.READY
-        prefix.settledOutcome(reservation) shouldBe outcome
-        val markers = checkNotNull(prefix.markers)
-        val seq = reservation.target.metadata.committedSequence
-        val cancelled = outcome == OperationOutcome.CANCELLED
-        val expectedMeta = if (cancelled) reservation.cancelledMarker() else reservation.target.metadata
-        val prior = checkNotNull(reservation.predecessor.markers.content)
-        val expectedContent = if (cancelled) prior.copy(committedSequence = seq) else checkNotNull(reservation.target.content)
-        val latest = markers.metadata.committedSequence == seq
-        if (latest) {
-            markers.metadata shouldBe expectedMeta
-            markers.content shouldBe expectedContent
-        } else {
-            markers.metadata.committedSequence shouldBe seq + 1L
-        }
-        val op = reservation.operationId
-        checkNotNull(EditorialMetaDb.runtimeDataSource.connection).use { db ->
-            val journal = WorkspaceJournal(db)
-            val receipt = journal.readback(c.scope, op).shouldNotBeNull()
-            receipt.operationId shouldBe op
-            receipt.outcome shouldBe outcome
-            receipt.metadata shouldBe expectedMeta
-            journal.observe(c.scope) shouldBe markers.metadata
-        }
-        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-        peer.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-            val journal = ContentStoreJournal(db, store.schema)
-            val receipt = journal.readOperation(op).shouldNotBeNull()
-            receipt.operationId shouldBe op
-            receipt.reservedSequence shouldBe seq
-            receipt.outcome shouldBe outcome
-            receipt.committedEpoch shouldBe expectedContent.epoch
-            journal.observeMarker(c.scope, expectedContent.store) shouldBe markers.content
-            if (cancelled) {
-                receipt.recordId shouldBe null
-                receipt.resultRevision shouldBe null
-                receipt.refusalCode shouldBe null
-            }
-        }
-    }
-
     fun readSiteOperationOutcome(
         workspaceId: UUID,
         operationId: UUID,
@@ -684,5 +635,55 @@ internal object PagesEditorialRaceScenarios {
             siteId.toString(),
         )
         return id
+    }
+}
+
+/** Read each receipt by the original UUID, then compare the two stored markers to the independently observed ready head. */
+internal fun verifySettledOperation(
+    c: EditorialCluster,
+    peer: PeerNode,
+    store: ProvisionedContentStore,
+    reservation: WorkspaceReservation,
+    outcome: OperationOutcome,
+) {
+    val prefix = peer.continuity.observe(c.scope)
+    prefix.state shouldBe WorkspacePrefix.State.READY
+    prefix.settledOutcome(reservation) shouldBe outcome
+    val markers = checkNotNull(prefix.markers)
+    val seq = reservation.target.metadata.committedSequence
+    val cancelled = outcome == OperationOutcome.CANCELLED
+    val expectedMeta = if (cancelled) reservation.cancelledMarker() else reservation.target.metadata
+    val prior = checkNotNull(reservation.predecessor.markers.content)
+    val expectedContent = if (cancelled) prior.copy(committedSequence = seq) else checkNotNull(reservation.target.content)
+    val latest = markers.metadata.committedSequence == seq
+    if (latest) {
+        markers.metadata shouldBe expectedMeta
+        markers.content shouldBe expectedContent
+    } else {
+        markers.metadata.committedSequence shouldBe seq + 1L
+    }
+    val op = reservation.operationId
+    checkNotNull(EditorialMetaDb.runtimeDataSource.connection).use { db ->
+        val journal = WorkspaceJournal(db)
+        val receipt = journal.readback(c.scope, op).shouldNotBeNull()
+        receipt.operationId shouldBe op
+        receipt.outcome shouldBe outcome
+        receipt.metadata shouldBe expectedMeta
+        journal.observe(c.scope) shouldBe markers.metadata
+    }
+    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+    peer.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+        val journal = ContentStoreJournal(db, store.schema)
+        val receipt = journal.readOperation(op).shouldNotBeNull()
+        receipt.operationId shouldBe op
+        receipt.reservedSequence shouldBe seq
+        receipt.outcome shouldBe outcome
+        receipt.committedEpoch shouldBe expectedContent.epoch
+        journal.observeMarker(c.scope, expectedContent.store) shouldBe markers.content
+        if (cancelled) {
+            receipt.recordId shouldBe null
+            receipt.resultRevision shouldBe null
+            receipt.refusalCode shouldBe null
+        }
     }
 }

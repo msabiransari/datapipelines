@@ -177,8 +177,14 @@ class EditorialRecordRepositoryPostgresTest {
         verifyBoundedTransfer(service, store, siteId, bigActor)
     }
 
-    private fun verifyBoundedTransfer(service: RecordService, store: ProvisionedStore, siteId: UUID, actor: ScopedActor) {
-        val query = RecordBindingQuery(siteId, actor.recordType, faqV1, listOf("question"), many = true, required = true, maxSourceBytes = 128L)
+    private fun verifyBoundedTransfer(
+        service: RecordService,
+        store: ProvisionedStore,
+        siteId: UUID,
+        actor: ScopedActor,
+    ) {
+        val query =
+            RecordBindingQuery(siteId, actor.recordType, faqV1, listOf("question"), many = true, required = true, maxSourceBytes = 128L)
         val revisions = ContentStoreContract.qualified(store.schema, "content_record_revisions")
         val published = ContentStoreContract.qualified(store.schema, "published_content_records")
         val records = ContentStoreContract.qualified(store.schema, "content_records")
@@ -192,11 +198,20 @@ class EditorialRecordRepositoryPostgresTest {
         }
         store.withWriter { db ->
             verifyObservedPayload(db, query) { conn, q ->
-                service.readWorkingPreview(actor = actor.copy(recordType = q.recordType), db = conn, schema = store.schema, query = q,
-                    presentation = presentation, activeShape = faqV1, shapeLoader = { _, _ -> faqV1 })
+                service.readWorkingPreview(
+                    actor = actor.copy(recordType = q.recordType),
+                    db = conn,
+                    schema = store.schema,
+                    query = q,
+                    presentation = presentation,
+                    activeShape = faqV1,
+                    shapeLoader = { _, _ -> faqV1 },
+                )
             }
         }
-        store.withReader { db -> verifyObservedPayload(db, query) { conn, q -> service.readPublished(conn, store.schema, q, presentation) } }
+        store.withReader { db ->
+            verifyObservedPayload(db, query) { conn, q -> service.readPublished(conn, store.schema, q, presentation) }
+        }
     }
 
     private fun verifyObservedPayload(
@@ -216,7 +231,10 @@ class EditorialRecordRepositoryPostgresTest {
         lengths.drop(2).any { it != null && it > 0 } shouldBe true
     }
 
-    private inline fun <reified T> observeJdbc(target: T, noinline observe: (java.sql.ResultSet) -> Unit): T =
+    private inline fun <reified T> observeJdbc(
+        target: T,
+        noinline observe: (java.sql.ResultSet) -> Unit,
+    ): T =
         java.lang.reflect.Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
             val result =
                 try {
@@ -225,20 +243,34 @@ class EditorialRecordRepositoryPostgresTest {
                     throw wrapped.targetException
                 }
             when {
-                result is java.sql.PreparedStatement && args?.firstOrNull().toString().contains(" AS payload,") ->
+                result is java.sql.PreparedStatement && args?.firstOrNull().toString().contains(" AS payload,") -> {
                     observeStatement(result, observe)
-                result is java.sql.ResultSet -> observeRows(result, observe)
+                }
+
+                result is java.sql.ResultSet -> {
+                    observeRows(result, observe)
+                }
+
                 target is java.sql.ResultSet && method.name == "next" && result == true -> {
                     observe(target)
                     result
                 }
-                else -> result
+
+                else -> {
+                    result
+                }
             }
         } as T
 
-    private fun observeStatement(st: java.sql.PreparedStatement, observe: (java.sql.ResultSet) -> Unit) = observeJdbc(st, observe)
+    private fun observeStatement(
+        st: java.sql.PreparedStatement,
+        observe: (java.sql.ResultSet) -> Unit,
+    ) = observeJdbc(st, observe)
 
-    private fun observeRows(rs: java.sql.ResultSet, observe: (java.sql.ResultSet) -> Unit) = observeJdbc(rs, observe)
+    private fun observeRows(
+        rs: java.sql.ResultSet,
+        observe: (java.sql.ResultSet) -> Unit,
+    ) = observeJdbc(rs, observe)
 
     private fun verifyCompactUtf8Lookahead(
         service: RecordService,
@@ -535,14 +567,7 @@ class EditorialRecordRepositoryPostgresTest {
             allWorking.rows shouldHaveSize 3
             allWorking.rows.any { it.recordId == r1Id && it.values["question"] == PagesValue.Text("Q-alpha-working") } shouldBe true
 
-            val forged = faqV1.copy(publicIds = faqV1.publicIds + "editor_note")
-            val query = RecordBindingQuery(siteId, "faq", forged, listOf("question", "editor_note"), many = true, required = true)
-            val failure =
-                shouldThrow<DatapipelinesException> {
-                    service.readWorkingPreview(actor, db, store.schema, query, presentation, faqV1, { _, _ -> faqV1 })
-                }
-            failure.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
-            failure.message.orEmpty().contains("editor_note") shouldBe false
+            verifyForgedPreview(service, db, store.schema, actor, siteId)
             // Equal working slug "gamma" (shared by r1 and r3) gives invalid binding on ONE cardinality.
             shouldThrow<DatapipelinesException> {
                 service.readWorkingPreview(
@@ -565,6 +590,18 @@ class EditorialRecordRepositoryPostgresTest {
             }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
         }
         service.counters.workingReads.get() shouldBe before + 4L
+    }
+
+    private fun verifyForgedPreview(service: RecordService, db: Connection, schema: String, actor: ScopedActor, siteId: UUID) {
+        val forged = faqV1.copy(publicIds = faqV1.publicIds + "editor_note")
+        val query = RecordBindingQuery(siteId, "faq", forged, listOf("question", "editor_note"), many = true, required = true)
+        val failure =
+            shouldThrow<DatapipelinesException> {
+                service.readWorkingPreview(actor, db, schema, query, presentation, faqV1, { _, _ -> faqV1 })
+            }
+        failure.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+        failure.message.orEmpty().contains("editor_note") shouldBe false
+        failure.message shouldBe "Untrusted working projection"
     }
 
     private fun verifyPublishedBindingAndErrors(

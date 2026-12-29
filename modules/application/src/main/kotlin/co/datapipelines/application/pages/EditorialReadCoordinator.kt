@@ -592,7 +592,11 @@ internal class EditorialReadCoordinator(
 
     private fun unavailable(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
 
-    private fun <T : Any> localBounded(deadlineNanos: Long, work: (Connection) -> T): T =
+    @Suppress("TooGenericExceptionCaught") // Spring translates SQL failures, preserve unrelated causes.
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T =
         try {
             val result =
                 transaction.execute {

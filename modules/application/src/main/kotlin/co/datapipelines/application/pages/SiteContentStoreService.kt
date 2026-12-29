@@ -699,14 +699,6 @@ class SiteContentStoreService(
             throw failure
         }
 
-    private fun remainingDeadlineMs(deadlineNanos: Long): Long {
-        val left =
-            java.util.concurrent.TimeUnit.NANOSECONDS
-                .toMillis(deadlineNanos - System.nanoTime())
-        if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Recovery deadline exceeded")
-        return left
-    }
-
     private fun <T> withContentTx(
         bindingId: UUID,
         work: (Connection) -> T,
@@ -728,14 +720,23 @@ class SiteContentStoreService(
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
 
-    private fun outside() {
-        check(!TransactionSynchronizationManager.isActualTransactionActive())
-        check(!TransactionSynchronizationManager.isSynchronizationActive())
-    }
 
     private companion object {
         const val DEFAULT_DETACH_DEADLINE_MS: Long = 500L
         const val DETACH_POLL_MS: Long = 10L
         const val WITNESS_RETRY_ATTEMPTS: Int = 5
     }
+}
+
+private fun remainingDeadlineMs(deadlineNanos: Long): Long {
+    val left =
+        java.util.concurrent.TimeUnit.NANOSECONDS
+            .toMillis(deadlineNanos - System.nanoTime())
+    if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Recovery deadline exceeded")
+    return left
+}
+
+private fun outside() {
+    check(!TransactionSynchronizationManager.isActualTransactionActive())
+    check(!TransactionSynchronizationManager.isSynchronizationActive())
 }

@@ -187,7 +187,12 @@ internal class EditorialMetadataQueries(
         shapeRef: String,
     ): RecordShapePin {
         val match = shapeRefPattern.matchEntire(shapeRef)
-        val version = match?.groupValues?.get(2)?.toIntOrNull()?.takeIf { it > 0 }
+        val version =
+            match
+                ?.groupValues
+                ?.get(2)
+                ?.toIntOrNull()
+                ?.takeIf { it > 0 }
         if (match == null || version == null) {
             throw co.datapipelines.pages.EditorialValidationException(
                 listOf(

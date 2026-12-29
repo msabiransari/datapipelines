@@ -386,11 +386,18 @@ object EditorialSqlDeadlines {
     }
 }
 
+private const val FIRST_VALUE_DEPTH = 3
+
 private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
     // The command envelope and its values object occupy the first two levels.
     val pending = ArrayDeque<() -> Unit>()
     val root = LinkedHashMap<String, Any?>()
-    fun schedule(value: Any?, depth: Int, store: (Any?) -> Unit) {
+
+    fun schedule(
+        value: Any?,
+        depth: Int,
+        store: (Any?) -> Unit,
+    ) {
         if (value !is Map<*, *> && value !is List<*>) {
             store(value)
             return
@@ -405,6 +412,7 @@ private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
                     store(java.util.Collections.unmodifiableMap(copy))
                     value.forEach { (key, child) -> schedule(child, depth + 1) { copy[key] = it } }
                 }
+
                 is List<*> -> {
                     val copy = ArrayList<Any?>()
                     store(java.util.Collections.unmodifiableList(copy))
@@ -417,7 +425,7 @@ private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
             }
         }
     }
-    source.forEach { (key, child) -> schedule(child, 3) { root[key] = it } }
+    source.forEach { (key, child) -> schedule(child, FIRST_VALUE_DEPTH) { root[key] = it } }
     while (pending.isNotEmpty()) pending.removeLast().invoke()
     return java.util.Collections.unmodifiableMap(root)
 }

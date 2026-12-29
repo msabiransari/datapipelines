@@ -83,8 +83,8 @@ data class EditorialHooks(
 class EditorialRecordService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
-    private val transaction: TransactionOperations,
-    private val jdbc: JdbcOperations,
+    transaction: TransactionOperations,
+    jdbc: JdbcOperations,
     private val contentStores: SiteContentStoreService,
     private val sessionAuthority: EditorialSessionAuthority,
     private val presentation: PagesPresentation,
@@ -143,7 +143,7 @@ class EditorialRecordService(
         outside()
         val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
         authorize()
-        val wireDeadline = deadlineNanos(deadlineMs)
+        val wireDeadline = settlement.deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Create.fromWire(
                 rawUtf8 = rawUtf8,
@@ -195,7 +195,7 @@ class EditorialRecordService(
         outside()
         val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
         authorize()
-        val wireDeadline = deadlineNanos(deadlineMs)
+        val wireDeadline = settlement.deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Replace.fromWire(
                 recordId = recordId,
@@ -264,12 +264,14 @@ class EditorialRecordService(
         if (!actor.holds(EditorialCapability.EDIT)) {
             throw DatapipelinesException(EditorialSessionAuthority.AUTH_FORBIDDEN, "Actor lacks EDIT")
         }
-        val wireDeadline = deadlineNanos(deadlineMs)
+        val wireDeadline = settlement.deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Create.fromWire(
                 rawUtf8 = rawUtf8,
                 idempotencyKey = idempotencyKey,
-                resolveShape = { ref -> settlement.localBounded(wireDeadline) { db -> meta.resolveShapePinByRef(db, actor.workspaceId, ref) } },
+                resolveShape = { ref ->
+                    settlement.localBounded(wireDeadline) { db -> meta.resolveShapePinByRef(db, actor.workspaceId, ref) }
+                },
                 maxBytes = maxRequestBytes,
             )
         return executeAuthorized({ actor }, cmd, deadlineMs, hooks, operationId, wireDeadline)
@@ -289,7 +291,8 @@ class EditorialRecordService(
         hooks: EditorialHooks = EditorialHooks.NONE,
     ): RecordListPage {
         outside()
-        return reads.listOperator(principal, workspaceId, siteId, recordType, filter, limit, cursor, deadlineNanos(deadlineMs), hooks)
+        val deadline = settlement.deadlineNanos(deadlineMs)
+        return reads.listOperator(principal, workspaceId, siteId, recordType, filter, limit, cursor, deadline, hooks)
     }
 
     /** Authorized operator record detail from a single read-only writer-pool snapshot (B 237, 253). */
@@ -304,7 +307,7 @@ class EditorialRecordService(
         hooks: EditorialHooks = EditorialHooks.NONE,
     ): RecordDetail {
         outside()
-        return reads.getOperator(principal, workspaceId, siteId, recordType, recordId, deadlineNanos(deadlineMs), hooks)
+        return reads.getOperator(principal, workspaceId, siteId, recordType, recordId, settlement.deadlineNanos(deadlineMs), hooks)
     }
 
     /** Authorized working-preview reader on the writer pool projecting only trusted public fields (A3). */
@@ -325,7 +328,7 @@ class EditorialRecordService(
             query,
             previewAuthorized,
             previewGrantApproved,
-            deadlineNanos(deadlineMs),
+            settlement.deadlineNanos(deadlineMs),
             hooks,
         )
     }
@@ -339,7 +342,7 @@ class EditorialRecordService(
         hooks: EditorialHooks = EditorialHooks.NONE,
     ): RecordBindingResult {
         outside()
-        return reads.readPublicBinding(workspaceId, query, requireSiteEnabled, deadlineNanos(deadlineMs), hooks)
+        return reads.readPublicBinding(workspaceId, query, requireSiteEnabled, settlement.deadlineNanos(deadlineMs), hooks)
     }
 
     /** Bounded published sitemap enumeration strictly through P4's restricted reader login (B 178, A3). */
@@ -372,7 +375,7 @@ class EditorialRecordService(
             maxUrls,
             maxBytes,
             requireSiteEnabled,
-            deadlineNanos(deadlineMs),
+            settlement.deadlineNanos(deadlineMs),
             hooks,
         )
     }
@@ -640,9 +643,10 @@ class EditorialRecordService(
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
-        settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
-            requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
-        }?.let { return it }
+        settlement
+            .checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
+                requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
+            }?.let { return it }
         var outcome: RecordService.ExecutionOutcome? = null
         var admittedActor: ScopedActor? = null
         val contentReceipt =
@@ -706,29 +710,26 @@ class EditorialRecordService(
         command: RecordCommand,
     ): RecordMutationReceipt {
         if (refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) {
-            settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
-                requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
-            }?.let { return it }
+            settlement
+                .checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
+                    requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
+                }?.let { return it }
             throw refusal
         }
         settlement.settleCancellation(reservation, binding, deadlineNanos, hooks)
+        requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         throw refusal
     }
 
-    private fun requireDisclosureAuthority(authorize: () -> ScopedActor, deadline: Long, budgetMs: Long) {
+    private fun requireDisclosureAuthority(
+        authorize: () -> ScopedActor,
+        deadline: Long,
+        budgetMs: Long,
+    ) {
         val actor = authorize()
-        val probe = if (deadline <= System.nanoTime()) deadlineNanos(minOf(250L, budgetMs)) else deadline
+        val probe = if (deadline <= System.nanoTime()) settlement.deadlineNanos(minOf(DISCLOSURE_PROBE_MS, budgetMs)) else deadline
         settlement.localBounded(probe) { db -> meta.readSite(db, actor.workspaceId, actor.siteId) ?: notFound("Site not found") }
     }
-
-    private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
-        { sId, sVer ->
-            shapes[sId to sVer] ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $sId@$sVer not found")
-        }
-
-    private class ConcurrentReplaySignal(
-        val outcome: RecordService.ExecutionOutcome.ConcurrentCreateReplay,
-    ) : RuntimeException()
 
     private fun resolveConcurrentReplay(
         replay: RecordService.ExecutionOutcome.ConcurrentCreateReplay,
@@ -755,24 +756,34 @@ class EditorialRecordService(
         )
     }
 
-    private fun requiredCapability(command: RecordCommand): EditorialCapability =
-        when (command) {
-            is RecordCommand.Create, is RecordCommand.Replace -> EditorialCapability.EDIT
-            is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> EditorialCapability.PUBLISH
-        }
-
-    private fun deadlineNanos(deadlineMs: Long): Long = settlement.deadlineNanos(deadlineMs)
 
     private fun notFound(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, message)
 
-    private fun outside() {
-        check(!TransactionSynchronizationManager.isActualTransactionActive())
-        check(!TransactionSynchronizationManager.isSynchronizationActive())
-    }
 
     companion object {
+        private const val DISCLOSURE_PROBE_MS = 250L
         private const val DEFAULT_DEADLINE_MS = 3_000L
         private const val DEFAULT_SITEMAP_MAX_URLS = 1_000
         private const val DEFAULT_SITEMAP_MAX_BYTES = 262_144L
     }
 }
+
+private fun requiredCapability(command: RecordCommand): EditorialCapability =
+        when (command) {
+            is RecordCommand.Create, is RecordCommand.Replace -> EditorialCapability.EDIT
+            is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> EditorialCapability.PUBLISH
+        }
+
+private fun outside() {
+    check(!TransactionSynchronizationManager.isActualTransactionActive())
+    check(!TransactionSynchronizationManager.isSynchronizationActive())
+}
+
+private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
+    { sId, sVer ->
+        shapes[sId to sVer] ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $sId@$sVer not found")
+    }
+
+private class ConcurrentReplaySignal(
+    val outcome: RecordService.ExecutionOutcome.ConcurrentCreateReplay,
+) : RuntimeException()

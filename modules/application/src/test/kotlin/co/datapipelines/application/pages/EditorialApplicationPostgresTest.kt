@@ -69,6 +69,7 @@ import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.nio.file.Files
 import java.nio.file.Path
@@ -132,6 +133,11 @@ class EditorialApplicationPostgresTest {
                     EditorialLimits.SESSION_CHANNEL_ACTOR_REVISION
             }
         }
+        auth.authorizeSiteManage(wsAdmin, env.workspace) shouldBe wsAdmin
+        auth.authorizeSiteManage(superAdmin, env.workspace) shouldBe superAdmin
+        shouldThrow<DatapipelinesException> {
+            auth.authorizeSiteManage(author, env.workspace)
+        }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
         // Viewer and promoter are denied every editorial capability.
         listOf(viewer, promoter).forEach { p ->
             EditorialCapability.entries.forEach { cap ->
@@ -222,6 +228,7 @@ class EditorialApplicationPostgresTest {
             verifyTrustedProjectionsAndApprovedWidening(env, h, store, author, site1.id, revMap1, shapeV1, shapeV2)
             verifyVisibilityBeforeMappingAndBoundedWire(env, h, store, author, site1.id, site2.id, shapeV1, shapeV2)
             verifyDisclosureRevocation(env, h, author, site1.id, shapeV2, clockNanos)
+            verifyConcurrentDisclosure(env, h, store, author, site1.id, shapeV2)
             verifyWaitAndReservationRevocation(env, h, store, author, freshAuthor, site1.id, shapeV2, clockNanos)
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
         }
@@ -253,15 +260,21 @@ class EditorialApplicationPostgresTest {
         // 1. Tampered caller-constructed EditorialShape adding editor_note to publicIds is refused before disclosure.
         val realV1 = EditorialValidation.decodeShape(shapeV1, faqShapeV1Json(), presentation)
         val allowed = WorkingPreviewScope(env.workspace, siteId, "faq", realV1.pin, listOf("question"))
-        fun preview(fields: List<String>, grant: WorkingPreviewScope) =
-            h.editorial.readWorkingPreview(
-                author,
-                env.workspace,
-                RecordBindingQuery(siteId, "faq", realV1, fields, many = true, required = true),
-                previewAuthorized = { it == allowed },
-                previewGrantApproved = { it == grant },
-            )
-        preview(allowed.fields, allowed).rows.single().values.keys shouldBe setOf("question")
+
+        fun preview(
+            fields: List<String>,
+            grant: WorkingPreviewScope,
+        ) = h.editorial.readWorkingPreview(
+            author,
+            env.workspace,
+            RecordBindingQuery(siteId, "faq", realV1, fields, many = true, required = true),
+            previewAuthorized = { it == allowed },
+            previewGrantApproved = { it == grant },
+        )
+        preview(allowed.fields, allowed)
+            .rows
+            .single()
+            .values.keys shouldBe setOf("question")
         shouldThrow<DatapipelinesException> {
             preview(listOf("question", "answer"), allowed)
         }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
@@ -361,7 +374,8 @@ class EditorialApplicationPostgresTest {
                 siteId,
                 "faq",
                 revAfterEmptyRemove,
-                shapeV2, principal = h.mappingAdmin,
+                shapeV2,
+                principal = h.mappingAdmin,
                 approval = PublicWideningApproval(env.workspace, siteId, "faq", shapeV2, setOf("summary")),
             )
         revV2 shouldBe revAfterEmptyRemove + 1L
@@ -402,8 +416,11 @@ class EditorialApplicationPostgresTest {
     ) {
         val before = countOps(env, store)
         val approval = PublicWideningApproval(env.workspace, siteId, "faq", pin, setOf("summary"))
-        fun change(actor: AuthenticatedPrincipal?, grant: PublicWideningApproval) =
-            h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, principal = actor, approval = grant)
+
+        fun change(
+            actor: AuthenticatedPrincipal?,
+            grant: PublicWideningApproval,
+        ) = h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, principal = actor, approval = grant)
         val blocked = listOf(author, seedUser(env, WorkspaceRole.VIEWER, false), seedUser(env, WorkspaceRole.PROMOTER, false))
         for (actor in blocked) {
             shouldThrow<DatapipelinesException> { change(actor, approval) }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
@@ -418,7 +435,6 @@ class EditorialApplicationPostgresTest {
             approval.copy(siteId = UUID.randomUUID()),
             approval.copy(recordType = "other"),
             approval.copy(shapePin = pin.copy(shapeVersion = 1)),
-
         ).forEach { wrong ->
             shouldThrow<DatapipelinesException> { change(h.mappingAdmin, wrong) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         }
@@ -426,6 +442,7 @@ class EditorialApplicationPostgresTest {
         shouldThrow<DatapipelinesException> {
             change(h.mappingAdmin, approval.copy(addedPublicFields = setOf("editor_note")))
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+
         fun status(value: String) {
             val discarded = if (value == "DISCARDED") java.sql.Timestamp.from(java.time.Instant.now()) else null
             env.jdbc.update(
@@ -439,7 +456,11 @@ class EditorialApplicationPostgresTest {
         try {
             shouldThrow<DatapipelinesException> {
                 h.mapping.setMapping(
-                    env.workspace, siteId, "faq", revision, pin,
+                    env.workspace,
+                    siteId,
+                    "faq",
+                    revision,
+                    pin,
                     principal = h.mappingAdmin,
                     approval = approval,
                     hooks = EditorMappingHooks(beforeMetadataLock = { status("DISCARDED") }),
@@ -558,10 +579,15 @@ class EditorialApplicationPostgresTest {
 
         val opsBeforeRefusals = countOps(env, store)
         val state = persistedRecords(h, store)
-        fun create(body: String, key: String) =
-            h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", key, body.toByteArray())
+
+        fun create(
+            body: String,
+            key: String,
+        ) = h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", key, body.toByteArray())
+
         fun replace(body: String) =
             h.editorial.executeSessionReplaceWire(author, env.workspace, site1Id, "faq", wCreated.id, body.toByteArray())
+
         fun submit(command: RecordCommand) = h.editorial.executeSession(author, env.workspace, site1Id, "faq", command)
         verifyOversizedCommands(exact1024, repExact, activePin, wCreated.id, ::create, ::replace, ::submit)
         persistedRecords(h, store) shouldBe state
@@ -623,7 +649,10 @@ class EditorialApplicationPostgresTest {
                 if (depth == 64) {
                     err.issues.any { it.path == "/values/question" } shouldBe true
                 } else {
-                    err.issues.single().message.contains("too_deep") shouldBe true
+                    err.issues
+                        .single()
+                        .message
+                        .contains("too_deep") shouldBe true
                 }
                 unchanged()
             }
@@ -641,8 +670,11 @@ class EditorialApplicationPostgresTest {
     ) {
         val values = mapOf("question" to "disclose", "answer" to "only when authorized")
         val create = RecordCommand.Create("disclose", activePin, values, "disclose")
-        fun replay(command: RecordCommand.Create, hooks: EditorialHooks) =
-            h.editorial.executeSession(author, env.workspace, siteId, "faq", command, hooks = hooks)
+
+        fun replay(
+            command: RecordCommand.Create,
+            hooks: EditorialHooks,
+        ) = h.editorial.executeSession(author, env.workspace, siteId, "faq", command, hooks = hooks)
         val record = replay(create, EditorialHooks.NONE)
         val mismatch = RecordCommand.Create("changed", activePin, values, "disclose")
         val revoke =
@@ -662,12 +694,26 @@ class EditorialApplicationPostgresTest {
         shouldThrow<DatapipelinesException> { replay(mismatch, EditorialHooks.NONE) }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
         val shape = EditorialValidation.decodeShape(activePin, faqShapeV2Json(), presentation)
         val query = RecordBindingQuery(siteId, "faq", shape, listOf("question"), many = true, required = true)
+        var issued = true
+        var grantChecks = 0
+        shouldThrow<DatapipelinesException> {
+            h.editorial.readWorkingPreview(
+                author, env.workspace, query, { true },
+                {
+                    grantChecks++
+                    issued
+                },
+                hooks = EditorialHooks(beforeOperatorDisclosure = { issued = false }),
+            )
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        grantChecks shouldBe 2
         val reads =
             listOf<(EditorialHooks) -> Any>(
                 { h.editorial.listOperator(author, env.workspace, siteId, "faq", hooks = it) },
                 { h.editorial.getOperator(author, env.workspace, siteId, "faq", record.id, hooks = it) },
                 { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, hooks = it) },
             )
+
         fun role(value: String) {
             env.jdbc.update("UPDATE workspace_members SET role = ? WHERE user_id = ?", value, author.userId)
             clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
@@ -681,6 +727,48 @@ class EditorialApplicationPostgresTest {
             } finally {
                 role("author")
             }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyConcurrentDisclosure(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        store: StoreFixture,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        pin: RecordShapePin,
+    ) {
+        val values = mapOf("question" to "safe", "answer" to "retained")
+        for (mismatch in listOf(false, true)) {
+            val name = "compete-$mismatch"
+            val winner = RecordCommand.Create(name, pin, values, name)
+            val delayed = if (mismatch) RecordCommand.Create("changed-body", pin, values, name) else winner
+            val cancelledId = UUID.randomUUID()
+            val counts = countOps(env, store)
+            lateinit var acceptedId: UUID
+            val hooks =
+                EditorialHooks(
+                    beforeContentReservation = {
+                        acceptedId = h.editorial.executeSession(author, env.workspace, siteId, "faq", winner).id
+                    },
+                    beforeReplayDisclosure = {
+                        env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+                    },
+                )
+            try {
+                shouldThrow<DatapipelinesException> {
+                    h.editorial.executeSession(author, env.workspace, siteId, "faq", delayed, hooks = hooks, operationId = cancelledId)
+                }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
+            } finally {
+                env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
+            }
+            countOps(env, store) shouldBe (counts.first + 2 to counts.second + 2)
+            val record = h.editorial.getOperator(author, env.workspace, siteId, "faq", acceptedId)
+            record.editRevision shouldBe 1L
+            record.working.slug shouldBe name
+            env.prefix().state shouldBe WorkspacePrefix.State.READY
+            h.editorial.executeSession(author, env.workspace, siteId, "faq", winner).id shouldBe acceptedId
         }
     }
 
@@ -702,6 +790,7 @@ class EditorialApplicationPostgresTest {
             .isNotEmpty() shouldBe true
 
         // 1. Revoke MFA epoch while paused at afterReservationBeforeContentLock -> refusal + aligned CANCELLED receipt!
+        val stateBeforeDenial = persistedRecords(h, store)
         val revOp = UUID.randomUUID()
         val postResEx =
             shouldThrow<DatapipelinesException> {
@@ -728,6 +817,14 @@ class EditorialApplicationPostgresTest {
                 .shouldNotBeNull()
                 .outcome shouldBe OperationOutcome.CANCELLED
         }
+        val stateAfterDenial = persistedRecords(h, store)
+        stateAfterDenial.take(3) shouldBe stateBeforeDenial.take(3)
+        env.owner.queryForObject(
+            "SELECT status FROM site_operations WHERE workspace_id = ? AND operation_id = ?",
+            String::class.java,
+            env.workspace,
+            revOp,
+        ) shouldBe "CANCELLED"
         // Fresh authorized control succeeds right beside refusal.
         h.editorial
             .executeSession(
@@ -887,7 +984,15 @@ class EditorialApplicationPostgresTest {
             }
             try {
                 shouldThrow<DatapipelinesException> {
-                    h.mapping.setMapping(env.workspace, siteId, "other-mapped", siteRev, activePin, principal = h.mappingAdmin, deadlineMs = 120L)
+                    h.mapping.setMapping(
+                        env.workspace,
+                        siteId,
+                        "other-mapped",
+                        siteRev,
+                        activePin,
+                        principal = h.mappingAdmin,
+                        deadlineMs = 120L,
+                    )
                 }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
                 env.prefix().state shouldBe WorkspacePrefix.State.PENDING
                 shouldThrow<DatapipelinesException> {
@@ -904,6 +1009,21 @@ class EditorialApplicationPostgresTest {
         env.prefix().state shouldBe WorkspacePrefix.State.READY
         verifyFiveReadPathsDelayedSqlTimeout(env, h, store, author, siteId, activePin)
         verifyPostDeadlineLostAckPublishedRevision(env, h, store, author, siteId, activePin)
+    }
+
+    private fun whileLocked(owner: JdbcTemplate, relation: String, checkRead: () -> Unit) {
+        checkNotNull(owner.dataSource).connection.use { db ->
+            db.autoCommit = false
+            db.createStatement().use { st ->
+                st.execute("SET LOCAL lock_timeout = '1500ms'")
+                st.execute("LOCK TABLE $relation IN ACCESS EXCLUSIVE MODE")
+            }
+            try {
+                checkRead()
+            } finally {
+                db.rollback()
+            }
+        }
     }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -931,41 +1051,34 @@ class EditorialApplicationPostgresTest {
         val pubTbl = ContentStoreContract.qualified(schema, "published_content_records")
         for (lock in listOf("$recTbl, $pubTbl", "sites", "shape_versions")) {
             val owner = if (lock == "sites" || lock == "shape_versions") env.owner else SharedPostgres.ownerJdbc
-            checkNotNull(owner.dataSource).connection.use { ext ->
-                    ext.autoCommit = false
-                    ext.createStatement().use { it.execute("SET LOCAL lock_timeout = '1500ms'") }
-                    ext.createStatement().use { it.execute("LOCK TABLE $lock IN ACCESS EXCLUSIVE MODE") }
-                try {
-                    if (lock != "shape_versions") {
-                        shouldThrow<DatapipelinesException> {
-                            h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
-                        }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                    }
+            whileLocked(owner, lock) {
+                if (lock != "shape_versions") {
                     shouldThrow<DatapipelinesException> {
-                        h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id, deadlineMs = 100L)
+                        h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
                     }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                    shouldThrow<DatapipelinesException> {
-                        h.editorial.readWorkingPreview(author, env.workspace, q, { true }, { true }, deadlineMs = 100L)
-                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                    shouldThrow<DatapipelinesException> {
-                        h.editorial.readPublicBinding(env.workspace, q, requireSiteEnabled = false, deadlineMs = 100L)
-                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                    shouldThrow<DatapipelinesException> {
-                        h.editorial.readPublicSitemap(
-                            env.workspace,
-                            siteId,
-                            "faq",
-                            activePin.shapeId,
-                            activePin.shapeVersion,
-                            listOf("question", "answer"),
-                            "/faq/",
-                            requireSiteEnabled = false,
-                            deadlineMs = 100L,
-                        )
-                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                } finally {
-                    ext.rollback()
                 }
+                shouldThrow<DatapipelinesException> {
+                    h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id, deadlineMs = 100L)
+                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                shouldThrow<DatapipelinesException> {
+                    h.editorial.readWorkingPreview(author, env.workspace, q, { true }, { true }, deadlineMs = 100L)
+                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                shouldThrow<DatapipelinesException> {
+                    h.editorial.readPublicBinding(env.workspace, q, requireSiteEnabled = false, deadlineMs = 100L)
+                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                shouldThrow<DatapipelinesException> {
+                    h.editorial.readPublicSitemap(
+                        env.workspace,
+                        siteId,
+                        "faq",
+                        activePin.shapeId,
+                        activePin.shapeVersion,
+                        listOf("question", "answer"),
+                        "/faq/",
+                        requireSiteEnabled = false,
+                        deadlineMs = 100L,
+                    )
+                }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
             }
         }
         // After releasing external table locks, all 5 read paths succeed cleanly.
@@ -1048,49 +1161,54 @@ class EditorialApplicationPostgresTest {
                 true,
             )
         var commitHookRan = false
-        fun delayedPublish(id: UUID, revoke: Boolean, withdraw: Boolean = false) =
-            h.editorial.executeSession(
-                author,
-                env.workspace,
-                siteId,
-                "faq",
-                RecordCommand.Publish(id, 1L),
-                deadlineMs = 250L,
-                hooks =
-                    EditorialHooks(
-                        afterReservationBeforeContentLock = { res ->
-                            commitHookRan = true
-                            h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
-                                db.autoCommit = false
-                                val journal = ContentStoreJournal(db, store.tuple.target.server.schema)
-                                journal.write(res, auditActor = actor.stableActor) { lockedDb ->
-                                    val ctx =
-                                        RecordService.WriteContext(
-                                            db = lockedDb,
-                                            schema = store.tuple.target.server.schema,
-                                            bindingId = store.tuple.bindingId,
-                                            activeShape = v2Shape,
-                                            shapeLoader = { _, _ -> v2Shape },
-                                            exposedReaders = emptyList(),
-                                            presentation = presentation,
-                                        )
-                                    val exec = RecordService().execute(actor, RecordCommand.Publish(id, 1L), ctx)
-                                    val applied = exec as RecordService.ExecutionOutcome.Applied
-                                    applied.receipt.id to applied.receipt.editRevision
-                                }
-                                db.commit()
+
+        fun delayedPublish(
+            id: UUID,
+            revoke: Boolean,
+            withdraw: Boolean = false,
+        ) = h.editorial.executeSession(
+            author,
+            env.workspace,
+            siteId,
+            "faq",
+            RecordCommand.Publish(id, 1L),
+            deadlineMs = 250L,
+            hooks =
+                EditorialHooks(
+                    afterReservationBeforeContentLock = { res ->
+                        commitHookRan = true
+                        h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+                            db.autoCommit = false
+                            val journal = ContentStoreJournal(db, store.tuple.target.server.schema)
+                            journal.write(res, auditActor = actor.stableActor) { lockedDb ->
+                                val ctx =
+                                    RecordService.WriteContext(
+                                        db = lockedDb,
+                                        schema = store.tuple.target.server.schema,
+                                        bindingId = store.tuple.bindingId,
+                                        activeShape = v2Shape,
+                                        shapeLoader = { _, _ -> v2Shape },
+                                        exposedReaders = emptyList(),
+                                        presentation = presentation,
+                                    )
+                                val exec = RecordService().execute(actor, RecordCommand.Publish(id, 1L), ctx)
+                                val applied = exec as RecordService.ExecutionOutcome.Applied
+                                applied.receipt.id to applied.receipt.editRevision
                             }
-                            h.contentStores.recoverBound(res)
-                            if (withdraw) {
-                                h.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(id, 2L))
-                            }
-                            if (revoke) env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
-                            Thread.sleep(300L)
-                        },
-                    ),
-            )
+                            db.commit()
+                        }
+                        h.contentStores.recoverBound(res)
+                        if (withdraw) {
+                            h.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(id, 2L))
+                        }
+                        if (revoke) env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+                        Thread.sleep(300L)
+                    },
+                ),
+        )
         try {
-            shouldThrow<DatapipelinesException> { delayedPublish(draft.id, revoke = true) }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
+            shouldThrow<DatapipelinesException> { delayedPublish(draft.id, revoke = true) }.code shouldBe
+                EditorialSessionAuthority.AUTH_MFA_REQUIRED
         } finally {
             env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
         }
@@ -1157,10 +1275,23 @@ class EditorialApplicationPostgresTest {
                     Thread.sleep(300L)
                 },
             )
-        h.mapping.setMapping(env.workspace, siteId, "post-dl-commit", siteRev, activePin, 250L, commitHooks, principal = h.mappingAdmin) shouldBe siteRev + 1L
+        h.mapping.setMapping(
+            env.workspace,
+            siteId,
+            "post-dl-commit",
+            siteRev,
+            activePin,
+            250L,
+            commitHooks,
+            principal = h.mappingAdmin,
+        ) shouldBe
+            siteRev + 1L
     }
 
-    private fun persistedRecords(h: AppHarness, store: StoreFixture): List<String> =
+    private fun persistedRecords(
+        h: AppHarness,
+        store: StoreFixture,
+    ): List<String> =
         h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
             listOf("content_records", "content_record_revisions", "content_create_requests", "content_operations").map { table ->
                 val relation = ContentStoreContract.qualified(store.tuple.target.server.schema, table)
@@ -1330,6 +1461,9 @@ class EditorialApplicationPostgresTest {
         h.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Archive(directId, 1L))
     }
 
+    private fun selectionServices(commands: DesignCommands) =
+        SelectionService(commands, PageReleaseService(commands), ShapeReleaseService(commands))
+
     @Suppress("LongParameterList")
     private fun verifyMappingSwitchAndRetainedPinRefusal(
         env: EnrolledPeerRig,
@@ -1349,7 +1483,16 @@ class EditorialApplicationPostgresTest {
 
         // Compatible switch to shapeV2 (explicitly approving summary public widening) succeeds,
         // then replace on V2 + withdraw leaves V1 pinned only by immutable rev 1!
-        val revV2 = h.mapping.setMapping(env.workspace, siteId, "faq", revAfterMap, shapeV2, principal = h.mappingAdmin, approval = PublicWideningApproval(env.workspace, siteId, "faq", shapeV2, setOf("summary")))
+        val revV2 =
+            h.mapping.setMapping(
+                env.workspace,
+                siteId,
+                "faq",
+                revAfterMap,
+                shapeV2,
+                principal = h.mappingAdmin,
+                approval = PublicWideningApproval(env.workspace, siteId, "faq", shapeV2, setOf("summary")),
+            )
         revV2 shouldBe revAfterMap + 1L
         h.editorial.executeSession(
             author,
@@ -1495,15 +1638,22 @@ class EditorialApplicationPostgresTest {
         val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
         val startup = EnrolledStartup(env.identity.installation, WitnessTarget(env.location, null), peer.registry)
         val continuity = startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe())
-        val contentStores =
-            SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
+        val contentStores = SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
         val compat = DesignCompatibility(env.fleet, continuity, env.authority, contentStores = contentStores)
         val designWriter = DesignWriter(MetadataWriterGuard.NONE, env.transactions, env.jdbc, DesignFleetFence(env.jdbc, 4), compat)
-        val compilation =
-            DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), presentation)
+        val compilation = DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), presentation)
         val designCommands = DesignCommands(designWriter, compilation, compat, true, RefusingProtectedSelectionPort(), contentStores)
-        val selection = SelectionService(designCommands, PageReleaseService(designCommands), ShapeReleaseService(designCommands))
-        val mapping = EditorShapeMappingService(continuity, env.authority, env.transactions, env.jdbc, contentStores, presentation, createSessionAuthority(env, authClock))
+        val selection = selectionServices(designCommands)
+        val mapping =
+            EditorShapeMappingService(
+                continuity,
+                env.authority,
+                env.transactions,
+                env.jdbc,
+                contentStores,
+                presentation,
+                createSessionAuthority(env, authClock),
+            )
         val editorial =
             EditorialRecordService(
                 continuity,
@@ -1526,7 +1676,19 @@ class EditorialApplicationPostgresTest {
                 editorial,
             )
         val siteCommands = SiteCommands(designWriter, PagesWriterInventory.fromAdapters(adapters, env.fleet))
-        return AppHarness(pools, compat, designWriter, designCommands, selection, siteCommands, contentStores, mapping, seedUser(env, WorkspaceRole.WORKSPACE_ADMIN, false), editorial, adapters)
+        return AppHarness(
+            pools,
+            compat,
+            designWriter,
+            designCommands,
+            selection,
+            siteCommands,
+            contentStores,
+            mapping,
+            seedUser(env, WorkspaceRole.WORKSPACE_ADMIN, false),
+            editorial,
+            adapters,
+        )
     }
 
     private fun expectedDesign(

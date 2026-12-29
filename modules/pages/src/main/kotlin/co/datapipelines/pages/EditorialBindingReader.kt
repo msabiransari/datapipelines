@@ -47,8 +47,9 @@ class EditorialBindingReader(
         }
         val limit = fetchLimit(query)
         val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
-        val sql = "SELECT r.id AS record_id, rev.working_slug AS slug, rev.shape_id, rev.shape_version, $workingProjection " +
-            workingSource(query)
+        val sql =
+            "SELECT r.id AS record_id, rev.working_slug AS slug, rev.shape_id, rev.shape_version, $workingProjection " +
+                workingSource(query)
         val ctx = StreamContext(trusted, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
         return streamBindingRows(sql, ctx, limit, offset)
     }
@@ -56,13 +57,16 @@ class EditorialBindingReader(
     private fun workingSource(query: RecordBindingQuery): String {
         val slugFilter = if (!query.many) " AND rev.working_slug = ?" else ""
         return "FROM $recordsTable r " +
-                "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
-                "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
-                "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
+            "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
+            "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
+            "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
     }
 
     /** Fetch pins for exactly the page and lookahead that the preview will validate. */
-    fun workingPins(query: RecordBindingQuery, deadlineNanos: Long): Set<Pair<UUID, Int>> {
+    fun workingPins(
+        query: RecordBindingQuery,
+        deadlineNanos: Long,
+    ): Set<Pair<UUID, Int>> {
         val sql = "SELECT rev.shape_id, rev.shape_version " + workingSource(query)
         return db.prepareStatement(sql).use { st ->
             configureStatementTimeout(st, deadlineNanos)
@@ -184,7 +188,7 @@ class EditorialBindingReader(
             db.prepareStatement(sql).use { st ->
                 configureStatementTimeout(st, ctx.deadlineNanos)
                 val rawCap = 2L * ctx.query.maxSourceBytes.coerceAtMost(Int.MAX_VALUE / 2L)
-                val batch = maxOf(1L, 65_536L / maxOf(1L, rawCap)).toInt()
+                val batch = maxOf(1L, FETCH_BYTES / maxOf(1L, rawCap)).toInt()
                 st.fetchSize = minOf(limit, STREAM_FETCH_SIZE, batch)
                 var i = 1
                 st.setLong(i++, rawCap)
@@ -409,6 +413,7 @@ class EditorialBindingReader(
         )
 
     private companion object {
+        const val FETCH_BYTES = 65_536L
         const val STREAM_FETCH_SIZE = 32
         const val STREAM_BUFFER_SIZE = 4_096
         const val MILLIS_ROUNDING_PAD = 999L

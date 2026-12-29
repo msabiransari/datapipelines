@@ -119,8 +119,15 @@ class PagesRecoverySweep(
         recoverAt(coordinator, reservation, deadlineMs)
     }
 
-    private fun recoverAt(coordinator: WorkspaceSettlement, reservation: WorkspaceReservation, budgetMs: Long) {
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMs.coerceAtLeast(1L))
+    private fun recoverAt(
+        coordinator: WorkspaceSettlement,
+        reservation: WorkspaceReservation,
+        budgetMs: Long,
+    ) {
+        val deadline =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(budgetMs.coerceAtLeast(1L))
         val recoverBound = boundRecovery
         if (recoverBound != null && isContentOwned(reservation)) {
             recoverBound(reservation, deadline)

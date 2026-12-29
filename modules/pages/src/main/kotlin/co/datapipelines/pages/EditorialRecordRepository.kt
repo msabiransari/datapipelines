@@ -110,12 +110,16 @@ class EditorialRecordRepository(
         return db.prepareStatement(sql).use { st ->
             st.setObject(1, recordId)
             st.executeQuery().use { rs ->
-                if (!rs.next()) null else RevisionPointers(rs.getLong(1), rs.getLong(2), rs.getObject(3, Long::class.javaObjectType))
+                if (!rs.next()) null else RevisionPointers(rs.getLong(1), rs.getLong(2), rs.getObject("published_revision", Long::class.javaObjectType))
             }
         }
     }
 
-    data class RevisionPointers(val edit: Long, val working: Long, val published: Long?)
+    data class RevisionPointers(
+        val edit: Long,
+        val working: Long,
+        val published: Long?,
+    )
 
     /** Locks a single record row FOR UPDATE scoped to `(siteId, recordType)`. */
     fun lockRecord(

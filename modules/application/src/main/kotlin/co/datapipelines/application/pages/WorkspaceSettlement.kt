@@ -131,7 +131,10 @@ class WorkspaceSettlement(
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
     fun recover(
         reservation: WorkspaceReservation,
-        deadlineNanos: Long = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(defaultRecoveryDeadlineMs),
+        deadlineNanos: Long =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(defaultRecoveryDeadlineMs),
         requestedBudgetMs: Long = defaultRecoveryDeadlineMs,
     ): WorkspaceReceipt {
         outside()
@@ -338,8 +341,8 @@ class WorkspaceSettlement(
                         .toMillis(deadlineNanos - System.nanoTime())
                 if (left <= 0L) throw unavailable()
                 val outerMs =
-                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)?.queryTimeout?.takeIf { it > 0 }?.times(1_000L)
-                if (outerMs == null || requestedBudgetMs < outerMs) {
+                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)?.queryTimeout?.takeIf { it > 0 }?.let { java.util.concurrent.TimeUnit.SECONDS.toMillis(it.toLong()) }
+                if (outerMs == null || requestedBudgetMs < outerMs || left < outerMs && requestedBudgetMs > outerMs) {
                     EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
                 }
                 work(db).also { if (System.nanoTime() >= deadlineNanos) throw unavailable() }
