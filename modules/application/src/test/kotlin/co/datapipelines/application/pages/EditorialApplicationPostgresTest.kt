@@ -914,6 +914,53 @@ class EditorialApplicationPostgresTest {
         receipt.id shouldBe draft.id
         receipt.editRevision shouldBe 2L
         receipt.publishedRevision shouldBe 1L
+        verifyDirectWireAndMappingPostDeadline(env, h, author, siteId, activePin)
+    }
+
+    private fun verifyDirectWireAndMappingPostDeadline(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        activePin: RecordShapePin,
+    ) {
+        val raw = """{"slug":"dir-wire","shape_version":"FaqEntry@2","values":{"question":"DW","answer":"DW"}}"""
+        val uid = author.userId.toString()
+        val readOnly = ScopedActor(env.workspace, siteId, "faq", uid, "consent:c2:1", setOf(EditorialCapability.READ), false)
+        shouldThrow<DatapipelinesException> {
+            h.editorial.executeDirectCreateWire(readOnly, "k-dw-no", raw.byteInputStream())
+        }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+        val editActor = readOnly.copy(capabilities = setOf(EditorialCapability.READ, EditorialCapability.EDIT))
+        h.editorial.executeDirectCreateWire(editActor, "k-dw-ok", raw.byteInputStream()).created shouldBe true
+
+        val siteRev = env.jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId)!!
+        val sweep = PagesRecoverySweep(h.compat, env.transactions, env.jdbc, Duration.ZERO)
+        val cancelHooks =
+            EditorMappingHooks(
+                beforeMetadataLock = { res ->
+                    sweep.recoverReservation(res)
+                    Thread.sleep(300L)
+                },
+            )
+        shouldThrow<DatapipelinesException> {
+            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 250L, cancelHooks)
+        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+
+        val commitHooks =
+            EditorMappingHooks(
+                beforeMetadataLock = { res ->
+                    env.transactions.execute {
+                        env.jdbc.execute(
+                            org.springframework.jdbc.core.ConnectionCallback { db ->
+                                co.datapipelines.pages.WorkspaceJournal(db).write(res) { siteRev + 1L }
+                            },
+                        )
+                    }
+                    sweep.recoverReservation(res)
+                    Thread.sleep(300L)
+                },
+            )
+        h.mapping.setMapping(env.workspace, siteId, "post-dl-commit", siteRev, activePin, 250L, commitHooks) shouldBe siteRev + 1L
     }
 
     private fun countOps(
