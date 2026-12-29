@@ -645,31 +645,17 @@ internal class EditorialCluster(
         val custodySh = EditorialMetaDb.repoRoot.resolve("deploy/pages/custody.sh")
         val jvmTmp = Files.createDirectories(root.resolve("cli-jvm-tmp"))
         val opHome = Files.createDirectories(root.resolve("cli-home"))
+        val inner =
+            """'set -euo pipefail; source "$1"; shift; exec "${'$'}PAGES_STORE_HOME/bin/dp-pages-store" "$@"'"""
         val cmd =
             listOf(
-                "bwrap",
-                "--die-with-parent",
-                "--bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/run",
-                "--dir",
-                "/run/secrets",
-                "--ro-bind",
-                secretsDir.toString(),
-                "/run/secrets/dp-pages",
                 "bash",
                 "-c",
-                """set -euo pipefail; source "$1"; shift; exec "${'$'}PAGES_STORE_HOME/bin/dp-pages-store" "$@"""",
+                """exec bwrap --die-with-parent --bind / / --dev /dev --proc /proc --tmpfs /run """ +
+                    """--dir /run/secrets --ro-bind "$1" /run/secrets/dp-pages bash -c $inner _ "$2" hold --workspace "$3"""",
                 "_",
+                secretsDir.toString(),
                 custodySh.toString(),
-                "hold",
-                "--workspace",
                 targetWorkspace.toString(),
             )
         val pb = ProcessBuilder(cmd)
