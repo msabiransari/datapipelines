@@ -5,6 +5,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.http.TlsTrustManagersProvider
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
@@ -348,6 +349,7 @@ internal class S3ArchiveStore(
     private val accessKey: String,
     private val secretKey: String,
     private val region: String = "us-east-1",
+    private val trustManagersProvider: TlsTrustManagersProvider? = null,
 ) : ArchiveStore {
     init {
         require(endpoint.scheme == "https" && !endpoint.host.isNullOrBlank() && endpoint.userInfo == null)
@@ -366,6 +368,7 @@ internal class S3ArchiveStore(
                 .builder()
                 .connectionTimeout(connect)
                 .socketTimeout(socket)
+                .apply { trustManagersProvider?.let(::tlsTrustManagersProvider) }
                 .build()
         val overrides =
             ClientOverrideConfiguration

@@ -194,7 +194,7 @@ internal class MigrateCommand(
             replacement = replacement,
             affectedBinding = tuple.bindingId,
             conversion = false,
-            publishAuthority = { pin, next -> MigrationCustody.publishDirect(registry, pin, next) },
+            publishAuthority = { pin, next -> MigrationCustody.publishConfirmedSelection(registry, pin, next) },
             distributePeers = { pin -> publishPeers(pin) },
         )
     }

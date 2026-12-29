@@ -384,6 +384,95 @@ class SiteContentStoreServicePostgresTest {
         dirExt.findReport(eid)?.consumedBy shouldBe null
     }
 
+    @Test
+    fun `SiteContentStoreService covers verifyStartupBindings, rotate, no-op detach, and AdmittedReconciliationPort delegates`() {
+        val env = EnrolledPeerRig(tempDir).also { it.enroll() }
+        rig = env
+        val peer = env.Peer("cov").also { it.start() }
+        val site = createSiteCommands(env, peer).createDisabled(env.workspace, "cov-site")
+        val store = provisionAndRegisterStore(env, peer, peer, "cov")
+        val mountDir = Files.createDirectory(tempDir.resolve("cov-secrets")).toRealPath()
+        writeSecret(mountDir, "r1", store.reader)
+        writeSecret(mountDir, "w1", store.writer)
+        val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
+        val startup =
+            EnrolledStartup(
+                env.identity.installation,
+                co.datapipelines.pages.witness
+                    .WitnessTarget(env.location, null),
+                peer.registry,
+            )
+        verifyAttachRotateAndStartupProbe(env, startup, creds, store, site)
+        verifyL1PortDelegates(env, startup, store.tuple.bindingId)
+    }
+
+    private fun verifyAttachRotateAndStartupProbe(
+        env: EnrolledPeerRig,
+        startup: EnrolledStartup,
+        creds: ContentStoreCredentialAdapter,
+        store: StoreFixture,
+        site: SiteHead,
+    ) {
+        PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1000).use { pools ->
+            val service =
+                SiteContentStoreService(
+                    startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe()),
+                    env.authority,
+                    env.transactions,
+                    env.jdbc,
+                    creds,
+                    pools,
+                    startup::verifiedRegistry,
+                )
+            service.detach(env.workspace, site.id, site.revision) shouldBe site.revision
+            val attachReq =
+                ContentStoreAttachRequest(
+                    env.workspace,
+                    site.id,
+                    site.revision,
+                    store.tuple.bindingId,
+                    store.tuple.target.server.host,
+                    store.tuple.target.server.port,
+                    store.tuple.target.server.database,
+                    store.tuple.target.server.schema,
+                    "r1",
+                    "w1",
+                )
+            val rev2 = service.attach(attachReq, env.fleet)
+            service.rotate(env.workspace, site.id, rev2, "r1", "w1", env.fleet) shouldBe rev2 + 1L
+        }
+        PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1000).use { rebootPools ->
+            val rebootSvc =
+                SiteContentStoreService(
+                    startup.continuity(env.fleet, env.jdbc, rebootPools.asMarkerProbe()),
+                    env.authority,
+                    env.transactions,
+                    env.jdbc,
+                    creds,
+                    rebootPools,
+                    startup::verifiedRegistry,
+                )
+            rebootSvc.verifyStartupBindings(env.fleet)
+            rebootPools.isAttached(store.tuple.bindingId) shouldBe true
+        }
+    }
+
+    private fun verifyL1PortDelegates(
+        env: EnrolledPeerRig,
+        startup: EnrolledStartup,
+        bindingId: UUID,
+    ) {
+        val dirExt = DirectoryCustodyExtension(env.location.path, env.identity)
+        val head = env.authority.observe(ContinuityScope(env.identity.installation, env.workspace)).deployment
+        dirExt.writeCutoverOnce(head)
+        val l1Port = AdmittedReconciliationPort(env.fleet, startup::checkedAdmission, dirExt)
+        l1Port.readCutover().sequence shouldBe head.sequence
+        l1Port.pendingOperation(UUID.randomUUID()) shouldBe null
+        l1Port.liveOperation(env.workspace) shouldBe null
+        l1Port.lookupRegisteredMigrationPin(env.workspace, bindingId, 1L) shouldBe null
+        l1Port.operationView(evidenceId = UUID.randomUUID()) shouldBe null
+    }
+
     private fun seedStaticFormat1Page(
         env: EnrolledPeerRig,
         peerWide: EnrolledPeerRig.Peer,
@@ -547,116 +636,6 @@ class SiteContentStoreServicePostgresTest {
         }
     }
 
-    private fun encodeD5EnrollPayload(
-        seedInst: UUID,
-        seedWit: UUID,
-        enrollingPin: co.datapipelines.pages.witness.RegistryPin,
-        seedPin: co.datapipelines.pages.witness.RegistryPin,
-        requiredCatalogId: String,
-    ): ByteArray {
-        val attemptId = UUID.randomUUID().toString()
-        val seedDoc =
-            mapOf(
-                "format" to 1L,
-                "installation_id" to seedInst.toString(),
-                "attempt_id" to attemptId,
-                "predecessor_digest" to null,
-                "required_ids" to listOf(requiredCatalogId),
-                "schema_floors" to emptyMap<String, Long>(),
-                "writer_floors" to emptyMap<String, Long>(),
-                "active_pins" to emptyList<String>(),
-                "rollback_pins" to emptyList<String>(),
-            )
-        return WitnessCoordinates.encode(
-            mapOf(
-                "format" to 1L,
-                "installation_id" to seedInst.toString(),
-                "witness_id" to seedWit.toString(),
-                "attempt_id" to attemptId,
-                "predecessor_sequence" to null,
-                "predecessor_fence" to null,
-                "predecessor_digest" to null,
-                "epoch" to 1L,
-                "admission_generation" to 1L,
-                "before_generation" to enrollingPin.generation,
-                "before_digest" to enrollingPin.digest,
-                "after_generation" to seedPin.generation,
-                "after_digest" to seedPin.digest,
-                "seed" to seedDoc,
-            ),
-        )
-    }
-
-    private fun decodeFleet(
-        catalogIds: Set<String>,
-        schemas: Map<String, IntRange>,
-        writers: Map<String, IntRange>,
-    ): PagesCapabilities {
-        val doc =
-            mapOf(
-                "catalogIds" to catalogIds.sorted(),
-                "schemas" to schemas.mapValues { (_, r) -> listOf(r.first.toLong(), r.last.toLong()) },
-                "writers" to writers.mapValues { (_, r) -> listOf(r.first.toLong(), r.last.toLong()) },
-            )
-        return PagesCapabilities.decode(WitnessCoordinates.encode(doc))
-    }
-
-    private fun testEncryptor(): CredentialEncryptor {
-        val keyBytes = ByteArray(32) { (it + 19).toByte() }
-        return CredentialEncryptor(
-            object : KeyProvider {
-                override val name: String = "test"
-                private val key = DataKey(1, keyBytes)
-
-                override fun current(): DataKey = key
-
-                override fun byVersion(version: Int): DataKey? = if (version == 1) key else null
-            },
-        )
-    }
-
-    private fun writeSecret(
-        dir: Path,
-        name: String,
-        login: StoreLogin,
-    ) {
-        login.useSecret { u, p ->
-            Files.write(dir.resolve(name), WitnessCoordinates.encode(mapOf("username" to u, "password" to p)))
-        }
-    }
-
-    private fun insertRecord(
-        db: java.sql.Connection,
-        schema: String,
-        recordId: UUID,
-        siteId: UUID,
-    ) {
-        db
-            .prepareStatement(
-                """
-                INSERT INTO ${ContentStoreContract.qualified(schema, "content_records")}
-                (id, site_id, record_type, edit_revision, working_revision, archived, created_at, created_by, updated_at, updated_by)
-                VALUES (?, ?, 'faq', 1, 1, false, now(), 'author-1', now(), 'author-1')
-                """.trimIndent(),
-            ).use { st ->
-                st.setObject(1, recordId)
-                st.setObject(2, siteId)
-                st.executeUpdate()
-            }
-        db
-            .prepareStatement(
-                """
-                INSERT INTO ${ContentStoreContract.qualified(schema, "content_record_revisions")}
-                (record_id, revision, shape_id, shape_version, working_slug, payload_json, author, created_at)
-                VALUES (?, 1, ?, 1, 'entry-one', '{}'::jsonb, 'author-1', now())
-                """.trimIndent(),
-            ).use { st ->
-                st.setObject(1, recordId)
-                st.setObject(2, UUID.randomUUID())
-                st.executeUpdate()
-            }
-    }
-
     private data class StoreFixture(
         val tuple: BindingTuple,
         val reader: StoreLogin,
@@ -710,4 +689,114 @@ class SiteContentStoreServicePostgresTest {
             StoreLogin(writer, wtrPass.toCharArray()),
         )
     }
+}
+
+private fun encodeD5EnrollPayload(
+    seedInst: UUID,
+    seedWit: UUID,
+    enrollingPin: co.datapipelines.pages.witness.RegistryPin,
+    seedPin: co.datapipelines.pages.witness.RegistryPin,
+    requiredCatalogId: String,
+): ByteArray {
+    val attemptId = UUID.randomUUID().toString()
+    val seedDoc =
+        mapOf(
+            "format" to 1L,
+            "installation_id" to seedInst.toString(),
+            "attempt_id" to attemptId,
+            "predecessor_digest" to null,
+            "required_ids" to listOf(requiredCatalogId),
+            "schema_floors" to emptyMap<String, Long>(),
+            "writer_floors" to emptyMap<String, Long>(),
+            "active_pins" to emptyList<String>(),
+            "rollback_pins" to emptyList<String>(),
+        )
+    return WitnessCoordinates.encode(
+        mapOf(
+            "format" to 1L,
+            "installation_id" to seedInst.toString(),
+            "witness_id" to seedWit.toString(),
+            "attempt_id" to attemptId,
+            "predecessor_sequence" to null,
+            "predecessor_fence" to null,
+            "predecessor_digest" to null,
+            "epoch" to 1L,
+            "admission_generation" to 1L,
+            "before_generation" to enrollingPin.generation,
+            "before_digest" to enrollingPin.digest,
+            "after_generation" to seedPin.generation,
+            "after_digest" to seedPin.digest,
+            "seed" to seedDoc,
+        ),
+    )
+}
+
+private fun decodeFleet(
+    catalogIds: Set<String>,
+    schemas: Map<String, IntRange>,
+    writers: Map<String, IntRange>,
+): PagesCapabilities {
+    val doc =
+        mapOf(
+            "catalogIds" to catalogIds.sorted(),
+            "schemas" to schemas.mapValues { (_, r) -> listOf(r.first.toLong(), r.last.toLong()) },
+            "writers" to writers.mapValues { (_, r) -> listOf(r.first.toLong(), r.last.toLong()) },
+        )
+    return PagesCapabilities.decode(WitnessCoordinates.encode(doc))
+}
+
+private fun testEncryptor(): CredentialEncryptor {
+    val keyBytes = ByteArray(32) { (it + 19).toByte() }
+    return CredentialEncryptor(
+        object : KeyProvider {
+            override val name: String = "test"
+            private val key = DataKey(1, keyBytes)
+
+            override fun current(): DataKey = key
+
+            override fun byVersion(version: Int): DataKey? = if (version == 1) key else null
+        },
+    )
+}
+
+private fun writeSecret(
+    dir: Path,
+    name: String,
+    login: StoreLogin,
+) {
+    login.useSecret { u, p ->
+        Files.write(dir.resolve(name), WitnessCoordinates.encode(mapOf("username" to u, "password" to p)))
+    }
+}
+
+private fun insertRecord(
+    db: java.sql.Connection,
+    schema: String,
+    recordId: UUID,
+    siteId: UUID,
+) {
+    db
+        .prepareStatement(
+            """
+            INSERT INTO ${ContentStoreContract.qualified(schema, "content_records")}
+            (id, site_id, record_type, edit_revision, working_revision, archived, created_at, created_by, updated_at, updated_by)
+            VALUES (?, ?, 'faq', 1, 1, false, now(), 'author-1', now(), 'author-1')
+            """.trimIndent(),
+        ).use { st ->
+            st.setObject(1, recordId)
+            st.setObject(2, siteId)
+            st.executeUpdate()
+        }
+    db
+        .prepareStatement(
+            """
+            INSERT INTO ${ContentStoreContract.qualified(schema, "content_record_revisions")}
+            (record_id, revision, shape_id, shape_version, working_slug, payload_json, author, created_at)
+            VALUES (?, 1, ?, 1, 'entry-one', '{}'::jsonb, 'author-1', now())
+            """.trimIndent(),
+        ).use { st ->
+            st.setObject(1, recordId)
+            st.setObject(2, UUID.randomUUID())
+            st.executeUpdate()
+        }
 }

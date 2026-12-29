@@ -318,5 +318,26 @@ internal class MigrationCustody(
             expected: RegistryPin,
             replacement: EnrollmentRecord,
         ): RegistryPin = RegistryCustodian(registry).update(expected) { replacement }
+
+        /** Publishes a custodian-confirmed selection change on an existing active binding without bypassing phase/identity checks. */
+        fun publishConfirmedSelection(
+            registry: Path,
+            expected: RegistryPin,
+            replacement: EnrollmentRecord,
+        ): RegistryPin {
+            val before = RegistryReader.verified(registry, expected)
+            check(replacement.generation == Math.incrementExact(before.generation))
+            check(before.phase == co.datapipelines.pages.witness.EnrollmentPhase.ACTIVE && replacement.phase == before.phase)
+            check(replacement.installation == before.installation && replacement.witness == before.witness)
+            check(replacement.history == before.history && replacement.bindings.keys == before.bindings.keys)
+            val bytes = RegistryCodec.encode(replacement)
+            check(RegistryCodec.encode(RegistryCodec.decode(bytes)).contentEquals(bytes))
+            val next = RegistryReader.pin(replacement)
+            co.datapipelines.pages.witness.CustodyFile.publish(registry, bytes) {
+                RegistryReader.verified(registry, expected)
+            }
+            RegistryReader.verified(registry, next)
+            return next
+        }
     }
 }
