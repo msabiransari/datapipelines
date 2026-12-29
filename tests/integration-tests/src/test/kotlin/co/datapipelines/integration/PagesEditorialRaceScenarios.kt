@@ -3,6 +3,7 @@ package co.datapipelines.integration
 import co.datapipelines.application.pages.EditorialHooks
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.pages.ContentStoreContract
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
@@ -647,6 +648,7 @@ internal fun editorialRowCounts(store: ProvisionedContentStore): EditorialRowCou
         val relation = ContentStoreContract.qualified(store.schema, table)
         return checkNotNull(EditorialMetaDb.adminJdbc.queryForObject("SELECT count(*) FROM $relation", Int::class.java))
     }
+
     return EditorialRowCounts(count("content_records"), count("content_record_revisions"), count("content_create_requests"))
 }
 
