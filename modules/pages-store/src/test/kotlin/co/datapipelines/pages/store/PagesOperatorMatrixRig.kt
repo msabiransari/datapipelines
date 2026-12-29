@@ -6,6 +6,7 @@ import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.DirectoryCustodyExtension
+import co.datapipelines.pages.witness.DirectoryReadback
 import co.datapipelines.pages.witness.DirectoryRuntime
 import co.datapipelines.pages.witness.DirectoryTransitionWriter
 import co.datapipelines.pages.witness.DirectoryWitness
@@ -18,6 +19,7 @@ import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.ServingAdmission
 import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessCustodyWriter
 import co.datapipelines.pages.witness.WitnessEntry
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
@@ -601,6 +603,12 @@ internal class OperatorMatrixFixture(
         }
     }
 
+    /** The witness service of another account takes the socket over. */
+    fun stopDirectoryWriter() {
+        dirWriter?.close()
+        dirWriter = null
+    }
+
     /** The custody extension an operator installs once the witness holds its enrollment. The directory form needs none. */
     fun installCustodyExtension() {
         if (backend == MatrixWitnessBackend.DIRECTORY) return
@@ -621,6 +629,25 @@ internal class OperatorMatrixFixture(
 
             MatrixWitnessBackend.POSTGRES -> {
                 val (source, pin) = postgresAccess(pgRuntime, custodian = false)
+                PostgresCustodyExtension(source, pin)
+            }
+        }
+
+    /** The witness as the host operator holds it. */
+    fun custodyAuthority(): WorkspaceAuthority =
+        when (backend) {
+            MatrixWitnessBackend.DIRECTORY -> WorkspaceAuthority(DirectoryWitness(historyDir, identity))
+            MatrixWitnessBackend.POSTGRES -> WorkspaceAuthority(postgresWitness(pgOperator, custodian = true))
+        }
+
+    fun custodyWriter(): WitnessCustodyWriter =
+        when (backend) {
+            MatrixWitnessBackend.DIRECTORY -> {
+                DirectoryCustodyExtension(historyDir, identity)
+            }
+
+            MatrixWitnessBackend.POSTGRES -> {
+                val (source, pin) = postgresAccess(pgOperator, custodian = true)
                 PostgresCustodyExtension(source, pin)
             }
         }
@@ -652,7 +679,7 @@ internal class OperatorMatrixFixture(
     fun replayEntries(): List<WitnessEntry> {
         val list = mutableListOf<WitnessEntry>()
         when (backend) {
-            MatrixWitnessBackend.DIRECTORY -> DirectoryWitness(historyDir, identity).replay { list += it }
+            MatrixWitnessBackend.DIRECTORY -> DirectoryReadback.replay(location as WitnessLocation.Directory, identity) { list += it }
             MatrixWitnessBackend.POSTGRES -> postgresWitness(pgOperator, custodian = true).replay { list += it }
         }
         return list
@@ -674,10 +701,12 @@ internal class OperatorMatrixFixture(
         return admission.prefix(scope, tip)
     }
 
-    fun seedSettledMember(workspaceId: UUID): ContinuityScope {
+    fun seedSettledMember(
+        workspaceId: UUID,
+        auth: WorkspaceAuthority = runtimeAuthority(),
+    ): ContinuityScope {
         MatrixMetadataDb.seedWorkspace(workspaceId)
         val scope = ContinuityScope(installation, workspaceId)
-        val auth = runtimeAuthority()
         val joined = auth.join(auth.observe(scope))
         val next = ParticipantMarkers(MetadataMarker(scope, 1L, 1L, null), null)
         val res = auth.reserve(joined, UUID.randomUUID(), next)

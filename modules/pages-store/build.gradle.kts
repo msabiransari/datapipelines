@@ -41,6 +41,9 @@ dependencies {
     }
     implementation(libs.awssdk.url.connection.client)
     testImplementation(libs.testcontainers.postgresql)
+    // Test only: the application's own peers consume a report that the installed command produced.
+    testImplementation(project(":modules:application"))
+    testImplementation(libs.spring.boot.starter.jdbc)
     settlementInputs(project(path = ":modules:application", configuration = "settlementResources"))
 }
 

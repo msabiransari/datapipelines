@@ -228,7 +228,7 @@ layer 9
 
 layer 9 — deployment operator, outside the server
 ┌──────────────┐
-│ pages-store  │  ← pages, application (write-settlement resources only)
+│ pages-store  │  ← pages, application (write-settlement resources only; test-only: classes)
 └──────────────┘
 
 layer 10 — the test suites

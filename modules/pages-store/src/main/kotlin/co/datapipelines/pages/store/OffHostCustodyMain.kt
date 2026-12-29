@@ -1,8 +1,11 @@
 package co.datapipelines.pages.store
 
 import co.datapipelines.pages.witness.DirectoryCustodyClosure
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
+import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessUnavailableException
 import java.nio.file.Path
 import java.util.UUID
 import kotlin.system.exitProcess
@@ -30,17 +33,8 @@ object OffHostCustodyMain {
         return try {
             val cmd = args.first()
             val opts = parse(args.drop(1))
-            val offHost = Path.of(opts.req("--off-host-root"))
             val identity = WitnessIdentity(UUID.fromString(opts.req("--installation")), UUID.fromString(opts.req("--witness")))
-            val reply =
-                when (cmd) {
-                    "open-interval" -> openInterval(offHost, identity, opts)
-                    "close-interval" -> closeInterval(offHost, identity, opts)
-                    "read-admission" -> readAdmission(offHost, identity)
-                    "reinstate-prefix" -> reinstatePrefix(offHost, identity, opts)
-                    else -> throw StoreRefusal(StoreFailure.UNAVAILABLE)
-                }
-            out(reply)
+            out(if (cmd == "record-cutover") recordCutover(identity, opts) else interval(cmd, identity, opts))
             0
         } catch (refusal: StoreRefusal) {
             err(refusal.envelope())
@@ -49,6 +43,43 @@ object OffHostCustodyMain {
             err("""{"code":"page.recovery_hold"}""")
             1
         }
+    }
+
+    private fun interval(
+        command: String,
+        identity: WitnessIdentity,
+        opts: Map<String, String>,
+    ): String {
+        val offHost = Path.of(opts.req("--off-host-root"))
+        return when (command) {
+            "open-interval" -> openInterval(offHost, identity, opts)
+            "close-interval" -> closeInterval(offHost, identity, opts)
+            "read-admission" -> readAdmission(offHost, identity)
+            "reinstate-prefix" -> reinstatePrefix(offHost, identity, opts)
+            else -> throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        }
+    }
+
+    /**
+     * Upgrades a directory witness that was enrolled before recovery reports existed. Enrollment writes the same pin for
+     * a new installation. A repeat answers the pin already recorded, even after the head moved on.
+     */
+    private fun recordCutover(
+        identity: WitnessIdentity,
+        opts: Map<String, String>,
+    ): String {
+        val root = Path.of(opts.req("--witness-root"))
+        val extension = DirectoryCustodyExtension(root, identity)
+        val held =
+            try {
+                extension.readCutover()
+            } catch (_: WitnessUnavailableException) {
+                null // The write below reads the file again and refuses one that is present but unreadable.
+            }
+        val pin = held ?: extension.writeCutoverOnce(DirectoryWitness(root, identity).read().head)
+        return WitnessCoordinates
+            .encode(mapOf("cutover_sequence" to pin.sequence, "cutover_digest" to pin.digest))
+            .decodeToString()
     }
 
     private fun openInterval(
