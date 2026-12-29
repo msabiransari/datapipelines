@@ -422,6 +422,12 @@ class SectionEReconciliationPostgresTest {
 
         // Restore liveContentEpoch = 1L -> completes cleanly with 0 probes to retiredA.
         liveContentEpoch.set(1L)
+        // Plant 9b: active B's site_content_stores.epoch differs from held content epoch -> C6/C8 refuses 409!
+        val origEpoch = metaJdbc.queryForObject("SELECT epoch FROM site_content_stores WHERE binding_id = ?", Long::class.java, activeB)
+        metaJdbc.update("UPDATE site_content_stores SET epoch = 99 WHERE binding_id = ?", activeB)
+        shouldThrow<DatapipelinesException> { recon.reconcile(site, 2L, eId) }.code shouldBe PagesErrorCodes.PAGE_RECOVERY_HOLD
+        metaJdbc.update("UPDATE site_content_stores SET epoch = ? WHERE binding_id = ?", origEpoch, activeB)
+
         probedBindings.clear()
         recon.reconcile(site, 2L, eId).workspaceId shouldBe ws
         probedBindings.all { it == activeB } shouldBe true
@@ -455,6 +461,16 @@ class SectionEReconciliationPostgresTest {
                 shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
                 t.get(5, TimeUnit.SECONDS)
             }
+            // Plant 11b (Dir): group-writable custody-v1 file refuses UNAVAILABLE even with distinct servingUser!
+            val cutFile = root.resolve("custody-v1/cutover")
+            Files.setPosixFilePermissions(cutFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw----"))
+            DirectoryTransitionWriter(location, identity, "nobody").use { writableWriter ->
+                val t = exec.submit { runCatching { writableWriter.serveOne() } }
+                shouldThrow<WitnessUnavailableException> { DirectoryRuntime(location, identity).probeWriterProtocol() }
+                t.get(5, TimeUnit.SECONDS)
+            }
+            Files.setPosixFilePermissions(cutFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"))
+
             // Distinct servingUser != owner -> real ordinary.sock probe returns protocol version 2, while non-servingUser
             // runtime write RPCs are rejected via SO_PEERCRED (D1b)!
             DirectoryTransitionWriter(location, identity, "nobody").use { writer ->

@@ -189,11 +189,20 @@ class WitnessCustodyExtensionPostgresTest {
             fx.custodyWriter.recordReport(reportRequest(h1.deployment, UUID.randomUUID(), ws1, h1, manifestDigest = "c".repeat(64)))
         }
 
-        // Test 4a: incomplete reconstruction barrier followed by unrelated SETTLE(ws2) refuses R1 until complete=true.
+        // Test 4a: incomplete reconstruction barrier (complete=false) refuses R1 until complete=true (Plant 4b).
         val j2 = fx.runtimeAuthority.join(fx.runtimeAuthority.observe(scope2))
         val m2 = checkNotNull(j2.markers).metadata
         fx.runtimeAuthority.reserve(j2, UUID.randomUUID(), ParticipantMarkers(m2.copy(committedSequence = 1, epoch = 1), null))
-        val reconHead = fx.reconstruction.rebuild(fx.custodyAuthority.observe(scope1).deployment, 2L, "operator")
+        var checkedIncomplete = false
+        val reconHead =
+            fx.reconstruction.rebuild(fx.custodyAuthority.observe(scope1).deployment, 2L, "operator") {
+                val hIncomplete = fx.custodyAuthority.observe(scope1)
+                shouldThrow<WitnessRefusedException> {
+                    fx.custodyWriter.recordReport(reportRequest(hIncomplete.deployment, UUID.randomUUID(), ws1, hIncomplete))
+                }
+                checkedIncomplete = true
+            }
+        checkedIncomplete shouldBe true
         // After completed reconstruction at epoch 2, old eid2 is obsolete (Plant 4a).
         fx.runtimePort.findReport(eid2).shouldBeNull()
         shouldThrow<WitnessRefusedException> {
@@ -445,28 +454,70 @@ class WitnessCustodyExtensionPostgresTest {
         restoredView.consumed shouldBe true
         restoredView.steps["probe"]?.decodeToString() shouldBe "v1"
 
-        // 4g(i) 1-byte tamper in R1[E] -> verifyCapture fails (Plant 14a).
+        // 4g(i) 1-byte tamper in R1[E] manifest_digest (still valid JSON) keeping manifest & extension_set_sha256 untouched -> E-12(i-a) fails (Plant 14a).
         val tamperedR1 = copyDir(cConsumedDir, tempDir.resolve("cap-tamper-r1"))
         val r1File = tamperedR1.resolve("custody-v1/reports/$eid.json")
-        val origBytes = Files.readAllBytes(r1File)
-        origBytes[origBytes.lastIndex] = (origBytes[origBytes.lastIndex].toInt() xor 1).toByte()
-        Files.write(r1File, origBytes)
-        shouldThrow<Exception> { DirectoryCustodyClosure.verifyCapture(tamperedR1, fx.identity) }
+        val r1Text = Files.readString(r1File)
+        val flippedDigest = if (r1Text.contains("aaaaaaaaaaaaaaaa")) r1Text.replaceFirst("a", "b") else r1Text.replaceFirst("1", "2")
+        Files.writeString(r1File, flippedDigest)
+        shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(tamperedR1, fx.identity) }
 
-        // 4g(ii) delete R3 step from disk & manifest keeping extension_set_sha256 untouched -> fails (Plant 14b).
+        // 4g(ii) remove R3 step from BOTH disk AND manifest while keeping capture.json extension_set_sha256 untouched -> E-12(i-b) fails (Plant 14b).
         val tamperedR3 = copyDir(cConsumedDir, tempDir.resolve("cap-tamper-r3"))
         Files.walk(tamperedR3.resolve("custody-v1/steps")).filter { Files.isRegularFile(it) }.forEach { Files.delete(it) }
-        shouldThrow<Exception> { DirectoryCustodyClosure.verifyCapture(tamperedR3, fx.identity) }
+        val manifestNoStep =
+            WitnessCoordinates.document(Files.readAllBytes(tamperedR3.resolve("extension-manifest.json")))
+                .filterKeys { !it.startsWith("steps/") }
+        Files.write(tamperedR3.resolve("extension-manifest.json"), WitnessCoordinates.encode(manifestNoStep))
+        shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(tamperedR3, fx.identity) }
 
-        // 4g(iv) digest-valid capture omitting R1[E] while keeping R2[E->O] -> E-12(ii)(c) fails (Plant 14d-dir).
+        // 4g(iii) digest-valid capture after post-cutover RELEASE missing R2 & R4 -> E-12(ii) checkReleases fails (Plant 14c).
+        val releasedRoot = copyDir(rewound, tempDir.resolve("dir-post-rel"))
+        val relExt = DirectoryCustodyExtension(releasedRoot, fx.identity)
+        val relPayload = WorkspacePrefix.releasePayload(eid, checkNotNull(held.position), checkNotNull(held.markers))
+        relExt.reconciledRelease(eid, op, relPayload)
+        val capReleased = offHost.resolve("cap-released")
+        DirectoryCustodyClosure.capture(releasedRoot, fx.identity, capReleased, "fence-rel")
+        val missingAttr = copyDir(capReleased, tempDir.resolve("cap-missing-attr"))
+        Files.delete(missingAttr.resolve("custody-v1/pending/$eid.json"))
+        Files.delete(missingAttr.resolve("custody-v1/consumed/$eid.json"))
+        rehashCaptureExtension(missingAttr)
+        shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(missingAttr, fx.identity) }
+
+        // 4g(iv) digest-valid capture omitting R1[E] while keeping R2[E->O] -> E-12(ii)(c) r2Ok fails (Plant 14d-dir).
         val orphanR2 = copyDir(cConsumedDir, tempDir.resolve("cap-orphan-r2"))
         Files.delete(orphanR2.resolve("custody-v1/reports/$eid.json"))
-        shouldThrow<Exception> { DirectoryCustodyClosure.verifyCapture(orphanR2, fx.identity) }
+        Files.delete(orphanR2.resolve("custody-v1/consumed/$eid.json"))
+        rehashCaptureExtension(orphanR2)
+        shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(orphanR2, fx.identity) }
+
+        // Plant 14e (Dir): post-cutover direct custody WorkspaceAuthority.release refuses!
+        shouldThrow<WitnessRefusedException> { fx.custodyAuthority.release(held) }
 
         // Open interval 2 (unclosed) -> provesLastIntervalClosed becomes false!
         DirectoryCustodyClosure.appendIntervalEvent(offHost, fx.identity, 2L, "open", close1.eventDigest)
         DirectoryCustodyClosure.provesLastIntervalClosed(offHost, fx.identity, cConsumed, "cap-consumed") shouldBe false
     }
+
+    private fun rehashCaptureExtension(captureDir: Path) {
+        val extDir = captureDir.resolve("custody-v1")
+        val manifest = sortedMapOf<String, String>()
+        Files.walk(extDir).use { stream ->
+            stream.filter { Files.isRegularFile(it) }.sorted().forEach { file ->
+                val rel = extDir.relativize(file).toString().replace('\\', '/')
+                manifest[rel] = sha256Hex(Files.readAllBytes(file))
+            }
+        }
+        val manifestBytes = WitnessCoordinates.encode(manifest)
+        Files.write(captureDir.resolve("extension-manifest.json"), manifestBytes)
+        val metaFile = captureDir.resolve("closure.json")
+        val meta = WitnessCoordinates.document(Files.readAllBytes(metaFile)).toMutableMap()
+        meta["extension_set_sha256"] = sha256Hex(manifestBytes)
+        Files.write(metaFile, WitnessCoordinates.encode(meta))
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
 
     private fun reportRequest(
         head: co.datapipelines.pages.witness.WitnessHead,
