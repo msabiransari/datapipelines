@@ -67,9 +67,13 @@ internal class ReceiverGrants(
 internal class DrainProbe(
     private val env: Map<String, String>,
 ) {
-    fun drained(prior: PermitGrant): Boolean =
+    fun drained(prior: PermitGrant): Boolean = drained(prior, RECEIVER_TAG)
+
+    fun configured(source: String): Boolean = endpoint(source) != null
+
+    fun drained(prior: PermitGrant, tag: String): Boolean =
         try {
-            endpoint(prior.systemIdentifier)?.connection?.use { observe(it, prior) } == true
+            endpoint(prior.systemIdentifier)?.connection?.use { observe(it, prior, tag) } == true
         } catch (_: Exception) {
             false
         }
@@ -102,9 +106,10 @@ internal class DrainProbe(
     private fun observe(
         db: Connection,
         prior: PermitGrant,
+        tag: String,
     ): Boolean =
         db.prepareStatement(STATE).use { query ->
-            query.setString(1, "$RECEIVER_TAG${prior.operationId}")
+            query.setString(1, "$tag${prior.operationId}")
             query.executeQuery().use { row ->
                 row.next() && row.getString("source") == prior.systemIdentifier && row.getBoolean("sees_all") &&
                     row.getLong("sessions") == 0L

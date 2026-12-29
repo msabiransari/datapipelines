@@ -32,6 +32,7 @@ internal class CustodyScenarios(
 
         val kept = refusedReadback()
         retriedOnce(kept)
+        verifyObserver()
         custodian.start()
         custodian.awaitActive()
     }
@@ -62,6 +63,44 @@ internal class CustodyScenarios(
         counting.uploads.clear()
         recovery.receiver().use { it.prepare(counting, deadline()) }
         counting.uploads.shouldBeEmpty()
+    }
+
+    private fun verifyObserver() {
+        val coordinator = recovery.rig.permits
+        var seen = 0
+        val barrier = {
+            val state = coordinator.read(source)
+            val drain = coordinator.acquireDrainProbe(source, java.util.UUID.randomUUID(), "independent")
+            try {
+                val tags = MatrixMetadataDb.adminConnection().use { db ->
+                    db.single("SELECT string_agg(application_name, ',') FROM pg_stat_activity WHERE application_name LIKE 'dp-pages-%'")
+                }.split(',')
+                val charged = state.activeGrants.sumOf { it.cliConnections + it.receiverConnections }
+                tags.size shouldBe charged
+                tags.any { it.startsWith("dp-pages-wal-") } shouldBe true
+                val observer = state.activeGrants.single { it.incarnationId.startsWith(CommandBroker.OBSERVER) }
+                tags.contains("dp-pages-cli-${observer.operationId}") shouldBe true
+                drain.drainProbeConnections shouldBe 1
+                seen++
+            } finally {
+                coordinator.release(source, drain.grantId)
+            }
+            Unit
+        }
+        recovery.receiver(barrier).use { receiver ->
+            receiver.prepare(recovery.archive, deadline())
+            receiver.start()
+            custodian.await("receiver attached") { slot()?.active == true }
+            receiver.cycle(recovery.archive, deadline())
+            seen shouldBe 1
+            val busy = List(2) { coordinator.acquireCli(source, java.util.UUID.randomUUID(), "operator-$it") }
+            try {
+                receiver.cycle(recovery.archive, deadline())
+                seen shouldBe 1
+            } finally {
+                busy.forEach { coordinator.release(source, it.grantId) }
+            }
+        }
     }
 
     private fun slot() = MatrixMetadataDb.adminConnection().use(custodian::slot)

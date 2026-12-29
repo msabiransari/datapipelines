@@ -10,10 +10,9 @@ import java.util.UUID
  * that dies keeps its charge, because nothing has proved that its sessions are gone.
  */
 internal class SourceGrants(
-    private val store: PermitControlStore,
+    private val socket: java.nio.file.Path,
     val operation: UUID = UUID.randomUUID(),
 ) : AutoCloseable {
-    private val coordinator = PermitCoordinator(store)
     private val incarnation = "cli-${ProcessHandle.current().pid()}-${UUID.randomUUID()}"
     private val charged = linkedMapOf<String, PermitKind>()
     private val sources = mutableMapOf<String, String>()
@@ -42,68 +41,44 @@ internal class SourceGrants(
         bindings: Collection<BindingTuple>,
         kind: PermitKind,
     ) {
-        val provisioned = provisionedAliases()
-        targets.forEach { sources[alias(it)] = resolve(it, bindings, provisioned) }
-        // One order for every command, so two commands that touch the same sources cannot hold one each and stall.
-        targets.map { sources.getValue(alias(it)) }.distinct().sorted().forEach { source ->
-            if (source !in charged) charge(source, kind)
+        val remaining = targets.distinctBy(::alias).filter { target ->
+            val existing = sources[alias(target)]
+            if (existing != null) {
+                require(charged[existing] == kind || charged[existing] == PermitKind.STREAMED_BASE)
+                val expected = bindings.filter { alias(it.target.server) == alias(target) }
+                require(expected.all { it.target.systemIdentifier == existing })
+            }
+            existing == null
         }
-    }
-
-    private fun charge(
-        source: String,
-        kind: PermitKind,
-    ) {
-        charged[source] = kind
-        try {
-            acquire(source, kind)
-        } catch (refusal: StoreRefusal) {
-            throw refusal
-        } catch (_: Exception) {
-            // The reply was lost, not refused. The same identity reads its own committed grant back.
-            acquire(source, kind)
+        if (remaining.isEmpty()) return
+        val requests = remaining.map { target ->
+            val name = alias(target)
+            val expected = bindings.filter { alias(it.target.server) == name }.map { it.target.systemIdentifier }.distinct()
+            require(expected.size <= 1)
+            mapOf("target" to name, "system_identifier" to expected.singleOrNull())
         }
-    }
-
-    private fun acquire(
-        source: String,
-        kind: PermitKind,
-    ) = when (kind) {
-        PermitKind.STREAMED_BASE -> coordinator.acquireStreamedBase(source, operation, incarnation)
-        else -> coordinator.acquireCli(source, operation, incarnation)
-    }
-
-    private fun provisionedAliases(): Map<String, Set<String>> =
-        store
-            .sources()
-            .mapNotNull { store.readLatest(it).reservation }
-            .flatMap { reservation -> reservation.allowedAliases.map { it to reservation.systemIdentifier } }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { it.value.toSet() }
-
-    private fun resolve(
-        target: WitnessLocation.Postgres,
-        bindings: Collection<BindingTuple>,
-        provisioned: Map<String, Set<String>>,
-    ): String {
-        val alias = alias(target)
-        val reserved = bindings.filter { alias(it.target.server) == alias }.map { it.target.systemIdentifier }
-        return (reserved + provisioned[alias].orEmpty()).distinct().singleOrNull() ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+        val grants = CommandBroker.request(socket, operation, incarnation, kind, requests)
+        requests.zip(grants).forEach { (request, grant) ->
+            val source = grant.systemIdentifier
+            require(grant.operationId == operation && grant.incarnationId == incarnation && grant.kind == kind)
+            require(request["system_identifier"] == null || request["system_identifier"] == source)
+            charged[source] = kind
+            sources[requireNotNull(request["target"])] = source
+        }
     }
 
     private fun alias(target: WitnessLocation.Postgres): String = SourceAlias.of(target.host, target.port)
 
     /** A charge that cannot be returned stays recorded. The operator then releases it with the permit helper. */
     override fun close() {
-        charged.keys.forEach { source -> runCatching { coordinator.releaseOperation(source, operation, incarnation) } }
+        charged.keys.forEach { source -> runCatching { CommandBroker.release(socket, source, operation, incarnation) } }
         charged.clear()
-        store.close()
     }
 
     companion object {
         fun open(environment: Map<String, String>): SourceGrants =
             try {
-                SourceGrants(PermitControl.open(environment))
+                SourceGrants(java.nio.file.Path.of(environment.getValue("DP_PAGES_PERMIT_SOCKET").also { require(it.isNotBlank()) }))
             } catch (_: Exception) {
                 throw StoreRefusal(StoreFailure.UNAVAILABLE)
             }

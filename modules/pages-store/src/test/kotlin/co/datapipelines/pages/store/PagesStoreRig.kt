@@ -75,9 +75,18 @@ internal class PagesStoreRig(
     val contentSource: String by lazy { admin().use { it.single("SELECT system_identifier::text FROM pg_control_system()") } }
     val metadataSource: String get() = MatrixMetadataDb.systemIdentifier
 
+    private val socket = Files.createTempDirectory("p4-").resolve("helper.sock")
+    private val commands = CommandBroker(permits, DrainProbe(emptyMap()))
+    private val server = PermitSocketServer(socket, System.getProperty("user.name")) { commands.handle(it) }
+    private val worker = kotlin.concurrent.thread(isDaemon = true) {
+        while (runCatching { server.serveOne() }.isSuccess) {
+                // One authenticated exchange per connection.
+            }
+    }
+
     init {
         fx.metadataAddress = SwitchableEndpoint.HOST to metadataEndpoint.port
-        fx.environment += "DP_PAGES_PERMIT_CONTROL_DIR" to fx.root.resolve("permits").toString()
+        fx.environment += "DP_PAGES_PERMIT_SOCKET" to socket.toString()
         reserve(contentSource, contentEndpoint)
         reserve(metadataSource, metadataEndpoint)
         provisionContentRoles()
@@ -188,6 +197,9 @@ internal class PagesStoreRig(
 
     /** Drops this installation's content so the next one starts from the primary's own shared objects. */
     override fun close() {
+        server.close()
+        worker.join(2000)
+        Files.deleteIfExists(socket.parent)
         runCatching {
             admin().use { db ->
                 db.createStatement().use { st ->

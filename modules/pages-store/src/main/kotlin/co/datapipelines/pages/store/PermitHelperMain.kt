@@ -122,10 +122,12 @@ object PermitHelperMain {
         coord: PermitCoordinator,
     ) {
         val maxRequests = opts["--max-requests"]?.toIntOrNull()
-        val receivers = ReceiverGrants(coord, ReceiverRuntime.from(env), DrainProbe(env))
+        val probe = DrainProbe(env)
+        val commands = CommandBroker(coord, probe)
+        val receivers by lazy { ReceiverGrants(coord, ReceiverRuntime.from(env), probe) }
         var served = 0
         PermitSocketServer(Path.of(opts.req("--socket")), opts.req("--allowed-user"), opts["--socket-group"]) { req ->
-            mapOf("status" to "ok", "grant" to receivers.grant(req).toMap())
+            if ("action" in req) commands.handle(req) else mapOf("status" to "ok", "grant" to receivers.grant(req).toMap())
         }.use { server ->
             while (!Thread.currentThread().isInterrupted) {
                 server.serveOne()

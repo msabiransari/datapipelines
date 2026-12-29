@@ -32,14 +32,17 @@ internal object WalSlot {
 internal class WalReceiver(
     private val source: PhysicalSource,
     private val slot: String,
-    start: UUID,
+    private val start: UUID,
     spoolRoot: Path,
+    private val socket: Path,
+    private val observeBarrier: () -> Unit = {},
 ) : AutoCloseable {
     private val spool = Files.createDirectories(spoolRoot.resolve(source.systemIdentifier))
     private val application = DrainProbe.RECEIVER_TAG + start
     private var password: PasswordFile? = null
     private var child: NativeTool? = null
     private var attachBy = 0L
+    private var attached = false
     private var segmentBytes = 0L
 
     /** Confirms the granted identity, holds the slot, and clears what an earlier start left behind before any new WAL. */
@@ -78,9 +81,22 @@ internal class WalReceiver(
         if (child?.alive != true) unavailable()
         archiveCompleted(archive, deadline)
         requireSpace()
-        val state = connect().use(::observe) ?: unavailable()
-        val attached = state.active || System.nanoTime() < attachBy
-        if (!attached || state.lost || !state.retained) unavailable()
+        val operation = UUID.randomUUID()
+        val incarnation = "wal-observe-$start-$operation"
+        if (!CommandBroker.observer(socket, source, operation, incarnation)) {
+            if (!attached && System.nanoTime() >= attachBy) unavailable()
+            return
+        }
+        try {
+            val state = connect("dp-pages-cli-$operation").use { db ->
+                observeBarrier()
+                observe(db)
+            } ?: unavailable()
+            attached = state.active
+            if ((!attached && System.nanoTime() >= attachBy) || state.lost || !state.retained) unavailable()
+        } finally {
+            CommandBroker.release(socket, source.systemIdentifier, operation, incarnation)
+        }
     }
 
     /**
@@ -129,7 +145,7 @@ internal class WalReceiver(
             }
         }
 
-    private fun connect(): Connection =
+    private fun connect(tag: String = application): Connection =
         PGSimpleDataSource()
             .apply {
                 serverNames = arrayOf(source.endpoint.host)
@@ -138,7 +154,7 @@ internal class WalReceiver(
                 user = source.login.username
                 password = source.login.password
                 targetServerType = "primary"
-                applicationName = application
+                applicationName = tag
                 connectTimeout = TIMEOUT_SECONDS
                 socketTimeout = TIMEOUT_SECONDS
             }.connection

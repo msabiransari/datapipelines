@@ -409,13 +409,28 @@ class PagesStoreP4CommandsPostgresTest {
         )
     }
 
+    private var broker: PermitSocketServer? = null
+
+    @org.junit.jupiter.api.AfterEach
+    fun closeHelper() {
+        broker?.close()
+    }
+
     private fun provisionPermits(control: Path): Map<String, String> {
         val source = DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.single(SYSTEM_IDENTIFIER) }
         val aliases = listOf(SourceAlias.of(pg.host, pg.firstMappedPort))
-        PermitCoordinator(
-            DirectoryPermitControlStore(control),
-        ).provision(SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = aliases))
-        return mapOf("DP_PAGES_PERMIT_CONTROL_DIR" to control.toString())
+        val coordinator = PermitCoordinator(DirectoryPermitControlStore(control))
+        coordinator.provision(SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = aliases))
+        val command = CommandBroker(coordinator, DrainProbe(emptyMap()))
+        val socket = control.resolveSibling("permit.sock")
+        val server = PermitSocketServer(socket, System.getProperty("user.name")) { command.handle(it) }
+        broker = server
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (runCatching { server.serveOne() }.isSuccess) {
+                // One authenticated exchange per connection.
+            }
+        }
+        return mapOf("DP_PAGES_PERMIT_SOCKET" to socket.toString())
     }
 
     private fun createPgRolesForTarget(

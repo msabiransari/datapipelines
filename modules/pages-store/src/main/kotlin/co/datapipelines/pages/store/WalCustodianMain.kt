@@ -37,9 +37,10 @@ object WalCustodianMain {
             val spool = Path.of(env["DP_PAGES_WAL_SPOOL_DIR"] ?: "/var/lib/dp-pages/wal-spool")
             Files.createDirectories(spool)
             val start = UUID.randomUUID()
-            val sources = admit(endpoints(profile, mounts), Path.of(env.getValue("DP_PAGES_PERMIT_SOCKET")), start, budget)
+            val socket = Path.of(env.getValue("DP_PAGES_PERMIT_SOCKET"))
+            val sources = admit(endpoints(profile, mounts), socket, start, budget)
             ArchiveAccess.open(profile, mounts).use { archive ->
-                val receivers = sources.map { WalReceiver(it, WalSlot.name(profile.installation), start, spool) }
+                val receivers = sources.map { WalReceiver(it, WalSlot.name(profile.installation), start, spool, socket) }
                 receivers.forEach { it.prepare(archive, OperationDeadline(budget)) }
                 if (env["DP_PAGES_WAL_ONESHOT"] != "true") supervise(receivers, archive, budget)
             }

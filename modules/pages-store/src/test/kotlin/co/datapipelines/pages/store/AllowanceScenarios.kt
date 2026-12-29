@@ -13,6 +13,19 @@ internal class AllowanceScenarios(
     fun exhaustedAllowance() {
         rig.enroll()
         recovery.workspace.open()
+        val environment = rig.fx.environment
+        val socket = environment.remove("DP_PAGES_PERMIT_SOCKET")
+        val before = contacts()
+        try {
+            environment["DP_PAGES_PERMIT_CONTROL_DIR"] = rig.fx.root.resolve("permits").toString()
+            val refused = rig.migrateVirgin()
+            refused.exitCode shouldBe 1
+            refused.stderr.trim() shouldBe """{"code":"page.unavailable"}"""
+            contacts() shouldBe before
+        } finally {
+            environment.remove("DP_PAGES_PERMIT_CONTROL_DIR")
+            environment["DP_PAGES_PERMIT_SOCKET"] = requireNotNull(socket)
+        }
         admittedAfterRelease(rig.contentSource) { rig.migrateVirgin() }
         rig.repin()
         recovery.workspace.attach()

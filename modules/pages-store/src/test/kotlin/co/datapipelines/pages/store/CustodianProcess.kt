@@ -101,6 +101,7 @@ internal class CustodianProcess(
     private fun connections(): List<() -> Connection> = listOf(rig::admin, MatrixMetadataDb::adminConnection)
 
     private fun grant(request: Map<String, Any?>): Map<String, Any?> {
+        if ("action" in request) return CommandBroker(rig.permits, DrainProbe(emptyMap())).handle(request)
         val grant =
             rig.permits.acquireReceiver(
                 systemIdentifier = rig.permits.sourceOf(request["target"] as String),
