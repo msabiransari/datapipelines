@@ -1495,7 +1495,11 @@ class EditorialApplicationPostgresTest {
         val changed = createDraft("lost-ack-multi-revision")
         val changedValues = mapOf("question" to "changed", "answer" to "retained")
         h.editorial.executeSession(
-            author, env.workspace, siteId, "faq", RecordCommand.Replace(changed.id, 1L, "lost-ack-multi-revision", activePin, changedValues),
+            author,
+            env.workspace,
+            siteId,
+            "faq",
+            RecordCommand.Replace(changed.id, 1L, "lost-ack-multi-revision", activePin, changedValues),
         )
         shouldThrow<DatapipelinesException> {
             delayedPublish(changed.id, expectedRevision = 2L) {
@@ -1618,7 +1622,9 @@ class EditorialApplicationPostgresTest {
                 },
             )
         shouldThrow<DatapipelinesException> {
-            h.mapping.setMapping(env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 1_000L, cancelHooks, principal = h.mappingAdmin)
+            h.mapping.setMapping(
+                env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 1_000L, cancelHooks, principal = h.mappingAdmin,
+            )
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         val commitHooks =
