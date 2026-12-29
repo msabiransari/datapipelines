@@ -5,6 +5,7 @@ import co.datapipelines.pages.ContentMarker
 import co.datapipelines.pages.ContentStoreBinding
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.EditorialBindingReader
 import co.datapipelines.pages.EditorialCapability
 import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.EditorialShape
@@ -106,8 +107,15 @@ internal class EditorialReadCoordinator(
             sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val actor = sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
-            val shapes = local { db -> meta.loadWorkspaceShapes(db, workspaceId) }
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
+            val (_, refs) =
+                readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
+                    val repo = EditorialRecordRepository(db, binding.schemaName)
+                    val detail = repo.readOperatorDetail(siteId, recordType, recordId) ?: notFound("Record not found")
+                    val (_, working, published) = detail
+                    listOfNotNull(working.shapeId to working.shapeVersion, published?.let { it.shapeId to it.shapeVersion }).toSet()
+                }
+            val shapes = loadReferencedShapes(workspaceId, refs, deadlineNanos)
             val (observedMarker, detail) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
                     recordService.getOperator(actor, db, binding.schemaName, recordId, shapeLookup(shapes), presentation)
@@ -125,7 +133,6 @@ internal class EditorialReadCoordinator(
     private data class PreviewMeta(
         val targetShape: EditorialShape,
         val activeShape: EditorialShape,
-        val workspaceShapes: Map<Pair<UUID, Int>, EditorialShape>,
     )
 
     @Suppress("LongParameterList")
@@ -143,12 +150,18 @@ internal class EditorialReadCoordinator(
             sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val actor = sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
-            val pm = loadTrustedPreviewMeta(workspaceId, query)
+            val pm = loadTrustedPreviewMeta(deadlineNanos, workspaceId, query)
             val trustedQuery = query.copy(shape = pm.targetShape, fields = java.util.List.copyOf(query.fields))
             val grant = WorkingPreviewScope(workspaceId, query.siteId, query.recordType, pm.targetShape.pin, trustedQuery.fields)
             requirePreviewFlags(grant, previewAuthorized, previewGrantApproved)
             validatePreviewProjection(pm.activeShape, trustedQuery)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
+            val (_, refs) =
+                readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
+                    EditorialBindingReader(db, binding.schemaName).workingPins(trustedQuery, deadlineNanos)
+                }
+            val target = trustedQuery.shape.pin
+            val shapes = loadReferencedShapes(workspaceId, refs + (target.shapeId to target.shapeVersion), deadlineNanos)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
                     recordService.readWorkingPreview(
@@ -158,7 +171,7 @@ internal class EditorialReadCoordinator(
                         query = trustedQuery,
                         presentation = presentation,
                         activeShape = pm.activeShape,
-                        shapeLoader = shapeLookup(pm.workspaceShapes),
+                        shapeLoader = shapeLookup(shapes),
                         deadlineNanos = deadlineNanos,
                     )
                 }
@@ -184,17 +197,17 @@ internal class EditorialReadCoordinator(
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled)
-            val authoritativeShape = local { db -> meta.loadReleasedShapeByPin(db, workspaceId, query.shape.pin) }
+            val authoritativeShape = localBounded(deadlineNanos) { db -> meta.loadReleasedShapeByPin(db, workspaceId, query.shape.pin) }
             val trustedQuery = query.copy(shape = authoritativeShape)
             EditorialValidation.validateBindingDescriptors(authoritativeShape, trustedQuery.fields, presentation)
-            requireMatchingPublicGrant(workspaceId, binding.bindingId, trustedQuery)
+            requireMatchingPublicGrant(deadlineNanos, workspaceId, binding.bindingId, trustedQuery)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.READER, scope, expectedContent, deadlineNanos) { db ->
                     recordService.readPublished(db, binding.schemaName, trustedQuery, presentation, deadlineNanos)
                 }
             hooks.beforePublicDisclosure()
-            val grantStillValid = hasMatchingPublicGrant(workspaceId, binding.bindingId, trustedQuery, requireSiteEnabled)
+            val grantStillValid = hasMatchingPublicGrant(deadlineNanos, workspaceId, binding.bindingId, trustedQuery, requireSiteEnabled)
             if (!grantStillValid) {
                 pageNotFound("Public record grant revoked or site disabled")
             }
@@ -225,10 +238,11 @@ internal class EditorialReadCoordinator(
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled)
-            val authoritativeShape = local { db -> meta.loadReleasedShape(db, workspaceId, shapeId, shapeVersion) }
+            val authoritativeShape = localBounded(deadlineNanos) { db -> meta.loadReleasedShape(db, workspaceId, shapeId, shapeVersion) }
             EditorialValidation.validateBindingDescriptors(authoritativeShape, fields, presentation)
             val validGrant =
                 hasMatchingSitemapGrant(
+                    deadlineNanos,
                     workspaceId,
                     binding.bindingId,
                     siteId,
@@ -255,6 +269,7 @@ internal class EditorialReadCoordinator(
                 }
             val stillValid =
                 hasMatchingSitemapGrant(
+                    deadlineNanos,
                     workspaceId,
                     binding.bindingId,
                     siteId,
@@ -330,14 +345,14 @@ internal class EditorialReadCoordinator(
     }
 
     fun resolveSiteBinding(
+        deadlineNanos: Long,
         workspaceId: UUID,
         siteId: UUID,
         prefix: WorkspacePrefix,
         requireSiteEnabled: Boolean = false,
     ): ContentStoreBinding {
         val site =
-            localOrNull { db -> meta.readSite(db, workspaceId, siteId) }
-                ?: notFound("Site not found")
+            localBounded(deadlineNanos) { db -> meta.readSite(db, workspaceId, siteId) ?: notFound("Site not found") }
         if (requireSiteEnabled && !site.enabled) pageNotFound("Site is disabled")
         val bound =
             prefix.markers?.content?.store
@@ -368,6 +383,8 @@ internal class EditorialReadCoordinator(
         requireSiteEnabled: Boolean,
     ): Triple<WorkspaceReadPin, WorkspacePrefix, ContentStoreBinding>? {
         val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
+        // The continuity marker snapshot also reads sites. Bound admission before entering that probe.
+        localBounded(deadlineNanos) { db -> meta.readSite(db, scope.workspaceId, siteId) != null }
         val pin =
             try {
                 continuity.pin(scope.workspaceId)
@@ -379,21 +396,21 @@ internal class EditorialReadCoordinator(
                 return null
             }
         if (pin.ready?.head != prefix.position) return null
-        val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
+        val binding = resolveSiteBinding(deadlineNanos, scope.workspaceId, siteId, prefix, requireSiteEnabled)
         return Triple(pin, prefix, binding)
     }
 
     private fun loadTrustedPreviewMeta(
+        deadlineNanos: Long,
         workspaceId: UUID,
         query: RecordBindingQuery,
     ): PreviewMeta =
-        local { db ->
+        localBounded(deadlineNanos) { db ->
             val targetShape = meta.loadReleasedShapeByPin(db, workspaceId, query.shape.pin)
             val activeShape =
                 meta.loadActiveEditorShape(db, workspaceId, query.siteId, query.recordType)
                     ?: throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Active editor mapping absent for working preview")
-            val workspaceShapes = meta.loadWorkspaceShapes(db, workspaceId)
-            PreviewMeta(targetShape, activeShape, workspaceShapes)
+            PreviewMeta(targetShape, activeShape)
         }
 
     private fun validatePreviewProjection(
@@ -423,24 +440,26 @@ internal class EditorialReadCoordinator(
     }
 
     private fun requireMatchingPublicGrant(
+        deadlineNanos: Long,
         workspaceId: UUID,
         bindingId: UUID,
         query: RecordBindingQuery,
     ) {
-        if (!hasMatchingPublicGrant(workspaceId, bindingId, query, requireSiteEnabled = false)) {
+        if (!hasMatchingPublicGrant(deadlineNanos, workspaceId, bindingId, query, requireSiteEnabled = false)) {
             pageNotFound("No matching enabled public record grant")
         }
     }
 
     private fun hasMatchingPublicGrant(
+        deadlineNanos: Long,
         workspaceId: UUID,
         bindingId: UUID,
         query: RecordBindingQuery,
         requireSiteEnabled: Boolean,
     ): Boolean =
-        local { db ->
-            val site = meta.readSite(db, workspaceId, query.siteId) ?: return@local false
-            if (requireSiteEnabled && !site.enabled) return@local false
+        localBounded(deadlineNanos) { db ->
+            val site = meta.readSite(db, workspaceId, query.siteId) ?: return@localBounded false
+            if (requireSiteEnabled && !site.enabled) return@localBounded false
             val grants: List<PublicRecordGrant> = meta.loadRecordGrants(db, workspaceId, query.siteId, query.recordType)
             grants.any {
                 it.matches(
@@ -457,6 +476,7 @@ internal class EditorialReadCoordinator(
 
     @Suppress("LongParameterList")
     private fun hasMatchingSitemapGrant(
+        deadlineNanos: Long,
         workspaceId: UUID,
         bindingId: UUID,
         siteId: UUID,
@@ -465,9 +485,9 @@ internal class EditorialReadCoordinator(
         fields: List<String>,
         requireSiteEnabled: Boolean,
     ): Boolean =
-        local { db ->
-            val site = meta.readSite(db, workspaceId, siteId) ?: return@local false
-            if (requireSiteEnabled && !site.enabled) return@local false
+        localBounded(deadlineNanos) { db ->
+            val site = meta.readSite(db, workspaceId, siteId) ?: return@localBounded false
+            if (requireSiteEnabled && !site.enabled) return@localBounded false
             meta.loadRecordGrants(db, workspaceId, siteId, recordType).any {
                 it.matches(
                     bindingId,
@@ -527,6 +547,15 @@ internal class EditorialReadCoordinator(
         }
     }
 
+    private fun loadReferencedShapes(
+        workspaceId: UUID,
+        pins: Set<Pair<UUID, Int>>,
+        deadlineNanos: Long,
+    ): Map<Pair<UUID, Int>, EditorialShape> =
+        localBounded(deadlineNanos) { db ->
+            pins.associateWith { (id, version) -> meta.loadShape(db, workspaceId, id, version) }
+        }
+
     private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
         { sId, sVer ->
             shapes[sId to sVer] ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $sId@$sVer not found")
@@ -563,10 +592,23 @@ internal class EditorialReadCoordinator(
 
     private fun unavailable(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
 
-    private fun <T : Any> local(work: (Connection) -> T): T =
-        checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
-
-    private fun <T> localOrNull(work: (Connection) -> T?): T? = transaction.execute { jdbc.execute(ConnectionCallback(work)) }
+    private fun <T : Any> localBounded(deadlineNanos: Long, work: (Connection) -> T): T =
+        try {
+            val result =
+                transaction.execute {
+                    jdbc.execute(
+                        ConnectionCallback { db ->
+                            EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingMs(deadlineNanos))
+                            work(db)
+                        },
+                    )
+                }
+            checkNotExpired(deadlineNanos)
+            checkNotNull(result)
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
+        }
 
     companion object {
         private const val POLL_MS = 10L

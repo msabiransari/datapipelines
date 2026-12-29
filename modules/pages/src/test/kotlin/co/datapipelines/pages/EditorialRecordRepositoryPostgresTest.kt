@@ -174,7 +174,71 @@ class EditorialRecordRepositoryPostgresTest {
             shouldThrow<DatapipelinesException> { service.readPublished(db, store.schema, projOver, presentation) }.code shouldBe
                 PagesErrorCodes.PAGE_LIMIT_EXCEEDED
         }
+        verifyBoundedTransfer(service, store, siteId, bigActor)
     }
+
+    private fun verifyBoundedTransfer(service: RecordService, store: ProvisionedStore, siteId: UUID, actor: ScopedActor) {
+        val query = RecordBindingQuery(siteId, actor.recordType, faqV1, listOf("question"), many = true, required = true, maxSourceBytes = 128L)
+        val revisions = ContentStoreContract.qualified(store.schema, "content_record_revisions")
+        val published = ContentStoreContract.qualified(store.schema, "published_content_records")
+        val records = ContentStoreContract.qualified(store.schema, "content_records")
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { db ->
+            val ids = "SELECT id FROM $records WHERE record_type = 'big'"
+            val body = "jsonb_build_object('question', repeat('x', 65536), 'answer', 'a')"
+            db.createStatement().use {
+                it.executeUpdate("UPDATE $revisions SET payload_json = $body WHERE record_id IN ($ids)") shouldBe 1
+                it.executeUpdate("UPDATE $published SET public_payload_json = $body WHERE record_id IN ($ids)") shouldBe 1
+            }
+        }
+        store.withWriter { db ->
+            verifyObservedPayload(db, query) { conn, q ->
+                service.readWorkingPreview(actor = actor.copy(recordType = q.recordType), db = conn, schema = store.schema, query = q,
+                    presentation = presentation, activeShape = faqV1, shapeLoader = { _, _ -> faqV1 })
+            }
+        }
+        store.withReader { db -> verifyObservedPayload(db, query) { conn, q -> service.readPublished(conn, store.schema, q, presentation) } }
+    }
+
+    private fun verifyObservedPayload(
+        db: Connection,
+        query: RecordBindingQuery,
+        read: (Connection, RecordBindingQuery) -> RecordBindingResult,
+    ) {
+        val lengths = mutableListOf<Int?>()
+        val observed = observeJdbc(db) { lengths += it.getBytes("payload")?.size }
+        shouldThrow<DatapipelinesException> { read(observed, query) }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+        val optional = read(observed, query.copy(required = false))
+        optional.optionalBindingFailed shouldBe true
+        optional.rows.shouldBeEmpty()
+        lengths shouldBe listOf(null, null)
+        val control = read(observed, query.copy(recordType = "faq", maxSourceBytes = 65536L))
+        control.rows.isNotEmpty() shouldBe true
+        lengths.drop(2).any { it != null && it > 0 } shouldBe true
+    }
+
+    private inline fun <reified T> observeJdbc(target: T, noinline observe: (java.sql.ResultSet) -> Unit): T =
+        java.lang.reflect.Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+            val result =
+                try {
+                    method.invoke(target, *(args ?: emptyArray()))
+                } catch (wrapped: java.lang.reflect.InvocationTargetException) {
+                    throw wrapped.targetException
+                }
+            when {
+                result is java.sql.PreparedStatement && args?.firstOrNull().toString().contains(" AS payload,") ->
+                    observeStatement(result, observe)
+                result is java.sql.ResultSet -> observeRows(result, observe)
+                target is java.sql.ResultSet && method.name == "next" && result == true -> {
+                    observe(target)
+                    result
+                }
+                else -> result
+            }
+        } as T
+
+    private fun observeStatement(st: java.sql.PreparedStatement, observe: (java.sql.ResultSet) -> Unit) = observeJdbc(st, observe)
+
+    private fun observeRows(rs: java.sql.ResultSet, observe: (java.sql.ResultSet) -> Unit) = observeJdbc(rs, observe)
 
     private fun verifyCompactUtf8Lookahead(
         service: RecordService,

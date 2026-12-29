@@ -284,7 +284,7 @@ internal class EditorialWriteSettlement(
         try {
             local { db ->
                 EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingMs(deadlineNanos))
-                work(db)
+                work(db).also { remainingMs(deadlineNanos) }
             }
         } catch (failure: Exception) {
             if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()

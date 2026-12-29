@@ -21,6 +21,14 @@ class EditorialBindingReader(
     private val revisionsTable = ContentStoreContract.qualified(schema, "content_record_revisions")
     private val publishedView = ContentStoreContract.qualified(schema, ContentStoreContract.PUBLISHED_VIEW)
 
+    // JDBC buffers a whole tuple even when the client asks for a stream. Bound the projection in PostgreSQL.
+    private val workingProjection = boundedProjection("rev.payload_json")
+    private val publishedProjection = boundedProjection("public_payload_json")
+
+    private fun boundedProjection(column: String): String =
+        "CASE WHEN octet_length($column::text) <= ? THEN $column::text END AS payload, " +
+            "(octet_length($column::text) > ?) AS payload_over_cap"
+
     /** Reads non-archived working revisions for preview on the writer pool, projecting only trusted public fields. */
     fun readWorkingBindingRows(
         query: RecordBindingQuery,
@@ -39,16 +47,37 @@ class EditorialBindingReader(
         }
         val limit = fetchLimit(query)
         val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
+        val sql = "SELECT r.id AS record_id, rev.working_slug AS slug, rev.shape_id, rev.shape_version, $workingProjection " +
+            workingSource(query)
+        val ctx = StreamContext(trusted, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
+        return streamBindingRows(sql, ctx, limit, offset)
+    }
+
+    private fun workingSource(query: RecordBindingQuery): String {
         val slugFilter = if (!query.many) " AND rev.working_slug = ?" else ""
-        val sql =
-            "SELECT r.id AS record_id, rev.working_slug AS slug, rev.shape_id, rev.shape_version, " +
-                "rev.payload_json::text AS payload " +
-                "FROM $recordsTable r " +
+        return "FROM $recordsTable r " +
                 "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
                 "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
                 "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
-        val ctx = StreamContext(trusted, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
-        return streamBindingRows(sql, ctx, limit, offset)
+    }
+
+    /** Fetch pins for exactly the page and lookahead that the preview will validate. */
+    fun workingPins(query: RecordBindingQuery, deadlineNanos: Long): Set<Pair<UUID, Int>> {
+        val sql = "SELECT rev.shape_id, rev.shape_version " + workingSource(query)
+        return db.prepareStatement(sql).use { st ->
+            configureStatementTimeout(st, deadlineNanos)
+            var index = 1
+            st.setObject(index++, query.siteId)
+            st.setString(index++, query.recordType)
+            if (!query.many) st.setString(index++, requireNotNull(query.slug))
+            st.setInt(index++, fetchLimit(query))
+            st.setLong(index, (query.page - 1L) * (query.pageSize ?: 0))
+            st.executeQuery().use { rs ->
+                buildSet {
+                    while (rs.next()) add(rs.getObject(1, UUID::class.java) to rs.getInt(2))
+                }
+            }
+        }
     }
 
     /** Reads published records strictly through P4's restricted `published_content_view` on the reader pool. */
@@ -62,7 +91,7 @@ class EditorialBindingReader(
         val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
         val slugFilter = if (!query.many) " AND published_slug = ?" else ""
         val sql =
-            "SELECT record_id, published_slug AS slug, public_payload_json::text AS payload " +
+            "SELECT record_id, published_slug AS slug, $publishedProjection " +
                 "FROM $publishedView " +
                 "WHERE site_id = ? AND record_type = ?$slugFilter " +
                 "ORDER BY published_slug ASC, record_id ASC LIMIT ? OFFSET ?"
@@ -154,8 +183,12 @@ class EditorialBindingReader(
         return try {
             db.prepareStatement(sql).use { st ->
                 configureStatementTimeout(st, ctx.deadlineNanos)
-                st.fetchSize = minOf(limit, STREAM_FETCH_SIZE)
+                val rawCap = 2L * ctx.query.maxSourceBytes.coerceAtMost(Int.MAX_VALUE / 2L)
+                val batch = maxOf(1L, 65_536L / maxOf(1L, rawCap)).toInt()
+                st.fetchSize = minOf(limit, STREAM_FETCH_SIZE, batch)
                 var i = 1
+                st.setLong(i++, rawCap)
+                st.setLong(i++, rawCap)
                 st.setObject(i++, ctx.query.siteId)
                 st.setString(i++, ctx.query.recordType)
                 if (!ctx.query.many) st.setString(i++, requireNotNull(ctx.query.slug) { "Detail read requires slug" })
@@ -184,6 +217,9 @@ class EditorialBindingReader(
             checkRowCardinality(query, count)
             verifyWorkingRowShapePin(rs, ctx)
             val remainingSource = query.maxSourceBytes - sourceBytes
+            if (rs.getBoolean("payload_over_cap")) {
+                return handleSourceBudgetExceeded(query, query.maxSourceBytes + 1L)
+            }
             val streamed = readCompactJsonWithinBudget(rs.getBinaryStream("payload"), remainingSource)
             if (streamed == null) {
                 return handleSourceBudgetExceeded(query, sourceBytes + remainingSource + 1L)

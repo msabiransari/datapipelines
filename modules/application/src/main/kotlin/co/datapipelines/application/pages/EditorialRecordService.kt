@@ -33,7 +33,6 @@ import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.pipeline.RequestLimits
 import co.datapipelines.typesystem.DatapipelinesException
-import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionSynchronizationManager
@@ -143,14 +142,15 @@ class EditorialRecordService(
         outside()
         val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
         authorize()
+        val wireDeadline = deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Create.fromWire(
                 rawUtf8 = rawUtf8,
                 idempotencyKey = idempotencyKey,
-                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
+                resolveShape = { ref -> settlement.localBounded(wireDeadline) { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
                 maxBytes = maxRequestBytes,
             )
-        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId)
+        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId, wireDeadline)
     }
 
     /** Byte-array convenience overload for [executeSessionCreateWire]. */
@@ -194,14 +194,15 @@ class EditorialRecordService(
         outside()
         val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
         authorize()
+        val wireDeadline = deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Replace.fromWire(
                 recordId = recordId,
                 rawUtf8 = rawUtf8,
-                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
+                resolveShape = { ref -> settlement.localBounded(wireDeadline) { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
                 maxBytes = maxRequestBytes,
             )
-        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId)
+        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId, wireDeadline)
     }
 
     /** Byte-array convenience overload for [executeSessionReplaceWire]. */
@@ -262,14 +263,15 @@ class EditorialRecordService(
         if (!actor.holds(EditorialCapability.EDIT)) {
             throw DatapipelinesException(EditorialSessionAuthority.AUTH_FORBIDDEN, "Actor lacks EDIT")
         }
+        val wireDeadline = deadlineNanos(deadlineMs)
         val cmd =
             RecordCommand.Create.fromWire(
                 rawUtf8 = rawUtf8,
                 idempotencyKey = idempotencyKey,
-                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, actor.workspaceId, ref) } },
+                resolveShape = { ref -> settlement.localBounded(wireDeadline) { db -> meta.resolveShapePinByRef(db, actor.workspaceId, ref) } },
                 maxBytes = maxRequestBytes,
             )
-        return executeAuthorized({ actor }, cmd, deadlineMs, hooks, operationId)
+        return executeAuthorized({ actor }, cmd, deadlineMs, hooks, operationId, wireDeadline)
     }
 
     /** Authorized operator summary listing from a read-only writer-pool snapshot (A3). */
@@ -380,9 +382,9 @@ class EditorialRecordService(
         deadlineMs: Long,
         hooks: EditorialHooks,
         operationId: UUID,
+        deadlineNanos: Long = settlement.deadlineNanos(deadlineMs),
     ): RecordMutationReceipt {
         EditorialValidation.enforceCommandBounds(command, maxRequestBytes)
-        val deadlineNanos = settlement.deadlineNanos(deadlineMs)
         val initialActor = authorize()
         val scope = ContinuityScope(continuity.installation, initialActor.workspaceId)
         while (true) {
@@ -419,7 +421,7 @@ class EditorialRecordService(
             }
             if (!visible) notFound("Record not found")
         }
-        prepareNewMutation(actor, command, binding)
+        prepareNewMutation(actor, command, binding, deadlineNanos)
         val reservation = settlement.tryReserveContentWrite(before, operationId, deadlineNanos, hooks) ?: return null
         return runReservedContentWrite(reservation, command, binding, authorize, deadlineNanos, deadlineMs, hooks)
     }
@@ -443,8 +445,9 @@ class EditorialRecordService(
         actor: ScopedActor,
         command: RecordCommand,
         binding: ContentStoreBinding,
+        deadlineNanos: Long,
     ): MutationPrep {
-        val prep = loadMutationPrep(actor, command)
+        val prep = loadMutationPrep(actor, command, deadlineNanos)
         preValidateBeforeReserve(command, prep, binding)
         return prep
     }
@@ -452,7 +455,7 @@ class EditorialRecordService(
     private fun loadMutationPrep(
         actor: ScopedActor,
         command: RecordCommand,
-        deadlineNanos: Long? = null,
+        deadlineNanos: Long,
     ): MutationPrep {
         val work: (Connection) -> MutationPrep = { db ->
             val activeShape = meta.loadActiveEditorShape(db, actor.workspaceId, actor.siteId, actor.recordType)
@@ -470,7 +473,7 @@ class EditorialRecordService(
                 }
             MutationPrep(activeShape, readers, shapes)
         }
-        return if (deadlineNanos == null) local(work) else settlement.localBounded(deadlineNanos, work)
+        return settlement.localBounded(deadlineNanos, work)
     }
 
     private fun reloadAuthoritativePrepUnderReservation(
@@ -562,7 +565,7 @@ class EditorialRecordService(
         val digest = EditorialValidation.canonicalCreateDigest(command.slug, submittedShape, validatedValues)
         hooks.beforeReplayDisclosure()
         authorize()
-        val siteStillActive = localOrNull { db -> meta.readSite(db, actor.workspaceId, actor.siteId) } != null
+        val siteStillActive = settlement.localBounded(deadlineNanos) { db -> meta.readSite(db, actor.workspaceId, actor.siteId) != null }
         if (!siteStillActive) notFound("Site not found")
         if (existing.commandDigest != digest) {
             settlement.contentConflict("Idempotency-Key reused with a different body")
@@ -636,7 +639,7 @@ class EditorialRecordService(
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
         settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
-            requireDisclosureAuthority(authorize)
+            requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         }?.let { return it }
         var outcome: RecordService.ExecutionOutcome? = null
         var admittedActor: ScopedActor? = null
@@ -671,7 +674,7 @@ class EditorialRecordService(
             } catch (replay: ConcurrentReplaySignal) {
                 settlement.settleCancellation(reservation, binding, deadlineNanos, hooks)
                 val actor = checkNotNull(admittedActor)
-                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId, actor.siteId, hooks)
+                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId, actor.siteId, deadlineNanos, hooks)
             } catch (busy: ContentStoreBusyException) {
                 throw busy
             } catch (refusal: DatapipelinesException) {
@@ -683,7 +686,7 @@ class EditorialRecordService(
             settlement.contentConflict("Record write reservation was cancelled")
         }
         settlement.finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = false)
-        requireDisclosureAuthority(authorize)
+        requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         val applied = outcome as? RecordService.ExecutionOutcome.Applied
         return applied?.receipt
             ?: settlement.readBackAppliedReceipt(binding, contentReceipt, deadlineNanos)
@@ -701,7 +704,7 @@ class EditorialRecordService(
     ): RecordMutationReceipt {
         if (refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) {
             settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
-                requireDisclosureAuthority(authorize)
+                requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
             }?.let { return it }
             throw refusal
         }
@@ -709,9 +712,10 @@ class EditorialRecordService(
         throw refusal
     }
 
-    private fun requireDisclosureAuthority(authorize: () -> ScopedActor) {
+    private fun requireDisclosureAuthority(authorize: () -> ScopedActor, deadline: Long, budgetMs: Long) {
         val actor = authorize()
-        if (localOrNull { db -> meta.readSite(db, actor.workspaceId, actor.siteId) } == null) notFound("Site not found")
+        val probe = if (deadline <= System.nanoTime()) deadlineNanos(minOf(250L, budgetMs)) else deadline
+        settlement.localBounded(probe) { db -> meta.readSite(db, actor.workspaceId, actor.siteId) ?: notFound("Site not found") }
     }
 
     private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
@@ -728,11 +732,12 @@ class EditorialRecordService(
         authorize: () -> ScopedActor,
         workspaceId: UUID,
         siteId: UUID,
+        deadlineNanos: Long,
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.beforeReplayDisclosure()
         authorize()
-        val siteStillActive = localOrNull { db -> meta.readSite(db, workspaceId, siteId) } != null
+        val siteStillActive = settlement.localBounded(deadlineNanos) { db -> meta.readSite(db, workspaceId, siteId) != null }
         if (!siteStillActive) notFound("Site not found")
         if (replay.existing.commandDigest != replay.submittedDigest) {
             settlement.contentConflict("Idempotency-Key reused with a different body")
@@ -756,11 +761,6 @@ class EditorialRecordService(
     private fun deadlineNanos(deadlineMs: Long): Long = settlement.deadlineNanos(deadlineMs)
 
     private fun notFound(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, message)
-
-    private fun <T : Any> local(work: (Connection) -> T): T =
-        checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
-
-    private fun <T> localOrNull(work: (Connection) -> T?): T? = transaction.execute { jdbc.execute(ConnectionCallback(work)) }
 
     private fun outside() {
         check(!TransactionSynchronizationManager.isActualTransactionActive())

@@ -929,21 +929,18 @@ class EditorialApplicationPostgresTest {
         val schema = store.tuple.target.server.schema
         val recTbl = ContentStoreContract.qualified(schema, "content_records")
         val pubTbl = ContentStoreContract.qualified(schema, "published_content_records")
-        DriverManager
-            .getConnection(
-                SharedPostgres.postgres.jdbcUrl,
-                SharedPostgres.postgres.username,
-                SharedPostgres.postgres.password,
-            ).use { ext ->
-                ext.autoCommit = false
-                ext.createStatement().use {
-                    it.execute("LOCK TABLE $recTbl IN ACCESS EXCLUSIVE MODE")
-                    it.execute("LOCK TABLE $pubTbl IN ACCESS EXCLUSIVE MODE")
-                }
+        for (lock in listOf("$recTbl, $pubTbl", "sites", "shape_versions")) {
+            val owner = if (lock == "sites" || lock == "shape_versions") env.owner else SharedPostgres.ownerJdbc
+            checkNotNull(owner.dataSource).connection.use { ext ->
+                    ext.autoCommit = false
+                    ext.createStatement().use { it.execute("SET LOCAL lock_timeout = '1500ms'") }
+                    ext.createStatement().use { it.execute("LOCK TABLE $lock IN ACCESS EXCLUSIVE MODE") }
                 try {
-                    shouldThrow<DatapipelinesException> {
-                        h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
-                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    if (lock != "shape_versions") {
+                        shouldThrow<DatapipelinesException> {
+                            h.editorial.listOperator(author, env.workspace, siteId, "faq", deadlineMs = 100L)
+                        }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                    }
                     shouldThrow<DatapipelinesException> {
                         h.editorial.getOperator(author, env.workspace, siteId, "faq", pubRec.id, deadlineMs = 100L)
                     }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
@@ -970,6 +967,7 @@ class EditorialApplicationPostgresTest {
                     ext.rollback()
                 }
             }
+        }
         // After releasing external table locks, all 5 read paths succeed cleanly.
         h.editorial
             .listOperator(author, env.workspace, siteId, "faq")
