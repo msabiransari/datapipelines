@@ -1,5 +1,6 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
 import java.nio.file.Path
@@ -103,6 +104,7 @@ internal class StoreEndpoint(
     val writerRef = raw.optionalReference("writer_secret_ref")
     val replication = raw.optionalReference("replication_secret_ref")
     val settlement = raw["settlement_version"]
+    val selection: SettlementPackage get() = if (settlement == 1L) SettlementPackage.V1 else SettlementPackage.ORDINARY
 
     init {
         raw.closed(SERVER + setOf("reader_role", "writer_role"), STORE_OPTIONAL)

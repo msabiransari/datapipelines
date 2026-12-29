@@ -3,6 +3,15 @@ package co.datapipelines.pages.witness
 import java.time.Instant
 import java.util.UUID
 
+/** What a registry written before selections existed still proves. Only a confirmed conversion turns it into a record. */
+class LegacyRegistry internal constructor(
+    val generation: Long,
+    val installation: UUID,
+    val phase: EnrollmentPhase,
+    val witness: WitnessLocation,
+    val reservations: Set<BindingTuple>,
+)
+
 /** The custody registry is read before opening a target. No credential may appear in the header. */
 object RegistryCodec {
     fun decode(input: ByteArray): EnrollmentRecord {
@@ -58,22 +67,51 @@ object RegistryCodec {
         return decode(WitnessCoordinates.encode(next))
     }
 
-    fun encode(record: EnrollmentRecord): ByteArray =
-        WitnessCoordinates.encode(
-            mapOf(
-                "format" to FORMAT,
-                "generation" to record.generation,
-                "installation_id" to record.installation.toString(),
-                "state" to record.phase.name.lowercase(),
-                "mixed_routing" to record.mixedRouting,
-                "witness_target" to WitnessCoordinates.fields(record.witness),
-                "reservations" to
-                    record.bindings.entries
-                        .sortedBy { it.key.bindingId }
-                        .map { encodeBinding(it.key, it.value) },
-                "retirements" to record.history.map(::retirementFields),
-            ),
+    fun encode(record: EnrollmentRecord): ByteArray = WitnessCoordinates.encode(fields(record))
+
+    /** The closed format-2 object itself, for a custody document that embeds a complete successor. */
+    fun fields(record: EnrollmentRecord): Map<String, Any?> =
+        mapOf(
+            "format" to FORMAT,
+            "generation" to record.generation,
+            "installation_id" to record.installation.toString(),
+            "state" to record.phase.name.lowercase(),
+            "mixed_routing" to record.mixedRouting,
+            "witness_target" to WitnessCoordinates.fields(record.witness),
+            "reservations" to
+                record.bindings.entries
+                    .sortedBy { it.key.bindingId }
+                    .map { encodeBinding(it.key, it.value) },
+            "retirements" to record.history.map(::retirementFields),
         )
+
+    /** The four-field identity object, without a selection. */
+    fun tupleFields(tuple: BindingTuple): Map<String, Any?> = encodeBinding(tuple, SettlementPackage.HISTORICAL_UNKNOWN)
+
+    fun tuple(fields: Map<*, *>): BindingTuple {
+        require(fields.keys == BASE)
+        return decodeBinding(fields).first
+    }
+
+    /** Identities of a format-1 registry, or null for any other format. It carries no selection a caller could act on. */
+    internal fun legacy(input: ByteArray): LegacyRegistry? {
+        val root = WitnessCoordinates.document(input)
+        if (root["format"] != 1L) return null
+        require(root.keys == KEYS)
+        val reservations =
+            root.array("reservations").map {
+                require(it.keys == BASE)
+                decodeBinding(it).first
+            }
+        require(reservations.distinctBy { it.bindingId }.size == reservations.size)
+        return LegacyRegistry(
+            root.number("generation"),
+            root.uuid("installation_id"),
+            requireNotNull(EnrollmentPhase.entries.singleOrNull { it.name.lowercase() == root["state"] }),
+            WitnessCoordinates.location(root.objectAt("witness_target")),
+            reservations.toSet(),
+        )
+    }
 
     private fun decodeBinding(fields: Map<*, *>): Pair<BindingTuple, SettlementPackage> {
         require(fields.keys == BASE || fields.keys == BASE + "settlement_version")

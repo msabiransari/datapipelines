@@ -5,6 +5,7 @@ import co.datapipelines.pages.witness.CustodyFile
 import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.LegacyRegistry
 import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
@@ -37,6 +38,7 @@ internal class StoreOperator(
             require(action.installation == profile.installation)
             return retire()
         }
+        if (action is StoreAction.Migrate) legacyRegistry()?.let { return convertAndMigrate(it, args) }
         val record = existing()
         if (action is StoreAction.Enroll) return enroll(record)
         if (record == null) {
@@ -68,7 +70,11 @@ internal class StoreOperator(
             }
 
             is StoreAction.Successor -> {
-                verifyActive(record)
+                if (action is StoreAction.Migrate && MigrationCustody(registry).recovers(action.binding)) {
+                    verifyRecoverable(record)
+                } else {
+                    verifyActive(record)
+                }
                 performSuccessor(record, args)
             }
 
@@ -88,8 +94,7 @@ internal class StoreOperator(
             output =
                 when (cmd) {
                     is StoreAction.Migrate -> {
-                        MigrateCommand(profile, authority, backend, environment, registry, ::publish)
-                            .execute(cmd, record, logins)
+                        migrateCommand().execute(cmd, record, logins)
                     }
 
                     is StoreAction.Backup -> {
@@ -104,6 +109,52 @@ internal class StoreOperator(
                 }
         }.dispatch(args, profile, current)
         return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun migrateCommand() =
+        MigrateCommand(profile, authority, backend, environment, registry, publishPeers = ::publish)
+
+    /** A format-1 registry admits nothing but the custodian-approved conversion. Every other command stays held. */
+    private fun legacyRegistry(): LegacyRegistry? {
+        val expected = authority.registry ?: return null
+        if (Files.notExists(registry, NOFOLLOW_LINKS)) return null
+        return try {
+            RegistryReader.legacy(registry, expected)
+        } catch (_: Exception) {
+            throw StoreRefusal(StoreFailure.HOLD)
+        }
+    }
+
+    private fun convertAndMigrate(
+        legacy: LegacyRegistry,
+        args: Array<String>,
+    ): String {
+        requireHistory(legacy.installation == profile.installation && legacy.witness == profile.witness.location)
+        requireHistory(legacy.phase == EnrollmentPhase.ACTIVE && verifyLegacyDistribution())
+        var output: String? = null
+        SuccessorDispatch(mounts) { cmd, logins ->
+            output = migrateCommand().executeLegacy(cmd as StoreAction.Migrate, legacy, logins, mounts)
+        }.dispatch(args, profile, legacy.reservations.filterTo(mutableSetOf()) { it.installationId == profile.installation })
+        return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun verifyLegacyDistribution(): Boolean {
+        val expected = authority.registry ?: return false
+        val bytes = currentBytes()
+        return verifiedOrFalse {
+            backend.verifiedEnrollment(authority)
+            authority.peers.forEach { peer ->
+                requireHistory(Files.isRegularFile(peer, NOFOLLOW_LINKS) && !Files.isSameFile(registry, peer))
+                requireHistory(Files.newInputStream(peer, NOFOLLOW_LINKS).use { it.readNBytes(MAX_RECORD + 1) }.contentEquals(bytes))
+                verifyReceipt(peer, expected)
+            }
+        }
+    }
+
+    /** An accepted selection change may have been published without reaching every peer. Recovery finishes that itself. */
+    private fun verifyRecoverable(record: EnrollmentRecord) {
+        requireHistory(authority.registry != null && record.phase == EnrollmentPhase.ACTIVE)
+        requireHistory(verifiedOrFalse { backend.verifiedEnrollment(authority) })
     }
 
     private fun probeBoundContentMarker(
@@ -196,13 +247,18 @@ internal class StoreOperator(
     }
 
     private fun verifyDistribution(expected: RegistryPin): Boolean =
-        try {
+        verifiedOrFalse {
             backend.verifiedEnrollment(authority)
             authority.peers.forEach {
                 requireHistory(Files.isRegularFile(it, NOFOLLOW_LINKS) && !Files.isSameFile(registry, it))
                 RegistryReader.verified(it, expected)
                 verifyReceipt(it, expected)
             }
+        }
+
+    private fun verifiedOrFalse(verify: () -> Unit): Boolean =
+        try {
+            verify()
             true
         } catch (_: IllegalStateException) {
             false

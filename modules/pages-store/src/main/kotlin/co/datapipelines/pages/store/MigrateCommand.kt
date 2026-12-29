@@ -4,13 +4,14 @@ import co.datapipelines.pages.ContentStoreContract
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.BindingTuple
 import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.LegacyRegistry
 import co.datapipelines.pages.witness.PhysicalTarget
 import co.datapipelines.pages.witness.RegisteredMigrationPin
 import co.datapipelines.pages.witness.RegistryPin
+import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
-import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.SQLException
@@ -27,8 +28,48 @@ internal class MigrateCommand(
     private val backend: DeploymentWitness,
     private val environment: Map<String, String>,
     private val registry: Path,
+    private val registryPin: RegistryPin? = authority.registry,
+    private val sessions: SourceSessions = SourceSessions(),
     private val publishPeers: (RegistryPin) -> List<Path>,
 ) {
+    /**
+     * A format-1 registry is converted under custodian consent before either form runs. The converted registry then
+     * carries the selection this command needs, so the ordinary path continues under the new pin.
+     */
+    fun executeLegacy(
+        action: StoreAction.Migrate,
+        legacy: LegacyRegistry,
+        logins: Map<String, DatabaseLogin>,
+        mounts: MountedCredentials,
+    ): String {
+        val pin = registryPin ?: throw StoreRefusal(StoreFailure.HOLD)
+        val (endpoint, tuple) = legacyTarget(action, legacy, requireNotNull(logins["migrator"]))
+        if (endpoint.selection == SettlementPackage.V1 && action.target == null) preflightSettlementV1()
+        val conversion = RegistryConversion(profile, mounts, backend, registry, sessions) { publishPeers(it) }
+        val converted = conversion.convert(legacy, pin, tuple, endpoint.selection)
+        return MigrateCommand(profile, authority, backend, environment, registry, converted, sessions, publishPeers)
+            .execute(action, RegistryReader.verified(registry, converted), logins)
+    }
+
+    /** The reserved tuple of the named binding, or the live identity of a virgin target that has no reservation yet. */
+    private fun legacyTarget(
+        action: StoreAction.Migrate,
+        legacy: LegacyRegistry,
+        migrator: DatabaseLogin,
+    ): Pair<StoreEndpoint, BindingTuple> {
+        val reserved = legacy.reservations.singleOrNull { it.bindingId == action.binding }
+        if (action.target == null || action.workspace == null) {
+            val tuple = requirePresent(reserved?.takeIf { it.installationId == profile.installation }, StoreFailure.CONFLICT)
+            val endpoint = profile.targets.values.singleOrNull { it.database == tuple.target.server }
+            return requirePresent(endpoint, StoreFailure.UNAVAILABLE) to tuple
+        }
+        val endpoint = requirePresent(profile.targets[action.target], StoreFailure.UNAVAILABLE)
+        val identity = PhysicalTarget(endpoint.database, readLiveSystemIdentifier(endpoint.database, migrator))
+        val tuple = BindingTuple(profile.installation, action.workspace, action.binding, identity)
+        requireStore(reserved == null || reserved == tuple, StoreFailure.CONFLICT)
+        return endpoint to tuple
+    }
+
     fun execute(
         action: StoreAction.Migrate,
         record: EnrollmentRecord,
@@ -66,7 +107,7 @@ internal class MigrateCommand(
                 bindingId = action.binding,
                 target = PhysicalTarget(endpoint.database, sysId),
             )
-        val desiredSelection = if (endpoint.settlement == 1L) SettlementPackage.V1 else SettlementPackage.ORDINARY
+        val desiredSelection = endpoint.selection
         reserveVirginBinding(record, candidateTuple, desiredSelection, sysId, endpoint.database)
         applyOrVerifyVirginContentSchema(endpoint, workspaceId, action.binding, migrator, sqlBundle)
         verifyRoleProbes(endpoint, sysId, workspaceId, action.binding, sqlBundle.checksum, reader, writer)
@@ -90,11 +131,11 @@ internal class MigrateCommand(
         sysId: String,
         database: WitnessLocation.Postgres,
     ) {
-        val existingExact = record.bindings.entries.firstOrNull { it.key == candidateTuple }
-        if (existingExact != null) {
-            requireStore(existingExact.value == desiredSelection, StoreFailure.CONFLICT)
-            return
+        val reserved = candidateTuple in record.bindings
+        if (reserved || MigrationCustody(registry).recovers(candidateTuple.bindingId)) {
+            settleSelection(record, candidateTuple, desiredSelection)
         }
+        if (reserved) return
         val bindingCollision = record.bindings.keys.any { it.bindingId == candidateTuple.bindingId }
         val physicalCollision =
             record.bindings.keys.any {
@@ -103,7 +144,7 @@ internal class MigrateCommand(
                     it.target.server.schema == database.schema
             }
         requireStore(!bindingCollision && !physicalCollision, StoreFailure.CONFLICT)
-        val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
+        val expectedPin = registryPin ?: throw StoreRefusal(StoreFailure.HOLD)
         val updated = MigrationCustody.addReservation(record, candidateTuple, desiredSelection)
         val nextPin = MigrationCustody.publishDirect(registry, expectedPin, updated)
         publishPeers(nextPin)
@@ -124,19 +165,16 @@ internal class MigrateCommand(
         val endpoint =
             profile.targets.values.singleOrNull { it.database == tuple.target.server }
                 ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
-        val desiredSelection = if (endpoint.settlement == 1L) SettlementPackage.V1 else SettlementPackage.ORDINARY
+        val desiredSelection = endpoint.selection
 
         if (desiredSelection == SettlementPackage.V1) {
             preflightSettlementV1()
         }
-        if (desiredSelection != entry.value) {
-            confirmSelectionChange(record, tuple, desiredSelection)
-        }
-
         val sqlBundle = loadVerifiedContentSql()
         val liveSysId = readLiveSystemIdentifier(endpoint.database, migrator)
         requireStore(liveSysId == tuple.target.systemIdentifier, StoreFailure.HOLD)
         verifyExistingContentSchema(endpoint, tuple, migrator, sqlBundle)
+        settleSelection(record, tuple, desiredSelection)
         verifyRoleProbes(endpoint, liveSysId, tuple.workspaceId, tuple.bindingId, sqlBundle.checksum, reader, writer)
 
         val pinAppended =
@@ -182,21 +220,22 @@ internal class MigrateCommand(
         }
     }
 
-    private fun confirmSelectionChange(
+    private fun settleSelection(
         record: EnrollmentRecord,
         tuple: BindingTuple,
         desiredSelection: SettlementPackage,
     ) {
-        val expectedPin = authority.registry ?: throw StoreRefusal(StoreFailure.HOLD)
-        val replacement = MigrationCustody.updateSelection(record, tuple, desiredSelection)
-        MigrationCustody(registry).authorizeOrPublish(
-            currentPin = expectedPin,
-            replacement = replacement,
-            affectedBinding = tuple.bindingId,
-            conversion = false,
-            publishAuthority = { pin, next -> MigrationCustody.publishConfirmedSelection(registry, pin, next) },
-            distributePeers = { pin -> publishPeers(pin) },
-        )
+        val pin = registryPin ?: throw StoreRefusal(StoreFailure.HOLD)
+        val authority =
+            MigrationAuthority(
+                pin = pin,
+                selections = record.bindings,
+                legacy = false,
+                successor = { MigrationCustody.updateSelection(record, tuple, desiredSelection) },
+                publish = { MigrationCustody.publishConfirmedSelection(registry, pin, it) },
+                distribute = { publishPeers(it) },
+            )
+        MigrationCustody(registry).settle(authority, tuple, desiredSelection)
     }
 
     private fun installAndPinSettlementV1(
@@ -249,7 +288,7 @@ internal class MigrateCommand(
         migrator: DatabaseLogin,
         f02: VerifiedSql,
     ) {
-        openConnection(database, migrator).use { db ->
+        sessions.open(database, migrator).use { db ->
             executeSettlementDdlTx(db, f02)
         }
     }
@@ -275,7 +314,7 @@ internal class MigrateCommand(
         database: WitnessLocation.Postgres,
         writer: DatabaseLogin,
     ): Pair<String, Int> =
-        openConnection(database, writer).use { db ->
+        sessions.open(database, writer).use { db ->
             val members = queryRuntimeRoleMembers(db)
             requireStore(members == listOf(writer.username), StoreFailure.HOLD)
             querySettlementContract(db)
@@ -309,7 +348,7 @@ internal class MigrateCommand(
         migrator: DatabaseLogin,
         sqlBundle: VerifiedSql,
     ) {
-        openConnection(endpoint.database, migrator).use { db ->
+        sessions.open(endpoint.database, migrator).use { db ->
             executeVirginSchemaTx(db, endpoint, workspaceId, bindingId, sqlBundle)
         }
     }
@@ -398,7 +437,7 @@ internal class MigrateCommand(
     ) {
         val q = quoteIdent(endpoint.database.schema)
         val sql = "SELECT workspace_id, binding_id, schema_version, checksum FROM $q.content_store_state"
-        openConnection(endpoint.database, migrator).use { db ->
+        sessions.open(endpoint.database, migrator).use { db ->
             verifyExistingStateRow(db, sql, tuple, sqlBundle.checksum)
         }
     }
@@ -433,10 +472,10 @@ internal class MigrateCommand(
         writer: DatabaseLogin,
     ) {
         val q = quoteIdent(endpoint.database.schema)
-        openConnection(endpoint.database, reader).use { db ->
+        sessions.open(endpoint.database, reader).use { db ->
             verifyReaderProbe(db, q, expectedSysId, workspaceId, bindingId, expectedChecksum)
         }
-        openConnection(endpoint.database, writer).use { db ->
+        sessions.open(endpoint.database, writer).use { db ->
             requireStore(querySingleText(db, "SELECT $q.system_identifier()") == expectedSysId, StoreFailure.HOLD)
         }
     }
@@ -473,7 +512,7 @@ internal class MigrateCommand(
         target: WitnessLocation.Postgres,
         login: DatabaseLogin,
     ): String =
-        openConnection(target, login).use { db ->
+        sessions.open(target, login).use { db ->
             querySingleText(db, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
         }
 
@@ -487,22 +526,6 @@ internal class MigrateCommand(
                 rs.getString(1)
             }
         }
-
-    private fun openConnection(
-        target: WitnessLocation.Postgres,
-        login: DatabaseLogin,
-    ): Connection =
-        PGSimpleDataSource()
-            .apply {
-                serverNames = arrayOf(target.host)
-                portNumbers = intArrayOf(target.port)
-                databaseName = target.database
-                user = login.username
-                password = login.password
-                targetServerType = "primary"
-                connectTimeout = TIMEOUT_SECONDS
-                socketTimeout = TIMEOUT_SECONDS
-            }.connection
 
     private data class VerifiedSql(
         val installSql: String,
@@ -560,9 +583,5 @@ internal class MigrateCommand(
         failure: StoreFailure,
     ) {
         if (!condition) throw StoreRefusal(failure)
-    }
-
-    private companion object {
-        const val TIMEOUT_SECONDS = 5
     }
 }

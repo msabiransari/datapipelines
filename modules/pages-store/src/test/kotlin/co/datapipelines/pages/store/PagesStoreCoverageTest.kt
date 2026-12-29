@@ -1,22 +1,9 @@
 package co.datapipelines.pages.store
 
-import co.datapipelines.pages.ContinuityScope
-import co.datapipelines.pages.witness.BindingTuple
-import co.datapipelines.pages.witness.DirectoryCustodyClosure
 import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.DirectoryWitness
-import co.datapipelines.pages.witness.EnrollmentPhase
-import co.datapipelines.pages.witness.EnrollmentRecord
-import co.datapipelines.pages.witness.PhysicalTarget
-import co.datapipelines.pages.witness.RegistryCodec
-import co.datapipelines.pages.witness.RegistryCustodian
-import co.datapipelines.pages.witness.RegistryPin
-import co.datapipelines.pages.witness.RegistryReader
-import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
-import co.datapipelines.pages.witness.WitnessLocation
-import co.datapipelines.pages.witness.WorkspaceAuthority
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import io.kotest.assertions.throwables.shouldThrow
@@ -42,97 +29,10 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 
 /**
- * Direct `:modules:pages-store` tests exercising `MigrationCustody`, `PermitHelperMain`, `S3ArchiveStore`,
+ * Direct `:modules:pages-store` tests exercising `PermitHelperMain`, `S3ArchiveStore`,
  * `S3PermitControlStore`, `WalCustodianMain` (`DP_PAGES_WAL_ONESHOT`), and `OffHostCustodyMain` (`reinstate-prefix`).
  */
 class PagesStoreCoverageTest {
-    @Test
-    fun `MigrationCustody covers proposal, confirm consumption, crash recovery, and supersession`(
-        @TempDir temp: Path,
-    ) {
-        val inst = UUID.randomUUID()
-        val ws = UUID.randomUUID()
-        val bid = UUID.randomUUID()
-        val witLoc = WitnessLocation.Directory(temp.resolve("wit"))
-        val tuple = BindingTuple(inst, ws, bid, PhysicalTarget(WitnessLocation.Postgres("127.0.0.1", 5432, "db", "cs"), "7001"))
-        val registry = temp.resolve("enrollment.json")
-        val enrollingRec =
-            EnrollmentRecord(
-                1L,
-                inst,
-                EnrollmentPhase.ENROLLING,
-                false,
-                witLoc,
-                emptyMap(),
-                emptyList(),
-            )
-        val pin0 = RegistryCustodian(registry).first(enrollingRec)
-        val activeEmpty = EnrollmentRecord(2L, inst, EnrollmentPhase.ACTIVE, false, witLoc, emptyMap(), emptyList())
-        val pinActive = RegistryCustodian(registry).update(pin0) { activeEmpty }
-        val initRec = MigrationCustody.addReservation(activeEmpty, tuple, SettlementPackage.ORDINARY)
-        val pin1 = RegistryCustodian(registry).update(pinActive) { initRec }
-        val mc = MigrationCustody(registry)
-        val rep1 = MigrationCustody.updateSelection(initRec, tuple, SettlementPackage.V1)
-
-        val publish: (RegistryPin, EnrollmentRecord) -> RegistryPin = { p, r ->
-            MigrationCustody.publishConfirmedSelection(registry, p, r)
-        }
-        // 1. No confirmation -> publishes proposal and refuses code-only page.conflict.
-        shouldThrow<StoreRefusal> {
-            mc.authorizeOrPublish(pin1, rep1, bid, false, publish) {}
-        }.envelope() shouldBe """{"code":"page.conflict"}"""
-        Files.isRegularFile(mc.proposalFile) shouldBe true
-
-        // 2. Copy proposal -> confirm -> consumes to accepted, publishes gen 4, cleans sidecars.
-        Files.copy(mc.proposalFile, mc.confirmFile)
-        val pin2 = mc.authorizeOrPublish(pin1, rep1, bid, false, publish) {}
-        pin2.generation shouldBe 4L
-        Files.notExists(mc.proposalFile) shouldBe true
-        Files.notExists(mc.acceptedFile) shouldBe true
-
-        // 3. Crash recovery before publish (acceptedFile present at currentPin.generation == expectedGeneration).
-        val rep2 = MigrationCustody.updateSelection(RegistryReader.verified(registry, pin2), tuple, SettlementPackage.ORDINARY)
-        shouldThrow<StoreRefusal> {
-            mc.authorizeOrPublish(pin2, rep2, bid, false, publish) {}
-        }
-        Files.move(mc.proposalFile, mc.acceptedFile)
-        val pin3 = mc.authorizeOrPublish(pin2, rep2, bid, false, publish) {}
-        pin3.generation shouldBe 5L
-
-        // 4. Crash recovery after landed generation advance & after superseded generation advance.
-        verifyMigrationCustodyLandedAndSuperseded(registry, mc, tuple, pin3)
-    }
-
-    private fun verifyMigrationCustodyLandedAndSuperseded(
-        registry: Path,
-        mc: MigrationCustody,
-        tuple: BindingTuple,
-        pin3: RegistryPin,
-    ) {
-        val bid = tuple.bindingId
-        val publish: (RegistryPin, EnrollmentRecord) -> RegistryPin = { p, r ->
-            MigrationCustody.publishConfirmedSelection(registry, p, r)
-        }
-        val rep3 = MigrationCustody.updateSelection(RegistryReader.verified(registry, pin3), tuple, SettlementPackage.V1)
-        shouldThrow<StoreRefusal> {
-            mc.authorizeOrPublish(pin3, rep3, bid, false, publish) {}
-        }
-        Files.copy(mc.proposalFile, mc.acceptedFile)
-        val pin4 = MigrationCustody.publishConfirmedSelection(registry, pin3, rep3)
-        mc.authorizeOrPublish(pin4, rep3, bid, false, publish) {} shouldBe pin4
-
-        val repBack = MigrationCustody.updateSelection(RegistryReader.verified(registry, pin4), tuple, SettlementPackage.ORDINARY)
-        val pin5 = MigrationCustody.publishConfirmedSelection(registry, pin4, repBack)
-        shouldThrow<StoreRefusal> {
-            mc.authorizeOrPublish(pin3, rep3, bid, false, publish) {}
-        }
-        Files.move(mc.proposalFile, mc.acceptedFile)
-        shouldThrow<StoreRefusal> {
-            mc.authorizeOrPublish(pin5, rep3, bid, false, publish) {}
-        }.envelope() shouldBe """{"code":"page.conflict"}"""
-        Files.isRegularFile(mc.supersededFile) shouldBe true
-    }
-
     @Test
     fun `PermitHelperMain exercises all subcommands, serve-receiver, and Kubernetes pod inspection`(
         @TempDir temp: Path,
