@@ -48,8 +48,8 @@ class PagesRecoverySweep(
     private val minimumAge: Duration,
     private val batch: Int = DEFAULT_BATCH,
     private val clock: () -> Long = System::nanoTime,
-    private val boundRecovery: ((WorkspaceReservation) -> Unit)? = null,
-    private val recoveryDeadlineMs: Long? = null,
+    private val boundRecovery: ((WorkspaceReservation, Long) -> Unit)? = null,
+    private val recoveryDeadlineMs: Long = WorkspaceSettlement.DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val continuity: WorkspaceContinuity? = compatibility.continuity
     private val settlement =
@@ -113,14 +113,19 @@ class PagesRecoverySweep(
      */
     fun recoverReservation(
         reservation: WorkspaceReservation,
-        deadlineMs: Long? = recoveryDeadlineMs,
+        deadlineMs: Long = recoveryDeadlineMs,
     ) {
         val coordinator = checkNotNull(settlement) { "Recovery sweep requires an enrolled installation" }
+        recoverAt(coordinator, reservation, deadlineMs)
+    }
+
+    private fun recoverAt(coordinator: WorkspaceSettlement, reservation: WorkspaceReservation, budgetMs: Long) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMs.coerceAtLeast(1L))
         val recoverBound = boundRecovery
         if (recoverBound != null && isContentOwned(reservation)) {
-            recoverBound(reservation)
+            recoverBound(reservation, deadline)
         } else {
-            coordinator.recover(reservation, deadlineMs)
+            coordinator.recover(reservation, deadline, budgetMs)
         }
     }
 
@@ -135,13 +140,8 @@ class PagesRecoverySweep(
         return when (prefix.state) {
             WorkspacePrefix.State.PENDING -> {
                 val pending = checkNotNull(reservation)
-                val recoverBound = boundRecovery
                 aged(workspace, Sight.Pending(pending.pendingHead), now) {
-                    if (recoverBound != null && isContentOwned(pending)) {
-                        recoverBound(pending)
-                    } else {
-                        coordinator.recover(pending)
-                    }
+                    recoverAt(coordinator, pending, recoveryDeadlineMs)
                 }
             }
 

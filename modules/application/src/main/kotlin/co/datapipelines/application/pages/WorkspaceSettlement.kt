@@ -29,7 +29,7 @@ class WorkspaceSettlement(
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
     private val boundPeer: BoundPeerSettlement? = null,
-    private val defaultRecoveryDeadlineMs: Long? = null,
+    private val defaultRecoveryDeadlineMs: Long = DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val local =
         object : LocalTransactions {
@@ -131,22 +131,13 @@ class WorkspaceSettlement(
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
     fun recover(
         reservation: WorkspaceReservation,
-        deadlineMs: Long? = defaultRecoveryDeadlineMs,
+        deadlineNanos: Long = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(defaultRecoveryDeadlineMs),
+        requestedBudgetMs: Long = defaultRecoveryDeadlineMs,
     ): WorkspaceReceipt {
         outside()
-        val deadlineNanos =
-            deadlineMs?.let {
-                System.nanoTime() +
-                    java.util.concurrent.TimeUnit.MILLISECONDS
-                        .toNanos(it.coerceAtLeast(1L))
-            } ?: Long.MAX_VALUE
         val fence = pending(reservation).deployment.fence
         val observed =
-            if (deadlineMs == null) {
-                local { db -> WorkspaceJournal(db).recover(reservation, fence) }
-            } else {
-                localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, fence) }
-            }
+            localBounded(deadlineNanos, requestedBudgetMs) { db -> WorkspaceJournal(db).recover(reservation, fence) }
         return finish(reservation, observed, deadlineNanos)
     }
 
@@ -337,6 +328,7 @@ class WorkspaceSettlement(
     @Suppress("TooGenericExceptionCaught")
     private fun <T : Any> localBounded(
         deadlineNanos: Long,
+        requestedBudgetMs: Long,
         work: (Connection) -> T,
     ): T =
         try {
@@ -345,8 +337,12 @@ class WorkspaceSettlement(
                     java.util.concurrent.TimeUnit.NANOSECONDS
                         .toMillis(deadlineNanos - System.nanoTime())
                 if (left <= 0L) throw unavailable()
-                EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
-                work(db)
+                val outerMs =
+                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)?.queryTimeout?.takeIf { it > 0 }?.times(1_000L)
+                if (outerMs == null || requestedBudgetMs < outerMs) {
+                    EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
+                }
+                work(db).also { if (System.nanoTime() >= deadlineNanos) throw unavailable() }
             }
         } catch (failure: Exception) {
             if (EditorialSqlDeadlines.isPgTimeout(failure)) throw unavailable()

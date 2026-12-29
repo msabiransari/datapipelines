@@ -59,6 +59,7 @@ data class EditorialHooks(
     val afterWitnessReady: (WorkspaceReservation) -> Unit = {},
     val afterOwningCancelCommit: (WorkspaceReservation) -> Unit = {},
     val afterPeerCancelCommit: (WorkspaceReservation) -> Unit = {},
+    val beforeContentReservation: () -> Unit = {},
     val beforeOperatorDisclosure: () -> Unit = {},
     val beforeReplayDisclosure: () -> Unit = {},
     val beforePublicDisclosure: () -> Unit = {},
@@ -422,6 +423,7 @@ class EditorialRecordService(
             if (!visible) notFound("Record not found")
         }
         prepareNewMutation(actor, command, binding, deadlineNanos)
+        hooks.beforeContentReservation()
         val reservation = settlement.tryReserveContentWrite(before, operationId, deadlineNanos, hooks) ?: return null
         return runReservedContentWrite(reservation, command, binding, authorize, deadlineNanos, deadlineMs, hooks)
     }
@@ -638,7 +640,7 @@ class EditorialRecordService(
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
-        settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
+        settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
             requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         }?.let { return it }
         var outcome: RecordService.ExecutionOutcome? = null
@@ -678,7 +680,7 @@ class EditorialRecordService(
             } catch (busy: ContentStoreBusyException) {
                 throw busy
             } catch (refusal: DatapipelinesException) {
-                return handleWriteRefusal(refusal, reservation, binding, deadlineNanos, originalDeadlineMs, hooks, authorize)
+                return handleWriteRefusal(refusal, reservation, binding, deadlineNanos, originalDeadlineMs, hooks, authorize, command)
             }
         hooks.afterContentCommit(reservation)
         if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
@@ -689,7 +691,7 @@ class EditorialRecordService(
         requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
         val applied = outcome as? RecordService.ExecutionOutcome.Applied
         return applied?.receipt
-            ?: settlement.readBackAppliedReceipt(binding, contentReceipt, deadlineNanos)
+            ?: settlement.readBackAppliedReceipt(binding, contentReceipt, command, deadlineNanos)
     }
 
     @Suppress("LongParameterList")
@@ -701,9 +703,10 @@ class EditorialRecordService(
         originalDeadlineMs: Long,
         hooks: EditorialHooks,
         authorize: () -> ScopedActor,
+        command: RecordCommand,
     ): RecordMutationReceipt {
         if (refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) {
-            settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
+            settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs, command) {
                 requireDisclosureAuthority(authorize, deadlineNanos, originalDeadlineMs)
             }?.let { return it }
             throw refusal

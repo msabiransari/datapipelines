@@ -32,6 +32,7 @@ import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Authorized store-setting and bound-store settlement service (B §4 `store` setting, B 519/531/536, P4 A1, r3 H.2.1).
@@ -438,12 +439,21 @@ class SiteContentStoreService(
         reservation: WorkspaceReservation,
         afterContentCommit: (() -> Unit)? = null,
         deadlineMs: Long = pools.defaultDeadlineMs,
+    ): ContentOperationReceipt =
+        recoverBoundAt(
+            reservation,
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L)),
+            afterContentCommit,
+        )
+
+    /** Propagate the sweep's original deadline through both participant transactions. */
+    fun recoverBoundAt(
+        reservation: WorkspaceReservation,
+        deadlineNanos: Long,
+        afterContentCommit: (() -> Unit)? = null,
     ): ContentOperationReceipt {
         outside()
-        val deadlineNanos =
-            System.nanoTime() +
-                java.util.concurrent.TimeUnit.MILLISECONDS
-                    .toNanos(deadlineMs.coerceAtLeast(1L))
+        remainingDeadlineMs(deadlineNanos)
         val scope = reservation.target.metadata.scope
         val storeParticipant =
             reservation.target.content?.store

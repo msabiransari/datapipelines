@@ -9,7 +9,9 @@ import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
+import co.datapipelines.pages.RecordCommand
 import co.datapipelines.pages.RecordMutationReceipt
+import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
@@ -41,14 +43,15 @@ internal class EditorialWriteSettlement(
     fun readBackAppliedReceipt(
         binding: ContentStoreBinding,
         contentReceipt: ContentOperationReceipt,
+        command: RecordCommand,
         deadlineNanos: Long,
     ): RecordMutationReceipt {
-        val recId = checkNotNull(contentReceipt.recordId)
+        val recId = contentReceipt.recordId ?: unavailable()
         val pubRev =
             contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(deadlineNanos)) { db ->
-                EditorialRecordRepository(db, binding.schemaName).readPublishedRevision(recId)
+                resolvePublishedPointer(db, binding, command, contentReceipt)
             }
-        return RecordMutationReceipt(recId, checkNotNull(contentReceipt.resultRevision), pubRev)
+        return RecordMutationReceipt(recId, contentReceipt.resultRevision ?: unavailable(), pubRev)
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -57,6 +60,7 @@ internal class EditorialWriteSettlement(
         binding: ContentStoreBinding,
         deadlineNanos: Long,
         originalDeadlineMs: Long,
+        command: RecordCommand,
         beforeDisclosure: () -> Unit,
     ): RecordMutationReceipt? {
         if (TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()) > 0L) return null
@@ -81,7 +85,7 @@ internal class EditorialWriteSettlement(
             } ?: unavailable()
         val (contentReceipt, publishedRev) =
             try {
-                probeContentSettlement(binding, reservation.operationId, probeDeadline)
+                probeContentSettlement(binding, reservation.operationId, command, probeDeadline)
             } catch (_: Exception) {
                 null
             } ?: unavailable()
@@ -92,6 +96,7 @@ internal class EditorialWriteSettlement(
     private fun probeContentSettlement(
         binding: ContentStoreBinding,
         operationId: UUID,
+        command: RecordCommand,
         probeDeadline: Long,
     ): Pair<ContentOperationReceipt, Long?>? =
         contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(probeDeadline)) { db ->
@@ -102,7 +107,7 @@ internal class EditorialWriteSettlement(
             try {
                 EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(probeDeadline))
                 val op = ContentStoreJournal(db, binding.schemaName).readOperation(operationId)
-                val pubRev = op?.recordId?.let { EditorialRecordRepository(db, binding.schemaName).readPublishedRevision(it) }
+                val pubRev = op?.takeIf { it.outcome == OperationOutcome.COMMITTED }?.let { resolvePublishedPointer(db, binding, command, it) }
                 db.rollback()
                 op?.let { it to pubRev }
             } finally {
@@ -111,6 +116,25 @@ internal class EditorialWriteSettlement(
                 runCatching { db.autoCommit = prevAuto }
             }
         }
+
+    private fun resolvePublishedPointer(
+        db: Connection,
+        binding: ContentStoreBinding,
+        command: RecordCommand,
+        receipt: ContentOperationReceipt,
+    ): Long? {
+        if (command !is RecordCommand.Publish && command !is RecordCommand.Replace) return null
+        val recordId = receipt.recordId ?: unavailable()
+        val pointers = EditorialRecordRepository(db, binding.schemaName).readRevisionPointers(recordId) ?: unavailable()
+        if (pointers.edit == receipt.resultRevision) {
+            return if (command is RecordCommand.Publish) pointers.published ?: unavailable() else pointers.published
+        }
+        val result = receipt.resultRevision ?: unavailable()
+        if (command is RecordCommand.Publish && pointers.working == 1L && pointers.edit > result) {
+            return 1L
+        }
+        unavailable()
+    }
 
     private fun evaluateSettledProof(
         reservation: WorkspaceReservation,
@@ -132,7 +156,9 @@ internal class EditorialWriteSettlement(
             witnessed == OperationOutcome.CANCELLED &&
                 metaReceipt.outcome == OperationOutcome.CANCELLED &&
                 contentReceipt.outcome == OperationOutcome.CANCELLED
-        if (allCancelled && contentReceipt.committedEpoch == priorContent.epoch) {
+        val noEffect = contentReceipt.recordId == null && contentReceipt.resultRevision == null && contentReceipt.refusalCode == null
+        val cancelledMarkers = metaReceipt.metadata == reservation.cancelledMarker() && contentReceipt.committedEpoch == priorContent.epoch
+        if (allCancelled && noEffect && cancelledMarkers) {
             contentConflict("Record write reservation was cancelled")
         }
         val allCommitted =
@@ -144,8 +170,8 @@ internal class EditorialWriteSettlement(
                 contentReceipt.committedEpoch == targetContent.epoch
         if (!allCommitted || !markersCommitted) unavailable()
         return RecordMutationReceipt(
-            id = checkNotNull(contentReceipt.recordId),
-            editRevision = checkNotNull(contentReceipt.resultRevision),
+            id = contentReceipt.recordId ?: unavailable(),
+            editRevision = contentReceipt.resultRevision ?: unavailable(),
             publishedRevision = publishedRev,
         )
     }
@@ -205,7 +231,7 @@ internal class EditorialWriteSettlement(
                 checkNotNull(reservation.target.content)
             }
         settleIfPending(reservation, metaReceipt, settledContent)
-        if (!isCancel) hooks.afterWitnessReady(reservation)
+        hooks.afterWitnessReady(reservation)
     }
 
     @Suppress("TooGenericExceptionCaught")

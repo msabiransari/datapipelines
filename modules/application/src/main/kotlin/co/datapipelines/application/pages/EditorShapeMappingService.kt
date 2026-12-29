@@ -1,6 +1,8 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.pages.cancelledMarker
+import co.datapipelines.pages.ContentOperationReceipt
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
@@ -373,7 +375,7 @@ class EditorShapeMappingService(
         reservation: WorkspaceReservation,
         workspaceId: UUID,
         probeDeadline: Long,
-    ): OperationOutcome? {
+    ): ContentOperationReceipt? {
         val priorStore =
             reservation.predecessor.markers.content
                 ?.store ?: return null
@@ -387,7 +389,7 @@ class EditorShapeMappingService(
                     EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(probeDeadline))
                     val op = ContentStoreJournal(db, binding.schemaName).readOperation(reservation.operationId)
                     db.rollback()
-                    op?.takeIf { it.reservedSequence == reservation.target.metadata.committedSequence }?.outcome
+                    op?.takeIf { it.reservedSequence == reservation.target.metadata.committedSequence }
                 } finally {
                     runCatching { db.rollback() }
                     runCatching { db.autoCommit = prevAuto }
@@ -402,12 +404,20 @@ class EditorShapeMappingService(
         reservation: WorkspaceReservation,
         witnessed: OperationOutcome,
         metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
-        contentOutcome: OperationOutcome?,
+        contentOutcome: ContentOperationReceipt?,
     ): Long {
-        val boundOk = contentOutcome == null || contentOutcome == witnessed
-        val seqOk = metaReceipt.metadata.committedSequence == reservation.target.metadata.committedSequence
-        if (!boundOk || !seqOk) unavailable()
-        if (witnessed == OperationOutcome.CANCELLED && metaReceipt.outcome == OperationOutcome.CANCELLED) {
+        val seq = reservation.target.metadata.committedSequence
+        val previous = reservation.predecessor.markers.content
+        val epoch = if (witnessed == OperationOutcome.CANCELLED) previous?.epoch else reservation.target.content?.epoch
+        if (previous != null) {
+            val peer = contentOutcome ?: unavailable()
+            if (peer.operationId != reservation.operationId || peer.reservedSequence != seq ||
+                peer.outcome != witnessed || peer.committedEpoch != epoch ||
+                peer.recordId != null || peer.resultRevision != null || peer.refusalCode != null
+            ) unavailable()
+        }
+        if (metaReceipt.operationId != reservation.operationId || metaReceipt.outcome != witnessed) unavailable()
+        if (witnessed == OperationOutcome.CANCELLED && metaReceipt.metadata == reservation.cancelledMarker()) {
             mappingConflict("Editor shape mapping reservation was cancelled")
         }
         if (witnessed == OperationOutcome.COMMITTED &&
@@ -486,19 +496,7 @@ class EditorShapeMappingService(
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
         val metaReceipt = localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
         hooks.afterMetadataCommit(reservation)
-        val settledContent =
-            if (metaReceipt.outcome == OperationOutcome.CANCELLED) {
-                reservation.predecessor.markers.content
-                    ?.copy(committedSequence = reservation.target.metadata.committedSequence)
-            } else {
-                reservation.target.content
-            }
-        if (settledContent != null) {
-            checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome, deadlineNanos)
-            hooks.afterContentCommit(reservation)
-        }
-        settleIfPending(reservation, metaReceipt, settledContent)
-        hooks.afterWitnessReady(reservation)
+        settlePeerAndWitness(reservation, metaReceipt, deadlineNanos, hooks)
     }
 
     @Suppress("TooGenericExceptionCaught")

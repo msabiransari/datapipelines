@@ -38,13 +38,15 @@ class PagesRecoverySchedulingConfiguration {
     ): PagesRecoveryScheduler = scheduler(compatibility, metadataTransactionManager, jdbc, bounds)
 
     companion object {
-        internal fun scheduler(
+        /** Shared scheduler factory for production and the two-store recovery tests. */
+        fun scheduler(
             compatibility: DesignCompatibility,
             metadataTransactionManager: PlatformTransactionManager,
             jdbc: NamedParameterJdbcTemplate,
             bounds: ReleaseBounds,
             clock: () -> Long = System::nanoTime,
             onReport: (PagesRecoveryReport) -> Unit = {},
+            recoveryDeadlineMs: Long = RECOVERY_TIMEOUT_SECONDS * 1000L,
         ): PagesRecoveryScheduler =
             PagesRecoveryScheduler(
                 PagesRecoverySweep(
@@ -53,7 +55,8 @@ class PagesRecoverySchedulingConfiguration {
                     BoundedJdbc.bounded(jdbc, RECOVERY_TIMEOUT_SECONDS, "pages.recovery").jdbcOperations,
                     minimumAge(bounds),
                     clock = clock,
-                    boundRecovery = compatibility.contentStores?.let { stores -> { res -> stores.recoverBound(res) } },
+                    boundRecovery = compatibility.contentStores?.let { stores -> { res, deadline -> stores.recoverBoundAt(res, deadline) } },
+                    recoveryDeadlineMs = recoveryDeadlineMs,
                 ),
                 onReport,
             )

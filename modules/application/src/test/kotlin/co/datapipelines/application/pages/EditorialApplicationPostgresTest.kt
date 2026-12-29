@@ -862,7 +862,7 @@ class EditorialApplicationPostgresTest {
                             env.jdbc,
                             Duration.ofSeconds(1),
                             clock = { clock },
-                            boundRecovery = { res -> h.contentStores.recoverBound(res, deadlineMs = 100L) },
+                            boundRecovery = { res, deadline -> h.contentStores.recoverBoundAt(res, deadline) },
                             recoveryDeadlineMs = 100L,
                         )
                     sweep.tick().awaiting shouldBe 1
@@ -1048,7 +1048,7 @@ class EditorialApplicationPostgresTest {
                 true,
             )
         var commitHookRan = false
-        fun delayedPublish(id: UUID, revoke: Boolean) =
+        fun delayedPublish(id: UUID, revoke: Boolean, withdraw: Boolean = false) =
             h.editorial.executeSession(
                 author,
                 env.workspace,
@@ -1081,6 +1081,9 @@ class EditorialApplicationPostgresTest {
                                 db.commit()
                             }
                             h.contentStores.recoverBound(res)
+                            if (withdraw) {
+                                h.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(id, 2L))
+                            }
                             if (revoke) env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
                             Thread.sleep(300L)
                         },
@@ -1099,6 +1102,13 @@ class EditorialApplicationPostgresTest {
         receipt.id shouldBe control.id
         receipt.editRevision shouldBe 2L
         receipt.publishedRevision shouldBe 1L
+        val moved = createDraft("lost-ack-moved")
+        val historical = delayedPublish(moved.id, revoke = false, withdraw = true)
+        historical.editRevision shouldBe 2L
+        historical.publishedRevision shouldBe 1L
+        val withdrawn = h.editorial.getOperator(author, env.workspace, siteId, "faq", moved.id)
+        withdrawn.editRevision shouldBe 3L
+        withdrawn.published shouldBe null
         verifyDirectWireAndMappingPostDeadline(env, h, author, siteId, activePin)
     }
 
@@ -1433,7 +1443,7 @@ class EditorialApplicationPostgresTest {
                 env.jdbc,
                 Duration.ofSeconds(10),
                 clock = { clock },
-                boundRecovery = { res -> h.contentStores.recoverBound(res) },
+                boundRecovery = { res, deadline -> h.contentStores.recoverBoundAt(res, deadline) },
             )
         // Metadata-owned bound reservation (content epoch unchanged, metadata epoch incremented) -> metadata lock first!
         val before = env.prefix()
