@@ -21,18 +21,19 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.Connection
 import java.util.UUID
 
-/** Metadata-only participant. The caller owns the ingress fence and has completed ordinary admission. */
+/** Metadata-owned participant settlement, coordinating the peer content marker when the workspace is bound. */
 class WorkspaceSettlement(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
+    private val boundPeer: BoundPeerSettlement? = null,
 ) {
     private val local =
         object : LocalTransactions {
             override fun <T : Any> run(work: (Connection) -> T): T = local(work)
         }
-    private val confirmation = WriterConfirmation(continuity, authority, local, jdbc)
+    private val confirmation = WriterConfirmation(continuity, authority, local, jdbc, boundPeer)
 
     /**
      * A member reserves its next sequence. A nonmember's first use is recorded in the metadata under the workspace lock of
@@ -54,12 +55,14 @@ class WorkspaceSettlement(
         return reservation
     }
 
-    /** The next sequence of a metadata-only member. */
+    /** The next sequence of a metadata-owned write (unbound or bound with unchanged content epoch). */
     private fun next(member: WorkspacePrefix): ParticipantMarkers {
-        val marker = checkNotNull(member.markers).metadata
-        check(marker.store == null)
+        val before = checkNotNull(member.markers)
+        val marker = before.metadata
+        if (marker.store != null) check(boundPeer != null)
         val sequence = Math.incrementExact(marker.committedSequence)
-        return ParticipantMarkers(marker.copy(committedSequence = sequence, epoch = Math.incrementExact(marker.epoch)), null)
+        val nextContent = before.content?.copy(committedSequence = sequence)
+        return ParticipantMarkers(marker.copy(committedSequence = sequence, epoch = Math.incrementExact(marker.epoch)), nextContent)
     }
 
     /** Acquire the ordinary workspace guard before the marker. The effect must use the supplied connection. */
@@ -287,7 +290,9 @@ class WorkspaceSettlement(
 
     private fun pending(reservation: WorkspaceReservation): WorkspacePrefix {
         val markers = reservation.target
-        check(markers.content == null && reservation.predecessor.markers.content == null)
+        if (boundPeer == null) {
+            check(markers.content == null && reservation.predecessor.markers.content == null)
+        }
         val current = continuity.observe(markers.metadata.scope)
         if (current.state == WorkspacePrefix.State.HELD) throw held()
         if (current.pending != reservation || current.state != WorkspacePrefix.State.PENDING) {
@@ -303,9 +308,23 @@ class WorkspaceSettlement(
         outside()
         val control = pending(reservation)
         local { db -> WorkspaceJournal(db).requireCommitted(reservation, receipt) }
-        val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, null))
+        val settledContent = settledContentMarker(reservation, receipt.outcome)
+        if (settledContent != null) {
+            checkNotNull(boundPeer).settlePeer(reservation, receipt.outcome)
+        }
+        val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, settledContent))
         check(complete.state == WorkspacePrefix.State.READY && complete.markers?.metadata == receipt.metadata)
         return receipt
+    }
+
+    private fun settledContentMarker(
+        reservation: WorkspaceReservation,
+        outcome: OperationOutcome,
+    ) = if (outcome == OperationOutcome.CANCELLED) {
+        reservation.predecessor.markers.content
+            ?.copy(committedSequence = reservation.target.metadata.committedSequence)
+    } else {
+        reservation.target.content
     }
 
     private fun <T : Any> local(work: (Connection) -> T): T =

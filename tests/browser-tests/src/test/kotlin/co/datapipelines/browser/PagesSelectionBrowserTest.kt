@@ -52,24 +52,57 @@ class PagesSelectionBrowserTest : BrowserSuite() {
                 if (method.name == "describe") counts.descriptions.incrementAndGet()
                 method.invoke(original, *args.orEmpty())
             }
+        val recordService = server.getBean("recordService")
+        val editorialCounters = EditorialBoundaryCounters(recordService)
         try {
             slot.set(compiler, observed)
             counts.calibrate(observed)
+            editorialCounters.calibrateAndReset()
             page.click("#nav-tree-pages a[href='$detail']")
             assertMarker(2)
             counts.descriptions.get() shouldBe 0
             counts.assertQuiet()
+            editorialCounters.assertQuiet()
             page.click("#app-main a[href='$detail?version=1']")
             assertMarker(1)
             counts.assertQuiet()
+            editorialCounters.assertQuiet()
             page.reload()
             assertMarker(1)
             counts.assertQuiet()
+            editorialCounters.assertQuiet()
             val refusal = page.request().get("$baseUrl$detail/sample?version=1&hash=${"0".repeat(64)}")
             refusal.status() shouldBe 409
             counts.assertQuiet()
+            editorialCounters.assertQuiet()
         } finally {
             slot.set(compiler, original)
+        }
+    }
+
+    /** Observes the live Spring `recordService` bean's real write, working-read and published-read counters (B 511/514). */
+    private class EditorialBoundaryCounters(
+        recordService: Any,
+    ) {
+        private val countersObj = recordService.javaClass.getMethod("getCounters").invoke(recordService)
+        private val writes = countersObj.javaClass.getMethod("getWrites").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+        private val workingReads =
+            countersObj.javaClass.getMethod("getWorkingReads").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+        private val publishedReads =
+            countersObj.javaClass.getMethod("getPublishedReads").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+
+        fun calibrateAndReset() {
+            writes.incrementAndGet() shouldBe 1L
+            workingReads.incrementAndGet() shouldBe 1L
+            publishedReads.incrementAndGet() shouldBe 1L
+            countersObj.javaClass.getMethod("reset").invoke(countersObj)
+            assertQuiet()
+        }
+
+        fun assertQuiet() {
+            writes.get() shouldBe 0L
+            workingReads.get() shouldBe 0L
+            publishedReads.get() shouldBe 0L
         }
     }
 

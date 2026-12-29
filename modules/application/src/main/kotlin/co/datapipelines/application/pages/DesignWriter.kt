@@ -30,7 +30,16 @@ class DesignWriter(
 ) {
     private val continuity = compatibility?.continuity
     private val settlement =
-        continuity?.let { WorkspaceSettlement(it, checkNotNull(compatibility?.authority), transaction, jdbc) }
+        continuity?.let {
+            val compat = checkNotNull(compatibility)
+            WorkspaceSettlement(
+                it,
+                checkNotNull(compat.authority),
+                transaction,
+                jdbc,
+                compat.contentStores?.asPeerSettlement(),
+            )
+        }
 
     /** The workspace whose enrolled receive step is running on this thread under one reservation, if any. */
     private val stepping = ThreadLocal<UUID?>()
@@ -62,13 +71,31 @@ class DesignWriter(
         address: DesignAddress,
         preview: (Connection) -> Unit,
         effect: (Connection) -> T,
+    ): T = mutateWithRemoteCheck(address, preview, remoteUnderReservation = { _ -> }, effect = effect)
+
+    /**
+     * Same as [mutate], plus an optional [remoteUnderReservation] hook executed after the workspace reservation
+     * freezes membership and while ZERO metadata connections or transactions are held (I 255, P5 A3 shape discard/purge).
+     */
+    fun <T : Any> mutateWithRemoteCheck(
+        address: DesignAddress,
+        preview: (Connection) -> Unit,
+        remoteUnderReservation: (WorkspaceReservation) -> Unit,
+        effect: (Connection) -> T,
     ): T =
         writer.withinOneDeadline(fleet.budget) {
             val coordinator = settlement
             if (coordinator == null) {
                 guarded(address.workspaceId, address.kind, effect)
             } else {
-                settled(coordinator, address.workspaceId, designLock(address.workspaceId, address.kind), preview, effect) { null }.value
+                settled(
+                    coordinator,
+                    address.workspaceId,
+                    designLock(address.workspaceId, address.kind),
+                    preview,
+                    effect,
+                    remoteUnderReservation = remoteUnderReservation,
+                ) { null }.value
             }
         }
 
@@ -388,12 +415,14 @@ class DesignWriter(
         }
     }
 
+    @Suppress("LongParameterList")
     private fun <T : Any> settled(
         coordinator: WorkspaceSettlement,
         workspaceId: UUID,
         guard: (Connection) -> Unit,
         preview: (Connection) -> Unit,
         effect: (Connection) -> T,
+        remoteUnderReservation: (WorkspaceReservation) -> Unit = {},
         revision: (T) -> Long?,
     ): Settled<T> {
         val proof = checkNotNull(continuity).pin(workspaceId)
@@ -401,6 +430,7 @@ class DesignWriter(
         val pending = coordinator.reserve(proof, UUID.randomUUID(), guard)
         val attempt = Attempt(revision)
         return resolved(coordinator, listOf(pending), attempt) {
+            remoteUnderReservation(pending)
             listOf(
                 coordinator.write(pending, guard) { db ->
                     attempt.result = effect(db)

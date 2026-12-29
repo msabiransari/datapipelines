@@ -112,6 +112,39 @@ internal class SiteContentStoreRepository(
                 st.executeQuery().use { it.next() }
             }
         requireConflict(!hasMappings, "Site retains editor mappings")
+        requireConflict(!hasUnsettledEditorialWork(db, workspaceId, siteId, bindingId), "Site retains unsettled editorial work")
+    }
+
+    /**
+     * True if `public.write_admissions` or `public.write_recovery_work` retains unsettled editorial work for
+     * `(workspaceId, siteId, bindingId)` even when `content_records` is empty (B 267, P5 P-10c).
+     */
+    fun hasUnsettledEditorialWork(
+        db: Connection,
+        workspaceId: UUID,
+        siteId: UUID,
+        bindingId: UUID,
+    ): Boolean {
+        val sql =
+            """
+            SELECT 1
+              FROM public.write_admissions a
+             WHERE a.resource_workspace_id = ?
+               AND a.datasource_id = ?
+               AND (a.resource_id = ? OR a.resource_id LIKE ?)
+               AND (a.settled_at IS NULL OR EXISTS (
+                    SELECT 1 FROM public.write_recovery_work w WHERE w.decision_id = a.decision_id
+               ))
+             LIMIT 1
+            """.trimIndent()
+        return db.prepareStatement(sql).use { st ->
+            var i = 1
+            st.setString(i++, workspaceId.toString())
+            st.setString(i++, bindingId.toString())
+            st.setString(i++, siteId.toString())
+            st.setString(i, "$siteId/%")
+            st.executeQuery().use { it.next() }
+        }
     }
 
     fun clearSiteBinding(

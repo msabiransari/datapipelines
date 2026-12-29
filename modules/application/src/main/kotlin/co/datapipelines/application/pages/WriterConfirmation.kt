@@ -48,6 +48,7 @@ internal class WriterConfirmation(
     private val authority: WorkspaceAuthority,
     private val transactions: LocalTransactions,
     private val jdbc: JdbcOperations,
+    private val boundPeer: BoundPeerSettlement? = null,
 ) {
     /** One reservation, whether its effect ran to its end, and the site revision that effect returned. */
     data class Claim(
@@ -133,7 +134,17 @@ internal class WriterConfirmation(
         control: WorkspacePrefix,
         receipt: WorkspaceReceipt,
     ): Step {
-        val markers = ParticipantMarkers(receipt.metadata, null)
+        val settledContent =
+            if (receipt.outcome == OperationOutcome.CANCELLED) {
+                claim.reservation.predecessor.markers.content
+                    ?.copy(committedSequence = claim.reservation.target.metadata.committedSequence)
+            } else {
+                claim.reservation.target.content
+            }
+        if (settledContent != null) {
+            checkNotNull(boundPeer).settlePeer(claim.reservation, receipt.outcome)
+        }
+        val markers = ParticipantMarkers(receipt.metadata, settledContent)
         val complete =
             try {
                 authority.settle(control, receipt, markers)

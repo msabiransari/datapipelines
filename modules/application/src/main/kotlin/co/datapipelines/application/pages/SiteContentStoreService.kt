@@ -7,6 +7,7 @@ import co.datapipelines.pages.ContentStoreBinding
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContentStoreUnavailableException
+import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
@@ -47,6 +48,28 @@ class SiteContentStoreService(
     private val registryReader: () -> EnrollmentRecord,
 ) {
     private val repo = SiteContentStoreRepository(jdbc)
+
+    /** Active (non-retired) content store binding for [workspaceId], or null when unbound. */
+    fun activeBinding(workspaceId: UUID): ContentStoreBinding? = repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }
+
+    /** Exposes the managed instance pools for P5 editorial readers and writers. */
+    fun storePools(): PagesContentStorePools = pools
+
+    /** Peer-marker settlement callback for metadata-owned bound writes (P5 P-10b). */
+    fun asPeerSettlement(): BoundPeerSettlement =
+        BoundPeerSettlement { reservation, outcome ->
+            val scope = reservation.target.metadata.scope
+            val priorStore =
+                reservation.predecessor.markers.content
+                    ?.store ?: reservation.target.content?.store
+            val bindingId = checkNotNull(priorStore).bindingId
+            val binding =
+                repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == bindingId }
+                    ?: throw ContentStoreUnavailableException("Bound content store missing for peer settlement")
+            withContentTx(binding.bindingId) { db ->
+                ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, outcome)
+            }
+        }
 
     /**
      * Startup admission probe for all retained active (`retired_at IS NULL`) content-store bindings (d2, d5).
@@ -195,13 +218,6 @@ class SiteContentStoreService(
         if (currentStore == null || binding == null || binding.retiredAt != null) {
             return detachNoOp(workspaceId, siteId, expectedRevision)
         }
-        val hasRecords =
-            pools.withConnection(binding.bindingId, StoreRole.WRITER) { db ->
-                ContentStoreJournal(db, binding.schemaName).hasRetainedRecords(siteId)
-            }
-        if (hasRecords) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Site retains content records")
-        }
         val lastDetach = repo.countOtherBoundSites(workspaceId, siteId, binding.bindingId) == 0
         val beforeMarkers = checkNotNull(before.markers)
         val beforeMeta = beforeMarkers.metadata
@@ -217,21 +233,60 @@ class SiteContentStoreService(
         val reservation = authority.reserve(before, operationId, ParticipantMarkers(nextMeta, nextContent))
         val control = continuity.observe(pin.scope)
         val newRevision =
-            local { db ->
-                repo.verifySiteDetachEligible(db, workspaceId, siteId, expectedRevision, binding.bindingId)
-                val receipt =
-                    WorkspaceJournal(db).write(reservation, control.deployment.fence) {
-                        repo.clearSiteBinding(db, workspaceId, siteId, expectedRevision, lastDetach)
-                    }
-                checkNotNull(receipt.resultingSiteRevision)
+            try {
+                verifyDetachContentUnderReservation(binding, siteId, beforeMeta.committedSequence)
+                local { db ->
+                    repo.verifySiteDetachEligible(db, workspaceId, siteId, expectedRevision, binding.bindingId)
+                    val receipt =
+                        WorkspaceJournal(db).write(reservation, control.deployment.fence) {
+                            repo.clearSiteBinding(db, workspaceId, siteId, expectedRevision, lastDetach)
+                        }
+                    checkNotNull(receipt.resultingSiteRevision)
+                }
+            } catch (refusal: DatapipelinesException) {
+                cancelDetachReservation(reservation, binding, control)
+                throw refusal
             }
         if (!lastDetach) {
-            withContentTx(binding.bindingId) { db -> ContentStoreJournal(db, binding.schemaName).write(reservation) { null to null } }
+            withContentTx(binding.bindingId) { db ->
+                ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, OperationOutcome.COMMITTED)
+            }
         }
         val finalReceipt = WorkspaceReceipt(operationId, nextMeta, OperationOutcome.COMMITTED, newRevision)
         authority.settle(control, finalReceipt, ParticipantMarkers(nextMeta, nextContent))
         if (lastDetach) pools.dispose(binding.bindingId)
         return newRevision
+    }
+
+    private fun verifyDetachContentUnderReservation(
+        binding: ContentStoreBinding,
+        siteId: UUID,
+        expectedSequence: Long,
+    ) {
+        val blocked =
+            pools.withConnection(binding.bindingId, StoreRole.WRITER) { db ->
+                val retained = ContentStoreJournal(db, binding.schemaName).hasRetainedRecords(siteId)
+                val unsettled = EditorialRecordRepository(db, binding.schemaName).hasUnsettledOperations(expectedSequence)
+                retained || unsettled
+            }
+        if (blocked) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Site retains content records or unsettled work")
+        }
+    }
+
+    private fun cancelDetachReservation(
+        reservation: WorkspaceReservation,
+        binding: ContentStoreBinding,
+        control: co.datapipelines.pages.witness.WorkspacePrefix,
+    ) {
+        val metaReceipt = local { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
+        withContentTx(binding.bindingId) { db ->
+            ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, metaReceipt.outcome)
+        }
+        val cancelledContent =
+            checkNotNull(reservation.predecessor.markers.content)
+                .copy(committedSequence = reservation.target.metadata.committedSequence)
+        authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, cancelledContent))
     }
 
     /**
@@ -259,19 +314,30 @@ class SiteContentStoreService(
         return executeBoundReservation(reservation, binding, auditActor, effect)
     }
 
-    /** Recovers a pending bound-store reservation by competing on both participant marker locks and settling ready. */
-    fun recoverBound(reservation: WorkspaceReservation): ContentOperationReceipt {
+    /**
+     * Recovers a pending bound-store reservation by competing on the owning content marker lock first,
+     * finishing metadata, and settling ready. Optional [afterContentCommit] supports restart tests (B 519).
+     */
+    fun recoverBound(
+        reservation: WorkspaceReservation,
+        afterContentCommit: (() -> Unit)? = null,
+    ): ContentOperationReceipt {
         outside()
-        val targetContent = checkNotNull(reservation.target.content)
         val scope = reservation.target.metadata.scope
+        val storeParticipant =
+            reservation.target.content?.store
+                ?: reservation.predecessor.markers.content
+                    ?.store
+                ?: throw ContentStoreUnavailableException("No content store participant in reservation")
         val binding =
-            repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == targetContent.store.bindingId }
+            repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == storeParticipant.bindingId }
                 ?: throw ContentStoreUnavailableException("Bound content store missing for recovery")
         val control = continuity.observe(scope)
         val contentReceipt =
             withContentTx(binding.bindingId) { db ->
                 ContentStoreJournal(db, binding.schemaName).recover(reservation)
             }
+        afterContentCommit?.invoke()
         val metaReceipt =
             local { db ->
                 if (contentReceipt.outcome == OperationOutcome.COMMITTED) {
@@ -282,9 +348,10 @@ class SiteContentStoreService(
             }
         val settledContent =
             if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
-                checkNotNull(reservation.predecessor.markers.content).copy(committedSequence = targetContent.committedSequence)
+                reservation.predecessor.markers.content
+                    ?.copy(committedSequence = reservation.target.metadata.committedSequence)
             } else {
-                targetContent
+                reservation.target.content
             }
         authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
         return contentReceipt

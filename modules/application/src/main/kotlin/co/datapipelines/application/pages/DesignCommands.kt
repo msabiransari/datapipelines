@@ -13,11 +13,15 @@ import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.DesignVersion
+import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.ExpectedDesign
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.pages.SiteRetention
+import co.datapipelines.pages.StoreRole
+import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.typesystem.DatapipelinesException
 import java.sql.Connection
 import java.util.UUID
@@ -41,6 +45,7 @@ class DesignCommands(
     private val admission: DesignAdmission,
     private val authoring: Boolean,
     private val selection: ProtectedSelectionPort,
+    private val contentStores: SiteContentStoreService? = null,
 ) {
     fun validate(
         address: DesignAddress,
@@ -143,12 +148,39 @@ class DesignCommands(
         val head = version.head
         if (head.address.kind != DesignKind.SHAPE || operation !in REMOVALS) return
         val references = DesignReferences(db, head.address.workspaceId)
-        if (references.pagePins("shape", head.name, version.version).isNotEmpty() ||
-            references.stagedPagePins("shape", head.name, version.version)
-        ) {
-            throw DatapipelinesException(PagesErrorCodes.SHAPE_CONFLICT, "A retained page references this version")
+        val pinnedInMetadata =
+            references.pagePins("shape", head.name, version.version).isNotEmpty() ||
+                references.stagedPagePins("shape", head.name, version.version) ||
+                SiteRetention.retains(db, head.address, version.version)
+        if (pinnedInMetadata) {
+            throw DatapipelinesException(PagesErrorCodes.SHAPE_CONFLICT, "A retained design, mapping or grant references this version")
         }
     }
+
+    private fun checkRetainedContentPins(
+        reservation: WorkspaceReservation,
+        address: DesignAddress,
+        version: Int,
+        operation: DesignTransition,
+    ) {
+        if (address.kind != DesignKind.SHAPE || operation !in REMOVALS) return
+        val boundParticipant =
+            reservation.predecessor.markers.content
+                ?.store ?: return
+        val stores = contentStores ?: pinUnavailable("Content store service unavailable for pin check")
+        val binding =
+            stores.activeBinding(address.workspaceId)?.takeIf { it.bindingId == boundParticipant.bindingId }
+                ?: pinUnavailable("Bound content store changed during pin check")
+        val pinned =
+            stores.storePools().withConnection(binding.bindingId, StoreRole.WRITER) { db ->
+                EditorialRecordRepository(db, binding.schemaName).hasRetainedShapePin(address.id, version)
+            }
+        if (pinned) {
+            throw DatapipelinesException(PagesErrorCodes.SHAPE_CONFLICT, "A retained content record revision pins this shape version")
+        }
+    }
+
+    private fun pinUnavailable(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, message)
 
     private fun transition(
         address: DesignAddress,
@@ -156,7 +188,13 @@ class DesignCommands(
         operation: DesignTransition,
         actor: UUID,
     ): DesignHead =
-        writer.mutate(address, { db -> inspect(db, address, expected, operation) }) { db ->
+        writer.mutateWithRemoteCheck(
+            address,
+            preview = { db -> inspect(db, address, expected, operation) },
+            remoteUnderReservation = { reservation ->
+                checkRetainedContentPins(reservation, address, expected.version, operation)
+            },
+        ) { db ->
             val repository = store(db)
             val version = addressed(repository, address, expected)
             checkPins(db, version, operation)
