@@ -298,6 +298,8 @@ pagesWalCustodian:
   image:
     repository: ghcr.io/datapipelines/datapipelines-pages-store
     tag: 1.0.0
+    # Optional `sha256:<64 lower-case hex>`; when set the Pod is pinned to `<repository>:<tag>@<digest>`.
+    digest: ""
     pullPolicy: IfNotPresent
   uploadCycleSeconds: null
   profileSecret: ""

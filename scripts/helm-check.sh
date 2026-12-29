@@ -2,7 +2,7 @@
 # helm-check.sh — render the reference Helm chart (deploy/helm/datapipelines)
 # with a PINNED helm binary: `helm lint --strict` plus the `helm template`
 # cases below — each case prints its own PASS/FAIL `verdict` line, labels
-# `(a)`–`(j-r)`; a full green run printed 149 PASS lines when #1349 added (pages) digest-pinned image
+# `(a)`–`(j-r)`; a full green run printed 159 PASS lines when #1350 added (pages) custodian image digest
 # (#863 review F1; the count moves with the cases, so re-measure it after adding one) —
 # whose assertions pin the chart's render-TIME behaviour, and validate every
 # successful render against the Kubernetes API schema with a PINNED
@@ -767,6 +767,99 @@ else
   verdict "(pages) enrolled custodian render" 1 "enrolled custodian render missing expected objects or env"
 fi
 kc_validate "(pages) enrolled custodian" "$WORK/pages-enrolled.out"
+
+# (pages) custodian selector isolation (#1350): every selector of an app object must miss the custodian
+# Pod, and the custodian's own selectors must hit it and miss the app Pod. The app Service would otherwise
+# route page traffic to a WAL receiver. Asserted on the RENDERED labels with two app replicas and every
+# selector-bearing app object enabled; a chart copy whose custodian reuses the app's label set must fail.
+pages_custodian_isolation() {  # <chart-dir> <out> [helm args] — prints the report, exit 1 on an overlap
+  local chart=$1 out=$2
+  shift 2
+  "$HELM" template dp "$chart" --set "existingSecret=$PLACEHOLDER" \
+    --set pages.admissionMode=enrolled --set replicaCount=2 \
+    --set management.expose=true --set management.serviceMonitor.enabled=true \
+    --set management.networkPolicy.enabled=true --set management.networkPolicy.appIngress.allowAll=true \
+    --set-json 'management.networkPolicy.scraperPodSelector={"matchLabels":{"app":"prometheus"}}' \
+    --set pagesWalCustodian.uploadCycleSeconds=60 \
+    --set-string pagesWalCustodian.profileSecret=pages-profile \
+    --set-string pagesWalCustodian.replicationSecret=pages-repl \
+    --set-string pagesWalCustodian.archiveSecret=pages-archive \
+    --set-string pagesWalCustodian.permitControlSecret=pages-permit \
+    --set-string pagesWalCustodian.permitS3Endpoint=https://s3.example.invalid \
+    --set-string pagesWalCustodian.permitS3Bucket=pages-control "$@" >"$out" || return 2
+  python3 - "$out" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+custodian, = [d for d in docs if d["kind"] == "StatefulSet"]
+app, = [d for d in docs if d["kind"] == "Deployment" and
+        any(c["name"] == "datapipelines" for c in d["spec"]["template"]["spec"]["containers"])]
+pods = {"custodian": custodian["spec"]["template"]["metadata"]["labels"],
+        "app": app["spec"]["template"]["metadata"]["labels"]}
+
+def selector(doc):
+    kind, spec = doc["kind"], doc.get("spec", {})
+    if kind == "Service":
+        return spec.get("selector")
+    if kind == "NetworkPolicy":
+        return spec["podSelector"].get("matchLabels", {})
+    if kind in ("Deployment", "StatefulSet", "PodDisruptionBudget", "ServiceMonitor"):
+        return spec["selector"].get("matchLabels", {})
+    return None
+
+hits = {"custodian": set(), "app": set()}
+problems = []
+for doc in docs:
+    chosen = selector(doc)
+    if chosen is None:
+        continue
+    name = "%s/%s" % (doc["kind"], doc["metadata"]["name"])
+    matched = [pod for pod, labels in pods.items() if chosen.items() <= labels.items()]
+    if len(matched) > 1:
+        problems.append("%s selects both the app and the custodian Pod" % name)
+    for pod in matched:
+        hits[pod].add(doc["kind"])
+        if (pod == "custodian") != ("custodian" in name):
+            problems.append("%s selects the %s Pod" % (name, pod))
+expected = {"custodian": {"Service", "StatefulSet"},
+            "app": {"Service", "Deployment", "PodDisruptionBudget", "NetworkPolicy", "ServiceMonitor"}}
+for pod, kinds in expected.items():
+    if not kinds <= hits[pod]:
+        problems.append("no %s selector reaches the %s Pod" % (sorted(kinds - hits[pod]), pod))
+if app["metadata"]["name"] != "dp-datapipelines":
+    problems.append("unexpected app Deployment %s" % app["metadata"]["name"])
+images = {c["image"] for c in custodian["spec"]["template"]["spec"]["containers"]}
+print("; ".join(problems) if problems else "images=" + ",".join(sorted(images)))
+sys.exit(1 if problems else 0)
+PY
+}
+rc=0
+isolation=$(pages_custodian_isolation "$CHART_DIR" "$WORK/pages-isolation.out") || rc=$?
+cp -R "$CHART_DIR" "$WORK/shared-label-chart"
+sed -i 's|datapipelines.pagesWalCustodian.selectorLabels"|datapipelines.selectorLabels"|' \
+  "$WORK/shared-label-chart/templates/pages-wal-custodian.yaml"
+shared_rc=0
+shared=$(pages_custodian_isolation "$WORK/shared-label-chart" "$WORK/pages-isolation-shared.out") || shared_rc=$?
+if [[ $rc -eq 0 && $shared_rc -eq 1 && $shared == *"Service/dp-datapipelines selects"* ]]; then
+  verdict "(pages) custodian selector isolation" 0 "no app selector matches the custodian Pod; a chart sharing the app's labels is identified"
+else
+  verdict "(pages) custodian selector isolation" 1 "untouched exit=$rc: $isolation; shared-label exit=$shared_rc: $shared"
+fi
+kc_validate "(pages) custodian selector isolation" "$WORK/pages-isolation.out"
+
+# (pages) custodian image digest (#1350): optional pin, both containers; a malformed digest fails the render.
+pin=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+pinned=$(pages_custodian_isolation "$CHART_DIR" "$WORK/pages-custodian-pin.out" \
+  --set-string pagesWalCustodian.image.repository=registry.example.invalid/dp/pages-store \
+  --set-string pagesWalCustodian.image.tag=r4 --set-string "pagesWalCustodian.image.digest=$pin") || pinned=
+rc=0
+pages_custodian_isolation "$CHART_DIR" "$WORK/pages-custodian-badpin.out" \
+  --set-string pagesWalCustodian.image.digest=sha256:ABC >/dev/null 2>"$WORK/pages-custodian-badpin.err" || rc=$?
+if [[ $pinned == "images=registry.example.invalid/dp/pages-store:r4@$pin" && $rc -eq 2 ]] &&
+   grep -q 'pagesWalCustodian.image.digest' "$WORK/pages-custodian-badpin.err"; then
+  verdict "(pages) custodian image digest" 0 "both containers render repository:tag@digest; a malformed digest fails"
+else
+  verdict "(pages) custodian image digest" 1 "pinned: '$pinned'; malformed digest exit=$rc"
+fi
 
 # (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
 # overridden repository and tag. A chart copy whose reader template alone names another image is

@@ -11,14 +11,13 @@
 {{- $stsName := printf "%s-pages-wal-custodian" $fullname | trunc 61 | trimSuffix "-" }}
 {{- $podName := printf "%s-0" $stsName }}
 {{- $saName := printf "%s-pages-permit-helper" $fullname | trunc 63 | trimSuffix "-" }}
-{{- $image := printf "%s:%s" $cust.image.repository $cust.image.tag }}
+{{- $image := include "datapipelines.pagesWalCustodian.image" . }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $saName }}
   labels:
-    {{- include "datapipelines.labels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -26,8 +25,7 @@ kind: Role
 metadata:
   name: {{ $saName }}
   labels:
-    {{- include "datapipelines.labels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -39,8 +37,7 @@ kind: RoleBinding
 metadata:
   name: {{ $saName }}
   labels:
-    {{- include "datapipelines.labels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
     name: {{ $saName }}
@@ -55,34 +52,29 @@ kind: Service
 metadata:
   name: {{ $stsName }}
   labels:
-    {{- include "datapipelines.labels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
 spec:
   clusterIP: None
   selector:
-    {{- include "datapipelines.selectorLabels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ $stsName }}
   labels:
-    {{- include "datapipelines.labels" . | nindent 4 }}
-    datapipelines.co/role: pages-wal-custodian
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
 spec:
   serviceName: {{ $stsName }}
   replicas: 1
   podManagementPolicy: OrderedReady
   selector:
     matchLabels:
-      {{- include "datapipelines.selectorLabels" . | nindent 6 }}
-      datapipelines.co/role: pages-wal-custodian
+      {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "datapipelines.selectorLabels" . | nindent 8 }}
-        datapipelines.co/role: pages-wal-custodian
+        {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $saName }}
       automountServiceAccountToken: false
