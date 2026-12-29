@@ -337,6 +337,8 @@ class PostgresCustodyExtension(
             db.autoCommit = false
             var committed = false
             try {
+                // The catalog check takes milliseconds to run and seconds to compile, which would eat the caller's socket limit.
+                db.createStatement().use { it.execute("SET LOCAL jit = off") }
                 PostgresCustodyVerifier.verify(db, pin, baseSchemaName, extSchemaName, expectedRoutineDigests)
                 val value = action(db)
                 db.commit()
