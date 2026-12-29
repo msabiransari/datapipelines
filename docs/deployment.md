@@ -1570,8 +1570,8 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 
 **Capacity reservations.** Every operator command and the WAL custodian charge their connections before they open one.
 - Provision one reservation per physical PostgreSQL primary: `dp-pages-permit-helper provision-reservation --system-identifier <id> --generation <n> --usable-connections <n> --usable-wal-senders <n> --runtime-allowance <n> --cli-allowance <n> --allowed-aliases <host:port>[,<host:port>...]`. List every `host:port` in lower case under which a profile reaches that primary. A name that no reservation lists is refused.
-- The control state is a protected directory (`DP_PAGES_PERMIT_CONTROL_DIR`) or an S3 prefix (`DP_PAGES_PERMIT_S3_ENDPOINT`, `_BUCKET`, `_PREFIX`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`). Only dp-pages-permit-helper opens this store. Give migrate and backup only DP_PAGES_PERMIT_SOCKET for grants. Keep the directory and S3 writer credentials private to the helper.
-  Run `serve-receiver --socket <absolute-path> --allowed-user <operator>` with a private socket directory. The helper checks the
+- The control state is a protected directory (`DP_PAGES_PERMIT_CONTROL_DIR`) or an S3 prefix (`DP_PAGES_PERMIT_S3_ENDPOINT`, `_BUCKET`, `_PREFIX`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`). Only `dp-pages-permit-helper` opens this store. Give `migrate` and `backup` just `DP_PAGES_PERMIT_SOCKET` for grants. Keep the directory and S3 writer credentials private to the helper.
+  Run `dp-pages-permit-helper serve-receiver --socket <absolute-path> --allowed-user <operator>` with a private socket directory. The helper checks the
   peer identity on every connection. Configure a drain probe for each primary to retain the charge until the last tagged session
   exits. A WAL slot poll uses one temporary CLI connection while the sender runs. With both CLI slots occupied the custodian
   continues archiving and defers the poll once attached. Reserve the independent drain allowance for session checks.
@@ -1586,7 +1586,7 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 - **Helm:** the helper is a sidecar whose Role admits `GET` on its own Pod alone. Pin the operator image with `pagesWalCustodian.image.digest`. When the archive or the permit store has a certificate from a private CA, set `pagesWalCustodian.trustStoreConfigMap` to a ConfigMap whose key `truststore.p12` holds the public CA certificates.
 - `DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS` (`1..2147483647`; `pagesWalCustodian.uploadCycleSeconds` in the chart) bounds one upload cycle. A cycle that does not finish ends the custodian, and its successor uploads what the spool still holds.
 
-**Backup.** `DP_PAGES_STORE_JOB_TIMEOUT_SECONDS=<seconds> dp-pages-store backup --workspace <uuid> --manifest <file>` takes a physical base of every primary the workspace uses. Add `--previous <file>` to continue an earlier manifest with archived WAL alone.
+**Backup.** `DP_PAGES_STORE_JOB_TIMEOUT_SECONDS=<seconds> dp-pages-store backup --workspace <uuid> --manifest <file>` takes a physical base of every primary the workspace uses. Add `--previous <file>` to continue an earlier manifest with archived WAL for the existing sources.
 - The signed manifest pins every object by version and digest. Store it with the backups. If the command's reply was lost or the command was interrupted, repeat it unchanged: it returns a completed capture, or finishes the interrupted one while the workspace has not changed since.
 - A continuation takes a verified physical base for each newly attached participant, including one detached in the interval.
   Participants present in the previous manifest continue from their signed end LSN. On a shared source, reserve one streamed base

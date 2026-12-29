@@ -88,12 +88,14 @@ internal class WalReceiver(
             return
         }
         try {
-            val state = connect("dp-pages-cli-$operation").use { db ->
-                observeBarrier()
-                observe(db)
-            } ?: unavailable()
+            val state =
+                connect("dp-pages-cli-$operation").use { db ->
+                    observeBarrier()
+                    observe(db)
+                } ?: unavailable()
             attached = state.active
-            if ((!attached && System.nanoTime() >= attachBy) || state.lost || !state.retained) unavailable()
+            val expired = !attached && System.nanoTime() >= attachBy
+            if (expired || state.lost || !state.retained) unavailable()
         } finally {
             CommandBroker.release(socket, source.systemIdentifier, operation, incarnation)
         }

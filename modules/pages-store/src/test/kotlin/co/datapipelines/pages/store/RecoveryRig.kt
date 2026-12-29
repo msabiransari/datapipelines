@@ -16,11 +16,11 @@ internal class RecoveryRig(
     backend: MatrixWitnessBackend,
     kind: RecoveryArchive,
     root: Path,
+    shared: Boolean = false,
 ) : AutoCloseable {
-    val rig = PagesStoreRig(backend, root)
+    val rig = PagesStoreRig(backend, root, if (shared) MatrixMetadataDb.container else MatrixContentDb.container)
     val workspace = WitnessedWorkspace(rig)
     val archive: ArchiveStore
-    val localCapture = backend == MatrixWitnessBackend.DIRECTORY && kind == RecoveryArchive.DIRECTORY
     val custodian: CustodianProcess
     private val tools = ContainerTools(rig.fx.root)
     private val bucket = "recovery-${rig.fx.installation}"
@@ -69,7 +69,14 @@ internal class RecoveryRig(
         val metadata = profile.metadata
         val reference = checkNotNull(metadata.replication)
         val login = MountedCredentials(rig.fx.secretsDir).login(CredentialPurpose.REPLICATION, reference, ::DatabaseLogin)
-        return WalReceiver(PhysicalSource(rig.metadataSource, metadata.database, login), custodian.slot, UUID.randomUUID(), custodian.spool, Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET")), barrier)
+        return WalReceiver(
+            PhysicalSource(rig.metadataSource, metadata.database, login),
+            custodian.slot,
+            UUID.randomUUID(),
+            custodian.spool,
+            Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET")),
+            barrier,
+        )
     }
 
     fun bind() {
@@ -86,19 +93,25 @@ internal class RecoveryRig(
 
     fun payload(name: String): BackupManifestPayload = ManifestTrust(profile).open(manifest(name), rig.workspace).payload
 
-    fun raceCapture(name: String, previous: String?, edit: () -> Unit) {
+    fun raceCapture(
+        name: String,
+        previous: String?,
+        edit: () -> Unit,
+    ) {
         val mounts = MountedCredentials(rig.fx.secretsDir)
         val authority = EnrollmentAuthority.verified(mounts.operator(profile.operator), profile)
         val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
-        val command = BackupCommand(profile, mounts, backend, rig.fx.environment, edit)
+        val verifier = tools.path.substringBefore(':') + "/pg_verifybackup"
+        val command = BackupCommand(profile, mounts, backend, rig.fx.environment, edit, verifier)
         val args = listOf("backup", "--workspace", rig.workspace.toString(), "--manifest", manifest(name).toString())
         val chain = previous?.let { listOf("--previous", manifest(it).toString()) }.orEmpty()
         val record = rig.record
-        val refusal = org.junit.jupiter.api.assertThrows<StoreRefusal> {
-            SuccessorDispatch(mounts) { action, logins ->
-                command.execute(action as StoreAction.Backup, record, logins)
-            }.dispatch((args + chain).toTypedArray(), profile, record.bindings.keys.toSet())
-        }
+        val refusal =
+            org.junit.jupiter.api.assertThrows<StoreRefusal> {
+                SuccessorDispatch(mounts) { action, logins ->
+                    command.execute(action as StoreAction.Backup, record, logins)
+                }.dispatch((args + chain).toTypedArray(), profile, record.bindings.keys.toSet())
+            }
         check(refusal.envelope() == """{"code":"page.recovery_hold"}""") { refusal.envelope() }
         check(Files.notExists(manifest(name)))
         val deadline = OperationDeadline(java.time.Duration.ofSeconds(10))
@@ -130,10 +143,12 @@ internal class RecoveryRig(
         custodian.stop()
         val chain = names.map(::payload)
         val sources =
-            chain.flatMap { it.participants }
+            chain
+                .flatMap { it.participants }
                 .map { it.systemIdentifier }
                 .toSet()
-        listOf(rig.metadataSource to rig.metadataEndpoint, rig.contentSource to rig.contentEndpoint).forEach { (source, endpoint) ->
+        val primaries = listOf(rig.metadataSource to rig.metadataEndpoint, rig.contentSource to rig.contentEndpoint)
+        primaries.distinctBy { it.first }.forEach { (source, endpoint) ->
             if (source in sources) {
                 val cluster = RestoredCluster(chain, archive, source, rig.fx.root).also { restored += it }
                 endpoint.switchTo(cluster.host, cluster.port)
@@ -153,7 +168,17 @@ internal class RecoveryRig(
 
     fun metadata(): Connection = connect(rig.metadataEndpoint, MatrixMetadataDb.container.databaseName, "dp", "dp")
 
-    fun content(): Connection = connect(rig.contentEndpoint, MatrixContentDb.DATABASE, MatrixContentDb.ADMIN, MatrixContentDb.PASSWORD)
+    fun content(): Connection =
+        if (rig.shared) {
+            metadata()
+        } else {
+            connect(
+                rig.contentEndpoint,
+                MatrixContentDb.DATABASE,
+                MatrixContentDb.ADMIN,
+                MatrixContentDb.PASSWORD,
+            )
+        }
 
     /** Every row of both participants that belongs to this workspace, as text, read without any production code. */
     fun rows(bound: Boolean = true): Map<String, List<String>> {

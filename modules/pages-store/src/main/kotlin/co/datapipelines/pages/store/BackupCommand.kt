@@ -18,6 +18,7 @@ internal class BackupCommand(
     private val backend: DeploymentWitness,
     private val environment: Map<String, String>,
     private val beforePhysicalCapture: () -> Unit = {},
+    private val verifier: String = "pg_verifybackup",
 ) {
     private val trust = ManifestTrust(profile)
 
@@ -73,8 +74,7 @@ internal class BackupCommand(
         val (joining, continuing) = before.spans.partition { predecessor(request, it) == null }
         val bases = joining.map { addresses.getValue(it.binding).endpoint }.distinct()
         val ordinary = continuing.map { addresses.getValue(it.binding).endpoint }.distinct() - bases.toSet()
-        if (bases.isNotEmpty()) backing.sessions.admitStreamedBase(bases, bindings)
-        if (ordinary.isNotEmpty()) backing.sessions.admit(ordinary, bindings)
+        backing.sessions.admitCapture(bases, ordinary, bindings)
         val (witnessed, proofs) = prove(request, before, addresses, backing)
         val claim = claim(request, witnessed, backing)
         val source = { proof: ParticipantProof ->
@@ -85,9 +85,9 @@ internal class BackupCommand(
         val capture = ParticipantCapture(backing.sessions, backing.archive, claim, backing.deadline)
         beforePhysicalCapture()
         val (fresh, existing) = proofs.partition { predecessor(request, it.span) == null }
-        val basesTaken = capture.base(fresh, source, request.destination.parent)
+        val basesTaken = if (fresh.isEmpty()) emptyList() else capture.base(fresh, source, request.destination.parent, verifier)
         val extended = capture.continuation(existing, source) { proof -> checkNotNull(predecessor(request, proof.span)) }
-        val participants = (basesTaken + extended).sortedBy { it.role + it.bindingId }
+        val participants = BackupManifestPayload.sortedParticipants(basesTaken + extended)
         verifyCapture(request, witnessed, proofs, addresses, backing)
         return publish(request, claim, participants, backing)
     }
@@ -110,7 +110,11 @@ internal class BackupCommand(
                 ledger.continuation(previous.sequence, prefix.deployment.sequence)
             }
         if (previous != null) {
-            val attached = ledger.step(previous.sequence).markers.metadata.store?.bindingId
+            val attached =
+                ledger
+                    .step(previous.sequence)
+                    .markers.metadata.store
+                    ?.bindingId
             spans.filter { predecessor(request, it) == null }.forEach {
                 requireHistory(it.binding != null && it.binding != attached)
             }
@@ -175,7 +179,14 @@ internal class BackupCommand(
         backing: Backing,
     ): ParticipantProof {
         val address = addresses.getValue(span.binding)
-        val after = if (predecessor(request, span) == null) 0L else request.previous?.payload?.let { witnessed.ledger.committed(it.sequence) } ?: 0L
+        val after =
+            if (predecessor(request, span) ==
+                null
+            ) {
+                0L
+            } else {
+                request.previous?.payload?.let { witnessed.ledger.committed(it.sequence) } ?: 0L
+            }
         val scope = ContinuityScope(profile.installation, request.workspace)
         val proof =
             backing.sessions.open(address.endpoint, address.reader, backing.deadline.remaining()).use { db ->

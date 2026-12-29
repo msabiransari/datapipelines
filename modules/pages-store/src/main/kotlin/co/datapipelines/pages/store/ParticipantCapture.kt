@@ -28,12 +28,13 @@ internal class ParticipantCapture(
         proofs: List<ParticipantProof>,
         source: (ParticipantProof) -> PhysicalSource,
         workspace: Path,
+        verifier: String,
     ): List<ManifestParticipant> {
         val stage = Files.createTempDirectory(Files.createDirectories(workspace), ".capture-", PRIVATE)
         try {
             return proofs.groupBy { it.systemIdentifier }.values.flatMap { sharing ->
                 val physical = source(sharing.first())
-                val captured = BaseCapture(sessions, physical, deadline).into(stage)
+                val captured = BaseCapture(sessions, physical, deadline).into(stage, verifier)
                 val objects = upload(physical, captured)
                 discard(captured.directory)
                 switch(physical)

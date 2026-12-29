@@ -49,7 +49,10 @@ internal class WitnessedWorkspace(
 
     fun detach() = settle({ it.advance(store = null) }) { changeBinding(it, "NULL") }
 
-    private fun changeBinding(db: Connection, binding: String): Long =
+    private fun changeBinding(
+        db: Connection,
+        binding: String,
+    ): Long =
         db.createStatement().use { statement ->
             val change = "UPDATE public.sites SET binding_id = $binding, revision = revision + 1"
             statement.executeQuery("$change WHERE id = '${design.site}' RETURNING revision").use { row ->

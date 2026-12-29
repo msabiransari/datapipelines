@@ -50,10 +50,8 @@ internal class RecoveryScenarios(
         recovery.enroll()
         workspace.open()
         recovery.bind()
-        if (recovery.localCapture) recovery.raceCapture("stale-base", null, workspace::publish)
         workspace.publish()
         succeed(recovery.backup("base"))
-        if (recovery.localCapture) recovery.raceCapture("stale-continuation", "base", workspace::publish)
         workspace.detach()
         succeed(recovery.backup("detached", previous = "base"))
         val source = recovery.rows(bound = false)
@@ -87,7 +85,37 @@ internal class RecoveryScenarios(
         recovery.reports() shouldBe 1
     }
 
-    private fun revisionOnly(name: String, expected: Int, changed: Int) {
+    fun captureRace() {
+        recovery.enroll()
+        workspace.open()
+        recovery.bind()
+        recovery.raceCapture("stale-base", null, workspace::publish)
+        succeed(recovery.backup("pristine"))
+        recovery.raceCapture("stale-continuation", "pristine", workspace::publish)
+    }
+
+    fun transientHistory() {
+        recovery.enroll()
+        workspace.open()
+        succeed(recovery.backup("initial"))
+        recovery.bind()
+        workspace.publish()
+        workspace.detach()
+        succeed(recovery.backup("last", previous = "initial"))
+        val joining = recovery.payload("last").participants.single { it.bindingId == rig.binding }
+        val physical = joining.objects.single { it.key.endsWith("/${CapturedBase.TAR}") }
+        succeed(recovery.hold())
+        recovery.restore("initial", "last")
+        recovery.forget(physical.key)
+        refused(recovery.evidence("last"))
+        recovery.reports() shouldBe 0
+    }
+
+    private fun revisionOnly(
+        name: String,
+        expected: Int,
+        changed: Int,
+    ) {
         val sql = "UPDATE public.sites SET revision = %d WHERE id = '${workspace.design.site}' AND revision = %d"
         update(recovery::metadata, sql.format(changed, expected))
         refused(recovery.evidence(name))
@@ -99,7 +127,10 @@ internal class RecoveryScenarios(
         val (base, written, quiet) = listOf("base", "written", "quiet").map(recovery::payload)
         val initial = recovery.payload("metadata").participants.single()
         base.participants.single { it.role == "metadata" }.startLsn shouldBe initial.endLsn
-        base.participants.single { it.role == "content" }.objects.any { it.key.endsWith("/${CapturedBase.TAR}") } shouldBe true
+        base.participants
+            .single { it.role == "content" }
+            .objects
+            .any { it.key.endsWith("/${CapturedBase.TAR}") } shouldBe true
         base.participants.map { it.role } shouldBe listOf("content", "metadata")
         listOf(base, written).flatMap { it.participants }.forEach { part ->
             Lsn.parse(part.endLsn) shouldBeGreaterThan Lsn.parse(part.startLsn)

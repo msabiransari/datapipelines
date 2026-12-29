@@ -32,7 +32,10 @@ internal class BaseCapture(
     private val source: PhysicalSource,
     private val deadline: OperationDeadline,
 ) {
-    fun into(stage: Path): CapturedBase {
+    fun into(
+        stage: Path,
+        verifier: String,
+    ): CapturedBase {
         val timeline = identify()
         val segmentBytes = segmentSize()
         val directory = stage.resolve(source.systemIdentifier)
@@ -40,7 +43,7 @@ internal class BaseCapture(
             val connection = NativeTool.connection(source.endpoint, source.login, sessions.application)
             NativeTool.run(BASE + listOf("-D", directory.toString(), "-d", connection), deadline, password)
         }
-        NativeTool.run(listOf("pg_verifybackup", "-n", directory.toString()), deadline)
+        NativeTool.run(listOf(verifier, "-n", directory.toString()), deadline)
         val base = inspect(directory)
         requireCapture(base.timeline == timeline && base.end > base.start)
         requireWal(base, segmentBytes)

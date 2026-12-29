@@ -233,6 +233,33 @@ class PagesStoreP4CommandsPostgresTest {
             Duration.ofSeconds(5),
         )
 
+    @org.junit.jupiter.api.Test
+    fun `A3 an ordinary witnessed write after proof prevents base and continuation publication`(
+        @TempDir root: Path,
+    ) {
+        RecoveryRig(MatrixWitnessBackend.DIRECTORY, RecoveryArchive.DIRECTORY, root).use {
+            RecoveryScenarios(it).captureRace()
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `A3 shared source replays the original base through a streamed attachment`(
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(MatrixWitnessBackend.DIRECTORY, RecoveryArchive.DIRECTORY, temp, shared = true).use {
+            RecoveryScenarios(it).boundHistory()
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `A3 a participant that joined and left in one interval must supply its base`(
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(MatrixWitnessBackend.DIRECTORY, RecoveryArchive.DIRECTORY, temp).use {
+            RecoveryScenarios(it).transientHistory()
+        }
+    }
+
     @ParameterizedTest(name = "{0} {1}")
     @CsvSource("DIRECTORY,DIRECTORY", "DIRECTORY,OBJECT", "POSTGRES,DIRECTORY", "POSTGRES,OBJECT")
     fun `A3 a bound history is captured, restored from its archive and only then evidenced`(

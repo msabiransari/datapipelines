@@ -4,8 +4,8 @@ import co.datapipelines.pages.ContentMarker
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.MetadataMarker
-import co.datapipelines.pages.StoreParticipant
 import co.datapipelines.pages.ReceiptRow
+import co.datapipelines.pages.StoreParticipant
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WorkspaceStep
@@ -39,26 +39,29 @@ internal class ParticipantReader private constructor(
                 "receipt_json->>'binding_id' AS binding_raw, receipt_json->>'binding_generation' AS generation_raw"
         val receipts = "SELECT $fields FROM public.site_operations WHERE workspace_id = ? ORDER BY reserved_sequence"
         select(receipts, listOf(scope.workspaceId)) { row ->
-            val raw = ReceiptRow(
-                row.getObject("operation_id", UUID::class.java),
-                row.getLong("reserved_sequence"),
-                row.getString("status"),
-                row.getObject("resulting_site_revision", Long::class.javaObjectType),
-                row.getString("writer_raw"),
-                row.getString("installation_raw"),
-                row.getString("epoch_raw"),
-                row.getString("binding_raw"),
-                row.getString("generation_raw"),
-            )
+            val raw =
+                ReceiptRow(
+                    row.getObject("operation_id", UUID::class.java),
+                    row.getLong("reserved_sequence"),
+                    row.getString("status"),
+                    row.getObject("resulting_site_revision", Long::class.javaObjectType),
+                    row.getString("writer_raw"),
+                    row.getString("installation_raw"),
+                    row.getString("epoch_raw"),
+                    row.getString("binding_raw"),
+                    row.getString("generation_raw"),
+                )
             if (raw.strict(scope) == null) hold()
             raw.siteRevision?.let { latest = maxOf(latest ?: 0L, it) }
         }
         val expected = latest ?: return
-        val sql = "SELECT count(*), max(revision), NOT EXISTS (SELECT 1 FROM public.site_content_stores " +
-            "WHERE workspace_id = ? AND credential_generation > 1) FROM public.sites WHERE workspace_id = ?"
+        val sql =
+            "SELECT count(*), max(revision), NOT EXISTS (SELECT 1 FROM public.site_content_stores " +
+                "WHERE workspace_id = ? AND credential_generation > 1) FROM public.sites WHERE workspace_id = ?"
         select(sql, listOf(scope.workspaceId, scope.workspaceId)) { row ->
             val revision = row.getLong(2)
-            if (revision < expected || (row.getLong(1) == 1L && row.getBoolean(3) && revision != expected)) hold()
+            val singleUnrotated = row.getLong(1) == 1L && row.getBoolean(UNROTATED)
+            if (revision < expected || (singleUnrotated && revision != expected)) hold()
         }
     }
 
@@ -163,6 +166,7 @@ internal class ParticipantReader private constructor(
     private fun hold(): Nothing = throw StoreRefusal(StoreFailure.HOLD)
 
     companion object {
+        private const val UNROTATED = 3
         private const val ROWS = 500
         private val HEX = HexFormat.of()
 
@@ -184,7 +188,8 @@ internal class ParticipantReader private constructor(
                 "JOIN public.shape_versions v ON v.workspace_id = n.workspace_id AND v.object_id = n.object_id AND v.version = n.version " +
                 "CROSS JOIN LATERAL jsonb_array_elements(v.pins_json) p(pin) " +
                 "JOIN public.shapes s ON s.workspace_id = v.workspace_id AND s.name = p.pin->>'name' WHERE p.pin->>'family' = 'shape') " +
-                "SELECT $VERSION, shape.name AS shape_name FROM named n JOIN public.shape_versions v USING (workspace_id, object_id, version) " +
+                "SELECT $VERSION, shape.name AS shape_name FROM named n " +
+                "JOIN public.shape_versions v USING (workspace_id, object_id, version) " +
                 "JOIN public.shapes shape ON shape.workspace_id = v.workspace_id AND shape.id = v.object_id WHERE v.workspace_id = ?"
 
         /** A credential rotation is not a witnessed step, so nothing that one may change is part of the proof. */
@@ -192,19 +197,21 @@ internal class ParticipantReader private constructor(
             listOf(
                 "site_continuity" to "SELECT * FROM public.site_continuity WHERE workspace_id = ?",
                 "sites" to
-                    "SELECT id, workspace_id, name, enabled, revision, policies_json, branding_json, binding_id FROM public.sites WHERE workspace_id = ?",
+                    "SELECT id, workspace_id, name, enabled, revision, policies_json, branding_json, binding_id " +
+                    "FROM public.sites WHERE workspace_id = ?",
                 "site_origins" to "SELECT * FROM public.site_origins WHERE workspace_id = ?",
                 "site_routes" to "SELECT * FROM public.site_routes WHERE workspace_id = ?",
                 "site_editor_shapes" to "SELECT * FROM public.site_editor_shapes WHERE workspace_id = ?",
                 "site_exposure_grants" to "SELECT * FROM public.site_exposure_grants WHERE workspace_id = ?",
                 "page_versions" to
                     "SELECT $VERSION, page.name AS page_name FROM public.page_versions v JOIN public.pages page " +
-                        "ON page.workspace_id = v.workspace_id AND page.id = v.object_id " +
-                        "WHERE v.workspace_id = ? AND EXISTS (SELECT 1 FROM public.site_routes r " +
+                    "ON page.workspace_id = v.workspace_id AND page.id = v.object_id " +
+                    "WHERE v.workspace_id = ? AND EXISTS (SELECT 1 FROM public.site_routes r " +
                     "WHERE r.workspace_id = v.workspace_id AND r.page_id = v.object_id AND r.exposed_version = v.version)",
                 "shape_versions" to SHAPES,
                 "site_content_stores" to
-                    "SELECT binding_id, workspace_id, database_identity, schema_name, schema_level, epoch, retired_at FROM public.site_content_stores " +
+                    "SELECT binding_id, workspace_id, database_identity, schema_name, schema_level, epoch, retired_at " +
+                    "FROM public.site_content_stores " +
                     "WHERE workspace_id = ?",
                 "site_assets" to
                     "SELECT a.site_id, a.asset_hash, a.media_type, a.byte_count, encode(sha256(a.bytes), 'hex') AS stored " +
