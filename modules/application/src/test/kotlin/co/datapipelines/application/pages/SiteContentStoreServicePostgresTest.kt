@@ -398,6 +398,89 @@ class SiteContentStoreServicePostgresTest {
         val result = reconcile.reconcile(siteA.id, siteA.revision, evidenceId)
         result.siteId shouldBe siteA.id
         env.prefix(wsA).state shouldBe WorkspacePrefix.State.READY
+
+        // d5(2): unsupported ENROLL seed (schema_floors page=2) refused on page-narrow fleet with 0 higher rows/pins.
+        val seedRoot = Files.createTempDirectory("d5-seed-").toRealPath()
+        val seedDir = Files.createDirectories(seedRoot.resolve("wit"))
+        val seedReg = seedRoot.resolve("d5-reg.json")
+        val seedInst = UUID.randomUUID()
+        val seedWit = UUID.randomUUID()
+        val seedIdentity = co.datapipelines.pages.witness.WitnessIdentity(seedInst, seedWit)
+        val seedLoc = co.datapipelines.pages.witness.WitnessLocation.Directory(seedDir)
+        Files.createFile(seedDir.resolve("writer.lock"))
+        val seedDw = co.datapipelines.pages.witness.DirectoryWitness(seedDir, seedIdentity)
+        val enrollingRec =
+            co.datapipelines.pages.witness.EnrollmentRecord(
+                1L,
+                seedInst,
+                co.datapipelines.pages.witness.EnrollmentPhase.ENROLLING,
+                false,
+                seedLoc,
+                emptyMap(),
+                emptyList(),
+            )
+        val custodian = co.datapipelines.pages.witness.RegistryCustodian(seedReg)
+        val enrollingPin = custodian.first(enrollingRec)
+        val activeRec =
+            co.datapipelines.pages.witness.EnrollmentRecord(
+                2L,
+                seedInst,
+                co.datapipelines.pages.witness.EnrollmentPhase.ACTIVE,
+                false,
+                seedLoc,
+                emptyMap(),
+                emptyList(),
+            )
+        val seedPin = custodian.update(enrollingPin) { activeRec }
+        val attemptId = UUID.randomUUID().toString()
+        val seedDoc =
+            mapOf(
+                "format" to 1L,
+                "installation_id" to seedInst.toString(),
+                "attempt_id" to attemptId,
+                "predecessor_digest" to null,
+                "required_ids" to listOf(env.fleet.catalogIds.first { it !in catalogNarrow.catalogIds }),
+                "schema_floors" to emptyMap<String, Long>(),
+                "writer_floors" to emptyMap<String, Long>(),
+                "active_pins" to emptyList<String>(),
+                "rollback_pins" to emptyList<String>(),
+            )
+        val enrollPayload =
+            WitnessCoordinates.encode(
+                mapOf(
+                    "format" to 1L,
+                    "installation_id" to seedInst.toString(),
+                    "witness_id" to seedWit.toString(),
+                    "attempt_id" to attemptId,
+                    "predecessor_sequence" to null,
+                    "predecessor_fence" to null,
+                    "predecessor_digest" to null,
+                    "epoch" to 1L,
+                    "admission_generation" to 1L,
+                    "before_generation" to enrollingPin.generation,
+                    "before_digest" to enrollingPin.digest,
+                    "after_generation" to seedPin.generation,
+                    "after_digest" to seedPin.digest,
+                    "seed" to seedDoc,
+                ),
+            )
+        seedDw.provision(1L, enrollPayload)
+        val seedAdmission =
+            co.datapipelines.pages.witness.ServingAdmission(
+                seedReg,
+                seedPin,
+                seedIdentity,
+                seedLoc,
+                1L,
+                1L,
+                seedDw::replay,
+            )
+        try {
+            shouldThrow<IllegalStateException> { seedAdmission.verify(catalogNarrow) { _, _ -> } }
+            seedAdmission.verify(env.fleet) { _, _ -> }
+        } finally {
+            seedRoot.toFile().deleteRecursively()
+        }
     }
 
     private fun decodeFleet(
