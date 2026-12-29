@@ -205,6 +205,24 @@ class EditorialDomainUnitTest {
         return """{"slug":"ok","shape_version":"FaqEntry@1","values":{"question":${open}1$close,"answer":"A"}}"""
     }
 
+    @Test
+    fun `programmatic create and replace stop before copying container 65`() {
+        val pin = faqShape().pin
+        val id = UUID.randomUUID()
+        val atLimit = mapOf("question" to buildNestedMap(62))
+        RecordCommand.Create("ok", pin, atLimit, "fit")
+        RecordCommand.Replace(id, 1L, "ok", pin, atLimit)
+        for (depth in listOf(63, 98, 99, 5000)) {
+            val values = mapOf("question" to buildNestedMap(depth))
+            shouldThrow<EditorialValidationException> {
+                RecordCommand.Create("ok", pin, values, "deep")
+            }.issues.single().message shouldBe "too_deep"
+            shouldThrow<EditorialValidationException> {
+                RecordCommand.Replace(id, 1L, "ok", pin, values)
+            }.issues.single().message shouldBe "too_deep"
+        }
+    }
+
     private fun buildNestedMap(extraDepth: Int): Map<String, Any?> {
         var cur: Any = 1
         repeat(extraDepth) { cur = mapOf("a" to cur) }

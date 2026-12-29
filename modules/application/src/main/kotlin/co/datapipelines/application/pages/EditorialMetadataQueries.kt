@@ -187,7 +187,8 @@ internal class EditorialMetadataQueries(
         shapeRef: String,
     ): RecordShapePin {
         val match = shapeRefPattern.matchEntire(shapeRef)
-        if (match == null) {
+        val version = match?.groupValues?.get(2)?.toIntOrNull()?.takeIf { it > 0 }
+        if (match == null || version == null) {
             throw co.datapipelines.pages.EditorialValidationException(
                 listOf(
                     co.datapipelines.pages.RecordIssue(
@@ -199,7 +200,6 @@ internal class EditorialMetadataQueries(
             )
         }
         val name = match.groupValues[1]
-        val version = match.groupValues[2].toInt()
         val sql =
             """
             SELECT h.id, v.version, v.body_hash

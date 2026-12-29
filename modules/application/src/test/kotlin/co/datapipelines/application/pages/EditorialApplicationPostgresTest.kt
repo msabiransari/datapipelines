@@ -557,40 +557,77 @@ class EditorialApplicationPostgresTest {
             .editRevision shouldBe 2L
 
         val opsBeforeRefusals = countOps(env, store)
-        val over1025 = """{"slug":"wire-fit","shape_version":"FaqEntry@2","values":{"question":"${"q".repeat(padLen + 1)}","answer":"A"}}"""
-        over1025.toByteArray(Charsets.UTF_8).size shouldBe 1025
-        shouldThrow<DatapipelinesException> {
-            h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", "kw-1025", over1025.toByteArray())
-        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
-        // Programmatic command exceeding 1024-byte ceiling also refuses 413 with 0 ops.
-        shouldThrow<DatapipelinesException> {
-            h.editorial.executeSession(
-                author,
-                env.workspace,
-                site1Id,
-                "faq",
-                RecordCommand.Create("prog-big", activePin, mapOf("question" to "p".repeat(1000), "answer" to "A"), "kp-big"),
+        val state = persistedRecords(h, store)
+        fun create(body: String, key: String) =
+            h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", key, body.toByteArray())
+        fun replace(body: String) =
+            h.editorial.executeSessionReplaceWire(author, env.workspace, site1Id, "faq", wCreated.id, body.toByteArray())
+        fun submit(command: RecordCommand) = h.editorial.executeSession(author, env.workspace, site1Id, "faq", command)
+        verifyOversizedCommands(exact1024, repExact, activePin, wCreated.id, ::create, ::replace, ::submit)
+        persistedRecords(h, store) shouldBe state
+        verifyInvalidWire(baseWire, repBase, ::create, ::replace) { persistedRecords(h, store) shouldBe state }
+        countOps(env, store) shouldBe opsBeforeRefusals
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyOversizedCommands(
+        exact1024: String,
+        repExact: String,
+        activePin: RecordShapePin,
+        recordId: UUID,
+        create: (String, String) -> Any,
+        replace: (String) -> Any,
+        submit: (RecordCommand) -> Any,
+    ) {
+        val padLen = exact1024.substringAfter("\"question\":\"").substringBefore('"').length
+        val repPad = repExact.substringAfter("\"question\":\"").substringBefore('"').length
+        val over = exact1024.replace("wire-fit", "wire-fits")
+        val overReplace = repExact.replace("wire-fit", "wire-fits")
+        val big = mapOf("question" to "q".repeat(padLen + 1), "answer" to "A")
+        val bigReplace = mapOf("question" to "r".repeat(repPad + 1), "answer" to "B")
+        val oversized =
+            listOf<() -> Any>(
+                { create(over, "kw-1025") },
+                { create(over, "kw-1024") },
+                { replace(overReplace) },
+                { submit(RecordCommand.Create("wire-fit", activePin, big, "kw-1025")) },
+                { submit(RecordCommand.Create("wire-fit", activePin, big, "kw-1024")) },
+                { submit(RecordCommand.Replace(recordId, 2L, "wire-fit", activePin, bigReplace)) },
             )
-        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
-        // Nested container values at depths 64, 65, 100, 101 refuse with 400 content.invalid_record and 0 ops.
+        oversized.forEach { call ->
+            shouldThrow<DatapipelinesException> { call() }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+        }
+    }
+
+    private fun verifyInvalidWire(
+        baseWire: String,
+        repBase: String,
+        create: (String, String) -> Any,
+        replace: (String) -> Any,
+        unchanged: () -> Unit,
+    ) {
+        val overflow = baseWire.replace("@2", "@2147483648")
+        val replaceOverflow = repBase.replace("@2", "@2147483648")
+        val badVersions = listOf<() -> Any>({ create(overflow, "new") }, { create(overflow, "kw-1024") }, { replace(replaceOverflow) })
+        badVersions.forEach { call ->
+            shouldThrow<EditorialValidationException> { call() }.issues.single().path shouldBe "shape_version"
+            unchanged()
+        }
         for (depth in listOf(64, 65, 100, 101)) {
-            val inner = depth - 2
-            val nested =
-                """{"slug":"d$depth","shape_version":"FaqEntry@2","values":{"question":${"{\"a\":".repeat(
-                    inner,
-                )}1${"}".repeat(inner)},"answer":"A"}}"""
-            val ex =
-                shouldThrow<EditorialValidationException> {
-                    h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", "kd-$depth", nested.toByteArray())
+            val nested = "{\"a\":".repeat(depth - 2) + "1" + "}".repeat(depth - 2)
+            val wire = baseWire.replace("\"question\":\"\"", "\"question\":$nested")
+            val rep = repBase.replace("\"question\":\"\"", "\"question\":$nested")
+            listOf<() -> Any>({ create(wire, "new") }, { create(wire, "kw-1024") }, { replace(rep) }).forEach { call ->
+                val err = shouldThrow<EditorialValidationException> { call() }
+                err.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+                if (depth == 64) {
+                    err.issues.any { it.path == "/values/question" } shouldBe true
+                } else {
+                    err.issues.single().message.contains("too_deep") shouldBe true
                 }
-            ex.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
-            if (depth == 64) {
-                ex.issues.any { it.path == "/values/question" } shouldBe true
-            } else {
-                ex.issues.none { it.path == "/values/question" } shouldBe true
+                unchanged()
             }
         }
-        countOps(env, store) shouldBe opsBeforeRefusals
     }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -1114,6 +1151,19 @@ class EditorialApplicationPostgresTest {
             )
         h.mapping.setMapping(env.workspace, siteId, "post-dl-commit", siteRev, activePin, 250L, commitHooks, principal = h.mappingAdmin) shouldBe siteRev + 1L
     }
+
+    private fun persistedRecords(h: AppHarness, store: StoreFixture): List<String> =
+        h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+            listOf("content_records", "content_record_revisions", "content_create_requests", "content_operations").map { table ->
+                val relation = ContentStoreContract.qualified(store.tuple.target.server.schema, table)
+                db.createStatement().use { statement ->
+                    statement.executeQuery("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]') FROM $relation t").use {
+                        check(it.next())
+                        it.getString(1)
+                    }
+                }
+            }
+        }
 
     private fun countOps(
         env: EnrolledPeerRig,

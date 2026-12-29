@@ -387,24 +387,37 @@ object EditorialSqlDeadlines {
 }
 
 private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
-    val copy = LinkedHashMap<String, Any?>(source.size)
-    source.forEach { (k, v) -> copy[k] = deepFreezeValue(v) }
-    return java.util.Collections.unmodifiableMap(copy)
-}
-
-private fun deepFreezeValue(value: Any?): Any? =
-    when (value) {
-        is Map<*, *> -> {
-            val copy = LinkedHashMap<Any?, Any?>(value.size)
-            value.forEach { (k, v) -> copy[k] = deepFreezeValue(v) }
-            java.util.Collections.unmodifiableMap(copy)
+    // The command envelope and its values object occupy the first two levels.
+    val pending = ArrayDeque<() -> Unit>()
+    val root = LinkedHashMap<String, Any?>()
+    fun schedule(value: Any?, depth: Int, store: (Any?) -> Unit) {
+        if (value !is Map<*, *> && value !is List<*>) {
+            store(value)
+            return
         }
-
-        is List<*> -> {
-            java.util.Collections.unmodifiableList(value.map { deepFreezeValue(it) })
+        if (depth > EditorialValidation.MAX_WIRE_NESTING_DEPTH) {
+            throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, "too_deep")))
         }
-
-        else -> {
-            value
+        pending.addLast {
+            when (value) {
+                is Map<*, *> -> {
+                    val copy = LinkedHashMap<Any?, Any?>()
+                    store(java.util.Collections.unmodifiableMap(copy))
+                    value.forEach { (key, child) -> schedule(child, depth + 1) { copy[key] = it } }
+                }
+                is List<*> -> {
+                    val copy = ArrayList<Any?>()
+                    store(java.util.Collections.unmodifiableList(copy))
+                    value.forEach { child ->
+                        val index = copy.size
+                        copy.add(null)
+                        schedule(child, depth + 1) { copy[index] = it }
+                    }
+                }
+            }
         }
     }
+    source.forEach { (key, child) -> schedule(child, 3) { root[key] = it } }
+    while (pending.isNotEmpty()) pending.removeLast().invoke()
+    return java.util.Collections.unmodifiableMap(root)
+}
