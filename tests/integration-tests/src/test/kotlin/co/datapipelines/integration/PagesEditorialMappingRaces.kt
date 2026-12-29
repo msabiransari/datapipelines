@@ -176,159 +176,6 @@ internal object PagesEditorialMappingRaces {
         }
     }
 
-    @Suppress("LongParameterList", "LongMethod")
-    private fun verifyMappingPostCommitAndCancelInterrupts(
-        c: EditorialCluster,
-        peerA: PeerNode,
-        peerB: PeerNode,
-        store: ProvisionedContentStore,
-        siteId: UUID,
-        revSite: Long,
-        faqV1: RecordShapePin,
-        incompat: RecordShapePin,
-    ) {
-        lateinit var interrupted: co.datapipelines.pages.WorkspaceReservation
-        // 1. Mapping mutation interrupt afterMetadataCommit -> Peer B recovers & finishes content peer + READY.
-        val opMeta = UUID.randomUUID()
-        shouldThrow<IllegalStateException> {
-            peerA.mapping.setMapping(
-                c.workspaceId,
-                siteId,
-                "int-meta",
-                revSite,
-                faqV1,
-                principal = c.mappingAdmin,
-                hooks =
-                    EditorMappingHooks(
-                        afterMetadataCommit = {
-                            interrupted = it
-                            EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            error("Interrupt after metadata commit")
-                        },
-                    ),
-                operationId = opMeta,
-            )
-        }
-        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
-        interrupted.operationId shouldBe opMeta
-        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
-        c.prefix().state shouldBe WorkspacePrefix.State.READY
-        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-            ContentStoreJournal(db, store.schema).readOperation(opMeta).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
-        }
-        PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opMeta) shouldBe "COMMITTED"
-
-        // 2. Mapping mutation interrupt afterContentCommit -> Peer B settles witness READY.
-        val opContent = UUID.randomUUID()
-        shouldThrow<IllegalStateException> {
-            peerA.mapping.setMapping(
-                c.workspaceId,
-                siteId,
-                "int-content",
-                revSite + 1L,
-                faqV1,
-                principal = c.mappingAdmin,
-                hooks =
-                    EditorMappingHooks(
-                        afterContentCommit = {
-                            interrupted = it
-                            EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            error("Interrupt after content commit")
-                        },
-                    ),
-                operationId = opContent,
-            )
-        }
-        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
-        interrupted.operationId shouldBe opContent
-        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
-        c.prefix().state shouldBe WorkspacePrefix.State.READY
-        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-            ContentStoreJournal(db, store.schema).readOperation(opContent).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
-        }
-
-        // 3. Mapping mutation lost reply (afterWitnessReady): witness is already READY with COMMITTED receipts on both stores.
-        val opReady = UUID.randomUUID()
-        shouldThrow<IllegalStateException> {
-            peerA.mapping.setMapping(
-                c.workspaceId,
-                siteId,
-                "int-ready",
-                revSite + 2L,
-                faqV1,
-                principal = c.mappingAdmin,
-                hooks =
-                    EditorMappingHooks(afterWitnessReady = {
-                        interrupted = it
-                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                        error("Lost reply after READY")
-                    }),
-                operationId = opReady,
-            )
-        }
-        interrupted.operationId shouldBe opReady
-        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
-        c.prefix().state shouldBe WorkspacePrefix.State.READY
-        PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opReady) shouldBe "COMMITTED"
-
-        // 4. Mapping cancellation interrupt afterMetadataCommit (removing mapping on articles while live record exists).
-        val opCancel = UUID.randomUUID()
-        val capturedRes = AtomicReference<co.datapipelines.pages.WorkspaceReservation>()
-        shouldThrow<IllegalStateException> {
-            peerA.mapping.setMapping(
-                c.workspaceId,
-                siteId,
-                "articles",
-                revSite + 3L,
-                null,
-                principal = c.mappingAdmin,
-                hooks =
-                    EditorMappingHooks(
-                        afterMetadataCommit = { res ->
-                            interrupted = res
-                            capturedRes.set(res)
-                            EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                            error("Interrupt during mapping cancellation")
-                        },
-                    ),
-                operationId = opCancel,
-            )
-        }
-        peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
-        interrupted.operationId shouldBe opCancel
-        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
-        c.prefix().state shouldBe WorkspacePrefix.State.READY
-        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-            ContentStoreJournal(db, store.schema).readOperation(opCancel).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
-        }
-        PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opCancel) shouldBe "CANCELLED"
-        for (atReady in listOf(false, true)) {
-            val op = UUID.randomUUID()
-            val stop: (co.datapipelines.pages.WorkspaceReservation) -> Unit = {
-                interrupted = it
-                EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                error("Mapping cancellation interrupted at ready=$atReady")
-            }
-            val hook = if (atReady) EditorMappingHooks(afterWitnessReady = stop) else EditorMappingHooks(afterContentCommit = stop)
-            shouldThrow<IllegalStateException> {
-                peerA.mapping.setMapping(
-                    c.workspaceId,
-                    siteId,
-                    "articles",
-                    revSite + 3L,
-                    null,
-                    principal = c.mappingAdmin,
-                    hooks = hook,
-                    operationId = op,
-                )
-            }
-            interrupted.operationId shouldBe op
-            if (!atReady) peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
-            verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
-        }
-        incompat.shapeVersion shouldBe 1
-    }
-
     @Suppress("LongParameterList")
     private fun verifyPostReservationLoserAndPrePinZeroOps(
         c: EditorialCluster,
@@ -873,4 +720,157 @@ private fun verifyLiveMappingOwnerThroughCreateDeadline(
         release.countDown()
         pool.shutdownNow()
     }
+}
+
+@Suppress("LongParameterList", "LongMethod")
+private fun verifyMappingPostCommitAndCancelInterrupts(
+    c: EditorialCluster,
+    peerA: PeerNode,
+    peerB: PeerNode,
+    store: ProvisionedContentStore,
+    siteId: UUID,
+    revSite: Long,
+    faqV1: RecordShapePin,
+    incompat: RecordShapePin,
+) {
+    lateinit var interrupted: co.datapipelines.pages.WorkspaceReservation
+    // 1. Mapping mutation interrupt afterMetadataCommit -> Peer B recovers & finishes content peer + READY.
+    val opMeta = UUID.randomUUID()
+    shouldThrow<IllegalStateException> {
+        peerA.mapping.setMapping(
+            c.workspaceId,
+            siteId,
+            "int-meta",
+            revSite,
+            faqV1,
+            principal = c.mappingAdmin,
+            hooks =
+                EditorMappingHooks(
+                    afterMetadataCommit = {
+                        interrupted = it
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        error("Interrupt after metadata commit")
+                    },
+                ),
+            operationId = opMeta,
+        )
+    }
+    peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+    interrupted.operationId shouldBe opMeta
+    verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
+    c.prefix().state shouldBe WorkspacePrefix.State.READY
+    peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+        ContentStoreJournal(db, store.schema).readOperation(opMeta).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
+    }
+    PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opMeta) shouldBe "COMMITTED"
+
+    // 2. Mapping mutation interrupt afterContentCommit -> Peer B settles witness READY.
+    val opContent = UUID.randomUUID()
+    shouldThrow<IllegalStateException> {
+        peerA.mapping.setMapping(
+            c.workspaceId,
+            siteId,
+            "int-content",
+            revSite + 1L,
+            faqV1,
+            principal = c.mappingAdmin,
+            hooks =
+                EditorMappingHooks(
+                    afterContentCommit = {
+                        interrupted = it
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        error("Interrupt after content commit")
+                    },
+                ),
+            operationId = opContent,
+        )
+    }
+    peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+    interrupted.operationId shouldBe opContent
+    verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
+    c.prefix().state shouldBe WorkspacePrefix.State.READY
+    peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+        ContentStoreJournal(db, store.schema).readOperation(opContent).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
+    }
+
+    // 3. Mapping mutation lost reply (afterWitnessReady): witness is already READY with COMMITTED receipts on both stores.
+    val opReady = UUID.randomUUID()
+    shouldThrow<IllegalStateException> {
+        peerA.mapping.setMapping(
+            c.workspaceId,
+            siteId,
+            "int-ready",
+            revSite + 2L,
+            faqV1,
+            principal = c.mappingAdmin,
+            hooks =
+                EditorMappingHooks(afterWitnessReady = {
+                    interrupted = it
+                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                    error("Lost reply after READY")
+                }),
+            operationId = opReady,
+        )
+    }
+    interrupted.operationId shouldBe opReady
+    verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
+    c.prefix().state shouldBe WorkspacePrefix.State.READY
+    PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opReady) shouldBe "COMMITTED"
+
+    // 4. Mapping cancellation interrupt afterMetadataCommit (removing mapping on articles while live record exists).
+    val opCancel = UUID.randomUUID()
+    val capturedRes = AtomicReference<co.datapipelines.pages.WorkspaceReservation>()
+    shouldThrow<IllegalStateException> {
+        peerA.mapping.setMapping(
+            c.workspaceId,
+            siteId,
+            "articles",
+            revSite + 3L,
+            null,
+            principal = c.mappingAdmin,
+            hooks =
+                EditorMappingHooks(
+                    afterMetadataCommit = { res ->
+                        interrupted = res
+                        capturedRes.set(res)
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        error("Interrupt during mapping cancellation")
+                    },
+                ),
+            operationId = opCancel,
+        )
+    }
+    peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+    interrupted.operationId shouldBe opCancel
+    verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
+    c.prefix().state shouldBe WorkspacePrefix.State.READY
+    peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+        ContentStoreJournal(db, store.schema).readOperation(opCancel).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
+    }
+    PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opCancel) shouldBe "CANCELLED"
+    for (atReady in listOf(false, true)) {
+        val op = UUID.randomUUID()
+        val stop: (co.datapipelines.pages.WorkspaceReservation) -> Unit = {
+            interrupted = it
+            EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+            error("Mapping cancellation interrupted at ready=$atReady")
+        }
+        val hook = if (atReady) EditorMappingHooks(afterWitnessReady = stop) else EditorMappingHooks(afterContentCommit = stop)
+        shouldThrow<IllegalStateException> {
+            peerA.mapping.setMapping(
+                c.workspaceId,
+                siteId,
+                "articles",
+                revSite + 3L,
+                null,
+                principal = c.mappingAdmin,
+                hooks = hook,
+                operationId = op,
+            )
+        }
+        interrupted.operationId shouldBe op
+        if (!atReady) peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
+    }
+    incompat.shapeVersion shouldBe 1
 }

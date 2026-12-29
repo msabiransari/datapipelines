@@ -1699,15 +1699,15 @@ class EditorialApplicationPostgresTest {
         mapping: EditorShapeMappingService,
         editorial: EditorialRecordService,
     ): List<PagesWriterAdapter> =
-            listOf(
-                PagesWorkspaceLifecycleFence(designWriter),
-                PagesDatasourceGrantFence(designWriter),
-                DesignPinLookup(env.jdbc, true) { ReadLens.NOTHING },
-                selection,
-                contentStores,
-                mapping,
-                editorial,
-            )
+        listOf(
+            PagesWorkspaceLifecycleFence(designWriter),
+            PagesDatasourceGrantFence(designWriter),
+            DesignPinLookup(env.jdbc, true) { ReadLens.NOTHING },
+            selection,
+            contentStores,
+            mapping,
+            editorial,
+        )
 
     private fun expectedDesign(
         h: AppHarness,

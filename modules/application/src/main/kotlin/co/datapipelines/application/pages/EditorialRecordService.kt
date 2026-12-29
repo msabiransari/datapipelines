@@ -502,6 +502,7 @@ class EditorialRecordService(
         return prep
     }
 
+    @Suppress("LongParameterList")
     private fun checkSettledCreateReplay(
         actor: ScopedActor,
         command: RecordCommand.Create,
@@ -785,5 +786,3 @@ private fun requireMatchingActiveShape(
     }
     return active
 }
-
-@Suppress("LongParameterList")
