@@ -235,6 +235,7 @@ class EditorialApplicationPostgresTest {
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
             PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1_500L).use { peerPools ->
                 val second = buildHarness(env, peerB, store, peerPools, authClock = { clockNanos.get() })
+                second.contentStores.verifyStartupBindings(env.fleet)
                 verifyPostDeadlineLostAckPublishedRevision(env, h, second, store, freshAuthor, site1.id, shapeV2, clockNanos)
             }
         }
