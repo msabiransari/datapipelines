@@ -633,6 +633,7 @@ class EditorialApplicationPostgresTest {
             ext.autoCommit = false
             ext.createStatement().use { it.execute("SELECT 1 FROM $stateTbl WHERE singleton FOR UPDATE") }
             try {
+                var reachedLockBoundary = false
                 val timeoutEx =
                     shouldThrow<DatapipelinesException> {
                         h.editorial.executeSession(
@@ -641,9 +642,11 @@ class EditorialApplicationPostgresTest {
                             siteId,
                             "faq",
                             RecordCommand.Create("lock-to", activePin, mapOf("question" to "LT", "answer" to "LT"), "klt"),
-                            deadlineMs = 120L,
+                            deadlineMs = 400L,
+                            hooks = EditorialHooks(afterReservationBeforeContentLock = { reachedLockBoundary = true }),
                         )
                     }
+                reachedLockBoundary shouldBe true
                 timeoutEx.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
                 env.prefix().state shouldBe WorkspacePrefix.State.PENDING
                 env.prefix().pending.shouldNotBeNull().predecessor.markers.metadata.committedSequence shouldBe seqBefore
