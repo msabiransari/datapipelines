@@ -21,6 +21,7 @@ class PagesLimitsStartupTest {
             "max-projected-bytes" to 1048576L,
             "max-response-bytes" to 1048576L,
             "deadline-ms" to 3000L,
+            "connection-limit" to 24L,
         )
 
     @TestFactory
@@ -38,7 +39,7 @@ class PagesLimitsStartupTest {
     @TestFactory
     fun invalid() =
         limits.flatMap { (name, ceiling) ->
-            listOf("0", "-1", "1.5", (ceiling + 1).toString()).map { raw ->
+            listOf("0", "-1", "1.5", "abc", (ceiling + 1).toString()).map { raw ->
                 dynamicTest("$name refuses $raw") {
                     val env = MockEnvironment().withProperty("$prefix.$name", raw)
                     val error = assertThrows(IllegalStateException::class.java) { ConfigValidator(env).validateOnStartup() }
@@ -73,6 +74,7 @@ class PagesLimitsStartupTest {
                 "max-projected-bytes" to properties.maxProjectedBytes,
                 "max-response-bytes" to properties.maxResponseBytes,
                 "deadline-ms" to properties.deadlineMs,
+                "connection-limit" to properties.connectionLimit,
             )
         assertEquals(expected, actual)
     }

@@ -54,6 +54,13 @@
           "default": 3000,
           "description": "Milliseconds per private operation"
         },
+        "connectionLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "default": 24,
+          "description": "Maximum sum of content-store pool maxima across active and draining generations on one server instance"
+        },
         "installationId": {
           "type": ["null", "string"],
           "description": "Deployment UUID in canonical lowercase notation"

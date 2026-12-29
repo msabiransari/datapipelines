@@ -107,6 +107,10 @@ spec:
             - name: DATAPIPELINES_PAGES_DEADLINE_MS
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.pages.connectionLimit }}
+            - name: DATAPIPELINES_PAGES_CONNECTION_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- if ne .Values.pages.installationId nil }}
             - name: DATAPIPELINES_PAGES_INSTALLATION_ID
               value: {{ .Values.pages.installationId | quote }}

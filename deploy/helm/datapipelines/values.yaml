@@ -59,6 +59,7 @@ pages: {}
   # maxProjectedBytes: 1048576  # Combined projected JSON bytes before formatting
   # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
   # deadlineMs: 3000  # Milliseconds per private operation
+  # connectionLimit: 24  # Per-instance content-store pool maxima bound (1 through 24)
   # installationId: ""  # Deployment UUID in canonical lowercase notation
   # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
   # Operator-created immutable peer copy. Project enrollment.json and enrollment.json.admission together.
