@@ -13,14 +13,19 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.URI
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.net.StandardProtocolFamily.UNIX
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.ServerSocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
 import java.time.Duration
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
@@ -104,12 +109,14 @@ class PagesStoreCoverageTest {
         try {
             val sock = sockDir.resolve("helper.sock")
             val me = Files.getOwner(Path.of("/proc/self").toRealPath()).name
-            val exec = Executors.newSingleThreadExecutor()
+            val exec = Executors.newFixedThreadPool(2)
+            val engine = sockDir.resolve("engine.sock")
+            val daemon = exec.submit { serveEngine(engine, requests = 2) }
             val env =
                 baseEnv +
                     mapOf(
-                        "DP_PAGES_RECEIVER_HOST" to "h1",
-                        "DP_PAGES_RECEIVER_CONTAINER_ID" to "cid-1",
+                        "DP_PAGES_RECEIVER_CONTAINER" to "wal-1",
+                        "DP_PAGES_DOCKER_SOCKET" to engine.toString(),
                         "DP_PAGES_DRAIN_PROBE_HOST" to pg.host,
                         "DP_PAGES_DRAIN_PROBE_PORT" to pg.firstMappedPort.toString(),
                         "DP_PAGES_DRAIN_PROBE_DB" to pg.databaseName,
@@ -134,10 +141,37 @@ class PagesStoreCoverageTest {
                     Duration.ofSeconds(5),
                 )
             reply["status"] shouldBe "ok"
+            val grant = PermitGrant.fromMap(reply["grant"] as Map<*, *>)
+            grant.hostOrPod shouldBe "engine-1"
+            grant.containerId shouldBe "cid-1"
+            grant.containerStartedAt shouldBe "2026-12-28T00:00:00Z"
             srv.get(5, TimeUnit.SECONDS) shouldBe 0
+            daemon.get(5, TimeUnit.SECONDS)
             exec.shutdownNow()
         } finally {
             sockDir.toFile().deleteRecursively()
+        }
+    }
+
+    /** The two reads the helper makes of a container engine: the assigned container, then the engine's own identity. */
+    private fun serveEngine(
+        socket: Path,
+        requests: Int,
+    ) = ServerSocketChannel.open(UNIX).use { server ->
+        server.bind(UnixDomainSocketAddress.of(socket))
+        repeat(requests) {
+            server.accept().use { client ->
+                val request = ByteBuffer.allocate(1024)
+                client.read(request)
+                val path = String(request.array(), 0, request.position()).substringAfter("GET ").substringBefore(' ')
+                val body =
+                    when (path) {
+                        "/containers/wal-1/json" -> """{"Id":"cid-1","State":{"Running":true,"StartedAt":"2026-12-28T00:00:00Z"}}"""
+                        "/info" -> """{"ID":"engine-1"}"""
+                        else -> error("Unexpected engine request $path")
+                    }
+                client.write(ByteBuffer.wrap("HTTP/1.0 200 OK\r\n\r\n$body".toByteArray()))
+            }
         }
     }
 
@@ -165,9 +199,9 @@ class PagesStoreCoverageTest {
                     "DP_PAGES_KUBE_TOKEN_FILE" to tokenFile.toString(),
                     "DP_PAGES_KUBE_CA_FILE" to tls.certPem.toString(),
                 )
-            val obs = PermitHelperMain.inspectReceiverRuntime(kubeEnv)
+            val obs = ReceiverRuntime.from(kubeEnv).current()
             obs.podOrHost shouldBe "pod-uid-9"
-            obs.runningContainerId shouldBe "ctr-2"
+            obs.containerId shouldBe "ctr-2"
             obs.lastTerminatedContainerId shouldBe "ctr-1"
         } finally {
             kubeSrv.stop(0)
@@ -175,45 +209,70 @@ class PagesStoreCoverageTest {
     }
 
     @Test
-    fun `S3ArchiveStore and S3PermitControlStore exercise single, multipart, conditional CAS, and listing over HTTPS`(
-        @TempDir temp: Path,
-    ) {
-        val tls = createSelfSignedTls(temp)
-        val objects = ConcurrentHashMap<String, ByteArray>()
-        val multiparts = ConcurrentHashMap<String, ConcurrentHashMap<Int, ByteArray>>()
-        val srv = startS3HttpsStub(tls.sslContext, objects, multiparts)
-        try {
-            val endpoint = URI("https://127.0.0.1:${srv.address.port}")
-            val deadline = OperationDeadline(Duration.ofSeconds(30))
-            val archive = S3ArchiveStore(endpoint, "dp-bucket", "pref", "ak", "sk", trustManagersProvider = { tls.trustManagers })
-            val inst = UUID.randomUUID()
-            val ws = UUID.randomUUID()
-            val op1 = UUID.randomUUID()
+    fun `S3ArchiveStore and S3PermitControlStore exercise single, multipart, conditional CAS, and listing over HTTPS`() {
+        val endpoint = ObjectArchive.endpoint
+        val bucket = ObjectArchive.bucket("coverage-${UUID.randomUUID()}")
+        val deadline = OperationDeadline(Duration.ofSeconds(60))
+        val archive = ObjectArchive.archive(bucket, "pref")
+        val inst = UUID.randomUUID()
+        val ws = UUID.randomUUID()
 
-            val c1 = archive.reservePublication(inst, ws, "/m1.jws", null, op1, "a".repeat(64), 1L, 1L, deadline)
-            val single = archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("hello".toByteArray()), 5L, deadline)
-            archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("hello".toByteArray()), 5L, deadline).sha256 shouldBe
-                single.sha256
-            shouldThrow<StoreRefusal> {
-                archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("other".toByteArray()), 5L, deadline)
-            }
-            archive.completePublication(c1.claim, single.objectId, single.versionId, single.sha256, deadline)
-            archive.listPrefix("manifests/", deadline) shouldBe listOf("manifests/a.jws")
-            shouldThrow<StoreRefusal> { archive.readObjectBytes("manifests/missing.jws", null, deadline) }
+        val c1 = archive.reservePublication(inst, ws, "/m1.jws", null, UUID.randomUUID(), "a".repeat(64), 1L, 1L, deadline)
+        val single = archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("hello".toByteArray()), 5L, deadline)
+        archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("hello".toByteArray()), 5L, deadline) shouldBe single
+        shouldThrow<StoreRefusal> {
+            archive.putImmutableObject("manifests/a.jws", ByteArrayInputStream("other".toByteArray()), 5L, deadline)
+        }
+        archive.completePublication(c1.claim, single.objectId, single.versionId, single.sha256, deadline)
+        archive.findCompletion(ws, single.sha256, deadline)?.manifestVersion shouldBe single.versionId
+        archive.listPrefix("manifests/", deadline) shouldBe listOf("manifests/a.jws")
+        shouldThrow<StoreRefusal> { archive.readObjectBytes("manifests/missing.jws", null, deadline) }.message shouldBe "page.recovery_hold"
+        shouldThrow<StoreRefusal> { archive.readObjectBytes("manifests/a.jws", null, deadline, "not-a-version") }.message shouldBe
+            "page.recovery_hold"
 
-            val big = ByteArray(5 * 1024 * 1024 + 128) { (it % 251).toByte() }
-            val multi = archive.putImmutableObject("backups/big.bin", ByteArrayInputStream(big), big.size.toLong(), deadline)
-            multi.sizeBytes shouldBe big.size.toLong()
-            archive.readObjectBytes("backups/big.bin", multi.sha256, deadline).size shouldBe big.size
+        val big = ByteArray(5 * 1024 * 1024 + 128) { (it % 251).toByte() }
+        val multi = archive.putImmutableObject("backups/big.bin", ByteArrayInputStream(big), big.size.toLong(), deadline)
+        multi.sizeBytes shouldBe big.size.toLong()
+        archive.readObjectBytes("backups/big.bin", multi.sha256, deadline, multi.versionId) shouldBe big
 
-            val permitStore = S3PermitControlStore(endpoint, "dp-bucket", "pref", "ak", "sk", trustManagersProvider = { tls.trustManagers })
-            val coord = PermitCoordinator(permitStore)
-            val sysId = "7600000000000000001"
-            coord.provision(SourceReservation(sysId, 1L, 14, 3, 8, 2))
-            val g = coord.acquireCli(sysId, UUID.randomUUID(), "s3-cli")
-            coord.release(sysId, g.grantId) shouldBe true
-        } finally {
-            srv.stop(0)
+        val unversioned = ObjectArchive.archive(ObjectArchive.bucket("unversioned-${UUID.randomUUID()}", versioned = false), "pref")
+        shouldThrow<StoreRefusal> {
+            unversioned.putImmutableObject("a", ByteArrayInputStream("hello".toByteArray()), 5L, deadline)
+        }.message shouldBe "page.unavailable"
+
+        val permitStore =
+            S3PermitControlStore(
+                endpoint,
+                bucket,
+                "pref",
+                ObjectArchive.ACCESS_KEY,
+                ObjectArchive.SECRET_KEY,
+                trustManagersProvider = { ObjectArchive.trustManagers },
+            )
+        val coord = PermitCoordinator(permitStore)
+        val sysId = "7600000000000000001"
+        coord.provision(SourceReservation(sysId, 1L, 14, 3, 8, 2))
+        permitStore.sources() shouldBe listOf(sysId)
+        val g = coord.acquireCli(sysId, UUID.randomUUID(), "s3-cli")
+        coord.release(sysId, g.grantId) shouldBe true
+    }
+
+    @Test
+    fun `S3PermitControlStore refuses a cleartext endpoint before it sends anything`() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
+            listener.soTimeout = 200
+            val env =
+                mapOf(
+                    "DP_PAGES_PERMIT_S3_ENDPOINT" to "http://127.0.0.1:${listener.localPort}",
+                    "DP_PAGES_PERMIT_S3_BUCKET" to "b",
+                    "DP_PAGES_PERMIT_S3_ACCESS_KEY" to "ak",
+                    "DP_PAGES_PERMIT_S3_SECRET_KEY" to "sk",
+                )
+            val err = mutableListOf<String>()
+            PermitHelperMain.execute(arrayOf("read-reservation", "--system-identifier", "7"), env, {}, err::add) shouldBe 1
+            err.single() shouldBe """{"code":"page.unavailable"}"""
+            shouldThrow<StoreRefusal> { SourceGrants.open(env) }.message shouldBe "page.unavailable"
+            shouldThrow<SocketTimeoutException> { listener.accept() }
         }
     }
 
@@ -269,8 +328,9 @@ class PagesStoreCoverageTest {
         Files.write(replDir.resolve("repl"), WitnessCoordinates.encode(mapOf("username" to pg.username, "password" to pg.password)))
         val archiveDir = Files.createDirectory(temp.resolve("wal-archive"))
         val spoolDir = Files.createDirectory(temp.resolve("wal-spool"))
-        Files.writeString(spoolDir.resolve("000000010000000000000001"), "wal-segment-bytes")
-        Files.writeString(spoolDir.resolve("000000010000000000000002.partial"), "partial-ignored")
+        val sourceSpool = Files.createDirectory(spoolDir.resolve(readPgSysId()))
+        Files.writeString(sourceSpool.resolve("000000010000000000000001"), "wal-segment-bytes")
+        Files.writeString(sourceSpool.resolve("000000010000000000000002.partial"), "partial-ignored")
         val profileFile = writeWalProfile(temp, inst, witDir, archiveDir)
         runWalCustodianAgainstSocket(temp, profileFile, secrets, spoolDir, archiveDir)
         WalCustodianMain.execute(emptyMap(), {}, {}) shouldBe 1
@@ -318,12 +378,13 @@ class PagesStoreCoverageTest {
             val me = Files.getOwner(Path.of("/proc/self").toRealPath()).name
             val coord = PermitCoordinator(DirectoryPermitControlStore(temp.resolve("wal-ctrl")))
             val sysId = readPgSysId()
-            coord.provision(SourceReservation(sysId, 1L, 14, 3, 8, 2))
+            val aliases = listOf(SourceAlias.of(pg.host, pg.firstMappedPort))
+            coord.provision(SourceReservation(sysId, 1L, 14, 3, 8, 2, allowedAliases = aliases))
             val exec = Executors.newSingleThreadExecutor()
             PermitSocketServer(sock, me) { req ->
-                val sid = req["system_identifier"] as String
+                val sid = coord.sourceOf(req["target"] as String)
                 val su = UUID.fromString(req["start_uuid"] as String)
-                val g = coord.acquireReceiver(sid, su, "host", "c1", { true }, { true })
+                val g = coord.acquireReceiver(sid, su, "host", "c1", null, { true }, { true })
                 mapOf("status" to "ok", "grant" to g.toMap())
             }.use { srv ->
                 val t = exec.submit { srv.serveOne() }
@@ -344,7 +405,9 @@ class PagesStoreCoverageTest {
                 rc shouldBe 0
                 walOut.single() shouldContain sysId
                 DirectoryArchiveStore(archiveDir).listPrefix("wal/", OperationDeadline(Duration.ofSeconds(10))) shouldBe
-                    listOf("wal/000000010000000000000001")
+                    listOf("wal/$sysId/000000010000000000000001")
+                Files.list(spoolDir.resolve(sysId)).use { left -> left.map { "${it.fileName}" }.toList() } shouldBe
+                    listOf("000000010000000000000002.partial")
                 t.get(5, TimeUnit.SECONDS)
             }
             exec.shutdownNow()
@@ -434,125 +497,3 @@ private fun startHttpsStub(
         executor = Executors.newCachedThreadPool()
         start()
     }
-
-private fun startS3HttpsStub(
-    sslContext: SSLContext,
-    objects: ConcurrentHashMap<String, ByteArray>,
-    multiparts: ConcurrentHashMap<String, ConcurrentHashMap<Int, ByteArray>>,
-): HttpsServer =
-    startHttpsStub(sslContext) { ex ->
-        val path = ex.requestURI.path.removePrefix("/")
-        val query = ex.requestURI.rawQuery.orEmpty()
-        val key = path.substringAfter('/', "")
-        when (ex.requestMethod) {
-            "GET" -> handleS3Get(ex, key, query, objects)
-            "POST" -> handleS3Post(ex, key, query, objects, multiparts)
-            "PUT" -> handleS3Put(ex, key, query, objects, multiparts)
-            else -> ex.sendResponseHeaders(405, -1)
-        }
-        ex.close()
-    }
-
-private fun handleS3Get(
-    ex: com.sun.net.httpserver.HttpExchange,
-    key: String,
-    query: String,
-    objects: ConcurrentHashMap<String, ByteArray>,
-) {
-    if (query.contains("list-type=2")) {
-        val rawPref = query.split('&').firstOrNull { it.startsWith("prefix=") }?.substringAfter('=')
-        val pref = rawPref?.let { java.net.URLDecoder.decode(it, "UTF-8") }.orEmpty()
-        val items = objects.keys.filter { it.startsWith(pref) }.sorted()
-        val xml =
-            buildString {
-                append("""<ListBucketResult><IsTruncated>false</IsTruncated>""")
-                items.forEach { append("<Contents><Key>$it</Key></Contents>") }
-                append("</ListBucketResult>")
-            }.toByteArray()
-        ex.responseHeaders.add("Content-Type", "application/xml")
-        ex.sendResponseHeaders(200, xml.size.toLong())
-        ex.responseBody.use { it.write(xml) }
-        return
-    }
-    val data = objects[key]
-    if (data == null) {
-        ex.sendResponseHeaders(404, -1)
-    } else {
-        ex.sendResponseHeaders(200, data.size.toLong())
-        ex.responseBody.use { it.write(data) }
-    }
-}
-
-private fun handleS3Post(
-    ex: com.sun.net.httpserver.HttpExchange,
-    key: String,
-    query: String,
-    objects: ConcurrentHashMap<String, ByteArray>,
-    multiparts: ConcurrentHashMap<String, ConcurrentHashMap<Int, ByteArray>>,
-) {
-    if (query.contains("uploads")) {
-        val uploadId = UUID.randomUUID().toString()
-        multiparts[uploadId] = ConcurrentHashMap()
-        val xml = "<InitiateMultipartUploadResult><UploadId>$uploadId</UploadId></InitiateMultipartUploadResult>".toByteArray()
-        ex.sendResponseHeaders(200, xml.size.toLong())
-        ex.responseBody.use { it.write(xml) }
-        return
-    }
-    val uploadId = query.split('&').first { it.startsWith("uploadId=") }.substringAfter('=')
-    val parts = multiparts.remove(uploadId) ?: ConcurrentHashMap()
-    val merged = java.io.ByteArrayOutputStream()
-    parts.keys.sorted().forEach { merged.write(parts.getValue(it)) }
-    objects[key] = merged.toByteArray()
-    val xml = "<CompleteMultipartUploadResult><ETag>\"done\"</ETag></CompleteMultipartUploadResult>".toByteArray()
-    ex.responseHeaders.add("x-amz-version-id", "v1")
-    ex.sendResponseHeaders(200, xml.size.toLong())
-    ex.responseBody.use { it.write(xml) }
-}
-
-private fun handleS3Put(
-    ex: com.sun.net.httpserver.HttpExchange,
-    key: String,
-    query: String,
-    objects: ConcurrentHashMap<String, ByteArray>,
-    multiparts: ConcurrentHashMap<String, ConcurrentHashMap<Int, ByteArray>>,
-) {
-    val rawBody = ex.requestBody.readAllBytes()
-    val shaHdr = ex.requestHeaders.getFirst("x-amz-content-sha256").orEmpty()
-    val encHdr = ex.requestHeaders.getFirst("Content-Encoding").orEmpty()
-    val body =
-        if (shaHdr.startsWith("STREAMING-") || encHdr.contains("aws-chunked")) {
-            decodeAwsChunked(rawBody)
-        } else {
-            rawBody
-        }
-    if (query.contains("uploadId=")) {
-        val params = query.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
-        multiparts.getValue(params.getValue("uploadId"))[params.getValue("partNumber").toInt()] = body
-        ex.responseHeaders.add("ETag", "\"p${params["partNumber"]}\"")
-        ex.sendResponseHeaders(200, -1)
-        return
-    }
-    if (ex.requestHeaders.getFirst("If-None-Match") == "*" && objects.containsKey(key)) {
-        ex.sendResponseHeaders(412, -1)
-        return
-    }
-    objects[key] = body
-    ex.responseHeaders.add("x-amz-version-id", "v1")
-    ex.sendResponseHeaders(200, -1)
-}
-
-private fun decodeAwsChunked(raw: ByteArray): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    var i = 0
-    while (i < raw.size) {
-        var eol = i
-        while (eol + 1 < raw.size && !(raw[eol] == '\r'.code.toByte() && raw[eol + 1] == '\n'.code.toByte())) eol++
-        val header = String(raw, i, eol - i, Charsets.US_ASCII)
-        val size = header.substringBefore(';').trim().toInt(16)
-        i = eol + 2
-        if (size == 0) break
-        out.write(raw, i, size)
-        i += size + 2
-    }
-    return out.toByteArray()
-}

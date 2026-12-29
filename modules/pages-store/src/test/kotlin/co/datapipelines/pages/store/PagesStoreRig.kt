@@ -64,8 +64,17 @@ internal class PagesStoreRig(
     val archive: Path = Files.createDirectories(fx.root.resolve("archive"))
     private val signer = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val script = ConfirmationScript(fx.profilePath, fx.lockFile)
+    val contentEndpoint = SwitchableEndpoint(database.host, database.firstMappedPort)
+    val metadataEndpoint = SwitchableEndpoint(MatrixMetadataDb.container.host, MatrixMetadataDb.container.firstMappedPort)
+    val permits = PermitCoordinator(DirectoryPermitControlStore(fx.root.resolve("permits")))
+    val contentSource: String by lazy { admin().use { it.single("SELECT system_identifier::text FROM pg_control_system()") } }
+    val metadataSource: String get() = MatrixMetadataDb.systemIdentifier
 
     init {
+        fx.metadataAddress = SwitchableEndpoint.HOST to metadataEndpoint.port
+        fx.environment += "DP_PAGES_PERMIT_CONTROL_DIR" to fx.root.resolve("permits").toString()
+        reserve(contentSource, contentEndpoint)
+        reserve(metadataSource, metadataEndpoint)
         provisionContentRoles()
         provisionReplication()
         listOf(CredentialPurpose.READER to reader, CredentialPurpose.WRITER to writer, CredentialPurpose.MIGRATOR to migrator)
@@ -98,8 +107,8 @@ internal class PagesStoreRig(
     ) {
         val target =
             mapOf(
-                "host" to database.host,
-                "port" to database.firstMappedPort.toLong(),
+                "host" to SwitchableEndpoint.HOST,
+                "port" to contentEndpoint.port.toLong(),
                 "database" to database.databaseName,
                 "schema" to schema,
                 "reader_role" to reader,
@@ -130,6 +139,14 @@ internal class PagesStoreRig(
     fun contentConnection(login: String): Connection = DriverManager.getConnection(database.jdbcUrl, login, password)
 
     fun admin(): Connection = DriverManager.getConnection(database.jdbcUrl, database.username, database.password)
+
+    /** The deployment's own capacity record. It names the address before any command may contact it. */
+    private fun reserve(
+        source: String,
+        endpoint: SwitchableEndpoint,
+    ) = permits.provision(
+        SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = listOf(SourceAlias.of(SwitchableEndpoint.HOST, endpoint.port))),
+    )
 
     private fun credential(login: String) = mapOf("username" to login, "password" to password)
 
@@ -169,6 +186,8 @@ internal class PagesStoreRig(
                 }
             }
         }
+        contentEndpoint.close()
+        metadataEndpoint.close()
         fx.close()
     }
 

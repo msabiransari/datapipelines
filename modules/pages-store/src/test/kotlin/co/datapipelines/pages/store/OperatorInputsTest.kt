@@ -53,7 +53,8 @@ class OperatorInputsTest {
         shouldThrow<IllegalArgumentException> { StoreArguments.parse(arrayOf(*upgrade, *scope)) }
         shouldThrow<IllegalArgumentException> { StoreArguments.parse(arrayOf(*upgrade, "--target", "catalog")) }
         shouldThrow<IllegalArgumentException> { StoreArguments.parse(arrayOf(*backup, "--previous", "a", "--previous", "b")) }
-        shouldThrow<IllegalArgumentException> { StoreArguments.parse(arrayOf(*evidence, "--binding", binding.toString())) }
+        StoreArguments.parse(arrayOf(*evidence, "--binding", binding.toString())) shouldBe
+            StoreAction.Evidence(workspace, Path.of("evidence.json"), listOf(binding, binding))
         shouldThrow<IllegalArgumentException> { StoreArguments.parse(upgrade.copyOf().also { it[it.lastIndex] = "../key" }) }
     }
 

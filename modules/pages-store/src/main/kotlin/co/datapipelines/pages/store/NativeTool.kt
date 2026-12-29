@@ -71,7 +71,11 @@ internal class NativeTool private constructor(
 
     companion object {
         private val GRACE: Duration = Duration.ofSeconds(5)
-        private val INHERITED = setOf("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+        private val PROCESS = setOf("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+
+        /** The operator's transport rules for libpq. A child that lost them would fall back to an unverified connection. */
+        private val TRANSPORT = setOf("PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGCHANNELBINDING")
+        private val INHERITED = PROCESS + TRANSPORT
         private const val BUFFER = 8_192
 
         fun start(

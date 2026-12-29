@@ -125,6 +125,10 @@ internal class ParticipantReader private constructor(
         private const val ROWS = 500
         private val HEX = HexFormat.of()
 
+        /** What a pinned design serves. Its status and audit columns may change without a witnessed step. */
+        private const val VERSION =
+            "v.object_id, v.version, v.schema_format, v.body_json, v.body_hash, v.pins_json, v.requirements_json"
+
         /** A credential rotation is not a witnessed step, so nothing that one may change is part of the proof. */
         private val METADATA =
             listOf(
@@ -135,6 +139,15 @@ internal class ParticipantReader private constructor(
                 "site_routes" to "SELECT * FROM public.site_routes WHERE workspace_id = ?",
                 "site_editor_shapes" to "SELECT * FROM public.site_editor_shapes WHERE workspace_id = ?",
                 "site_exposure_grants" to "SELECT * FROM public.site_exposure_grants WHERE workspace_id = ?",
+                "page_versions" to
+                    "SELECT $VERSION FROM public.page_versions v WHERE v.workspace_id = ? AND EXISTS (SELECT 1 FROM public.site_routes r " +
+                    "WHERE r.workspace_id = v.workspace_id AND r.page_id = v.object_id AND r.exposed_version = v.version)",
+                "shape_versions" to
+                    "SELECT $VERSION FROM public.shape_versions v WHERE v.workspace_id = ? AND " +
+                    "(EXISTS (SELECT 1 FROM public.site_editor_shapes e WHERE e.workspace_id = v.workspace_id " +
+                    "AND e.shape_id = v.object_id AND e.shape_version = v.version) " +
+                    "OR EXISTS (SELECT 1 FROM public.site_exposure_grants g WHERE g.workspace_id = v.workspace_id " +
+                    "AND g.shape_id = v.object_id AND g.shape_version = v.version))",
                 "site_content_stores" to
                     "SELECT binding_id, database_identity, schema_name, epoch, retired_at FROM public.site_content_stores " +
                     "WHERE workspace_id = ?",

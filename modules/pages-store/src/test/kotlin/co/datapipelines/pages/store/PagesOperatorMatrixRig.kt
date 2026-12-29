@@ -326,6 +326,9 @@ internal class OperatorMatrixFixture(
     val peer2: Path = Files.createDirectories(root.resolve("peer2")).resolve("enrollment.json")
     val profilePath: Path = root.resolve("profile.json")
     val environment = mutableMapOf<String, String>()
+
+    /** The address the operator profile names for the metadata primary. A recovery test puts its own endpoint here. */
+    var metadataAddress: Pair<String, Int> = MatrixMetadataDb.container.host to MatrixMetadataDb.container.firstMappedPort
     val fleetFile: Path = root.resolve("fleet.json")
     val historyDir: Path = Files.createDirectories(shortTmp.resolve("w"))
     val pgSchema = "mw_${installation.toString().replace("-", "").take(12)}"
@@ -497,9 +500,10 @@ internal class OperatorMatrixFixture(
         argv: List<String>,
         extraEnv: Map<String, String> = emptyMap(),
         javaOptsExtra: String = "",
+        limitSeconds: Long = CLI_LIMIT_SECONDS,
     ): CliResult {
         val process = startCli(argv, extraEnv, javaOptsExtra)
-        return finishCli(process)
+        return finishCli(process, limitSeconds)
     }
 
     fun startCli(
@@ -525,9 +529,12 @@ internal class OperatorMatrixFixture(
         return pb.start().also { it.outputStream.close() }
     }
 
-    fun finishCli(process: Process): CliResult {
+    fun finishCli(
+        process: Process,
+        limitSeconds: Long = CLI_LIMIT_SECONDS,
+    ): CliResult {
         try {
-            check(process.waitFor(30, TimeUnit.SECONDS)) { "CLI timed out" }
+            check(process.waitFor(limitSeconds, TimeUnit.SECONDS)) { "CLI timed out" }
             val out = process.inputStream.readAllBytes().decodeToString()
             val err = process.errorStream.readAllBytes().decodeToString()
             return CliResult(process.exitValue(), out, err)
@@ -805,8 +812,8 @@ internal class OperatorMatrixFixture(
                 "witness_target" to witnessFields,
                 "metadata_target" to
                     mapOf(
-                        "host" to MatrixMetadataDb.container.host,
-                        "port" to MatrixMetadataDb.container.firstMappedPort.toLong(),
+                        "host" to metadataAddress.first,
+                        "port" to metadataAddress.second.toLong(),
                         "database" to MatrixMetadataDb.container.databaseName,
                         "schema" to "public",
                         "credential_ref" to "meta_op",
@@ -823,5 +830,9 @@ internal class OperatorMatrixFixture(
         dirWriterPool.shutdownNow()
         runCatching { shortTmp.toFile().deleteRecursively() }
         if (backend == MatrixWitnessBackend.POSTGRES) MatrixWitnessDb.dropSchema(pgSchema)
+    }
+
+    private companion object {
+        const val CLI_LIMIT_SECONDS = 30L
     }
 }

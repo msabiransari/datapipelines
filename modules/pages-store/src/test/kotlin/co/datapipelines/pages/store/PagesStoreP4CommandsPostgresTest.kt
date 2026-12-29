@@ -38,8 +38,7 @@ import java.util.concurrent.TimeUnit
  * - DirectoryArchiveStore claim coordination, competing predecessor conflict (code-only `page.conflict`), exact retry
  * - PermitCoordinator & PermitSocketServer (`d6`: exact fit `14/3` vs `13/3` & `14/2`, CLI cap, streamed base, receiver restart + drain)
  * - A1 `migrate` (virgin & registered), `d3` preflight (`witness-journal=[1,1]` -> `page.incompatible`, missing -> `page.unavailable`,
- *   `[1,2]` -> F02 + level-2 pin), `MigrationCustody` + `deploy/pages/confirm-migration`, A3 `backup` + `recovery-evidence`,
- *   `OffHostCustodyMain`, and Test 6(a) virgin stray-file control.
+ *   `[1,2]` -> F02 + level-2 pin), `OffHostCustodyMain`, and Test 6(a) virgin stray-file control.
  */
 class PagesStoreP4CommandsPostgresTest {
     @Test
@@ -65,7 +64,7 @@ class PagesStoreP4CommandsPostgresTest {
                             timeline = 1L,
                             startLsn = "0/1000000",
                             endLsn = "0/1000060",
-                            objects = listOf(ManifestObjectRef("backups/m.snap", "b".repeat(64))),
+                            objects = listOf(ManifestObjectRef("backups/m.snap", null, "b".repeat(64))),
                             receipts = ManifestReceiptsSummary(0L, 4L, "c".repeat(64)),
                         ),
                     ),
@@ -232,7 +231,7 @@ class PagesStoreP4CommandsPostgresTest {
         )
 
     @Test
-    fun `A1 virgin and registered migrate with d3 preflight, A3 backup and recovery-evidence, OffHostCustody, and Test 6(a)`(
+    fun `A1 virgin and registered migrate with d3 preflight, OffHostCustody, and Test 6(a)`(
         @TempDir temp: Path,
     ) {
         val inst = UUID.randomUUID()
@@ -244,12 +243,10 @@ class PagesStoreP4CommandsPostgresTest {
         val env = setupOperatorFixture(temp, inst, wit)
 
         // 1. Virgin migrate + 2. Registered migrate with d3 preflight & F02 + level-2 pin.
-        val rec3 = verifyVirginAndRegisteredMigrate(temp, env, ws, binding)
-        // 3. A3 backup -> hold -> recovery-evidence -> records R1 on witness.
-        verifyBackupAndRecoveryEvidence(temp, env, rec3, ws, binding)
-        // 4. OffHostCustodyMain open-interval / close-interval / read-admission round-trip.
+        verifyVirginAndRegisteredMigrate(temp, env, ws, binding)
+        // 3. OffHostCustodyMain open-interval / close-interval / read-admission round-trip.
         verifyOffHostCustodyRoundTrip(temp, env.witDir, inst, wit)
-        // 5. P-12 step 5: WorkspaceHold on BOUND workspace vs UNBOUND P3 control.
+        // 4. P-12 step 5: WorkspaceHold on BOUND workspace vs UNBOUND P3 control.
         verifyBoundAndUnboundWorkspaceHold(env.dw, inst)
     }
 
@@ -271,6 +268,7 @@ class PagesStoreP4CommandsPostgresTest {
         val writer: String,
         val migrator: String,
         val pass: String,
+        val permits: Map<String, String>,
     )
 
     private fun verifyVirginStrayFileControl(
@@ -355,7 +353,15 @@ class PagesStoreP4CommandsPostgresTest {
             writer,
             migrator,
             pass,
+            provisionPermits(temp.resolve("permits")),
         )
+    }
+
+    private fun provisionPermits(control: Path): Map<String, String> {
+        val source = DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.single(SYSTEM_IDENTIFIER) }
+        val aliases = listOf(SourceAlias.of(pg.host, pg.firstMappedPort))
+        PermitCoordinator(DirectoryPermitControlStore(control)).provision(SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = aliases))
+        return mapOf("DP_PAGES_PERMIT_CONTROL_DIR" to control.toString())
     }
 
     private fun createPgRolesForTarget(
@@ -493,7 +499,7 @@ class PagesStoreP4CommandsPostgresTest {
         env: OperatorFixture,
         ws: UUID,
         binding: UUID,
-    ): EnrollmentRecord {
+    ) {
         val logins =
             mapOf(
                 "reader" to DatabaseLogin(env.reader, env.pass),
@@ -501,7 +507,7 @@ class PagesStoreP4CommandsPostgresTest {
                 "migrator" to DatabaseLogin(env.migrator, env.pass),
             )
         val virginOut =
-            MigrateCommand(env.profile, env.authority, env.backend, emptyMap(), env.registry) {
+            MigrateCommand(env.profile, env.authority, env.backend, env.permits, env.registry) {
                 Files.write(env.peer1, Files.readAllBytes(env.registry))
                 listOf(env.peer1)
             }.execute(StoreAction.Migrate(binding, "m1", ws, "t1"), env.initRec, logins)
@@ -514,7 +520,7 @@ class PagesStoreP4CommandsPostgresTest {
 
         val headBeforeD3 = env.dw.read().head
         shouldThrow<StoreRefusal> {
-            MigrateCommand(env.profile, auth3, env.backend, emptyMap(), env.registry) { listOf(env.peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, env.permits, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         }.envelope() shouldBe """{"code":"page.unavailable"}"""
 
@@ -527,14 +533,14 @@ class PagesStoreP4CommandsPostgresTest {
         require(narrowJson != buildJson)
         val narrowEnv = writeFleetEnv(temp.resolve("fleet-narrow.json"), narrowJson.toByteArray())
         shouldThrow<StoreRefusal> {
-            MigrateCommand(env.profile, auth3, env.backend, narrowEnv, env.registry) { listOf(env.peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, env.permits + narrowEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         }.envelope() shouldBe """{"code":"page.incompatible"}"""
         env.dw.read().head shouldBe headBeforeD3
 
         val wideEnv = writeFleetEnv(temp.resolve("fleet-wide.json"), buildJson.toByteArray())
         val regOut =
-            MigrateCommand(env.profile, auth3, env.backend, wideEnv, env.registry) { listOf(env.peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, env.permits + wideEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         WitnessCoordinates.document(regOut.toByteArray())["pin_appended"] shouldBe true
         env.ext
@@ -543,10 +549,9 @@ class PagesStoreP4CommandsPostgresTest {
             .dedicatedLogin shouldBe env.writer
 
         val retryOut =
-            MigrateCommand(env.profile, auth3, env.backend, wideEnv, env.registry) { listOf(env.peer1) }
+            MigrateCommand(env.profile, auth3, env.backend, env.permits + wideEnv, env.registry) { listOf(env.peer1) }
                 .execute(StoreAction.Migrate(binding, "m1"), rec3, logins)
         WitnessCoordinates.document(retryOut.toByteArray())["pin_appended"] shouldBe false
-        return rec3
     }
 
     private fun writeFleetEnv(
@@ -558,44 +563,6 @@ class PagesStoreP4CommandsPostgresTest {
             "DP_PAGES_FLEET_CAPABILITIES_FILE" to path.toString(),
             "DP_PAGES_FLEET_CAPABILITIES_SHA256" to SignedManifest.sha256Hex(bytes),
         )
-    }
-
-    private fun verifyBackupAndRecoveryEvidence(
-        temp: Path,
-        env: OperatorFixture,
-        rec3: EnrollmentRecord,
-        ws: UUID,
-        binding: UUID,
-    ) {
-        val scope = ContinuityScope(env.inst, ws)
-        val wsAuth = WorkspaceAuthority(env.dw)
-        wsAuth.join(wsAuth.observe(scope))
-        val manifestFile = temp.resolve("base.jws")
-        val backupLogins =
-            mapOf(
-                "metadata" to DatabaseLogin(pg.username, pg.password),
-                "content/t1" to DatabaseLogin(pg.username, pg.password),
-            )
-        shouldThrow<StoreRefusal> {
-            BackupCommand(env.profile, env.mounts, env.backend, emptyMap())
-                .execute(StoreAction.Backup(ws, manifestFile, null), rec3, backupLogins)
-        }.envelope() shouldBe """{"code":"page.unavailable"}"""
-
-        val backupOut =
-            BackupCommand(env.profile, env.mounts, env.backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
-                .execute(StoreAction.Backup(ws, manifestFile, null), rec3, backupLogins)
-        val backupDoc = WitnessCoordinates.document(backupOut.toByteArray())
-        Files.isRegularFile(manifestFile) shouldBe true
-
-        wsAuth.close(wsAuth.observe(scope))
-        val evOut =
-            RecoveryEvidenceCommand(env.profile, env.mounts, env.backend, mapOf(TimeoutEnv.JOB_TIMEOUT_ENV to "60"))
-                .execute(StoreAction.Evidence(ws, manifestFile, listOf(binding)))
-        val evId = UUID.fromString(WitnessCoordinates.document(evOut.toByteArray())["evidence_id"] as String)
-        env.ext
-            .findReport(evId)
-            .shouldNotBeNull()
-            .manifestDigest shouldBe backupDoc["manifest_digest"]
     }
 
     private fun verifyOffHostCustodyRoundTrip(
@@ -684,6 +651,7 @@ class PagesStoreP4CommandsPostgresTest {
     }
 
     companion object {
+        private const val SYSTEM_IDENTIFIER = "SELECT system_identifier::text FROM pg_control_system()"
         private val pg: PostgreSQLContainer by lazy {
             PostgreSQLContainer("postgres:16-alpine").apply { start() }
         }
