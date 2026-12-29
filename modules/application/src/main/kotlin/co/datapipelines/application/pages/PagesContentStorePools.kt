@@ -18,13 +18,16 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.sql.SQLTransientConnectionException
 import java.util.UUID
-import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import javax.sql.DataSource
+import kotlin.concurrent.withLock
 
 /**
  * Plain lazy `HikariDataSource` pools per `(binding, role)` bounded by static per-instance `connection-limit`
@@ -40,6 +43,7 @@ class PagesContentStorePools(
     val defaultDeadlineMs: Long = DEFAULT_DEADLINE_MS,
     val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
     private val drainTimeoutMs: Long = DEFAULT_DRAIN_TIMEOUT_MS,
+    private val checkout: (DataSource) -> Connection = { it.connection },
 ) : AutoCloseable {
     init {
         require(connectionLimit in 1..DEFAULT_CONNECTION_LIMIT) { "connection-limit must be in 1..24" }
@@ -52,6 +56,7 @@ class PagesContentStorePools(
         val maximumPoolSize: Int,
         val idleTimeoutMs: Long,
         val connectionTimeoutMs: Long,
+        val activeBorrows: Int,
     )
 
     private val lock = Any()
@@ -79,8 +84,9 @@ class PagesContentStorePools(
     ): PoolSettings? =
         synchronized(lock) {
             val gen = active[bindingId] ?: return null
-            val pool = gen.pool(role).dataSource
-            PoolSettings(pool.minimumIdle, pool.maximumPoolSize, pool.idleTimeout, pool.connectionTimeout)
+            val slot = gen.pool(role)
+            val pool = slot.dataSource
+            PoolSettings(pool.minimumIdle, pool.maximumPoolSize, pool.idleTimeout, pool.connectionTimeout, slot.activeBorrows())
         }
 
     /**
@@ -145,6 +151,7 @@ class PagesContentStorePools(
                 return@synchronized current
             }
             requireAvailable(bindingId !in provisional, "Binding attach already in progress")
+            requireAvailable(draining.none { it.tuple.bindingId == bindingId }, "Binding generation still draining")
             val projected = (active.size + draining.size + provisional.size + 1) * GENERATION_CAPACITY
             requireAvailable(projected <= connectionLimit, "Instance connection-limit $connectionLimit exceeded ($projected)")
             provisional.add(bindingId)
@@ -169,22 +176,23 @@ class PagesContentStorePools(
         writerLogin: StoreLogin,
         runProbe: () -> ContentStoreProbeResult,
     ): ContentStoreProbeResult {
+        var created: StoreGeneration? = null
         var installed = false
         try {
             val verified = runProbe()
-            val created = createGeneration(tuple, generation, readerLogin, writerLogin)
+            val generationPools = createGeneration(tuple, generation, readerLogin, writerLogin)
+            created = generationPools
             synchronized(lock) {
-                if (shutdown.get()) {
-                    created.closeNow()
-                    throw ContentStoreUnavailableException("Instance pools shut down during attach")
-                }
+                requireAvailable(!shutdown.get(), "Instance pools shut down during attach")
+                check(bindingId !in active) { "A binding generation is already active" }
                 provisional.remove(bindingId)
-                active[bindingId] = created
+                active[bindingId] = generationPools
                 installed = true
             }
             return verified
         } finally {
             if (!installed) {
+                created?.closeNow()
                 synchronized(lock) { provisional.remove(bindingId) }
             }
         }
@@ -278,46 +286,37 @@ class PagesContentStorePools(
         slot: RolePool,
         deadlineMs: Long,
     ): Connection {
-        val future =
-            checkoutExecutor.submit(
-                Callable {
-                    val conn = slot.dataSource.connection
-                    if (gen.isDisposed() || Thread.currentThread().isInterrupted) {
-                        runCatching { conn.close() }
-                        throw ContentStoreUnavailableException("Content store generation disposed during checkout")
-                    }
-                    slot.recordBorrow()
-                    conn
-                },
-            )
+        val handoff = CheckoutHandoff(gen, slot)
+        val worker =
+            try {
+                checkoutExecutor.submit { handoff.runCheckout(checkout) }
+            } catch (rejected: RejectedExecutionException) {
+                throw ContentStoreUnavailableException("Instance pools are shutting down", rejected)
+            }
         val failure =
             try {
-                return future.get(deadlineMs, TimeUnit.MILLISECONDS)
-            } catch (timeout: TimeoutException) {
-                future.cancel(true)
-                classifyFailure(gen, slot, timeout, timedOut = true)
+                handoff.await(deadlineMs)?.let { return it }
+                classifyFailure(gen, slot, TimeoutException("Checkout deadline elapsed"), timedOut = true)
             } catch (interrupted: InterruptedException) {
-                future.cancel(true)
                 Thread.currentThread().interrupt()
                 classifyFailure(gen, slot, interrupted, timedOut = true)
-            } catch (exec: java.util.concurrent.ExecutionException) {
-                unwrapExecutionFailure(gen, slot, exec)
+            } catch (failed: CheckoutFailedException) {
+                unwrapCheckoutFailure(gen, slot, failed.reason)
             }
+        worker.cancel(true)
         throw failure
     }
 
-    private fun unwrapExecutionFailure(
+    private fun unwrapCheckoutFailure(
         gen: StoreGeneration,
         slot: RolePool,
-        exec: java.util.concurrent.ExecutionException,
-    ): Throwable {
-        val cause = exec.cause ?: exec
-        return if (cause is ContentStoreUnavailableException || cause is ContentStoreBusyException) {
+        cause: Throwable,
+    ): Throwable =
+        if (cause is ContentStoreUnavailableException || cause is ContentStoreBusyException) {
             cause
         } else {
             classifyFailure(gen, slot, cause, timedOut = cause is SQLTransientConnectionException)
         }
-    }
 
     private fun classifyFailure(
         gen: StoreGeneration,
@@ -406,15 +405,21 @@ class PagesContentStorePools(
         val reader: RolePool,
         val writer: RolePool,
     ) {
-        private val disposed = AtomicBoolean(false)
+        private val stateLock = Any()
+        private var disposed = false
 
         fun pool(role: StoreRole): RolePool = if (role == StoreRole.READER) reader else writer
 
-        fun markDisposed() {
-            disposed.set(true)
-        }
+        fun markDisposed() = synchronized(stateLock) { disposed = true }
 
-        fun isDisposed(): Boolean = disposed.get()
+        fun isDisposed(): Boolean = synchronized(stateLock) { disposed }
+
+        /** Counts one borrow unless this generation is disposed, so a drain never misses a connection it must wait for. */
+        fun tryRecordBorrow(slot: RolePool): Boolean =
+            synchronized(stateLock) {
+                if (!disposed) slot.recordBorrow()
+                !disposed
+            }
 
         fun awaitDrain(timeoutMs: Long) {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
@@ -427,6 +432,75 @@ class PagesContentStorePools(
             runCatching { reader.dataSource.close() }
             runCatching { writer.dataSource.close() }
         }
+    }
+
+    private class CheckoutFailedException(
+        val reason: Throwable,
+    ) : Exception(reason)
+
+    /**
+     * Single-owner transfer of one checked-out connection. Exactly one side owns it: the worker until [runCheckout]
+     * delivers under the lock, the caller afterwards. A caller that gave up first leaves the box abandoned, so the
+     * worker closes a late connection itself and never counts it as a borrow.
+     */
+    private class CheckoutHandoff(
+        private val gen: StoreGeneration,
+        private val slot: RolePool,
+    ) {
+        private val monitor = ReentrantLock()
+        private val settled = monitor.newCondition()
+        private var abandoned = false
+        private var connection: Connection? = null
+        private var failure: Throwable? = null
+
+        fun runCheckout(checkout: (DataSource) -> Connection) {
+            val opened =
+                try {
+                    checkout(slot.dataSource)
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") cause: Throwable,
+                ) {
+                    monitor.withLock {
+                        failure = cause
+                        settled.signalAll()
+                    }
+                    return
+                }
+            if (!deliver(opened)) runCatching { opened.close() }
+        }
+
+        private fun deliver(opened: Connection): Boolean =
+            monitor.withLock {
+                if (abandoned) return false
+                val counted = gen.tryRecordBorrow(slot)
+                if (counted) {
+                    connection = opened
+                } else {
+                    failure = ContentStoreUnavailableException("Content store generation disposed during checkout")
+                }
+                settled.signalAll()
+                counted
+            }
+
+        /** The connection, or null once [deadlineMs] elapsed; every exit without a connection abandons the box. */
+        fun await(deadlineMs: Long): Connection? =
+            monitor.withLock {
+                try {
+                    var remaining = TimeUnit.MILLISECONDS.toNanos(deadlineMs)
+                    while (connection == null && failure == null && remaining > 0) {
+                        remaining = settled.awaitNanos(remaining)
+                    }
+                    failure?.let { throw CheckoutFailedException(it) }
+                    connection
+                } catch (interrupted: InterruptedException) {
+                    // Delivery can win the lock between the interrupt and this wake-up; the caller then owns it.
+                    val delivered = connection ?: throw interrupted
+                    Thread.currentThread().interrupt()
+                    delivered
+                } finally {
+                    if (connection == null) abandoned = true
+                }
+            }
     }
 
     companion object {

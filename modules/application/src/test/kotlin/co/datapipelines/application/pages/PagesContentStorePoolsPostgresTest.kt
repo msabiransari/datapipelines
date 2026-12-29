@@ -38,14 +38,17 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 /**
  * Verifies P4 Section H.2.1 (`T2`–`T5`), A1 runtime credential envelopes, content-store SQL confinement,
@@ -259,6 +262,163 @@ class PagesContentStorePoolsPostgresTest {
             pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
             verifyExhaustion(pools, store.tuple.bindingId, StoreRole.READER, store.reader.username, max = 4)
             verifyExhaustion(pools, store.tuple.bindingId, StoreRole.WRITER, store.writer.username, max = 2)
+        }
+    }
+
+    /**
+     * 1350-r3.8: the checkout seam returns its JDBC connection only after the caller's deadline elapsed, ignoring the
+     * worker's interrupt (a driver call that has already completed cannot be cancelled). The late connection belongs to
+     * the worker, which must close it and leave the borrow count at zero.
+     */
+    @Test
+    fun `T4 a connection obtained right after the deadline is closed and never counted as a borrow`() {
+        val store = provisionStore(UUID.randomUUID(), "t4late")
+        val late = LateCheckout()
+        PagesContentStorePools(connectionLimit = 6, defaultDeadlineMs = 500, checkout = late::open).use { pools ->
+            pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
+            val bindingId = store.tuple.bindingId
+            repeat(PagesContentStorePools.WRITER_MAX_POOL_SIZE + 1) {
+                late.hold()
+                shouldThrow<ContentStoreUnavailableException> {
+                    pools.withConnection(bindingId, StoreRole.WRITER, deadlineMs = 150) { _ -> error("must not run late") }
+                }
+                val opened = late.releaseAfterDeadline()
+                awaitTrue { opened.isClosed }
+                pools.activeBorrows(bindingId, StoreRole.WRITER) shouldBe 0
+            }
+            late.passThrough()
+
+            // More late checkouts than the pool holds: a single leaked one per attempt would exhaust it by now.
+            verifyExhaustion(pools, bindingId, StoreRole.WRITER, store.writer.username, max = 2)
+            pools.activeBorrows(bindingId, StoreRole.WRITER) shouldBe 0
+
+            // Interrupted caller: the same single-owner rule on the cancellation path.
+            late.hold()
+            val interrupted = AtomicInteger(0)
+            val caller =
+                Thread {
+                    runCatching { pools.withConnection(bindingId, StoreRole.READER, deadlineMs = 3000) { _ -> } }
+                        .onFailure { if (it is ContentStoreUnavailableException) interrupted.incrementAndGet() }
+                }.apply { start() }
+            late.awaitOpened()
+            caller.interrupt()
+            caller.join(5000)
+            interrupted.get() shouldBe 1
+            val opened = late.releaseAfterDeadline()
+            awaitTrue { opened.isClosed }
+            pools.activeBorrows(bindingId, StoreRole.READER) shouldBe 0
+        }
+        awaitTrue { backendSessions(store.writer.username) == 0 && backendSessions(store.reader.username) == 0 }
+    }
+
+    /** 1350-r3.8: a generation disposed while its checkout is in flight closes the connection and drains to zero. */
+    @Test
+    fun `T5 a checkout completing after its generation was disposed is closed and uncounted`() {
+        val store = provisionStore(UUID.randomUUID(), "t5disp")
+        val late = LateCheckout()
+        PagesContentStorePools(connectionLimit = 6, defaultDeadlineMs = 3000, checkout = late::open).use { pools ->
+            pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
+            late.hold()
+            val exec = Executors.newSingleThreadExecutor()
+            val caller =
+                exec.submit<String> {
+                    runCatching { pools.withConnection(store.tuple.bindingId, StoreRole.READER) { _ -> "served" } }
+                        .getOrElse { it::class.java.simpleName }
+                }
+            late.awaitOpened()
+            pools.dispose(store.tuple.bindingId)
+            val opened = late.releaseAfterDeadline()
+            caller.get(5, TimeUnit.SECONDS) shouldBe ContentStoreUnavailableException::class.java.simpleName
+            awaitTrue { opened.isClosed }
+            pools.reservedCapacity() shouldBe 0
+            exec.shutdownNow()
+        }
+    }
+
+    /** 1350-r3.8: while `rotate` drains a binding, a second attach of it is refused before any probe or reservation. */
+    @Test
+    fun `T2 attach of a binding that is still draining is refused and leaves the reservation unchanged`() {
+        val store = provisionStore(UUID.randomUUID(), "t2drain")
+        PagesContentStorePools(connectionLimit = 24, defaultDeadlineMs = 500).use { pools ->
+            pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
+            val held = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val exec = Executors.newFixedThreadPool(2)
+            val reader =
+                exec.submit {
+                    pools.withConnection(store.tuple.bindingId, StoreRole.READER) { _ ->
+                        held.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            held.await(5, TimeUnit.SECONDS) shouldBe true
+            val rotation = exec.submit { pools.rotate(store.tuple, 2L, fleet, store.reader, store.writer) }
+            awaitTrue { pools.drainingCount() == 1 }
+            val before = pools.reservedCapacity()
+            before shouldBe 6
+            val probes = AtomicInteger(0)
+            shouldThrow<ContentStoreUnavailableException> {
+                pools.attach(store.tuple, 1L, fleet, store.reader, store.writer) { t, g, f, r, w ->
+                    probes.incrementAndGet()
+                    ContentStoreProbe.verify(t, g, f, r, w)
+                }
+            }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+            probes.get() shouldBe 0
+            pools.reservedCapacity() shouldBe before
+            pools.activeCount() shouldBe 0
+            release.countDown()
+            reader.get(5, TimeUnit.SECONDS)
+            rotation.get(10, TimeUnit.SECONDS)
+            pools.reservedCapacity() shouldBe 6
+            pools.activeCount() shouldBe 1
+            pools.withConnection(store.tuple.bindingId, StoreRole.READER) { db -> db.isValid(1) } shouldBe true
+            exec.shutdownNow()
+        }
+    }
+
+    /** Checkout seam: opens the real connection, then parks uninterruptibly until the test lets it return. */
+    private class LateCheckout {
+        private class Gate {
+            val opened = LinkedBlockingQueue<Connection>()
+            val proceed = CountDownLatch(1)
+        }
+
+        @Volatile
+        private var gate: Gate? = null
+
+        fun hold() {
+            gate = Gate()
+        }
+
+        fun passThrough() {
+            gate = null
+        }
+
+        fun open(source: DataSource): Connection {
+            val current = gate
+            val connection = source.connection
+            if (current == null) return connection
+            current.opened.add(connection)
+            while (true) {
+                try {
+                    current.proceed.await()
+                    return connection
+                } catch (_: InterruptedException) {
+                    // A completed driver call ignores a late cancel; keep the flag clear as that call would.
+                }
+            }
+        }
+
+        fun awaitOpened() {
+            val current = checkNotNull(gate)
+            awaitTrue { current.opened.isNotEmpty() }
+        }
+
+        fun releaseAfterDeadline(): Connection {
+            val current = checkNotNull(gate)
+            val connection = checkNotNull(current.opened.poll(5, TimeUnit.SECONDS)) { "checkout never opened a connection" }
+            current.proceed.countDown()
+            return connection
         }
     }
 
@@ -583,6 +743,11 @@ class PagesContentStorePoolsPostgresTest {
         }
     }
 
+    private fun PagesContentStorePools.activeBorrows(
+        bindingId: UUID,
+        role: StoreRole,
+    ): Int = checkNotNull(poolSettings(bindingId, role)).activeBorrows
+
     private fun backendSessions(roleName: String): Int =
         checkNotNull(
             SharedPostgres.ownerJdbc.queryForObject(
@@ -642,5 +807,13 @@ class PagesContentStorePoolsPostgresTest {
         val server = WitnessLocation.Postgres(SharedPostgres.postgres.host, SharedPostgres.postgres.firstMappedPort, dbName, schema)
         val tuple = BindingTuple(installation, workspaceId, bindingId, PhysicalTarget(server, sysId))
         return ProvisionedStore(tuple, StoreLogin(reader, rdrPass.toCharArray()), StoreLogin(writer, wtrPass.toCharArray()))
+    }
+
+    private companion object {
+        fun awaitTrue(condition: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
+            condition() shouldBe true
+        }
     }
 }
