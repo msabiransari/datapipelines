@@ -1,3 +1,6 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
 // An operator can inspect settlement inputs without loading Application or the serving image.
 plugins {
     id("datapipelines.common-conventions")
@@ -30,14 +33,34 @@ dependencies {
     settlementInputs(project(path = ":modules:application", configuration = "settlementResources"))
 }
 
+val generateThirdPartyNotices =
+    tasks.register<PagesStoreThirdPartyNoticesTask>("generateThirdPartyNotices") {
+        coordinates.set(
+            providers.provider {
+                val graph = configurations["runtimeClasspath"].incoming.resolutionResult
+                val unresolved = graph.allDependencies.filterIsInstance<UnresolvedDependencyResult>()
+                check(unresolved.isEmpty()) { "Cannot generate operator notices for an unresolved runtime graph: $unresolved" }
+                graph.allComponents
+                    .mapNotNull { it.id as? ModuleComponentIdentifier }
+                    .filter { it.group != project.group.toString() }
+                    .map { "${it.group}:${it.module}:${it.version}" }
+                    .sorted()
+            },
+        )
+        licenseTexts.set(rootProject.layout.projectDirectory.dir("gradle/licenses"))
+        outputDirectory.set(layout.buildDirectory.dir("generated/third-party-notices"))
+    }
+
 tasks.processResources {
     from(settlementInputs)
+    from(generateThirdPartyNotices) { into("META-INF") }
 }
 
 // Only the host acquires the deployment lock. Preserve the original argv and classpath verbatim.
 distributions {
     main {
         contents {
+            from(generateThirdPartyNotices)
             from(rootProject.file("deploy/pages/custody.sh")) {
                 into("libexec")
             }

@@ -292,6 +292,23 @@ podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
+# Enrolled DP Pages WAL custodian and permit helper sidecar (#1350, deployment.md §7.4).
+# Omitted on stock deployments (`pages.admissionMode` absent or `stock`); required on `pages.admissionMode: enrolled`.
+pagesWalCustodian:
+  image:
+    repository: ghcr.io/datapipelines/datapipelines-pages-store
+    tag: 1.0.0
+    pullPolicy: IfNotPresent
+  uploadCycleSeconds: null
+  profileSecret: ""
+  replicationSecret: ""
+  archiveSecret: ""
+  permitControlSecret: ""
+  permitS3Endpoint: ""
+  permitS3Bucket: ""
+  permitS3Prefix: ""
+  spoolSizeLimit: ""
+
 # §8.3.1/§8.3.2 (#251, #277): the grace is the SUM of the shutdown sequence at its
 # configured maximum — the §8.3.2 `preStop: sleep 5` (baked into the Deployment
 # template) + the scheduler's admission gate (shutdown-wait-seconds, at most 15 s)

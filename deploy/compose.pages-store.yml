@@ -1,0 +1,70 @@
+# Enrolled DP Pages WAL custodian and permit helper overlay (#1350, deployment.md §7.4).
+# Stock deployments omit this overlay completely. Never pass DP_PAGES_STORE_JVM_TMPDIR here.
+services:
+  pages-permit-helper:
+    image: ${PAGES_STORE_IMAGE:-datapipelines-pages-store:local}
+    entrypoint: ["/opt/dp-pages-store/bin/dp-pages-permit-helper"]
+    command:
+      - serve-receiver
+      - --socket
+      - /run/dp-pages/permit/helper.sock
+      - --allowed-user
+      - datapipelines
+    environment:
+      DP_PAGES_PERMIT_CONTROL_DIR: /var/lib/dp-pages/permit-control
+      DP_PAGES_RECEIVER_HOST: ${DP_PAGES_RECEIVER_HOST:-compose-host}
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_PERMIT_CONTROL_MOUNT:?set DP_PAGES_PERMIT_CONTROL_MOUNT}
+        target: /var/lib/dp-pages/permit-control
+      - pages-permit-socket:/run/dp-pages/permit
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  pages-wal-custodian:
+    image: ${PAGES_STORE_IMAGE:-datapipelines-pages-store:local}
+    depends_on:
+      - pages-permit-helper
+    entrypoint:
+      - java
+      - -Duser.timezone=UTC
+      - -cp
+      - /opt/dp-pages-store/lib/*
+      - co.datapipelines.pages.store.WalCustodianMain
+    environment:
+      DP_PAGES_STORE_PROFILE: /run/dp-pages/operator/profile.json
+      DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS: ${DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS:?set DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS}
+      DP_PAGES_PERMIT_SOCKET: /run/dp-pages/permit/helper.sock
+      DP_PAGES_WAL_SPOOL_DIR: /var/lib/dp-pages/wal-spool
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_OPERATOR_PROFILE_MOUNT:?set DP_PAGES_OPERATOR_PROFILE_MOUNT}
+        target: /run/dp-pages/operator/profile.json
+        read_only: true
+      - type: bind
+        source: ${DP_PAGES_REPLICATION_SECRETS_MOUNT:?set DP_PAGES_REPLICATION_SECRETS_MOUNT}
+        target: /run/secrets/dp-pages/replication
+        read_only: true
+      - type: bind
+        source: ${DP_PAGES_ARCHIVE_SECRETS_MOUNT:?set DP_PAGES_ARCHIVE_SECRETS_MOUNT}
+        target: /run/secrets/dp-pages/archive
+        read_only: true
+      - type: volume
+        source: pages-permit-socket
+        target: /run/dp-pages/permit
+        read_only: true
+      - pages-wal-spool:/var/lib/dp-pages/wal-spool
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  pages-permit-socket:
+  pages-wal-spool:

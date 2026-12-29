@@ -1,0 +1,3 @@
+# Trivy ignore baseline for the DP Pages operator image (modules/pages-store/Dockerfile, #1350).
+# Kept strictly separate from the root server image .trivyignore and .trivyignore.egress-proxy.
+# Every entry carries its triage reason and date.

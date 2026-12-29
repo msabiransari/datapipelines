@@ -721,6 +721,53 @@ else
   verdict "(pages) schema" 0 "component minimum rejected by values.schema.json"
 fi
 
+# (pages-store #1350) connectionLimit schema, enrolled pagesWalCustodian render + RBAC + kubeconform, and JVM tmpdir refusal.
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.connectionLimit=25 >"$WORK/pages-conn-invalid.out" 2>"$WORK/pages-conn-invalid.err" ||
+   ! grep -Fq 'connectionLimit' "$WORK/pages-conn-invalid.err" || [ -s "$WORK/pages-conn-invalid.out" ]; then
+  verdict "(pages) connectionLimit schema" 1 "connectionLimit=25 must fail schema validation"
+else
+  verdict "(pages) connectionLimit schema" 0 "connectionLimit > 24 rejected by values.schema.json"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pagesWalCustodian.uploadCycleSeconds=0 >"$WORK/pages-cycle-invalid.out" 2>"$WORK/pages-cycle-invalid.err" ||
+   ! grep -Fq 'uploadCycleSeconds' "$WORK/pages-cycle-invalid.err" || [ -s "$WORK/pages-cycle-invalid.out" ]; then
+  verdict "(pages) uploadCycleSeconds schema" 1 "uploadCycleSeconds=0 must fail schema validation"
+else
+  verdict "(pages) uploadCycleSeconds schema" 0 "uploadCycleSeconds=0 rejected by values.schema.json"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set-string extraEnv.DP_PAGES_STORE_JVM_TMPDIR=/tmp/x >"$WORK/pages-tmpdir.out" 2>"$WORK/pages-tmpdir.err" ||
+   [ -s "$WORK/pages-tmpdir.out" ]; then
+  verdict "(pages) DP_PAGES_STORE_JVM_TMPDIR refusal" 1 "extraEnv.DP_PAGES_STORE_JVM_TMPDIR must fail render"
+else
+  verdict "(pages) DP_PAGES_STORE_JVM_TMPDIR refusal" 0 "extraEnv.DP_PAGES_STORE_JVM_TMPDIR refused at render"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.admissionMode=enrolled >"$WORK/pages-enrolled-missing.out" 2>"$WORK/pages-enrolled-missing.err" ||
+   [ -s "$WORK/pages-enrolled-missing.out" ]; then
+  verdict "(pages) enrolled custodian required inputs" 1 "enrolled launch without pagesWalCustodian inputs must fail render"
+else
+  verdict "(pages) enrolled custodian required inputs" 0 "enrolled launch fails closed when pagesWalCustodian inputs are omitted"
+fi
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+  --set pages.admissionMode=enrolled --set pages.connectionLimit=12 --set replicaCount=2 \
+  --set pagesWalCustodian.uploadCycleSeconds=60 \
+  --set-string pagesWalCustodian.profileSecret=pages-profile \
+  --set-string pagesWalCustodian.replicationSecret=pages-repl \
+  --set-string pagesWalCustodian.archiveSecret=pages-archive \
+  --set-string pagesWalCustodian.permitControlSecret=pages-permit \
+  --set-string pagesWalCustodian.permitS3Endpoint=https://s3.example.invalid \
+  --set-string pagesWalCustodian.permitS3Bucket=pages-control \
+  >"$WORK/pages-enrolled.out"
+if grep -Fq 'kind: StatefulSet' "$WORK/pages-enrolled.out" &&
+   grep -Fq 'kind: Role' "$WORK/pages-enrolled.out" &&
+   grep -A1 'name: DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS$' "$WORK/pages-enrolled.out" | grep -Fq 'value: "60"' &&
+   grep -A1 'name: DATAPIPELINES_PAGES_CONNECTION_LIMIT$' "$WORK/pages-enrolled.out" | grep -Fq 'value: "12"' &&
+   grep -Fq 'verbs: ["get"]' "$WORK/pages-enrolled.out" &&
+   ! grep -Fq 'DP_PAGES_STORE_JVM_TMPDIR' "$WORK/pages-enrolled.out"; then
+  verdict "(pages) enrolled custodian render" 0 "StatefulSet, own-Pod GET Role, quoted uploadCycleSeconds, and connectionLimit=12 rendered"
+else
+  verdict "(pages) enrolled custodian render" 1 "enrolled custodian render missing expected objects or env"
+fi
+kc_validate "(pages) enrolled custodian" "$WORK/pages-enrolled.out"
+
 # (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
 # overridden repository and tag. A chart copy whose reader template alone names another image is
 # identified as a mismatch; the untouched chart passes.
