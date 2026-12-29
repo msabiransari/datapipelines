@@ -577,8 +577,8 @@ class EditorialApplicationPostgresTest {
             .executeSessionReplaceWire(author, env.workspace, site1Id, "faq", wCreated.id, repExact.toByteArray())
             .editRevision shouldBe 2L
 
-        val opsBeforeRefusals = countOps(env, store)
-        val state = persistedRecords(h, store)
+        val state = persistedRecords(h, store) to editorialMetadataState(env)
+        val unchanged: () -> Unit = { (persistedRecords(h, store) to editorialMetadataState(env)) shouldBe state }
 
         fun create(
             body: String,
@@ -589,10 +589,16 @@ class EditorialApplicationPostgresTest {
             h.editorial.executeSessionReplaceWire(author, env.workspace, site1Id, "faq", wCreated.id, body.toByteArray())
 
         fun submit(command: RecordCommand) = h.editorial.executeSession(author, env.workspace, site1Id, "faq", command)
-        verifyOversizedCommands(exact1024, repExact, activePin, wCreated.id, ::create, ::replace, ::submit)
-        persistedRecords(h, store) shouldBe state
-        verifyInvalidWire(baseWire, repBase, ::create, ::replace) { persistedRecords(h, store) shouldBe state }
-        countOps(env, store) shouldBe opsBeforeRefusals
+        verifyOversizedCommands(exact1024, repExact, activePin, wCreated.id, ::create, ::replace, ::submit, unchanged)
+        verifyInvalidWire(baseWire, repBase, ::create, ::replace, unchanged)
+        verifyProgrammaticDepth(activePin, wCreated.id, ::submit, unchanged)
+        verifyMalformedEnvelopes(
+            baseWire,
+            repBase,
+            { bytes, key -> h.editorial.executeSessionCreateWire(author, env.workspace, site1Id, "faq", key, bytes) },
+            { bytes -> h.editorial.executeSessionReplaceWire(author, env.workspace, site1Id, "faq", wCreated.id, bytes) },
+            unchanged,
+        )
     }
 
     @Suppress("LongParameterList")
@@ -604,6 +610,7 @@ class EditorialApplicationPostgresTest {
         create: (String, String) -> Any,
         replace: (String) -> Any,
         submit: (RecordCommand) -> Any,
+        unchanged: () -> Unit,
     ) {
         val padLen = exact1024.substringAfter("\"question\":\"").substringBefore('"').length
         val repPad = repExact.substringAfter("\"question\":\"").substringBefore('"').length
@@ -622,8 +629,72 @@ class EditorialApplicationPostgresTest {
             )
         oversized.forEach { call ->
             shouldThrow<DatapipelinesException> { call() }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+            unchanged()
         }
     }
+
+    private fun verifyProgrammaticDepth(
+        shape: RecordShapePin,
+        recordId: UUID,
+        submit: (RecordCommand) -> Any,
+        unchanged: () -> Unit,
+    ) {
+        for (depth in listOf(64, 65, 100, 101, 5_000)) {
+            var nested: Any = 1
+            repeat(depth - 2) { nested = mapOf("a" to nested) }
+            val values = mapOf("question" to nested, "answer" to "A")
+            val variants = listOf<() -> RecordCommand>(
+                { RecordCommand.Create("wire-fit", shape, values, "new") },
+                { RecordCommand.Create("wire-fit", shape, values, "kw-1024") },
+                { RecordCommand.Replace(recordId, 2L, "wire-fit", shape, values) },
+            )
+            variants.forEach { command ->
+                val refusal = shouldThrow<EditorialValidationException> { submit(command()) }
+                refusal.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+                if (depth == 64) {
+                    refusal.issues.any { it.path == "/values/question" } shouldBe true
+                } else {
+                    refusal.issues.single().message shouldBe "too_deep"
+                }
+                unchanged()
+            }
+        }
+    }
+
+    private fun verifyMalformedEnvelopes(
+        createBody: String,
+        replaceBody: String,
+        create: (ByteArray, String) -> Any,
+        replace: (ByteArray) -> Any,
+        unchanged: () -> Unit,
+    ) {
+        val malformedUtf8Byte = 0xC0.toByte()
+        fun invalid(body: String) =
+            listOf(
+                body.replaceFirst("{", "{\"slug\":\"duplicate\",").toByteArray(),
+                body.replaceFirst("{", "{\"unexpected\":0,").toByteArray(),
+                body.replace("\"question\":", "\"unlisted\":null,\"question\":").toByteArray(),
+                (body + " true").toByteArray(),
+                body.replace("\"question\":\"\"", "\"question\":\"~\"").toByteArray().map {
+                    if (it == '~'.code.toByte()) malformedUtf8Byte else it
+                }.toByteArray(),
+            )
+        val invalidCreate = invalid(createBody)
+        val invalidReplace = invalid(replaceBody)
+        for ((wire, replacement) in invalidCreate.zip(invalidReplace)) {
+            listOf<() -> Any>({ create(wire, "new") }, { create(wire, "kw-1024") }, { replace(replacement) }).forEach { call ->
+                shouldThrow<EditorialValidationException> { call() }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+                unchanged()
+            }
+        }
+    }
+
+    private fun editorialMetadataState(env: EnrolledPeerRig): String? =
+        env.owner.queryForObject(
+            "SELECT jsonb_agg(to_jsonb(op) ORDER BY operation_id)::text FROM site_operations op WHERE workspace_id = ?",
+            String::class.java,
+            env.workspace,
+        )
 
     private fun verifyInvalidWire(
         baseWire: String,
