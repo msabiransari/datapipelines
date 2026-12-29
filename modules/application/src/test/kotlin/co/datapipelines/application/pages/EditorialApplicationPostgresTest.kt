@@ -214,6 +214,7 @@ class EditorialApplicationPostgresTest {
         val author = seedUser(env, WorkspaceRole.AUTHOR, superAdmin = false)
         val freshAuthor = seedUser(env, WorkspaceRole.AUTHOR, superAdmin = false)
         val store = provisionAndRegisterStore(env, peer, "r5app")
+        val peerB = env.Peer("b").also { it.start() }
         val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1500)
         pools.use {
             val clockNanos = AtomicLong(1_000_000L)
@@ -232,7 +233,6 @@ class EditorialApplicationPostgresTest {
             verifyConcurrentDisclosure(env, h, store, author, site1.id, shapeV2)
             verifyWaitAndReservationRevocation(env, h, store, author, freshAuthor, site1.id, shapeV2, clockNanos)
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
-            val peerB = env.Peer("b").also { it.start() }
             PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1_500L).use { peerPools ->
                 val second = buildHarness(env, peerB, store, peerPools, authClock = { clockNanos.get() })
                 verifyPostDeadlineLostAckPublishedRevision(env, h, second, store, freshAuthor, site1.id, shapeV2, clockNanos)
