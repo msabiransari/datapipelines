@@ -56,6 +56,10 @@
 #      compose.local-build.yml the pages-enrollment-reader image is the datapipelines image, so
 #      the one-shot requirements scan derives from the build that will serve. The self-test
 #      changes only the reader reference in each file in turn and then passes restored.
+#  15. THE PAGES CUSTODIAN OVERLAY (#1350). No deploy/compose*.yml names DP_PAGES_STORE_JVM_TMPDIR, which
+#      belongs to the host's operator commands. compose.pages-store.yml defines the custodian alone: its
+#      permit helper runs on the host, so no workload there gets the Docker socket or the control
+#      credential, and the helper's socket directory is bound read-only.
 #
 # Values built by CONCATENATION (`${OTHER:+literal}${OTHER2:+,literal}`) are DERIVED,
 # not pass-throughs: the demo's bootstrap lists are assembled from the family ON
@@ -76,6 +80,7 @@ COMPOSE="deploy/compose.yml"
 DEFAULTS_ENV="deploy/env/defaults.env"
 SECRETS_EXAMPLE="deploy/secrets.env.example"
 LOCAL_BUILD="deploy/compose.local-build.yml"
+PAGES_STORE="deploy/compose.pages-store.yml"
 
 # Extract the declarations from the two local, immutable image IDs. This uses
 # only the operator-visible files, independently of the application decoder.
@@ -1536,12 +1541,19 @@ if [[ ${1:-} == --pages-mode-guard ]]; then
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   write_docker_stub "$work/bin/docker" "$work/calls" </dev/null
-  if APP_COMPOSE_PROJECT=pagesmodeguard APP_HOST_PORT=127.0.0.1:39152 PATH="$work/bin:$PATH" DP_PAGES_ADMISSION_MODE=unknown ./app.sh --start --no-build >"$work/result" 2>&1; then
-    echo "Launcher accepted unknown admission mode" >&2
-    exit 1
-  fi
-  grep -F 'DP_PAGES_ADMISSION_MODE must be stock or enrolled' "$work/result"
-  [[ ! -s $work/calls ]] || { echo "Launcher reached Docker before refusal" >&2; exit 1; }
+  while IFS='|' read -r input message; do
+    if env "$input" APP_COMPOSE_PROJECT=pagesmodeguard APP_HOST_PORT=127.0.0.1:39152 PATH="$work/bin:$PATH" \
+      ./app.sh --start --no-build >"$work/result" 2>&1 </dev/null; then
+      echo "Launcher accepted $input" >&2
+      exit 1
+    fi
+    grep -F "$message" "$work/result"
+    [[ ! -s $work/calls ]] || { echo "Launcher reached Docker before refusing $input" >&2; exit 1; }
+  done <<'REFUSED'
+DP_PAGES_ADMISSION_MODE=unknown|DP_PAGES_ADMISSION_MODE must be stock or enrolled
+DP_PAGES_STORE_JVM_TMPDIR=/var/tmp|DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands and is refused on Compose
+DP_PAGES_STORE_JVM_TMPDIR=|DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands and is refused on Compose
+REFUSED
   exit 0
 fi
 if [[ ${1:-} == --pages-stock-boot ]]; then
@@ -1558,6 +1570,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   cp "$DEFAULTS_ENV" "$tmp/$DEFAULTS_ENV"
   cp "$SECRETS_EXAMPLE" "$tmp/$SECRETS_EXAMPLE"
   cp "$LOCAL_BUILD" "$tmp/$LOCAL_BUILD"
+  cp "$PAGES_STORE" "$tmp/$PAGES_STORE"
   # One defect per check class: a removed pass-through line (1), a diverged default (2),
   # a foreign literal without an allowlist entry (3), a line the app never binds (4), a
   # variable dropped from defaults.env (5), a drifted commented mirror (6), and a posture
@@ -1646,13 +1659,40 @@ PY
     fi
     echo "self-test: check 14 identified the reader image change in $doctored and passed restored"
   done
+  # Class 15, one change at a time on otherwise shipped files, then restored.
+  while IFS='|' read -r file anchor planted; do
+    python3 - "$tmp/$file" "$anchor" "$planted" <<'PY'
+import sys
+path = sys.argv[1]
+anchor, planted = (argument.replace("\\n", "\n") for argument in sys.argv[2:])
+text = open(path).read()
+assert text.count(anchor) == 1, f"expected one {anchor!r}"
+open(path, "w").write(text.replace(anchor, planted))
+PY
+    status=0
+    output=$(cd "$tmp" && bash scripts/compose-env-audit.sh 2>&1) || status=$?
+    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  15 $file: " <<< "$output"; then
+      printf '%s\n' "$output"
+      echo "SELF-TEST FAILED: '$planted' in $file was not identified by check 15 alone" >&2; exit 1
+    fi
+    cp "$file" "$tmp/$file"
+  done <<PLANTS
+$PAGES_STORE|      DP_PAGES_PERMIT_SOCKET: |      DP_PAGES_STORE_JVM_TMPDIR: /tmp\n      DP_PAGES_PERMIT_SOCKET: 
+$PAGES_STORE|  pages-wal-custodian:|  pages-permit-helper:\n    image: x\n  pages-wal-custodian:
+$PAGES_STORE|      - pages-wal-spool:|      - /run/docker.sock:/run/docker.sock:ro\n      - pages-wal-spool:
+$PAGES_STORE|        target: /run/dp-pages/permit\n        read_only: true|        target: /run/dp-pages/permit
+$PAGES_STORE|      DP_PAGES_PERMIT_SOCKET: |      DP_PAGES_PERMIT_CONTROL_DIR: /control\n      DP_PAGES_PERMIT_SOCKET: 
+PLANTS
+  (cd "$tmp" && bash scripts/compose-env-audit.sh >/dev/null) || { echo "SELF-TEST FAILED: the restored overlay did not pass" >&2; exit 1; }
+  echo "self-test: check 15 identified all five overlay changes and passed restored"
+  bash scripts/compose-env-audit.sh --pages-mode-guard
   echo "self-test OK: doctored compose correctly fails the audit"; exit 0
 fi
 
-python3 - "$APP_YML" "$COMPOSE" "$DEFAULTS_ENV" "$SECRETS_EXAMPLE" "$LOCAL_BUILD" <<'PY'
-import re, sys
+python3 - "$APP_YML" "$COMPOSE" "$DEFAULTS_ENV" "$SECRETS_EXAMPLE" "$LOCAL_BUILD" "$PAGES_STORE" <<'PY'
+import glob, re, sys
 
-app_yml, compose, defaults_env, secrets_example, local_build = sys.argv[1:6]
+app_yml, compose, defaults_env, secrets_example, local_build, pages_store = sys.argv[1:7]
 
 # The app's env contract: every DATAPIPELINES_* placeholder application.yml binds,
 # with its shipped default ('' when the placeholder carries none or an empty one).
@@ -2070,6 +2110,23 @@ for label, text in ((compose, t), (local_build, open(local_build).read())):
         failures.append(f"14 {label}: the pages-enrollment-reader image is '{reader_image}' but the datapipelines image "
                         f"is '{app_image}' — the enrollment scan must run the build that will serve")
 
+# 15. The host keeps the permit helper, its control credential and the Docker socket.
+def active(path):
+    return "".join(line for line in open(path) if not line.lstrip().startswith("#"))
+
+for path in sorted(glob.glob("deploy/compose*.yml")):
+    if "DP_PAGES_STORE_JVM_TMPDIR" in active(path):
+        failures.append(f"15 {path}: DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands, never to a service")
+overlay = active(pages_store)
+services = re.findall(r"^  (\S+):$", re.search(r"^services:\n(.*?)(?=^\S|\Z)", overlay, re.M | re.S).group(1), re.M)
+if services != ["pages-wal-custodian"]:
+    failures.append(f"15 {pages_store}: services are {services}, expected the custodian alone — the permit helper runs on the host")
+if "docker.sock" in overlay or "PERMIT_CONTROL" in overlay or "PERMIT_S3" in overlay:
+    failures.append(f"15 {pages_store}: a workload must not see the Docker socket or the permit control store")
+socket = re.search(r"- type: bind\n\s+source: \$\{DP_PAGES_PERMIT_SOCKET_DIRECTORY:\?[^}]*\}\n\s+target: /run/dp-pages/permit\n\s+read_only: true\n", overlay)
+if not socket:
+    failures.append(f"15 {pages_store}: the host helper's socket directory must be bound read-only at /run/dp-pages/permit")
+
 # 13. Locale must preserve empty values all the way to startup validation.
 locale_name = "DATAPIPELINES_ORG_LOCALE"
 locale_expression = "${DATAPIPELINES_ORG_LOCALE-en-US}"
@@ -2087,7 +2144,7 @@ print(f"compose-env-audit: OK ({len(bound)} app env vars; {len(passed)} compose 
       f"declared compose overrides; {len(FOREIGN_ALLOWLIST)} allowlisted foreign names; "
       f"{len(RENDERER_ENV)} renderer inputs anchored (check 11); renderer image = app image, non-root, "
       f"in {renderer_checked} compose files (check 12); unset-only locale default (check 13); "
-      f"enrollment reader image = app image in 2 compose files (check 14); "
+      f"enrollment reader image = app image in 2 compose files (check 14); custodian overlay isolated (check 15); "
       f"one authority each — {len(defaults_active)} active in "
       f"{defaults_env} ({len(DEFAULTS_ENV_OVERRIDES)} declared to differ from application.yml), "
       f"{len(secrets_active)} in {secrets_example}, {len(POSTURE_VARS)} owned by the posture "

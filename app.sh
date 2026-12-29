@@ -697,6 +697,9 @@ EOM
 # ---------------------------------------------------------------- verbs
 validate_pages_inputs() {
   local mode path digest
+  if [[ -v DP_PAGES_STORE_JVM_TMPDIR || -n $(from_files DP_PAGES_STORE_JVM_TMPDIR) ]]; then
+    die "DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands and is refused on Compose"
+  fi
   mode="${DP_PAGES_ADMISSION_MODE-$(from_files DP_PAGES_ADMISSION_MODE)}"
   path="${DP_PAGES_FLEET_CAPABILITIES_FILE-$(from_files DP_PAGES_FLEET_CAPABILITIES_FILE)}"
   digest="${DP_PAGES_FLEET_CAPABILITIES_SHA256-$(from_files DP_PAGES_FLEET_CAPABILITIES_SHA256)}"

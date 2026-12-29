@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -11,7 +12,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Live Kind/Helm rehearsal against the disposable `dp1350` fixture (`pagesStoreHelmTest`, #1350):
- * - `receiverRestartsInPlace` with live helper own-Pod GET `200` vs sibling/list `403` and peak charge = 1
+ * - the shipped chart as rendered, with the real custodian streaming both fixture primaries: a receiver restarted in
+ *   place is replaced only once the drain probe proved that no session of its predecessor is left
  * - Input-withholding refusals (`uploadCycleSeconds` omitted on enrolled, `DP_PAGES_STORE_JVM_TMPDIR` refused)
  * - Uses shared `custody-fixture.sh` via literal `"bash"` (zero direct JVM launches).
  */
@@ -31,7 +33,7 @@ class PagesStoreHelmTest {
                 .redirectErrorStream(true)
                 .start()
         proc.outputStream.close()
-        proc.waitFor(180, TimeUnit.SECONDS) shouldBe true
+        proc.waitFor(420, TimeUnit.SECONDS) shouldBe true
         return proc.exitValue() to proc.inputStream.readAllBytes().decodeToString()
     }
 
@@ -70,16 +72,29 @@ class PagesStoreHelmTest {
     }
 
     @Test
-    fun `receiverRestartsInPlace verifies helper own-Pod RBAC and peak charge 1 on live dp1350 cluster`() {
+    fun `receiverRestartsInPlace admits a successor only after the last session of its predecessor is gone`() {
+        val out = rehearse("configured")
+        out shouldContain "RBAC own/sibling/list=200 403 403"
+        out shouldContain "SUCCESSOR_BLOCKED probe=configured"
+        out shouldContain "SUCCESSOR_ADMITTED"
+    }
+
+    @Test
+    fun `the shipped chart without a drain probe never admits a successor`() {
+        val out = rehearse("unconfigured")
+        out shouldContain "SUCCESSOR_BLOCKED probe=unconfigured"
+        out shouldNotContain "SUCCESSOR_ADMITTED"
+    }
+
+    private fun rehearse(probe: String): String {
         val fixtureDir = System.getenv("DP_PAGES_FIXTURE_DIR") ?: "/home/msabiransari/.cache/dp-pages-p4-fixture"
         val operatorImage =
             System.getenv("PAGES_STORE_HELM_IMAGE")
                 ?: error("Set PAGES_STORE_HELM_IMAGE to the pushed localhost:15360/dp1350/pages-store:lane digest reference")
         val release = "dp1350-h-${UUID.randomUUID().toString().take(6)}"
-
-        val (rc, out) = runFixture("helm-rehearsal", fixtureDir, operatorImage, release)
+        val (rc, out) = runFixture("helm-rehearsal", fixtureDir, operatorImage, release, probe)
         check(rc == 0) { "Live Helm rehearsal failed (rc=$rc):\n$out" }
-        out shouldContain "HELM_REHEARSAL_OK"
-        out shouldContain "rbac=own=200,sibling=403,list=403"
+        out shouldContain "HELM_REHEARSAL_OK probe=$probe"
+        return out
     }
 }

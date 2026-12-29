@@ -309,7 +309,24 @@ pagesWalCustodian:
   permitS3Endpoint: ""
   permitS3Bucket: ""
   permitS3Prefix: ""
-  spoolSizeLimit: ""
+  # WAL that a primary has already released stays here until the archive returned its bytes, so the
+  # spool is a claim that outlives its Pod. An empty class means the cluster default.
+  spoolSize: 8Gi
+  spoolStorageClass: ""
+  # A ConfigMap whose key `truststore.p12` is a PKCS#12 file of public CA certificates, protected by Java's
+  # customary password `changeit`. It replaces the image's own trust in both containers. Set it when the
+  # archive or the permit store has a certificate from a private CA.
+  trustStoreConfigMap: ""
+  # A monitoring login (pg_read_all_stats) with which the permit helper proves on the primary that a
+  # predecessor's receiver sessions are gone. While it is empty no successor receiver is ever admitted.
+  # `secret` names a Secret with the keys `username` and `password`. `sources` holds the same four
+  # values for every further physical primary, keyed by its PostgreSQL system identifier.
+  drainProbe:
+    host: ""
+    port: 5432
+    database: ""
+    secret: ""
+    sources: {}
 
 # §8.3.1/§8.3.2 (#251, #277): the grace is the SUM of the shutdown sequence at its
 # configured maximum — the §8.3.2 `preStop: sleep 5` (baked into the Deployment

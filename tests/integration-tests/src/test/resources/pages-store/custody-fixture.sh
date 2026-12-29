@@ -62,6 +62,92 @@ case "$op" in
     exit "$rc"
     ;;
 
+  compose-restart)
+    # The shipped Compose overlay against this host's Docker engine. The permit helper runs on the host, as installed,
+    # and learns every start of the receiver container from the engine: its Id and StartedAt, never the receiver's word.
+    # The drain probe's login arrives in the environment and is only passed through.
+    # args: <dist-dir> <work-dir> <postgres-container> <postgres-user> <postgres-database> <system-identifier>
+    dist_dir=$1; work=$2; postgres=$3; pg_user=$4; pg_database=$5; source=$6
+    project="dp-pages-receiver-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:8])')"
+    receiver="$project-pages-wal-custodian-1"
+    image=$(awk '$1=="FROM"{print $2}' "$REPO_ROOT/modules/pages-store/Dockerfile")
+    sockets=$(mktemp -d /tmp/dpr-XXXXXX); mkdir -p "$work"/{tmp,control,replication,archive}
+    python3 - "$work" <<'PY'
+import json, pathlib, sys, uuid
+work, server = pathlib.Path(sys.argv[1]), dict(host="pg.invalid", port=5432, database="d", schema="s")
+(work / "replication/meta").write_text(json.dumps(dict(username="u", password="p")))
+(work / "profile.json").write_text(json.dumps(dict(
+    installation_id=str(uuid.uuid4()), enrollment_file="/srv/enrollment.json", operator_secret_ref="operator",
+    witness_target=dict(kind="directory", path="/srv/witness"),
+    metadata_target=dict(server, credential_ref="metadata", replication_secret_ref="meta"), targets={},
+    archive_target=dict(kind="directory", path="/var/lib/dp-pages/wal-spool"))))
+PY
+    # The receiver needs nothing but the socket to ask for its grant, so it gets no network. It ends right after, for
+    # want of its primary, and this script decides when the same container starts again.
+    cat >"$work/override.yml" <<YAML
+services:
+  pages-wal-custodian:
+    user: "$(id -u):$(id -g)"
+    network_mode: none
+    restart: "no"
+    volumes:
+      - "$dist_dir:/opt/dp-pages-store:ro"
+YAML
+    export PAGES_STORE_IMAGE=$image DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS=30 DP_PAGES_PERMIT_SOCKET_DIRECTORY=$sockets \
+      DP_PAGES_OPERATOR_PROFILE_MOUNT=$work/profile.json DP_PAGES_REPLICATION_SECRETS_MOUNT=$work/replication \
+      DP_PAGES_ARCHIVE_SECRETS_MOUNT=$work/archive
+    compose() { docker compose --project-directory "$work" -p "$project" -f "$REPO_ROOT/deploy/compose.pages-store.yml" -f "$work/override.yml" "$@"; }
+    helper() {
+      env -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u _JAVA_OPTIONS DP_PAGES_STORE_JVM_TMPDIR="$work/tmp" \
+        DP_PAGES_PERMIT_CONTROL_DIR="$work/control" "$dist_dir/bin/dp-pages-permit-helper" "$@"
+    }
+    charged() {  # <field>: that field of every charged receiver
+      helper read-reservation --system-identifier "$source" | python3 -c '
+import json, sys
+print(" ".join(g[sys.argv[1]] for g in json.load(sys.stdin)["active_grants"] if g["kind"] == "receiver"))' "$1"
+    }
+    engine() { docker inspect -f "$1" "$receiver"; }
+    session() { docker exec "$postgres" psql -X -At -U "$pg_user" -d "$pg_database" -c "$1"; }
+    instant() { date -u -d "$1" +%s%N; }  # the engine and the helper print the same instant with different precision
+    started() { instant "$(engine '{{.State.StartedAt}}')"; }
+    ended() { docker wait "$receiver" >/dev/null; }
+    cleanup() {
+      [[ -z ${server:-} ]] || kill "$server" 2>/dev/null || true
+      compose down --volumes --timeout 1 >/dev/null 2>&1 || true
+      rm -rf -- "$sockets"
+    }
+    trap cleanup EXIT
+
+    helper provision-reservation --system-identifier "$source" --generation 1 --usable-connections 14 --usable-wal-senders 3 \
+      --runtime-allowance 8 --cli-allowance 2 --allowed-aliases pg.invalid:5432 >/dev/null
+    env -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u _JAVA_OPTIONS DP_PAGES_STORE_JVM_TMPDIR="$work/tmp" \
+      DP_PAGES_PERMIT_CONTROL_DIR="$work/control" DP_PAGES_RECEIVER_CONTAINER="$receiver" \
+      "$dist_dir/bin/dp-pages-permit-helper" serve-receiver --socket "$sockets/helper.sock" --allowed-user "$(id -un)" &
+    server=$!
+    for _ in $(seq 100); do [[ -S $sockets/helper.sock ]] && break; sleep 0.1; done
+
+    compose up -d >/dev/null 2>&1; ended
+    id=$(engine '{{.Id}}'); first=$(charged operation_id); first_started=$(charged container_started_at)
+    [[ $first =~ ^[0-9a-f-]{36}$ && $(charged container_id) == "$id" && $(instant "$first_started") == "$(started)" ]]
+    [[ $(engine '{{range .Mounts}}{{.Source}} {{end}}') != *docker.sock* ]]
+
+    docker exec -d -e "PGAPPNAME=dp-pages-wal-$first" "$postgres" psql -U "$pg_user" -d "$pg_database" -c "SELECT pg_sleep(600)"
+    for _ in $(seq 100); do
+      [[ $(session "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dp-pages-wal-$first'") == 1 ]] && break; sleep 0.1
+    done
+    compose start >/dev/null 2>&1; ended
+    [[ $(engine '{{.Id}}') == "$id" && $(started) != "$(instant "$first_started")" ]]
+    [[ $(charged operation_id) == "$first" && $(charged container_started_at) == "$first_started" ]]
+    echo "SUCCESSOR_BLOCKED"
+
+    session "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'dp-pages-wal-$first'" >/dev/null
+    compose start >/dev/null 2>&1; ended
+    second=$(charged operation_id)
+    [[ $second =~ ^[0-9a-f-]{36}$ && $second != "$first" && $(charged container_id) == "$id" ]]
+    [[ $(engine '{{.Id}}') == "$id" && $(instant "$(charged container_started_at)") == "$(started)" ]]
+    echo "SUCCESSOR_ADMITTED same container, one receiver charge"
+    ;;
+
   helm-template-refusal)
     # args: <helm-bin> -- <helm template args...>
     helm_bin=$1; shift
@@ -70,266 +156,225 @@ case "$op" in
     ;;
 
   helm-rehearsal)
-    # Live Kind/Helm rehearsal against the dp1350 fixture:
-    # 1. Renders and installs pages-wal-custodian StatefulSet + own-Pod GET Role/RoleBinding/SA.
-    # 2. Verifies helper projected token: GET own Pod -> 200, GET sibling Pod -> 403, LIST Pods -> 403.
-    # 3. Verifies receiver container has no SA token and mounts /run/dp-pages/permit read-only.
-    # 4. Provisions 14/3 reservation in dp1350-s3, acquires receiver grant, kills receiver in-place,
-    #    verifies successor grant after termination + drain probe with peak receiver charge == 1.
-    # 5. Cleans up every object created in dp1350 namespace.
-    # args: <fixture-dir> <operator-image> <release-name>
-    F=$1; op_image=$2; release=$3
-    export PATH="$F/bin:$PATH"
-    export KUBECONFIG="$F/kubeconfig"
+    # Live Kind/Helm rehearsal against the dp1350 fixture. The shipped chart is installed exactly as rendered, and the
+    # real custodian streams both fixture primaries through it.
+    #   configured    the kubelet restarts the receiver in place. While a session of the previous start is still on a
+    #                 primary no successor is admitted; once it is gone the next start is, at the same peak charge.
+    #   unconfigured  the same restart without pagesWalCustodian.drainProbe never admits a successor.
+    # args: <fixture-dir> <operator-image repository:tag@digest> <release-name> <configured|unconfigured>
+    F=$1; op_image=$2; release=$3; probe=$4
+    export PATH="$F/bin:$PATH" KUBECONFIG="$F/kubeconfig"
     ns="dp1350"
-    kubectl config use-context kind-dp1350-fx >/dev/null
+    [[ $op_image == *:*@sha256:* ]] || { echo "Expected repository:tag@digest" >&2; exit 2; }
+    [[ $probe == configured || $probe == unconfigured ]] || exit 2
+    op_digest="${op_image##*@}"; op_named="${op_image%@*}"
+    kube() { kubectl --context kind-dp1350-fx -n "$ns" "$@"; }
 
-    # Extract S3 control writer keys from fixture secrets.
-    s3_access=$(awk -F= '/^AWS_ACCESS_KEY_ID=/{print $2}' "$F/secrets/s3-control-writer.env")
-    s3_secret=$(awk -F= '/^AWS_SECRET_ACCESS_KEY=/{print $2}' "$F/secrets/s3-control-writer.env")
-    arch_access=$(awk -F= '/^AWS_ACCESS_KEY_ID=/{print $2}' "$F/secrets/s3-archive-writer.env")
-    arch_secret=$(awk -F= '/^AWS_SECRET_ACCESS_KEY=/{print $2}' "$F/secrets/s3-archive-writer.env")
-    repl_pass=$(cat "$F/secrets/dp1350_content_repl.password")
+    installation=$(python3 -c 'import uuid; print(uuid.uuid4())')
+    slot="dp_pages_$(tr -d - <<<"$installation" | cut -c1-12)"
+    declare -A system=([meta]=7724069462425346082 [content]=7724069463729000482)
+    declare -A port=([meta]=15362 [content]=15363)
+    declare -A database=([meta]=datapipelines [content]=dp1350_content)
+    work=$(mktemp -d); manifest="$work/manifest.yaml"; old_session=
+    chmod 755 "$work"
 
-    op_repo="${op_image%:*}"
-    op_tag="${op_image##*:}"
-    if [[ "$op_image" == *@sha256:* ]]; then
-      op_repo="${op_image%@*}"
-      op_tag="${op_image##*@}"
-    fi
-
-    manifest=$(mktemp)
-    probe_dir=$(mktemp -d)
+    sql() {  # <meta|content> <application-name> <statement>
+      PGPASSFILE="$F/pgpass" PGSSLMODE=verify-full PGSSLROOTCERT="$F/tls/$1-ca.crt" PGAPPNAME="$2" \
+        psql -X -w -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "${port[$1]}" -U "dp1350_$1_admin" -d "${database[$1]}" -c "$3"
+    }
+    s3_field() { awk -F= -v key="$2" '$1==key{print $2}' "$F/secrets/$1.env"; }
+    helper() {  # the operator's own helper command, from the same image, against the same control prefix
+      docker run --rm --network host --label dp.lane=1350 --env-file "$work/control.env" \
+        -v "$F/tls/s3-truststore.p12:/run/truststore.p12:ro" --entrypoint /opt/dp-pages-store/bin/dp-pages-permit-helper "$op_image" "$@"
+    }
+    receivers() {  # <system-identifier>: the start of every charged receiver
+      helper read-reservation --system-identifier "$1" | python3 -c '
+import json, sys
+print(" ".join(g["operation_id"] for g in json.load(sys.stdin)["active_grants"] if g["kind"] == "receiver"))'
+    }
+    restarts() { kube get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="pages-wal-custodian")].restartCount}'; }
+    pod_uid() { kube get pod "$pod" -o jsonpath='{.metadata.uid}'; }
+    helper_id() { kube get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="dp-pages-permit-helper")].containerID}'; }
+    streaming() {
+      local side
+      for side in meta content; do
+        [[ $(sql "$side" rehearsal "SELECT active FROM pg_replication_slots WHERE slot_name = '$slot'") == t ]] || return 1
+      done
+    }
+    await() {  # <seconds> <what> <command...>
+      local until=$((SECONDS + $1)) what=$2; shift 2
+      until "$@"; do
+        ((SECONDS < until)) || { echo "Timed out waiting for $what" >&2; kube describe pod "$pod" >&2 || true
+          kube logs "$pod" -c pages-wal-custodian --previous >&2 || true; kube logs "$pod" -c dp-pages-permit-helper >&2 || true; return 1; }
+        sleep 1
+      done
+    }
     cleanup() {
-      kubectl delete -n "$ns" -f "$manifest" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
-      kubectl delete secret -n "$ns" \
-        "${release}-app-secret" "${release}-profile" "${release}-repl" \
-        "${release}-archive" "${release}-permit" --ignore-not-found >/dev/null 2>&1 || true
-      kubectl delete configmap -n "$ns" "${release}-s3-trust" --ignore-not-found >/dev/null 2>&1 || true
-      kubectl delete pod -n "$ns" "${release}-sibling" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
-      rm -rf "$manifest" "$probe_dir"
+      local side
+      [[ -z $old_session ]] || kill "$old_session" 2>/dev/null || true
+      [[ ! -s $manifest ]] || kube delete -f "$manifest" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
+      kube delete pod "${release}-sibling" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
+      kube delete pvc -l "app.kubernetes.io/instance=$release" --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
+      kube delete secret "${release}-app" "${release}-profile" "${release}-repl" "${release}-archive" "${release}-permit" \
+        "${release}-meta-mon" "${release}-content-mon" --ignore-not-found >/dev/null 2>&1 || true
+      kube delete configmap "${release}-trust" --ignore-not-found >/dev/null 2>&1 || true
+      for side in meta content; do
+        sql "$side" rehearsal "SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name = '$slot' AND active" >/dev/null 2>&1 || true
+        sql "$side" rehearsal "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '$slot'" >/dev/null 2>&1 || true
+      done
+      rm -rf -- "$work"
     }
     trap cleanup EXIT
 
-    # Pre-compile tiny Java 21 probe classes on the host (the operator image is a JRE without javac).
-    cat > "$probe_dir/RbacProbe.java" <<'JEOF'
-import java.io.*;
-import java.net.*;
+    (umask 077; cat >"$work/control.env") <<ENV
+DP_PAGES_PERMIT_S3_ENDPOINT=https://127.0.0.1:15365
+DP_PAGES_PERMIT_S3_BUCKET=dp1350-custody
+DP_PAGES_PERMIT_S3_PREFIX=control/helm-rehearsal/${release}
+DP_PAGES_PERMIT_S3_ACCESS_KEY=$(s3_field s3-control-writer AWS_ACCESS_KEY_ID)
+DP_PAGES_PERMIT_S3_SECRET_KEY=$(s3_field s3-control-writer AWS_SECRET_ACCESS_KEY)
+JDK_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/run/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit
+ENV
+    for side in meta content; do
+      helper provision-reservation --system-identifier "${system[$side]}" --generation 1 --usable-connections 14 \
+        --usable-wal-senders 3 --runtime-allowance 8 --cli-allowance 2 --allowed-aliases "dp1350-pg-$side:5432" >/dev/null
+    done
+
+    # Disposable credentials. Every value travels in a private file, never in an argument.
+    umask 077
+    python3 - "$F" "$work" "$installation" "$release" <<'PY'
+import json, pathlib, sys
+fixture, work, installation, release = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+def password(role): return (fixture / "secrets" / (role + ".password")).read_text().strip()
+def server(side, database, schema): return dict(host="dp1350-pg-" + side, port=5432, database=database, schema=schema)
+keys = dict(line.split("=", 1) for line in (fixture / "secrets/s3-archive-writer.env").read_text().split())
+profile = dict(
+    installation_id=installation, enrollment_file="/srv/enrollment.json", operator_secret_ref="operator",
+    witness_target=dict(kind="directory", path="/srv/witness"),
+    metadata_target=dict(server("meta", "datapipelines", "public"), credential_ref="metadata", replication_secret_ref="meta"),
+    targets=dict(content=dict(server("content", "dp1350_content", "rehearsal"), reader_role="r", writer_role="w", replication_secret_ref="content")),
+    archive_target=dict(kind="object", endpoint="https://dp1350-s3:9000", bucket="dp1350-custody",
+                        prefix="archive/helm-rehearsal/" + release, credential_ref="s3"))
+(work / "profile.json").write_text(json.dumps(profile))
+(work / "s3").write_text(json.dumps(dict(access_key=keys["AWS_ACCESS_KEY_ID"], secret_key=keys["AWS_SECRET_ACCESS_KEY"])))
+for side in ("meta", "content"):
+    login = "dp1350_%s_repl" % side
+    (work / side).write_text(json.dumps(dict(username=login, password=password(login))))
+    (work / (side + "-mon.password")).write_text(password("dp1350_%s_mon" % side))
+PY
+    kube create secret generic "${release}-app" --from-literal=SPRING_DATASOURCE_PASSWORD=placeholder \
+      --from-literal=DATAPIPELINES_SECURITY_JWT_SECRET=0123456789abcdef0123456789abcdef \
+      --from-literal=DATAPIPELINES_CREDENTIALS_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef >/dev/null
+    kube create secret generic "${release}-profile" --from-file="$work/profile.json" >/dev/null
+    kube create secret generic "${release}-repl" --from-file="$work/meta" --from-file="$work/content" >/dev/null
+    kube create secret generic "${release}-archive" --from-file="$work/s3" >/dev/null
+    s3_field s3-control-writer AWS_ACCESS_KEY_ID | tr -d '\n' >"$work/access_key"
+    s3_field s3-control-writer AWS_SECRET_ACCESS_KEY | tr -d '\n' >"$work/secret_key"
+    kube create secret generic "${release}-permit" --from-file="$work/access_key" --from-file="$work/secret_key" >/dev/null
+    for side in meta content; do
+      kube create secret generic "${release}-$side-mon" --from-literal="username=dp1350_${side}_mon" \
+        --from-file="password=$work/$side-mon.password" >/dev/null
+    done
+    kube create configmap "${release}-trust" --from-file=truststore.p12="$F/tls/s3-truststore.p12" >/dev/null
+
+    values=(--set "existingSecret=${release}-app" --set pages.admissionMode=enrolled --set pagesWalCustodian.uploadCycleSeconds=30
+      --set-string "pagesWalCustodian.image.repository=${op_named%:*}" --set-string "pagesWalCustodian.image.tag=${op_named##*:}"
+      --set-string "pagesWalCustodian.image.digest=${op_digest}"
+      --set-string "pagesWalCustodian.profileSecret=${release}-profile" --set-string "pagesWalCustodian.replicationSecret=${release}-repl"
+      --set-string "pagesWalCustodian.archiveSecret=${release}-archive" --set-string "pagesWalCustodian.permitControlSecret=${release}-permit"
+      --set-string pagesWalCustodian.permitS3Endpoint=https://dp1350-s3:9000 --set-string pagesWalCustodian.permitS3Bucket=dp1350-custody
+      --set-string "pagesWalCustodian.permitS3Prefix=control/helm-rehearsal/${release}"
+      --set-string "pagesWalCustodian.trustStoreConfigMap=${release}-trust" --set-string pagesWalCustodian.spoolSize=1Gi)
+    if [[ $probe == configured ]]; then
+      values+=(--set-string pagesWalCustodian.drainProbe.host=dp1350-pg-meta --set-string pagesWalCustodian.drainProbe.database=datapipelines
+        --set-string "pagesWalCustodian.drainProbe.secret=${release}-meta-mon"
+        --set-json "pagesWalCustodian.drainProbe.sources={\"${system[content]}\":{\"host\":\"dp1350-pg-content\",\"port\":5432,\"database\":\"dp1350_content\",\"secret\":\"${release}-content-mon\"}}")
+    fi
+    helm template "$release" "$CHART_DIR" -n "$ns" "${values[@]}" -s templates/pages-wal-custodian.yaml >"$manifest"
+    ! grep -Fq DP_PAGES_STORE_JVM_TMPDIR "$manifest"
+    pod="$(awk '/^kind: StatefulSet/{f=1} f && /^  name:/{print $2; exit}' "$manifest")-0"
+    kube apply -f "$manifest" >/dev/null
+    await 120 "both receivers" streaming
+    uid=$(pod_uid); helper_container=$(helper_id); first=$(receivers "${system[content]}")
+    [[ $first =~ ^[0-9a-f-]{36}$ && $(receivers "${system[meta]}") == "$first" ]]
+    [[ $(kube get pod "$pod" -o jsonpath='{.status.containerStatuses[*].imageID}' | tr ' ' '\n' | sort -u) == "${op_named%:*}@${op_digest}" ]]
+
+    if [[ $probe == configured ]]; then
+      # The helper's token reads its own Pod and nothing else. The receiver has no token and cannot write the socket directory.
+      kube run "${release}-sibling" --image=localhost:15360/dp1350/tiny:1 --restart=Never --overrides='{"spec":{"containers":[{"name":"sibling","image":"localhost:15360/dp1350/tiny:1","command":["sleep","300"],"resources":{"limits":{"cpu":"100m","memory":"64Mi"}}}]}}' >/dev/null
+      cat >"$work/RbacProbe.java" <<'JEOF'
+import java.io.ByteArrayInputStream;
+import java.net.URI;
 import java.net.http.*;
 import java.nio.file.*;
-import java.security.*;
+import java.security.KeyStore;
 import java.security.cert.*;
 import javax.net.ssl.*;
 public class RbacProbe {
   public static void main(String[] a) throws Exception {
-    String tok = Files.readString(Path.of("/var/run/secrets/kubernetes.io/serviceaccount/token")).trim();
-    byte[] ca = Files.readAllBytes(Path.of("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"));
-    CertificateFactory cf = CertificateFactory.getInstance("X.509");
-    KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-    ks.load(null);
+    Path account = Path.of("/var/run/secrets/kubernetes.io/serviceaccount");
+    KeyStore keys = KeyStore.getInstance(KeyStore.getDefaultType());
+    keys.load(null);
     int i = 0;
-    for (java.security.cert.Certificate c : cf.generateCertificates(new ByteArrayInputStream(ca))) ks.setCertificateEntry("c" + (i++), c);
-    TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-    tmf.init(ks);
-    SSLContext ssl = SSLContext.getInstance("TLS");
-    ssl.init(null, tmf.getTrustManagers(), null);
-    HttpClient hc = HttpClient.newBuilder().sslContext(ssl).build();
-    String base = "https://" + System.getenv("KUBERNETES_SERVICE_HOST") + ":" + System.getenv("KUBERNETES_SERVICE_PORT");
-    int own = hc.send(HttpRequest.newBuilder(URI.create(base + "/api/v1/namespaces/" + a[0] + "/pods/" + a[1])).header("Authorization", "Bearer " + tok).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-    int sib = hc.send(HttpRequest.newBuilder(URI.create(base + "/api/v1/namespaces/" + a[0] + "/pods/" + a[2])).header("Authorization", "Bearer " + tok).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-    int lst = hc.send(HttpRequest.newBuilder(URI.create(base + "/api/v1/namespaces/" + a[0] + "/pods")).header("Authorization", "Bearer " + tok).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
-    System.out.println("own=" + own + ",sibling=" + sib + ",list=" + lst);
+    for (Certificate c : CertificateFactory.getInstance("X.509").generateCertificates(
+        new ByteArrayInputStream(Files.readAllBytes(account.resolve("ca.crt"))))) keys.setCertificateEntry("c" + i++, c);
+    TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+    trust.init(keys);
+    SSLContext tls = SSLContext.getInstance("TLS");
+    tls.init(null, trust.getTrustManagers(), null);
+    HttpClient client = HttpClient.newBuilder().sslContext(tls).build();
+    String token = Files.readString(account.resolve("token")).trim();
+    String pods = "https://" + System.getenv("KUBERNETES_SERVICE_HOST") + ":" + System.getenv("KUBERNETES_SERVICE_PORT")
+        + "/api/v1/namespaces/" + a[0] + "/pods";
+    StringBuilder out = new StringBuilder();
+    for (String path : new String[] {"/" + a[1], "/" + a[2], ""}) {
+      HttpRequest request = HttpRequest.newBuilder(URI.create(pods + path)).header("Authorization", "Bearer " + token).build();
+      out.append(client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()).append(' ');
+    }
+    System.out.println(out.toString().trim());
   }
 }
 JEOF
-    cat > "$probe_dir/GrantReq.java" <<'JEOF'
-import java.net.*;
-import java.nio.*;
-import java.nio.channels.*;
-import java.nio.file.*;
-public class GrantReq {
-  public static void main(String[] a) throws Exception {
-    byte[] body = ("{\"start_uuid\":\"" + a[0] + "\",\"system_identifier\":\"7724069463729000482\"}").getBytes("UTF-8");
-    try (SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX)) {
-      ch.connect(UnixDomainSocketAddress.of(Path.of("/run/dp-pages/permit/helper.sock")));
-      ByteBuffer hdr = ByteBuffer.allocate(4).putInt(body.length).flip();
-      while (hdr.hasRemaining()) ch.write(hdr);
-      ByteBuffer pl = ByteBuffer.wrap(body);
-      while (pl.hasRemaining()) ch.write(pl);
-      ch.shutdownOutput();
-      ByteBuffer rh = ByteBuffer.allocate(4);
-      while (rh.hasRemaining()) if (ch.read(rh) < 0) throw new RuntimeException("eof");
-      int len = rh.flip().getInt();
-      ByteBuffer rb = ByteBuffer.allocate(len);
-      while (rb.hasRemaining()) if (ch.read(rb) < 0) throw new RuntimeException("eof2");
-      System.out.println(new String(rb.array(), "UTF-8"));
-    }
-  }
-}
-JEOF
-    javac -d "$probe_dir" "$probe_dir/RbacProbe.java" "$probe_dir/GrantReq.java"
-    rbac_b64=$(base64 -w0 "$probe_dir/RbacProbe.class")
-    grant_b64=$(base64 -w0 "$probe_dir/GrantReq.class")
+      javac -d "$work" "$work/RbacProbe.java"
+      kube wait --for=condition=Ready "pod/${release}-sibling" --timeout=60s >/dev/null
+      rbac=$(base64 -w0 "$work/RbacProbe.class" | kube exec -i "$pod" -c dp-pages-permit-helper -- bash -c \
+        "base64 -d >/tmp/RbacProbe.class; java -cp /tmp RbacProbe '$ns' '$pod' '${release}-sibling' 2>/dev/null")
+      echo "RBAC own/sibling/list=$rbac"
+      [[ $rbac == "200 403 403" ]]
+      ! kube exec "$pod" -c pages-wal-custodian -- test -e /var/run/secrets/kubernetes.io/serviceaccount/token
+      ! kube exec "$pod" -c pages-wal-custodian -- touch /run/dp-pages/permit/refused 2>/dev/null
 
-    mon_pass=$(cat "$F/secrets/dp1350_content_mon.password")
-    # Create disposable test Secrets and S3 truststore ConfigMap for the enrolled rehearsal.
-    kubectl create secret generic -n "$ns" "${release}-app-secret" \
-      --from-literal=SPRING_DATASOURCE_PASSWORD=placeholder \
-      --from-literal=DATAPIPELINES_SECURITY_JWT_SECRET=0123456789abcdef0123456789abcdef \
-      --from-literal=DATAPIPELINES_CREDENTIALS_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef >/dev/null
-    kubectl create secret generic -n "$ns" "${release}-profile" \
-      --from-literal=profile.json='{"installation_id":"11111111-1111-4111-8111-111111111111"}' >/dev/null
-    kubectl create secret generic -n "$ns" "${release}-repl" \
-      --from-literal=content="{\"username\":\"dp1350_content_repl\",\"password\":\"${repl_pass}\"}" >/dev/null
-    kubectl create secret generic -n "$ns" "${release}-archive" \
-      --from-literal=s3="{\"access_key\":\"${arch_access}\",\"secret_key\":\"${arch_secret}\"}" >/dev/null
-    kubectl create secret generic -n "$ns" "${release}-permit" \
-      --from-literal=access_key="$s3_access" \
-      --from-literal=secret_key="$s3_secret" \
-      --from-literal=mon_password="$mon_pass" >/dev/null
-    kubectl create configmap -n "$ns" "${release}-s3-trust" \
-      --from-file=s3-truststore.p12="$F/tls/s3-truststore.p12" >/dev/null
-
-    # Render ONLY the pages-wal-custodian template (ServiceAccount, Role, RoleBinding, Service, StatefulSet).
-    helm template "$release" "$CHART_DIR" -n "$ns" \
-      --set "existingSecret=${release}-app-secret" \
-      --set pages.admissionMode=enrolled \
-      --set pagesWalCustodian.uploadCycleSeconds=60 \
-      --set-string "pagesWalCustodian.image.repository=${op_repo}" \
-      --set-string "pagesWalCustodian.image.tag=${op_tag}" \
-      --set-string "pagesWalCustodian.profileSecret=${release}-profile" \
-      --set-string "pagesWalCustodian.replicationSecret=${release}-repl" \
-      --set-string "pagesWalCustodian.archiveSecret=${release}-archive" \
-      --set-string "pagesWalCustodian.permitControlSecret=${release}-permit" \
-      --set-string "pagesWalCustodian.permitS3Endpoint=https://dp1350-s3:9000" \
-      --set-string "pagesWalCustodian.permitS3Bucket=dp1350-custody" \
-      --set-string "pagesWalCustodian.permitS3Prefix=control/helm-rehearsal/${release}" \
-      -s templates/pages-wal-custodian.yaml > "$manifest"
-
-    # Verify rendered manifest has the exact required RBAC and security fields before applying.
-    grep -Fq 'verbs: ["get"]' "$manifest"
-    grep -Fq 'automountServiceAccountToken: false' "$manifest"
-    grep -Fq 'DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS' "$manifest"
-    ! grep -Fq 'DP_PAGES_STORE_JVM_TMPDIR' "$manifest"
-
-    sts_name=$(awk '/^kind: StatefulSet/{f=1} f && /^  name:/{print $2; exit}' "$manifest")
-    pod_name="${sts_name}-0"
-
-    # Patch only rehearsal harness details: digest-pinned image reference, fixture S3 truststore mount,
-    # live PG drain-probe env (dp1350_content_mon), Pod resource limits, and deterministic SIGTERM trap on receiver.
-    python3 - "$manifest" "$op_image" "$release" <<'PY'
-import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-op_img, release = sys.argv[2], sys.argv[3]
-for d in docs:
-    if d.get("kind") == "StatefulSet":
-        spec = d["spec"]["template"]["spec"]
-        spec["volumes"].append({"name": "s3-trust", "configMap": {"name": f"{release}-s3-trust"}})
-        for c in spec["containers"]:
-            c["image"] = op_img
-            c["resources"] = {"limits": {"cpu": "500m", "memory": "512Mi"}, "requests": {"cpu": "100m", "memory": "128Mi"}}
-            if c["name"] == "dp-pages-permit-helper":
-                c["volumeMounts"].append({"name": "s3-trust", "mountPath": "/run/dp-pages/s3-trust", "readOnly": True})
-                c["env"].extend([
-                    {"name": "JDK_JAVA_OPTIONS", "value": "-Djavax.net.ssl.trustStore=/run/dp-pages/s3-trust/s3-truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit"},
-                    {"name": "DP_PAGES_DRAIN_PROBE_HOST", "value": "dp1350-pg-content"},
-                    {"name": "DP_PAGES_DRAIN_PROBE_PORT", "value": "5432"},
-                    {"name": "DP_PAGES_DRAIN_PROBE_DB", "value": "dp1350_content"},
-                    {"name": "DP_PAGES_DRAIN_PROBE_USER", "value": "dp1350_content_mon"},
-                    {"name": "DP_PAGES_DRAIN_PROBE_PASSWORD", "valueFrom": {"secretKeyRef": {"name": f"{release}-permit", "key": "mon_password"}}},
-                ])
-                c["command"] = ["bash", "-c",
-                    "/opt/dp-pages-store/bin/dp-pages-permit-helper provision-reservation "
-                    "--system-identifier 7724069463729000482 --generation 1 "
-                    "--usable-connections 14 --usable-wal-senders 3 --runtime-allowance 8 --cli-allowance 2 && "
-                    "exec /opt/dp-pages-store/bin/dp-pages-permit-helper serve-receiver "
-                    "--socket /run/dp-pages/permit/helper.sock --allowed-user datapipelines"]
-            elif c["name"] == "pages-wal-custodian":
-                c["command"] = ["bash", "-c", "trap 'exit 143' TERM; sleep 300 & wait"]
-with open(sys.argv[1], "w") as fh:
-    yaml.safe_dump_all(docs, fh)
-PY
-
-    kubectl apply -n "$ns" -f "$manifest" >/dev/null
-    kubectl wait -n "$ns" --for=condition=Ready "pod/${pod_name}" --timeout=120s >/dev/null
-
-    # Create a sibling Pod in the same namespace to verify helper SA gets HTTP 403 on sibling GET and HTTP 403 on LIST.
-    kubectl run -n "$ns" "${release}-sibling" --image=localhost:15360/dp1350/tiny:1 --restart=Never \
-      --overrides='{"spec":{"containers":[{"name":"sibling","image":"localhost:15360/dp1350/tiny:1","command":["sleep","120"],"resources":{"limits":{"cpu":"100m","memory":"64Mi"}}}]}}' >/dev/null
-    kubectl wait -n "$ns" --for=condition=Ready "pod/${release}-sibling" --timeout=60s >/dev/null
-
-    # 1. Live HTTPS RBAC proof from inside dp-pages-permit-helper using its projected SA token & kube-root-ca.crt:
-    # GET own Pod -> 200, GET sibling Pod -> 403, LIST Pods -> 403!
-    rbac_http=$(kubectl exec -n "$ns" "$pod_name" -c dp-pages-permit-helper -- bash -c "
-      printf '%s' '$rbac_b64' | base64 -d > /tmp/RbacProbe.class
-      java -cp /tmp RbacProbe '$ns' '$pod_name' '${release}-sibling'
-    ")
-    echo "RBAC_HTTP=$rbac_http"
-    [[ "$rbac_http" == "own=200,sibling=403,list=403" ]] || { echo "Unexpected live RBAC HTTP codes: $rbac_http" >&2; exit 1; }
-
-    # 2. Verify pages-wal-custodian has NO service account token and /run/dp-pages/permit is read-only!
-    if kubectl exec -n "$ns" "$pod_name" -c pages-wal-custodian -- test -e /var/run/secrets/kubernetes.io/serviceaccount/token; then
-      echo "Receiver container unexpectedly has SA token" >&2
-      exit 1
-    fi
-    if kubectl exec -n "$ns" "$pod_name" -c pages-wal-custodian -- touch /run/dp-pages/permit/should-fail 2>/dev/null; then
-      echo "Receiver container could write /run/dp-pages/permit" >&2
-      exit 1
+      # A session that the first start left on one primary outlives its container.
+      sql content "dp-pages-wal-$first" "SELECT pg_sleep(600)" >/dev/null 2>&1 &
+      old_session=$!
+      lingering() { [[ $(sql content rehearsal "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dp-pages-wal-$first' AND query LIKE '%pg_sleep(600)%'") == 1 ]]; }
+      await 10 "the lingering session" lingering
     fi
 
-    # 3. Verify receiverRestartsInPlace over real UDS + real S3 (dp1350-s3) + real PG drain probe (dp1350-pg-content):
-    start1="11111111-2222-4333-8444-555555555501"
-    start2="11111111-2222-4333-8444-555555555502"
-    request_grant() {
-      local suuid=$1
-      kubectl exec -n "$ns" "$pod_name" -c pages-wal-custodian -- bash -c "
-        printf '%s' '$grant_b64' | base64 -d > /tmp/GrantReq.class
-        java -cp /tmp GrantReq '$suuid'
-      "
-    }
+    # The first starts may have come before the helper's socket. Only what follows the first grant is counted.
+    started=$(restarts)
+    kube exec "$pod" -c pages-wal-custodian -- bash -c 'kill -TERM 1' || true
+    refused_twice() { (($(restarts) >= started + 2)); }
+    await 90 "two refused starts" refused_twice
+    charged=$(receivers "${system[content]}")
+    [[ $charged == "$first" ]] || { echo "A successor replaced $first with $charged" >&2; exit 1; }
+    [[ $(sql content rehearsal "SELECT active FROM pg_replication_slots WHERE slot_name = '$slot'") == f ]]
+    # The kubelet drops a container's log for a moment around each restart, so either instance may show the answer.
+    answered() { { kube logs "$pod" -c pages-wal-custodian --previous; kube logs "$pod" -c pages-wal-custodian; } 2>/dev/null | grep -F '{"code":"page.unavailable"}' >/dev/null; }
+    await 60 "the refusal of a successor" answered
+    echo "SUCCESSOR_BLOCKED probe=$probe charged=$charged restarts=$(restarts)"
 
-    for _ in $(seq 1 30); do
-      if kubectl exec -n "$ns" "$pod_name" -c pages-wal-custodian -- test -S /run/dp-pages/permit/helper.sock 2>/dev/null; then
-        break
-      fi
-      sleep 1
-    done
-
-    g1=$(request_grant "$start1")
-    echo "GRANT1=$g1"
-    echo "$g1" | grep -Fq '"status":"ok"'
-
-    # Kill pages-wal-custodian container IN PLACE (same Pod UID & node!) and wait for restartCount == 1 & Ready!
-    uid_before=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.metadata.uid}')
-    node_before=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.spec.nodeName}')
-    kubectl exec -n "$ns" "$pod_name" -c pages-wal-custodian -- kill -TERM 1 || true
-    for _ in $(seq 1 60); do
-      rc=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.status.containerStatuses[?(@.name=="pages-wal-custodian")].restartCount}' 2>/dev/null || echo 0)
-      ready=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.status.containerStatuses[?(@.name=="pages-wal-custodian")].ready}' 2>/dev/null || echo false)
-      if [[ "$rc" -ge 1 && "$ready" == "true" ]]; then
-        break
-      fi
-      sleep 1
-    done
-    uid_after=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.metadata.uid}')
-    node_after=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.spec.nodeName}')
-    rc_after=$(kubectl get pod -n "$ns" "$pod_name" -o jsonpath='{.status.containerStatuses[?(@.name=="pages-wal-custodian")].restartCount}')
-    [[ "$uid_before" == "$uid_after" ]] || { echo "Pod UID changed during in-place restart" >&2; exit 1; }
-    [[ "$node_before" == "$node_after" ]] || { echo "Pod node changed during in-place restart" >&2; exit 1; }
-    [[ "$rc_after" -ge 1 ]] || { echo "Expected restartCount >= 1, got $rc_after" >&2; exit 1; }
-
-    # Request start #2 grant after in-place restart -> helper verifies lastState.terminated + running containerID
-    # via live own-Pod GET 200 AND verifies zero active WAL sender on dp1350-pg-content, replacing prior grant (peak charge == 1)!
-    g2=$(request_grant "$start2")
-    echo "GRANT2=$g2"
-    echo "$g2" | grep -Fq '"status":"ok"'
-
-    state=$(kubectl exec -n "$ns" "$pod_name" -c dp-pages-permit-helper -- \
-      /opt/dp-pages-store/bin/dp-pages-permit-helper read-reservation --system-identifier 7724069463729000482)
-    echo "PERMIT_STATE=$state"
-    echo "$state" | grep -Fq "$start2"
-    ! echo "$state" | grep -Fq "$start1"
-    echo "HELM_REHEARSAL_OK pod=$pod_name node=$node_after uid=$uid_after restarts=$rc_after rbac=$rbac_http"
+    if [[ $probe == configured ]]; then
+      kill "$old_session"; wait "$old_session" 2>/dev/null || true; old_session=
+      sql content rehearsal "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'dp-pages-wal-$first'" >/dev/null
+      await 90 "the successor" streaming
+      second=$(receivers "${system[content]}")
+      [[ $second =~ ^[0-9a-f-]{36}$ && $second != "$first" && $(receivers "${system[meta]}") == "$second" ]]
+      senders=$(sql content rehearsal "SELECT string_agg(application_name, ' ') FROM pg_stat_replication r JOIN pg_replication_slots s ON s.active_pid = r.pid WHERE s.slot_name = '$slot'")
+      [[ $senders == "dp-pages-wal-$second" ]]
+      echo "SUCCESSOR_ADMITTED start=$second"
+    fi
+    [[ $(pod_uid) == "$uid" && $(helper_id) == "$helper_container" ]] || { echo "The Pod or its helper was replaced" >&2; exit 1; }
+    echo "HELM_REHEARSAL_OK probe=$probe pod=$pod uid=$uid restarts=$(restarts) image=$op_digest"
     ;;
 
   *)

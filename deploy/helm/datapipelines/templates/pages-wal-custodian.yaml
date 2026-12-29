@@ -129,12 +129,24 @@ spec:
                 secretKeyRef:
                   name: {{ $permitSecret | quote }}
                   key: secret_key
+            {{- if $cust.trustStoreConfigMap }}
+            - name: JDK_JAVA_OPTIONS
+              value: "-Djavax.net.ssl.trustStore=/run/dp-pages/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+            {{- end }}
+            {{- with include "datapipelines.pagesWalCustodian.drainProbe" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
           volumeMounts:
             - name: permit-socket
               mountPath: /run/dp-pages/permit
             - name: kube-api-access
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
+            {{- if $cust.trustStoreConfigMap }}
+            - name: trust-store
+              mountPath: /run/dp-pages/trust
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
         - name: pages-wal-custodian
@@ -160,9 +172,15 @@ spec:
               value: "/run/dp-pages/permit/helper.sock"
             - name: DP_PAGES_WAL_SPOOL_DIR
               value: "/var/lib/dp-pages/wal-spool"
+            {{- if $cust.trustStoreConfigMap }}
+            - name: JDK_JAVA_OPTIONS
+              value: "-Djavax.net.ssl.trustStore=/run/dp-pages/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+            {{- end }}
           volumeMounts:
+            # A directory mount would make the file a symbolic link, which the custodian refuses.
             - name: pages-profile
-              mountPath: /run/dp-pages/operator
+              mountPath: /run/dp-pages/operator/profile.json
+              subPath: profile.json
               readOnly: true
             - name: replication-secret
               mountPath: /run/secrets/dp-pages/replication
@@ -175,16 +193,16 @@ spec:
               readOnly: true
             - name: wal-spool
               mountPath: /var/lib/dp-pages/wal-spool
+            {{- if $cust.trustStoreConfigMap }}
+            - name: trust-store
+              mountPath: /run/dp-pages/trust
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: permit-socket
           emptyDir: {}
-        - name: wal-spool
-          emptyDir:
-            {{- if $cust.spoolSizeLimit }}
-            sizeLimit: {{ $cust.spoolSizeLimit | quote }}
-            {{- end }}
         - name: tmp
           emptyDir: {}
         - name: kube-api-access
@@ -199,6 +217,14 @@ spec:
                   items:
                     - key: ca.crt
                       path: ca.crt
+        {{- if $cust.trustStoreConfigMap }}
+        - name: trust-store
+          configMap:
+            name: {{ $cust.trustStoreConfigMap | quote }}
+            items:
+              - key: truststore.p12
+                path: truststore.p12
+        {{- end }}
         - name: pages-profile
           secret:
             secretName: {{ $profileSecret | quote }}
@@ -211,4 +237,15 @@ spec:
           secret:
             secretName: {{ $archiveSecret | quote }}
             defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: wal-spool
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $cust.spoolStorageClass }}
+        storageClassName: {{ $cust.spoolStorageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $cust.spoolSize | quote }}
 {{- end }}

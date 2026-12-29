@@ -267,3 +267,39 @@ key needs a restart of both deployments (deployment.md §6.4).
 {{- end -}}
 {{- toYaml $m -}}
 {{- end -}}
+
+{{/*
+The permit helper's drain-probe environment (#1350): the default primary, then one entry per further
+system identifier. A partly filled default would silently block every successor, so it fails the render.
+*/}}
+{{- define "datapipelines.pagesWalCustodian.drainProbe" -}}
+{{- $probe := .Values.pagesWalCustodian.drainProbe -}}
+{{- $entries := list -}}
+{{- if or $probe.host $probe.database $probe.secret -}}
+{{- if not (and $probe.host $probe.database $probe.secret) -}}
+{{- fail "pagesWalCustodian.drainProbe needs host, database and secret together (deployment.md §7.4)" -}}
+{{- end -}}
+{{- $entries = append $entries (dict "prefix" "DP_PAGES_DRAIN_PROBE_" "at" $probe) -}}
+{{- end -}}
+{{- range $id, $source := $probe.sources -}}
+{{- $entries = append $entries (dict "prefix" (printf "DP_PAGES_DRAIN_PROBE_%s_" $id) "at" $source) -}}
+{{- end -}}
+{{- range $entries }}
+- name: {{ .prefix }}HOST
+  value: {{ .at.host | quote }}
+- name: {{ .prefix }}PORT
+  value: {{ .at.port | quote }}
+- name: {{ .prefix }}DB
+  value: {{ .at.database | quote }}
+- name: {{ .prefix }}USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ .at.secret | quote }}
+      key: username
+- name: {{ .prefix }}PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .at.secret | quote }}
+      key: password
+{{- end }}
+{{- end }}
