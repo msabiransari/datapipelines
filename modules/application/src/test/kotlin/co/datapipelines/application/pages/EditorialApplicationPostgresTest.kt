@@ -748,13 +748,19 @@ class EditorialApplicationPostgresTest {
             val winner = RecordCommand.Create(name, pin, values, name)
             val delayed = if (mismatch) RecordCommand.Create("changed-body", pin, values, name) else winner
             val cancelledId = UUID.randomUUID()
+            val acceptedId = h.editorial.executeSession(author, env.workspace, siteId, "faq", winner).id
             val counts = countOps(env, store)
-            lateinit var acceptedId: UUID
+            val before = persistedRecords(h, store)
+            // Delay visibility of the real receipt until the lock boundary. Both stores contain the original committed operation.
+            val receipts = ContentStoreContract.qualified(store.tuple.target.server.schema, "content_create_requests")
+            fun key(from: String, to: String) {
+                val sql = "UPDATE $receipts SET idempotency_key = ? WHERE record_id = ? AND idempotency_key = ?"
+                SharedPostgres.ownerJdbc.update(sql, to, acceptedId, from) shouldBe 1
+            }
+            key(name, "paused-$name")
             val hooks =
                 EditorialHooks(
-                    beforeContentReservation = {
-                        acceptedId = h.editorial.executeSession(author, env.workspace, siteId, "faq", winner).id
-                    },
+                    afterReservationBeforeContentLock = { key("paused-$name", name) },
                     beforeReplayDisclosure = {
                         env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
                     },
@@ -766,7 +772,12 @@ class EditorialApplicationPostgresTest {
             } finally {
                 env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
             }
-            countOps(env, store) shouldBe (counts.first + 2 to counts.second + 2)
+            countOps(env, store) shouldBe (counts.first + 1 to counts.second + 1)
+            persistedRecords(h, store).take(3) shouldBe before.take(3)
+            h.pools.withConnection(store.tuple.bindingId, StoreRole.WRITER) { db ->
+                val log = ContentStoreJournal(db, store.tuple.target.server.schema)
+                log.readOperation(cancelledId).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
+            }
             val record = h.editorial.getOperator(author, env.workspace, siteId, "faq", acceptedId)
             record.editRevision shouldBe 1L
             record.working.slug shouldBe name

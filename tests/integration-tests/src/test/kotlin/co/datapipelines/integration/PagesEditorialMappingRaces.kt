@@ -602,7 +602,7 @@ private fun verifyLockedTick(
         )
     val lock =
         if (holdMetadata) {
-            checkNotNull(EditorialMetaDb.runtimeDataSource.connection)
+            checkNotNull(EditorialMetaDb.runtimeJdbc.dataSource).connection
         } else {
             store.openWriterConnection()
         }
