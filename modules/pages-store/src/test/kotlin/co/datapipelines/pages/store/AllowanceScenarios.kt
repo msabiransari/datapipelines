@@ -39,7 +39,10 @@ internal class AllowanceScenarios(
             // A running custodian has contacts of its own, so none may be counted beside the refused command's.
             recovery.custodian.stop()
             listOf(rig.contentSource, rig.metadataSource).forEach { id ->
-                rig.permits.read(id).activeGrants.none { it.incarnationId.startsWith(CommandBroker.OBSERVER) } shouldBe true
+                rig.permits
+                    .read(id)
+                    .activeGrants
+                    .none { it.incarnationId.startsWith(CommandBroker.OBSERVER) } shouldBe true
             }
             admittedAfterRelease(source, recovery.custodian::start) { recovery.backup("base-$index") }
         }
@@ -83,12 +86,20 @@ internal class AllowanceScenarios(
         index: Int,
     ): PermitGrant {
         val operation = UUID.randomUUID()
-        val until = System.nanoTime() + java.time.Duration.ofSeconds(2).toNanos()
+        val until =
+            System.nanoTime() +
+                java.time.Duration
+                    .ofSeconds(2)
+                    .toNanos()
         while (true) {
             try {
                 return rig.permits.acquireCli(source, operation, "held-$index")
             } catch (failure: StoreRefusal) {
-                val grants = rig.permits.read(source).activeGrants.filter { it.cliConnections > 0 }
+                val grants =
+                    rig.permits
+                        .read(source)
+                        .activeGrants
+                        .filter { it.cliConnections > 0 }
                 val transient = grants.any { it.incarnationId.startsWith(CommandBroker.OBSERVER) }
                 if (!recovery.custodian.alive || !transient || System.nanoTime() >= until) throw failure
                 Thread.sleep(POLL_MS)

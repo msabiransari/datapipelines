@@ -105,19 +105,28 @@ object WalCustodianMain {
         runtime.addShutdownHook(hook)
         try {
             receivers.forEach { it.start() }
-            while (stop.count != 0L) {
-                for (receiver in receivers) {
-                    if (stop.count == 0L) return
-                    receiver.cycle(archive, OperationDeadline(budget))
-                }
-                stop.await(POLL_MS, TimeUnit.MILLISECONDS)
-            }
+            poll(receivers, archive, budget, stop)
         } catch (failure: StoreRefusal) {
             if (stop.count != 0L) throw failure
         } finally {
             receivers.forEach { runCatching { it.close() } }
             stopped.countDown()
             runCatching { runtime.removeShutdownHook(hook) }
+        }
+    }
+
+    private fun poll(
+        receivers: List<WalReceiver>,
+        archive: ArchiveStore,
+        budget: Duration,
+        stop: CountDownLatch,
+    ) {
+        while (stop.count != 0L) {
+            for (receiver in receivers) {
+                if (stop.count == 0L) return
+                receiver.cycle(archive, OperationDeadline(budget))
+            }
+            stop.await(POLL_MS, TimeUnit.MILLISECONDS)
         }
     }
 

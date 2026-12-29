@@ -22,6 +22,7 @@ internal class CustodianProcess(
     private val permits = PermitSocketServer(socket, System.getProperty("user.name"), handleGrant = ::grant)
     private var process: Process? = null
     private var starts = 0
+
     @Volatile
     var afterObserverCommit: (Map<String, Any?>) -> Unit = {}
 

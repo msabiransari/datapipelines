@@ -84,13 +84,11 @@ internal class WalReceiver(
         val operation = UUID.randomUUID()
         val incarnation = "${CommandBroker.OBSERVER}$start-$operation"
         val granted =
-            try {
-                CommandBroker.observer(socket, source, operation, incarnation)
-            } catch (failure: Exception) {
-                // The helper may have committed before the reply was lost.
-                runCatching { CommandBroker.release(socket, source.systemIdentifier, operation, incarnation) }
-                throw failure
-            }
+            runCatching { CommandBroker.observer(socket, source, operation, incarnation) }
+                .onFailure {
+                    // The helper may have committed before the reply was lost.
+                    runCatching { CommandBroker.release(socket, source.systemIdentifier, operation, incarnation) }
+                }.getOrThrow()
         if (!granted) {
             if (!attached && System.nanoTime() >= attachBy) unavailable()
             return
