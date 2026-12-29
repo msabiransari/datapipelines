@@ -24,7 +24,9 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -636,6 +638,23 @@ internal object PagesEditorialRaceScenarios {
         )
         return id
     }
+}
+
+/** Observe both contenders after preflight and capture the actual reservations acquired under the single-head protocol. */
+internal class EditorialRaceReservations {
+    private val barrier = CyclicBarrier(2)
+    private val arrivals = ConcurrentHashMap.newKeySet<Thread>()
+    val reservations = ConcurrentHashMap<UUID, WorkspaceReservation>()
+    val hooks =
+        EditorialHooks(
+            beforeContentReservation = {
+                if (arrivals.add(Thread.currentThread())) barrier.await(5, TimeUnit.SECONDS)
+            },
+            afterReservationBeforeContentLock = {
+                EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                reservations[it.operationId] = it
+            },
+        )
 }
 
 /** Read each receipt by the original UUID, then compare the two stored markers to the independently observed ready head. */

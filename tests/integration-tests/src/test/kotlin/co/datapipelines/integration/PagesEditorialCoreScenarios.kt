@@ -19,6 +19,7 @@ import co.datapipelines.pages.EditorialLimits
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.EditorialValidationException
 import co.datapipelines.pages.ObjectReference
+import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PageNavigation
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesErrorCodes
@@ -596,8 +597,9 @@ internal object PagesEditorialCoreScenarios {
         )
         val snapA = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", publishedId)
         val snapB = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recB.id)
+        val refusedActor = c.seedUser(WorkspaceRole.AUTHOR)
         shouldThrow<DatapipelinesException> {
-            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", RecordCommand.Publish(recB.id, 3L))
+            peerA.editorial.executeSession(refusedActor, c.workspaceId, siteId, "faq", RecordCommand.Publish(recB.id, 3L))
         }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
         val afterA = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", publishedId)
         val afterB = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recB.id)
@@ -619,7 +621,7 @@ internal object PagesEditorialCoreScenarios {
                 "faq",
                 RecordCommand.Create("free-race-slug", faqPin, mapOf("question" to "FR", "answer" to "FR"), "k-free-race"),
             )
-        runFreeSlugSaveVsPublishRace(c, peerA, peerB, author, siteId, faqPin, freeRec.id)
+        runFreeSlugSaveVsPublishRace(c, peerA, peerB, store, author, siteId, faqPin, freeRec.id)
 
         // Separate stored working_slug corruption vs stored JSONB value corruption on Publish,
         // preserving prior publication and all 4 audit fields.
@@ -726,6 +728,7 @@ internal object PagesEditorialCoreScenarios {
         c: EditorialCluster,
         peerA: PeerNode,
         peerB: PeerNode,
+        store: ProvisionedContentStore,
         author: AuthenticatedPrincipal,
         siteId: UUID,
         faqPin: RecordShapePin,
@@ -733,7 +736,9 @@ internal object PagesEditorialCoreScenarios {
     ) {
         val before = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId)
         before.editRevision shouldBe 1L
-        val hooks = bothBeforeReservation()
+        val race = EditorialRaceReservations()
+        val op1 = UUID.randomUUID()
+        val op2 = UUID.randomUUID()
         val beforeSequence = checkNotNull(c.prefix().markers).metadata.committedSequence
         val pool = Executors.newFixedThreadPool(2)
         try {
@@ -749,7 +754,8 @@ internal object PagesEditorialCoreScenarios {
                             siteId,
                             "faq",
                             RecordCommand.Replace(recordId, 1L, "free-race-slug-v2", faqPin, vals),
-                            hooks = hooks,
+                            hooks = race.hooks,
+                            operationId = op1,
                         )
                     }
                 }
@@ -763,7 +769,8 @@ internal object PagesEditorialCoreScenarios {
                             siteId,
                             "faq",
                             RecordCommand.Publish(recordId, 1L),
-                            hooks = hooks,
+                            hooks = race.hooks,
+                            operationId = op2,
                         )
                     }
                 }
@@ -775,6 +782,10 @@ internal object PagesEditorialCoreScenarios {
             failure.message.orEmpty() shouldContain "expected_revision"
             val persisted = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId)
             val replaced = results.first().isSuccess
+            val (winner, loser) = if (replaced) op1 to op2 else op2 to op1
+            verifySettledOperation(c, peerB, store, race.reservations.getValue(winner), OperationOutcome.COMMITTED)
+            verifySettledOperation(c, peerB, store, race.reservations.getValue(loser), OperationOutcome.CANCELLED)
+            peerB.editorial.listOperator(author, c.workspaceId, siteId, "faq").items.count { it.id == recordId } shouldBe 1
             persisted.editRevision shouldBe 2L
             persisted.working.revision shouldBe if (replaced) 2L else 1L
             persisted.working.slug shouldBe if (replaced) "free-race-slug-v2" else "free-race-slug"
@@ -793,18 +804,6 @@ internal object PagesEditorialCoreScenarios {
         }
     }
 
-    private fun bothBeforeReservation(): co.datapipelines.application.pages.EditorialHooks {
-        val barrier = java.util.concurrent.CyclicBarrier(2)
-        val arrived =
-            java.util.concurrent.ConcurrentHashMap
-                .newKeySet<Thread>()
-        return co.datapipelines.application.pages.EditorialHooks(
-            beforeContentReservation = {
-                if (arrived.add(Thread.currentThread())) barrier.await(5, TimeUnit.SECONDS)
-            },
-        )
-    }
-
     @Suppress("LongParameterList", "LongMethod")
     private fun verifyCreateReplayAfterEditAndArchive(
         c: EditorialCluster,
@@ -819,17 +818,18 @@ internal object PagesEditorialCoreScenarios {
         val pool = Executors.newFixedThreadPool(2)
         try {
             val start = CountDownLatch(1)
-            val hooks = bothBeforeReservation()
+            val race = EditorialRaceReservations()
+            val beforeSequence = checkNotNull(c.prefix().markers).metadata.committedSequence
             val sameCmd = RecordCommand.Create("conc-create", faqPin, mapOf("question" to "CC", "answer" to "CC"), "k-conc-same")
             val fA =
                 pool.submit<co.datapipelines.pages.RecordMutationReceipt> {
                     start.await(5, TimeUnit.SECONDS)
-                    peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L, hooks = hooks)
+                    peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L, hooks = race.hooks)
                 }
             val fB =
                 pool.submit<co.datapipelines.pages.RecordMutationReceipt> {
                     start.await(5, TimeUnit.SECONDS)
-                    peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L, hooks = hooks)
+                    peerB.editorial.executeSession(author, c.workspaceId, siteId, "faq", sameCmd, deadlineMs = 4000L, hooks = race.hooks)
                 }
             start.countDown()
             val rA = fA.get(10, TimeUnit.SECONDS)
@@ -865,6 +865,11 @@ internal object PagesEditorialCoreScenarios {
                 Int::class.java,
                 rA.id,
             ) shouldBe 1
+            val ordered = race.reservations.values.sortedBy { it.target.metadata.committedSequence }
+            checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe beforeSequence + ordered.size
+            ordered.first().target.metadata.committedSequence shouldBe beforeSequence + 1L
+            verifySettledOperation(c, peerB, store, ordered.first(), OperationOutcome.COMMITTED)
+            ordered.drop(1).forEach { verifySettledOperation(c, peerB, store, it, OperationOutcome.CANCELLED) }
             c.prefix().state shouldBe co.datapipelines.pages.witness.WorkspacePrefix.State.READY
         } finally {
             pool.shutdownNow()
