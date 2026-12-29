@@ -176,6 +176,7 @@ waived-for-cost co.datapipelines.application.endpoints.RetirePreRep5RowsMigratio
 waived-for-cost co.datapipelines.application.lake.LakeReferenceIndexRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.mcp.McpToolLearningsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.DesignCommandsPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.EditorialApplicationPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.HeldSurvivorPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.NarrowRebootPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.ReconciliationRacePostgresTest  starts a container or context: PostgreSQLContainer
