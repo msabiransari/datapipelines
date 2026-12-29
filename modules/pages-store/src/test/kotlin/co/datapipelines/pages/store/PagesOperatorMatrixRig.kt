@@ -5,9 +5,11 @@ import co.datapipelines.pages.MetadataMarker
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ParticipantMarkers
 import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.DirectoryRuntime
 import co.datapipelines.pages.witness.DirectoryTransitionWriter
 import co.datapipelines.pages.witness.DirectoryWitness
+import co.datapipelines.pages.witness.PostgresCustodyExtension
 import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.PrimaryWitnessPin
 import co.datapipelines.pages.witness.RegistryCodec
@@ -20,12 +22,14 @@ import co.datapipelines.pages.witness.WitnessEntry
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessReconciliationPort
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import com.sun.jdi.Bootstrap
 import com.sun.jdi.event.BreakpointEvent
 import com.sun.jdi.event.ClassPrepareEvent
 import org.postgresql.ds.PGSimpleDataSource
+import org.testcontainers.images.builder.Transferable
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.MountableFile
 import java.io.File
@@ -72,6 +76,7 @@ internal object MatrixMetadataDb {
             .withDatabaseName(DATABASE)
             .withUsername(ADMIN)
             .withPassword(PASSWORD)
+            .withCopyToContainer(ReplicationAccess.script, ReplicationAccess.PATH)
             .also(::migrate)
     }
 
@@ -154,6 +159,12 @@ internal object MatrixMetadataDb {
     }
 }
 
+/** The stock image admits no remote replication client. Every participant primary of this rig does. */
+internal object ReplicationAccess {
+    const val PATH = "/docker-entrypoint-initdb.d/10-replication.sh"
+    val script: Transferable = Transferable.of("echo 'host replication all all scram-sha-256' >> \"\$PGDATA/pg_hba.conf\"\n", 0b111_101_101)
+}
+
 /** TLS-enabled PostgreSQL 16 witness primary shared across the matrix's POSTGRES runs. */
 internal object MatrixWitnessDb {
     private const val DATABASE = "dp_matrix_witness"
@@ -224,6 +235,13 @@ internal object MatrixWitnessDb {
             ).entries.fold(raw) { acc, (k, v) -> acc.replace("\${$k}", v) }
         DriverManager.getConnection(container.jdbcUrl, owner, secret).use { db ->
             db.createStatement().use { it.execute(sql) }
+        }
+    }
+
+    /** A witness database holds one installation, so the next one needs this one gone. */
+    fun dropSchema(schema: String) {
+        DriverManager.getConnection(container.jdbcUrl, ADMIN, PASSWORD).use { db ->
+            db.createStatement().use { it.execute("DROP SCHEMA IF EXISTS \"${schema}_custody_v1\", \"$schema\" CASCADE") }
         }
     }
 
@@ -307,6 +325,7 @@ internal class OperatorMatrixFixture(
     val peer1: Path = Files.createDirectories(root.resolve("peer1")).resolve("enrollment.json")
     val peer2: Path = Files.createDirectories(root.resolve("peer2")).resolve("enrollment.json")
     val profilePath: Path = root.resolve("profile.json")
+    val environment = mutableMapOf<String, String>()
     val fleetFile: Path = root.resolve("fleet.json")
     val historyDir: Path = Files.createDirectories(shortTmp.resolve("w"))
     val pgSchema = "mw_${installation.toString().replace("-", "").take(12)}"
@@ -501,6 +520,7 @@ internal class OperatorMatrixFixture(
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
         env["JAVA_OPTS"] = opts
+        env.putAll(environment)
         env.putAll(extraEnv)
         return pb.start().also { it.outputStream.close() }
     }
@@ -571,6 +591,36 @@ internal class OperatorMatrixFixture(
             }
         }
     }
+
+    /** The custody extension an operator installs once the witness holds its enrollment. The directory form needs none. */
+    fun installCustodyExtension() {
+        if (backend == MatrixWitnessBackend.DIRECTORY) return
+        DriverManager.getConnection(MatrixWitnessDb.container.jdbcUrl, pgOwner, pgSecret).use { db ->
+            listOf("install.sql", "verify.sql").forEach { name ->
+                val sql = requireNotNull(javaClass.getResourceAsStream("/witness/custody-v1/$name")).use { it.readBytes().decodeToString() }
+                db.createStatement().use { it.execute(sql) }
+            }
+        }
+    }
+
+    /** The custody port of one serving peer. The directory form acts through its own extension. */
+    fun reconciliationPort(): WitnessReconciliationPort =
+        when (backend) {
+            MatrixWitnessBackend.DIRECTORY -> {
+                DirectoryCustodyExtension(historyDir, identity)
+            }
+
+            MatrixWitnessBackend.POSTGRES -> {
+                val (source, pin) = postgresAccess(pgRuntime, custodian = false)
+                PostgresCustodyExtension(source, pin)
+            }
+        }
+
+    fun fleetEnvironment(): Map<String, String> =
+        mapOf(
+            "DP_PAGES_FLEET_CAPABILITIES_FILE" to fleetFile.toString(),
+            "DP_PAGES_FLEET_CAPABILITIES_SHA256" to sha256(Files.readAllBytes(fleetFile)),
+        )
 
     fun runtimeAuthority(): WorkspaceAuthority =
         when (backend) {
@@ -705,7 +755,12 @@ internal class OperatorMatrixFixture(
     private fun postgresWitness(
         login: String,
         custodian: Boolean,
-    ): PostgresWitness {
+    ): PostgresWitness = postgresAccess(login, custodian).let { (source, pin) -> PostgresWitness(source, pin) }
+
+    private fun postgresAccess(
+        login: String,
+        custodian: Boolean,
+    ): Pair<PGSimpleDataSource, PrimaryWitnessPin> {
         val pg = location as WitnessLocation.Postgres
         val ds =
             PGSimpleDataSource().apply {
@@ -729,10 +784,14 @@ internal class OperatorMatrixFixture(
                 custodian,
                 setOf(MatrixMetadataDb.systemIdentifier),
             )
-        return PostgresWitness(ds, pin)
+        return ds to pin
     }
 
-    private fun writeProfile() {
+    /** Rewrites the operator profile, optionally with content targets, an archive and metadata credentials. */
+    fun writeProfile(
+        extra: Map<String, Any?> = emptyMap(),
+        metadata: Map<String, Any?> = emptyMap(),
+    ) {
         val witnessFields =
             when (val loc = location) {
                 is WitnessLocation.Directory -> WitnessCoordinates.fields(loc)
@@ -751,9 +810,9 @@ internal class OperatorMatrixFixture(
                         "database" to MatrixMetadataDb.container.databaseName,
                         "schema" to "public",
                         "credential_ref" to "meta_op",
-                    ),
+                    ) + metadata,
             )
-        Files.write(profilePath, WitnessCoordinates.encode(profile))
+        Files.write(profilePath, WitnessCoordinates.encode(profile + extra))
         Files.setPosixFilePermissions(profilePath, PosixFilePermissions.fromString("rw-------"))
     }
 
@@ -763,5 +822,6 @@ internal class OperatorMatrixFixture(
         runCatching { dirWriter?.close() }
         dirWriterPool.shutdownNow()
         runCatching { shortTmp.toFile().deleteRecursively() }
+        if (backend == MatrixWitnessBackend.POSTGRES) MatrixWitnessDb.dropSchema(pgSchema)
     }
 }
