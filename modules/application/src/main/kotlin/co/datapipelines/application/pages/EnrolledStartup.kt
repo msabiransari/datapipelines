@@ -120,21 +120,13 @@ class EnrolledStartup(
     }
 
     /** E-9 & E-13: L1-guarded internal reconciliation port beside WorkspaceAuthority. */
-    fun reconciliationPort(
-        fleet: PagesCapabilities,
-        expectedRoutineDigests: Map<String, String>? = null,
-    ): WitnessReconciliationPort {
-        val underlying = rawReconciliationPort(expectedRoutineDigests)
-        return AdmittedReconciliationPort(fleet, ::checkedAdmission, underlying)
-    }
+    fun reconciliationPort(fleet: PagesCapabilities): WitnessReconciliationPort =
+        AdmittedReconciliationPort(fleet, ::checkedAdmission, rawReconciliationPort())
 
     /** E-13: L1-guarded RecoveryEvidence adapter backed by the enrolled witness. */
-    fun recoveryEvidence(
-        fleet: PagesCapabilities,
-        expectedRoutineDigests: Map<String, String>? = null,
-    ): RecoveryEvidence = WitnessRecoveryEvidenceAdapter(reconciliationPort(fleet, expectedRoutineDigests))
+    fun recoveryEvidence(fleet: PagesCapabilities): RecoveryEvidence = WitnessRecoveryEvidenceAdapter(reconciliationPort(fleet))
 
-    private fun rawReconciliationPort(expectedRoutineDigests: Map<String, String>?): WitnessReconciliationPort =
+    private fun rawReconciliationPort(): WitnessReconciliationPort =
         when (val location = target.location) {
             is WitnessLocation.Directory -> {
                 DirectoryRuntime(location, boot.identity).reconciliationPort()
@@ -142,7 +134,7 @@ class EnrolledStartup(
 
             is WitnessLocation.Postgres -> {
                 val db = runtimeConnection(location, checkNotNull(target.credentialRef), checkNotNull(boot.role))
-                PostgresCustodyExtension(db, boot.databasePin(), expectedRoutineDigests)
+                PostgresCustodyExtension(db, boot.databasePin())
             }
         }
 

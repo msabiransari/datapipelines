@@ -17,7 +17,7 @@ import javax.sql.DataSource
 class PostgresCustodyExtension(
     private val source: DataSource,
     private val pin: PrimaryWitnessPin,
-    private val expectedRoutineDigests: Map<String, String>? = null,
+    private val expectedRoutineDigests: Map<String, String> = PostgresCustodyVerifier.SHIPPED_ROUTINE_DIGESTS,
 ) : WitnessReconciliationPort,
     WitnessCustodyWriter {
     private val baseSchemaName = pin.target.schema
@@ -163,10 +163,14 @@ class PostgresCustodyExtension(
         operationId: UUID,
     ): UUID =
         tx(readOnly = false) { db ->
+            // D2a-arg: the witness is asked about its own installation; a report naming another one is an L4 refusal, after L1-L3.
+            if (report.installation != pin.identity.installation) {
+                throw WitnessRefusedException("Recovery report belongs to another installation")
+            }
             val sql = "SELECT $extSchema.begin_reconciliation(?, ?, ?, ?, ?, ?, ?, ?, ?)"
             val params =
                 listOf<Any?>(
-                    report.installation,
+                    pin.identity.installation,
                     pin.identity.witness,
                     report.evidenceId,
                     report.workspaceId,
@@ -412,6 +416,48 @@ class PostgresCustodyExtension(
 internal object PostgresCustodyVerifier {
     private const val MIN_POSTGRES = 160_000
 
+    /**
+     * SHA-256 of every shipped custody-v1 routine body, with the two schema names normalised. Changing a routine in
+     * `witness/custody-v1/install.sql` changes its row here; the PostgreSQL suite pins both to a fresh installation.
+     */
+    val SHIPPED_ROUTINE_DIGESTS: Map<String, String> =
+        mapOf(
+            "append_registered_migration_pin" to
+                "81ae311cff6787dbad7b04791975c964c8bc8bf62fc0bdcb0e19f6e8e59bc063",
+            "begin_reconciliation" to
+                "5fea8d2a9bef337de99fd98e4793ba531126a2d4afa388b4a18751795470e036",
+            "consume_report" to
+                "0966bb525dd43a9f4d2e409b2bfefe6b0907fd123b766bd92318540a1a59828f",
+            "evaluate_workspace_hold" to
+                "d6765410306419756637c357f3cd94e305b010869314eee5f63d3f330ce83690",
+            "find_report" to
+                "e20fbd4a3d15d5ff3bbe12988ad730aed592db40a395921f349c969566f4e28c",
+            "guard_immutable_cutover" to
+                "5b9493389ae4e8b4c2ba1ee05d0cbb963704edfa0dd4b18a58bca314c08437ae",
+            "guard_post_cutover_release" to
+                "0d47cd6b6d54db82301a56cdd963a213c1f2aa9cd9b9b15df716c7cfc3bf6ae2",
+            "is_current_report" to
+                "f7fff1cd3efd9aef747bc3ba66ce745e64443f4f68c84255822774ced44ff3b1",
+            "live_operation" to
+                "fcd4eafb29bd895760956ac4d36c8ab3477a1ec8e7160857a3f215e67f375c0d",
+            "lookup_registered_migration_pin" to
+                "6c2ab0cd57420c17cdac29331cea855ad6621178c38e081b233ddbb1c98fbec2",
+            "operation_view" to
+                "5be789369154aa2b5e8f8cd3a87d6913668ea8a3fd4c1190767b8880a03769c8",
+            "pending_reconciliation" to
+                "b26e0bae02481831ab0e9d34f20452f0b1fcca46bdbebe09ded3fdecd227e28f",
+            "read_cutover" to
+                "7ea0d58dd20dbe27f3aa8b2d2e607f3c1734320ecfa1b50d643289981a9f0a31",
+            "reconciled_release" to
+                "8d346a739c7b38f85c55b671ada111fab4646a0746209ab2868c89359321a812",
+            "record_report" to
+                "6e799a1215c89e3bb88ee1edf76052b54d4f9123eaafd42442575c496d78a926",
+            "record_step" to
+                "eca59097b16f3ce36100171b3c8ba4f9b6029385327ba7de76bc028fd4648314",
+            "verify_extension_consistency" to
+                "ce33192709003d66416cd1bea3762f11ec814c85c34f04a99a0a5387d87420c8",
+        )
+
     private val BASE_SQL =
         """
         SELECT NOT pg_catalog.pg_is_in_recovery()
@@ -622,13 +668,11 @@ internal object PostgresCustodyVerifier {
         pin: PrimaryWitnessPin,
         baseSchema: String,
         extSchema: String,
-        expectedRoutineDigests: Map<String, String>?,
+        expectedRoutineDigests: Map<String, String>,
     ) {
         verifyDurableAndBase(db, pin, baseSchema)
         verifyExtensionRows(db, baseSchema, extSchema)
-        if (expectedRoutineDigests != null) {
-            verifyRoutineDigests(db, baseSchema, extSchema, expectedRoutineDigests)
-        }
+        verifyRoutineDigests(db, baseSchema, extSchema, expectedRoutineDigests)
     }
 
     private fun verifyDurableAndBase(
@@ -676,17 +720,26 @@ internal object PostgresCustodyVerifier {
              WHERE n.nspname = ?
              ORDER BY p.proname
             """.trimIndent()
+        val ext = schemaQualifier(extSchema)
+        val base = schemaQualifier(baseSchema)
         val observed = mutableMapOf<String, String>()
         db.prepareStatement(sql).use { st ->
             st.setString(1, extSchema)
             st.executeQuery().use { rs ->
                 while (rs.next()) {
                     val name = rs.getString(1)
-                    val normalized = rs.getString(2).replace(extSchema, "<EXT>").replace(baseSchema, "<BASE>")
-                    observed[name] = DirectoryCustodyFiles.sha256Hex(normalized.toByteArray(Charsets.UTF_8))
+                    val normalized = rs.getString(2).replace(ext, "<EXT>").replace(base, "<BASE>")
+                    val previous = observed.put(name, DirectoryCustodyFiles.sha256Hex(normalized.toByteArray(Charsets.UTF_8)))
+                    if (previous != null) throw WitnessUnavailableException("PG 16 E-2 routine overload drift")
                 }
             }
         }
         if (observed != expected) throw WitnessUnavailableException("PG 16 E-2 routine body digest drift")
+    }
+
+    /** Matches a schema only where it qualifies a name, so a schema called like a column (`witness`) cannot skew a digest. */
+    private fun schemaQualifier(schema: String): Regex {
+        val quoted = "\"" + schema.replace("\"", "\"\"") + "\""
+        return Regex("(?<![A-Za-z0-9_$\"])(?:" + Regex.escape(quoted) + "|" + Regex.escape(schema) + ")(?=\\.)")
     }
 }
