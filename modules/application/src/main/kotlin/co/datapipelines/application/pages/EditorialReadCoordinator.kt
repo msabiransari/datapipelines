@@ -20,6 +20,7 @@ import co.datapipelines.pages.SitemapReadResult
 import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceReadPin
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
@@ -226,7 +227,13 @@ internal class EditorialReadCoordinator(
         hooks: EditorialHooks,
     ): WorkspacePrefix {
         while (true) {
-            val prefix = continuity.observe(scope)
+            val prefix =
+                try {
+                    continuity.observe(scope)
+                } catch (_: WitnessHeadChangedException) {
+                    checkDeadline(deadlineNanos)
+                    continue
+                }
             when (prefix.state) {
                 WorkspacePrefix.State.READY -> {
                     return prefix
@@ -274,10 +281,18 @@ internal class EditorialReadCoordinator(
         hooks: EditorialHooks,
         requireSiteEnabled: Boolean,
     ): Pair<WorkspaceReadPin, ContentStoreBinding> {
-        val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
-        val pin = continuity.pin(scope.workspaceId)
-        val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
-        return pin to binding
+        while (true) {
+            val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
+            val pin =
+                try {
+                    continuity.pin(scope.workspaceId)
+                } catch (_: WitnessHeadChangedException) {
+                    checkDeadline(deadlineNanos)
+                    continue
+                }
+            val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
+            return pin to binding
+        }
     }
 
     private fun requirePreviewFlags(
@@ -384,6 +399,8 @@ internal class EditorialReadCoordinator(
         try {
             continuity.revalidate(pin)
             true
+        } catch (_: WitnessHeadChangedException) {
+            false
         } catch (_: DatapipelinesException) {
             false
         }

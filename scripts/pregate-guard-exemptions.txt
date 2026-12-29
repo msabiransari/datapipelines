@@ -489,6 +489,7 @@ waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  start
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PagesStoreIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.PagesEditorialIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ExecutionCommitOutcomeDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.ChartInventorySourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.NavigationSourceIntegrationTest  starts a container or context: PostgreSQLContainer

@@ -20,6 +20,7 @@ import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
@@ -310,15 +311,20 @@ class EditorShapeMappingService(
             checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
             hooks.afterContentCommit(reservation)
         }
-        val latestControl = continuity.observe(reservation.target.metadata.scope)
+        val latestControl = observeStable(reservation.target.metadata.scope)
         if (latestControl.state == WorkspacePrefix.State.PENDING && latestControl.pending == reservation) {
-            authority.settle(latestControl, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            try {
+                authority.settle(latestControl, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            } catch (_: WitnessHeadChangedException) {
+                val after = observeStable(reservation.target.metadata.scope)
+                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
+            }
         }
     }
 
     private fun cancelMappingReservation(reservation: WorkspaceReservation) {
         val scope = reservation.target.metadata.scope
-        val control = continuity.observe(scope)
+        val control = observeStable(scope)
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
         val metaReceipt = local { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
         val settledContent =
@@ -331,10 +337,26 @@ class EditorShapeMappingService(
         if (settledContent != null) {
             checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
         }
-        val current = continuity.observe(scope)
+        val current = observeStable(scope)
         if (current.state == WorkspacePrefix.State.PENDING && current.pending == reservation) {
-            authority.settle(current, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            try {
+                authority.settle(current, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            } catch (_: WitnessHeadChangedException) {
+                val after = observeStable(scope)
+                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
+            }
         }
+    }
+
+    private fun observeStable(scope: ContinuityScope): WorkspacePrefix {
+        repeat(WITNESS_RETRY_ATTEMPTS) {
+            try {
+                return continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                Thread.sleep(POLL_MS)
+            }
+        }
+        return continuity.observe(scope)
     }
 
     private fun waitForReady(
@@ -343,28 +365,60 @@ class EditorShapeMappingService(
         hooks: EditorMappingHooks,
     ): WorkspacePrefix {
         while (true) {
-            val prefix = continuity.observe(scope)
-            when (prefix.state) {
-                WorkspacePrefix.State.READY -> {
-                    continuity.pin(scope.workspaceId)
-                    return prefix
-                }
+            val ready = tryWaitStep(scope, deadlineNanos, hooks)
+            if (ready != null) return ready
+        }
+    }
 
-                WorkspacePrefix.State.PENDING -> {
-                    hooks.onPendingWait()
-                    if (System.nanoTime() >= deadlineNanos) unavailable()
-                    Thread.sleep(POLL_MS)
-                }
+    private fun tryWaitStep(
+        scope: ContinuityScope,
+        deadlineNanos: Long,
+        hooks: EditorMappingHooks,
+    ): WorkspacePrefix? {
+        val prefix =
+            try {
+                continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                sleepOrUnavailable(deadlineNanos)
+                return null
+            }
+        return when (prefix.state) {
+            WorkspacePrefix.State.READY -> {
+                tryPinReady(scope, prefix, deadlineNanos)
+            }
 
-                WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> {
-                    throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")
-                }
+            WorkspacePrefix.State.PENDING -> {
+                hooks.onPendingWait()
+                sleepOrUnavailable(deadlineNanos)
+                null
+            }
 
-                WorkspacePrefix.State.UNUSED -> {
-                    throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Workspace has no sites")
-                }
+            WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")
+            }
+
+            WorkspacePrefix.State.UNUSED -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Workspace has no sites")
             }
         }
+    }
+
+    private fun tryPinReady(
+        scope: ContinuityScope,
+        prefix: WorkspacePrefix,
+        deadlineNanos: Long,
+    ): WorkspacePrefix? =
+        try {
+            continuity.pin(scope.workspaceId)
+            prefix
+        } catch (_: WitnessHeadChangedException) {
+            sleepOrUnavailable(deadlineNanos)
+            null
+        }
+
+    private fun sleepOrUnavailable(deadlineNanos: Long) {
+        if (System.nanoTime() >= deadlineNanos) unavailable()
+        Thread.sleep(POLL_MS)
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -445,5 +499,6 @@ class EditorShapeMappingService(
     companion object {
         private const val DEFAULT_DEADLINE_MS = 3_000L
         private const val POLL_MS = 10L
+        private const val WITNESS_RETRY_ATTEMPTS = 5
     }
 }

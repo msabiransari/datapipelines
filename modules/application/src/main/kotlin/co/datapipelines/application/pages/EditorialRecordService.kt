@@ -28,6 +28,7 @@ import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
 import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.pipeline.RequestLimits
@@ -345,7 +346,12 @@ class EditorialRecordService(
             throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Idempotency-Key reused with a different body")
         }
         authorize()
-        val pin = continuity.pin(actor.workspaceId)
+        val pin =
+            try {
+                continuity.pin(actor.workspaceId)
+            } catch (_: WitnessHeadChangedException) {
+                return null
+            }
         if (pin.ready?.head != before.position) return null
         return RecordMutationReceipt(
             id = existing.recordId,
@@ -368,6 +374,8 @@ class EditorialRecordService(
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
+        val preSettled = checkPreSettledAfterDeadline(reservation, binding, deadlineNanos)
+        if (preSettled != null) return preSettled
         val shapeLoader = shapeLookup(prep.workspaceShapes)
         var outcome: RecordService.ExecutionOutcome? = null
         val contentReceipt =
@@ -446,12 +454,51 @@ class EditorialRecordService(
         )
     }
 
+    private fun checkPreSettledAfterDeadline(
+        reservation: WorkspaceReservation,
+        binding: ContentStoreBinding,
+        deadlineNanos: Long,
+    ): RecordMutationReceipt? {
+        if (TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()) > 0L) return null
+        val scope = reservation.target.metadata.scope
+        val observed = observeStable(scope)
+        if (observed.state == WorkspacePrefix.State.HELD) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")
+        }
+        if (observed.state == WorkspacePrefix.State.PENDING && observed.pending == reservation) {
+            unavailable()
+        }
+        val recorded =
+            contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, defaultDeadlineMs) { db ->
+                ContentStoreJournal(db, binding.schemaName).readOperation(reservation.operationId)
+            } ?: unavailable()
+        if (recorded.outcome == OperationOutcome.CANCELLED) {
+            contentConflict("Record write reservation was cancelled")
+        }
+        return RecordMutationReceipt(
+            id = checkNotNull(recorded.recordId),
+            editRevision = checkNotNull(recorded.resultRevision),
+            publishedRevision = null,
+        )
+    }
+
+    private fun observeStable(scope: ContinuityScope): WorkspacePrefix {
+        repeat(WITNESS_RETRY_ATTEMPTS) {
+            try {
+                return continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                Thread.sleep(POLL_MS)
+            }
+        }
+        return continuity.observe(scope)
+    }
+
     private fun settleCancellation(
         reservation: WorkspaceReservation,
         binding: ContentStoreBinding,
     ) {
         val scope = reservation.target.metadata.scope
-        val control = continuity.observe(scope)
+        val control = observeStable(scope)
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
         val contentReceipt =
             withContentTx(binding.bindingId, defaultDeadlineMs) { db ->
@@ -466,7 +513,7 @@ class EditorialRecordService(
         hooks: EditorialHooks,
     ) {
         val scope = reservation.target.metadata.scope
-        val control = continuity.observe(scope)
+        val control = observeStable(scope)
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
         val metaReceipt =
             local { db ->
@@ -484,9 +531,14 @@ class EditorialRecordService(
             } else {
                 checkNotNull(reservation.target.content)
             }
-        val latest = continuity.observe(scope)
+        val latest = observeStable(scope)
         if (latest.state == WorkspacePrefix.State.PENDING && latest.pending == reservation) {
-            authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            try {
+                authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+            } catch (_: WitnessHeadChangedException) {
+                val after = observeStable(scope)
+                if (after.state == WorkspacePrefix.State.PENDING && after.pending == reservation) unavailable()
+            }
         }
     }
 
@@ -576,6 +628,7 @@ class EditorialRecordService(
     companion object {
         private const val DEFAULT_DEADLINE_MS = 3_000L
         private const val POLL_MS = 10L
+        private const val WITNESS_RETRY_ATTEMPTS = 5
         private const val DEFAULT_SITEMAP_MAX_URLS = 1_000
         private const val DEFAULT_SITEMAP_MAX_BYTES = 262_144L
     }

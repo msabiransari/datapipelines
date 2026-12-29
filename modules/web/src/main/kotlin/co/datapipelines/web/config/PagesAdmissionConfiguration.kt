@@ -257,7 +257,17 @@ class PagesAdmissionConfiguration {
             if (startup.enrolled) {
                 val pins = checkNotNull(properties.enrollment())
                 val enrolledStartup = EnrolledStartup(pins.installation, pins.target, pins.file)
-                val continuity = enrolledStartup.continuity(supported, jdbc.jdbcOperations, pools.asMarkerProbe())
+                var storesRef: SiteContentStoreService? = null
+                val lazyProbe =
+                    co.datapipelines.pages.ContentMarkerProbe { scope, bindingId ->
+                        val svc = storesRef
+                        if (svc != null) {
+                            svc.asLazyMarkerProbe().readMarker(scope, bindingId)
+                        } else {
+                            pools.asMarkerProbe().readMarker(scope, bindingId)
+                        }
+                    }
+                val continuity = enrolledStartup.continuity(supported, jdbc.jdbcOperations, lazyProbe)
                 val witnessAuth = enrolledStartup.authority()
                 val reconPort = enrolledStartup.reconciliationPort(supported)
                 val evidence = enrolledStartup.recoveryEvidence(supported)
@@ -277,11 +287,12 @@ class PagesAdmissionConfiguration {
                     } else {
                         null
                     }
+                storesRef = stores
                 val enrolled = DesignCompatibility(supported, continuity, witnessAuth, reconPort, evidence, stores)
                 enrolledStartup.verifyWithStores(
                     supported,
                     jdbc.jdbcOperations,
-                    stores?.let { pools.asMarkerProbe() },
+                    stores?.let { lazyProbe },
                     { stores?.verifyStartupBindings(supported) },
                     { enrolled.verifyRetained(jdbc.jdbcOperations, staged) },
                 )

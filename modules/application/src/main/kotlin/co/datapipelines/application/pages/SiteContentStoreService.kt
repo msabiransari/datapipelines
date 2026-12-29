@@ -22,6 +22,7 @@ import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.pages.witness.BindingTuple
 import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
@@ -49,12 +50,34 @@ class SiteContentStoreService(
     private val registryReader: () -> EnrollmentRecord,
 ) {
     private val repo = SiteContentStoreRepository(jdbc)
+    private val everAttached =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet<UUID>()
+
+    @Volatile
+    private var verifiedFleet: PagesCapabilities? = null
 
     /** Active (non-retired) content store binding for [workspaceId], or null when unbound. */
-    fun activeBinding(workspaceId: UUID): ContentStoreBinding? = repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }
+    fun activeBinding(workspaceId: UUID): ContentStoreBinding? =
+        repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
 
     /** Exposes the managed instance pools for P5 editorial readers and writers. */
     fun storePools(): PagesContentStorePools = pools
+
+    /**
+     * Lazy marker probe that opens pools on this peer when another peer has attached a new workspace binding,
+     * while never re-attaching a binding that was previously attached and disposed locally.
+     */
+    fun asLazyMarkerProbe(): co.datapipelines.pages.ContentMarkerProbe =
+        co.datapipelines.pages.ContentMarkerProbe { scope, bindingId ->
+            if (!pools.isAttached(bindingId)) {
+                repo
+                    .loadWorkspaceBinding(scope.workspaceId)
+                    ?.takeIf { it.retiredAt == null && it.bindingId == bindingId }
+                    ?.let { ensurePoolAttached(it) }
+            }
+            pools.asMarkerProbe().readMarker(scope, bindingId)
+        }
 
     /** Peer-marker settlement callback for metadata-owned bound writes (P5 P-10b). */
     fun asPeerSettlement(): BoundPeerSettlement =
@@ -67,6 +90,7 @@ class SiteContentStoreService(
             val binding =
                 repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == bindingId }
                     ?: throw ContentStoreUnavailableException("Bound content store missing for peer settlement")
+            ensurePoolAttached(binding)
             withContentTx(binding.bindingId) { db ->
                 ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, outcome)
             }
@@ -79,32 +103,52 @@ class SiteContentStoreService(
      */
     fun verifyStartupBindings(fleet: PagesCapabilities) {
         outside()
+        verifiedFleet = fleet
         val record = registryReader()
         for (binding in repo.loadActiveBindings()) {
-            val tuple = findActiveTuple(record, binding.workspaceId, binding)
-            record.selection(tuple)
-            val reader =
-                credentials.decrypt(
-                    binding.workspaceId,
-                    binding.bindingId,
-                    binding.credentialGeneration,
-                    StoreRole.READER,
-                    binding.readerEnvelope,
-                )
-            val writer =
-                credentials.decrypt(
-                    binding.workspaceId,
-                    binding.bindingId,
-                    binding.credentialGeneration,
-                    StoreRole.WRITER,
-                    binding.writerEnvelope,
-                )
-            try {
-                pools.attach(tuple, binding.credentialGeneration, fleet, reader, writer)
-            } finally {
-                reader.close()
-                writer.close()
-            }
+            attachBindingIntoPools(binding, record, fleet)
+        }
+    }
+
+    private fun ensurePoolAttached(binding: ContentStoreBinding) {
+        val fleet = verifiedFleet ?: return
+        if (pools.isAttached(binding.bindingId) || binding.bindingId in everAttached) return
+        synchronized(everAttached) {
+            if (pools.isAttached(binding.bindingId) || binding.bindingId in everAttached) return
+            val record = registryReader()
+            attachBindingIntoPools(binding, record, fleet)
+        }
+    }
+
+    private fun attachBindingIntoPools(
+        binding: ContentStoreBinding,
+        record: EnrollmentRecord,
+        fleet: PagesCapabilities,
+    ) {
+        val tuple = findActiveTuple(record, binding.workspaceId, binding)
+        record.selection(tuple)
+        val reader =
+            credentials.decrypt(
+                binding.workspaceId,
+                binding.bindingId,
+                binding.credentialGeneration,
+                StoreRole.READER,
+                binding.readerEnvelope,
+            )
+        val writer =
+            credentials.decrypt(
+                binding.workspaceId,
+                binding.bindingId,
+                binding.credentialGeneration,
+                StoreRole.WRITER,
+                binding.writerEnvelope,
+            )
+        try {
+            pools.attach(tuple, binding.credentialGeneration, fleet, reader, writer)
+            everAttached.add(binding.bindingId)
+        } finally {
+            reader.close()
+            writer.close()
         }
     }
 
@@ -141,6 +185,7 @@ class SiteContentStoreService(
         var succeeded = false
         return try {
             val probe = pools.attach(tuple, credGen, fleet, reader, writer)
+            everAttached.add(request.bindingId)
             val revision =
                 if (isSibling) {
                     attachSibling(request, tuple, existing, probe.marker)
@@ -269,28 +314,52 @@ class SiteContentStoreService(
         deadlineNanos: Long,
     ): co.datapipelines.pages.witness.WorkspacePrefix {
         while (true) {
-            val observed = continuity.observe(scope)
-            when (observed.state) {
-                co.datapipelines.pages.witness.WorkspacePrefix.State.HELD -> {
-                    throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is held")
-                }
+            tryReadyForDetach(scope, deadlineNanos)?.let { return it }
+        }
+    }
 
-                co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING -> {
-                    val remainingMs =
-                        java.util.concurrent.TimeUnit.NANOSECONDS
-                            .toMillis(deadlineNanos - System.nanoTime())
-                    if (remainingMs <= 0L) {
-                        throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Pending workspace reservation at detach deadline")
-                    }
-                    Thread.sleep(minOf(DETACH_POLL_MS, remainingMs))
-                }
+    private fun tryReadyForDetach(
+        scope: ContinuityScope,
+        deadlineNanos: Long,
+    ): co.datapipelines.pages.witness.WorkspacePrefix? {
+        val observed =
+            try {
+                continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                sleepDetachOrThrow(deadlineNanos, "Workspace witness moving")
+                return null
+            }
+        return when (observed.state) {
+            co.datapipelines.pages.witness.WorkspacePrefix.State.HELD -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is held")
+            }
 
-                else -> {
+            co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING -> {
+                sleepDetachOrThrow(deadlineNanos, "Pending workspace reservation at detach deadline")
+                null
+            }
+
+            else -> {
+                try {
                     continuity.pin(scope.workspaceId)
-                    return observed
+                    observed
+                } catch (_: WitnessHeadChangedException) {
+                    sleepDetachOrThrow(deadlineNanos, "Workspace witness moving")
+                    null
                 }
             }
         }
+    }
+
+    private fun sleepDetachOrThrow(
+        deadlineNanos: Long,
+        message: String,
+    ) {
+        val left =
+            java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(deadlineNanos - System.nanoTime())
+        if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, message)
+        Thread.sleep(minOf(DETACH_POLL_MS, left))
     }
 
     private fun verifyDetachContentUnderReservation(
@@ -367,6 +436,7 @@ class SiteContentStoreService(
         val binding =
             repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == storeParticipant.bindingId }
                 ?: throw ContentStoreUnavailableException("Bound content store missing for recovery")
+        ensurePoolAttached(binding)
         val control = continuity.observe(scope)
         val contentReceipt =
             withContentTx(binding.bindingId) { db ->
