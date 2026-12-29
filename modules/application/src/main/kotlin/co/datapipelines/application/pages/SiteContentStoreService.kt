@@ -7,6 +7,7 @@ import co.datapipelines.pages.ContentStoreBinding
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContentStoreUnavailableException
+import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesCapabilities
@@ -209,10 +210,15 @@ class SiteContentStoreService(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
+        deadlineMs: Long = DEFAULT_DETACH_DEADLINE_MS,
     ): Long {
         outside()
-        val pin = continuity.pin(workspaceId)
-        val before = continuity.observe(pin.scope)
+        val scope = ContinuityScope(continuity.installation, workspaceId)
+        val deadlineNanos =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(deadlineMs.coerceAtLeast(1L))
+        var before = waitForReadyDetach(scope, deadlineNanos)
         val currentStore = before.markers?.metadata?.store
         val binding = repo.loadWorkspaceBinding(workspaceId)
         if (currentStore == null || binding == null || binding.retiredAt != null) {
@@ -231,7 +237,7 @@ class SiteContentStoreService(
         val nextContent = if (lastDetach) null else checkNotNull(beforeMarkers.content).copy(committedSequence = nextSeq)
         val operationId = UUID.randomUUID()
         val reservation = authority.reserve(before, operationId, ParticipantMarkers(nextMeta, nextContent))
-        val control = continuity.observe(pin.scope)
+        val control = continuity.observe(scope)
         val newRevision =
             try {
                 verifyDetachContentUnderReservation(binding, siteId, beforeMeta.committedSequence)
@@ -256,6 +262,35 @@ class SiteContentStoreService(
         authority.settle(control, finalReceipt, ParticipantMarkers(nextMeta, nextContent))
         if (lastDetach) pools.dispose(binding.bindingId)
         return newRevision
+    }
+
+    private fun waitForReadyDetach(
+        scope: ContinuityScope,
+        deadlineNanos: Long,
+    ): co.datapipelines.pages.witness.WorkspacePrefix {
+        while (true) {
+            val observed = continuity.observe(scope)
+            when (observed.state) {
+                co.datapipelines.pages.witness.WorkspacePrefix.State.HELD -> {
+                    throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is held")
+                }
+
+                co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING -> {
+                    val remainingMs =
+                        java.util.concurrent.TimeUnit.NANOSECONDS
+                            .toMillis(deadlineNanos - System.nanoTime())
+                    if (remainingMs <= 0L) {
+                        throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Pending workspace reservation at detach deadline")
+                    }
+                    Thread.sleep(minOf(DETACH_POLL_MS, remainingMs))
+                }
+
+                else -> {
+                    continuity.pin(scope.workspaceId)
+                    return observed
+                }
+            }
+        }
     }
 
     private fun verifyDetachContentUnderReservation(
@@ -514,5 +549,10 @@ class SiteContentStoreService(
     private fun outside() {
         check(!TransactionSynchronizationManager.isActualTransactionActive())
         check(!TransactionSynchronizationManager.isSynchronizationActive())
+    }
+
+    private companion object {
+        const val DEFAULT_DETACH_DEADLINE_MS: Long = 500L
+        const val DETACH_POLL_MS: Long = 10L
     }
 }
