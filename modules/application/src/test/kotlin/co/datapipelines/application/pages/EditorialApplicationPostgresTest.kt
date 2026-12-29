@@ -643,11 +643,12 @@ class EditorialApplicationPostgresTest {
             var nested: Any = 1
             repeat(depth - 2) { nested = mapOf("a" to nested) }
             val values = mapOf("question" to nested, "answer" to "A")
-            val variants = listOf<() -> RecordCommand>(
-                { RecordCommand.Create("wire-fit", shape, values, "new") },
-                { RecordCommand.Create("wire-fit", shape, values, "kw-1024") },
-                { RecordCommand.Replace(recordId, 2L, "wire-fit", shape, values) },
-            )
+            val variants =
+                listOf<() -> RecordCommand>(
+                    { RecordCommand.Create("wire-fit", shape, values, "new") },
+                    { RecordCommand.Create("wire-fit", shape, values, "kw-1024") },
+                    { RecordCommand.Replace(recordId, 2L, "wire-fit", shape, values) },
+                )
             variants.forEach { command ->
                 val refusal = shouldThrow<EditorialValidationException> { submit(command()) }
                 refusal.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
@@ -669,15 +670,19 @@ class EditorialApplicationPostgresTest {
         unchanged: () -> Unit,
     ) {
         val malformedUtf8Byte = 0xC0.toByte()
+
         fun invalid(body: String) =
             listOf(
                 body.replaceFirst("{", "{\"slug\":\"duplicate\",").toByteArray(),
                 body.replaceFirst("{", "{\"unexpected\":0,").toByteArray(),
                 body.replace("\"question\":", "\"unlisted\":null,\"question\":").toByteArray(),
                 (body + " true").toByteArray(),
-                body.replace("\"question\":\"\"", "\"question\":\"~\"").toByteArray().map {
-                    if (it == '~'.code.toByte()) malformedUtf8Byte else it
-                }.toByteArray(),
+                body
+                    .replace("\"question\":\"\"", "\"question\":\"~\"")
+                    .toByteArray()
+                    .map {
+                        if (it == '~'.code.toByte()) malformedUtf8Byte else it
+                    }.toByteArray(),
             )
         val invalidCreate = invalid(createBody)
         val invalidReplace = invalid(replaceBody)
