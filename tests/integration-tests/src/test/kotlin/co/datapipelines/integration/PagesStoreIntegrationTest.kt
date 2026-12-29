@@ -239,10 +239,13 @@ class PagesStoreIntegrationTest {
     }
 
     /** This operation reads the shipped overlay, so it runs from the source tree and not from a copy. */
-    private fun composeFixture(): Path =
-        generateSequence(Path.of("").toAbsolutePath()) { it.parent }
-            .first { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
-            .resolve("tests/integration-tests/src/test/resources/pages-store/custody-fixture.sh")
+    private fun composeFixture(): Path {
+        val root =
+            generateSequence(Path.of("").toAbsolutePath()) { it.parent }
+                .first { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
+        check(Files.isRegularFile(root.resolve("deploy/compose.pages-store.yml")))
+        return root.resolve("tests/integration-tests/src/test/resources/pages-store/custody-fixture.sh")
+    }
 
     @Test
     fun `custody fixture fails closed on unknown operation`(

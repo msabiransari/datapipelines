@@ -176,6 +176,12 @@ waived-for-cost co.datapipelines.application.endpoints.RetirePreRep5RowsMigratio
 waived-for-cost co.datapipelines.application.lake.LakeReferenceIndexRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.mcp.McpToolLearningsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.DesignCommandsPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.HeldSurvivorPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.NarrowRebootPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.ReconciliationRacePostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.SurvivorCompatibilityPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.UnfinishedReconstructionPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.WitnessCustodyDenialsPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.JdbcStagedVersionReservationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.PromotionReceiveRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.promotion.PromotionSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -482,6 +488,7 @@ waived-for-cost co.datapipelines.integration.RestoreProviderRegistryContractTest
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.PagesStoreIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ExecutionCommitOutcomeDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.ChartInventorySourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.NavigationSourceIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -492,6 +499,13 @@ waived-for-cost co.datapipelines.pipeline.PipelineServiceIntegrationTest  starts
 waived-for-cost co.datapipelines.pipeline.PipelineVersionBodiesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineVersionNodesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pages.PostgresDesignRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.ContentStoreAndCustodyUnitTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.EnrolledRecoveryPeersTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.EnrolledWitnessUpgradeTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.ObserverPagesStoreP4CommandsPostgresTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.PagesStoreCompatibilityPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.PagesStoreMigrationPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.pages.store.PagesStoreP4CommandsPostgresTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PreDeployScanQueriesTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionBackfillMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.VersionLifecycleModelTest  starts a container or context: PostgreSQLContainer

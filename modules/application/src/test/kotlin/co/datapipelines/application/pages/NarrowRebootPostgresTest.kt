@@ -63,9 +63,9 @@ class NarrowRebootPostgresTest {
     internal fun `d2-iii a staged page of format 2 behind a compatible one refuses a page-narrow restart`(backend: CustodyBackend) {
         enroll(backend)
         val (first, second) = workspaces()
-        rig.stage(wide, first, actor, SurvivorBodies.PLAIN, 1)
+        rig.stageEnvelope(wide, first, actor, SurvivorBodies.PLAIN, 1)
         boots(rig.fleet.pageNarrow) shouldBe 1
-        rig.stage(wide, second, actor, SurvivorBodies.SAMPLE, 2)
+        rig.stageEnvelope(wide, second, actor, SurvivorBodies.SAMPLE, 2)
         refusesNarrowBootsWide(rig.fleet.pageNarrow)
     }
 
@@ -75,7 +75,7 @@ class NarrowRebootPostgresTest {
     internal fun `d2 control a format-2 transfer of a sample-free page boots and a format-1 registry refuses`(backend: CustodyBackend) {
         enroll(backend)
         val (first, _) = workspaces()
-        rig.stage(wide, first, actor, SurvivorBodies.PLAIN, 2)
+        rig.stageEnvelope(wide, first, actor, SurvivorBodies.PLAIN, 2)
         boots(rig.fleet.pageNarrow) shouldBe 1
 
         val registry = WitnessCoordinates.encode(WitnessCoordinates.document(Files.readAllBytes(rig.operator)) + ("format" to 1L))

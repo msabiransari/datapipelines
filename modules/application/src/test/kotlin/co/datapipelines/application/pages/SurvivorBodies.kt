@@ -138,10 +138,10 @@ internal fun EnrolledPeerRig.releasedShape(
     val shape = DesignAddress(workspace, DesignKind.SHAPE, UUID.randomUUID())
     val commands = peer.commands()
     commands.save(DesignEdit(shape, actor, null), SurvivorBodies.SHAPE)
-    ShapeReleaseService(commands).release(workspace, shape.id, draft(shape), actor)
+    ShapeReleaseService(commands).release(workspace, shape.id, expectedDesign(shape), actor)
 }
 
-private fun EnrolledPeerRig.draft(address: DesignAddress): ExpectedDesign =
+private fun EnrolledPeerRig.expectedDesign(address: DesignAddress): ExpectedDesign =
     checkNotNull(
         jdbc.execute(
             ConnectionCallback { db ->
@@ -168,7 +168,7 @@ internal fun EnrolledPeerRig.registerSettlement(workspace: UUID): WitnessHead =
     )
 
 /** One received page version that waits outside the retained history, in a transfer envelope of [format]. */
-internal fun EnrolledPeerRig.stage(
+internal fun EnrolledPeerRig.stageEnvelope(
     peer: EnrolledPeerRig.Peer,
     workspace: UUID,
     actor: UUID,

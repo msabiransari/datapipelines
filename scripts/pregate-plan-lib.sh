@@ -364,6 +364,7 @@ GUARDS[":modules:pages-store"]="co.datapipelines.pages.store.OperatorPackageTest
 GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.BindingCustodyTest"  # #1349: reads protected registry fixtures shared with P4
 GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.PagesOperatorMatrixTest"  # #1350: reads deploy/pages/custody.sh, deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.PagesStoreDistributionTest"  # #1350: reads deploy/pages/custody.sh and modules/application/src/main/resources/write-settlement/v1
+GUARDS[":modules:pages-store"]+=" co.datapipelines.pages.store.MigrationConsentTest"  # #1350: reads deploy/pages/confirm-migration
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAnnotationGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
