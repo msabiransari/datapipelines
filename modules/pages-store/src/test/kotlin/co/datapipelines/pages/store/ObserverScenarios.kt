@@ -17,10 +17,12 @@ internal class ObserverScenarios(
     fun terminate() {
         rig.enroll()
         val child = recovery.custodian
+        val signalled = CountDownLatch(1)
         val committed = CountDownLatch(1)
         child.afterObserverCommit = {
             committed.countDown()
-            child.await("native receiver shutdown") { !child.alive || rig.admin().use { child.slot(it)?.active != true } }
+            check(signalled.await(30, TimeUnit.SECONDS))
+            child.awaitExitDuringReply()
         }
         child.start()
         check(committed.await(30, TimeUnit.SECONDS)) { child.log }
@@ -28,6 +30,7 @@ internal class ObserverScenarios(
         listOf(source, rig.metadataSource).sumOf { id ->
             coordinator.read(id).activeGrants.count { it.incarnationId.startsWith(CommandBroker.OBSERVER) }
         } shouldBe 1
+        signalled.countDown()
         child.stop()
         listOf(source, rig.metadataSource).forEach { id ->
             coordinator.read(id).activeGrants.count { it.incarnationId.startsWith(CommandBroker.OBSERVER) } shouldBe 0
@@ -95,10 +98,10 @@ internal class ObserverScenarios(
         rig.admin().use { db ->
             db.createStatement().use { it.execute("SET application_name = 'dp-pages-cli-${orphan.operationId}'") }
             db.single("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dp-pages-wal-${first.operationId}'") shouldBe "0"
-            shouldThrow<StoreRefusal> { successor(probe) }
+            shouldThrow<StoreRefusal> { successor(probe) }.envelope() shouldBe """{"code":"page.unavailable"}"""
             active() shouldBe charged
         }
-        shouldThrow<StoreRefusal> { successor(DrainProbe(emptyMap())) }
+        shouldThrow<StoreRefusal> { successor(DrainProbe(emptyMap())) }.envelope() shouldBe """{"code":"page.unavailable"}"""
         active() shouldBe charged
         val second = successor(probe)
         active() shouldBe setOf(second, other)
@@ -107,8 +110,31 @@ internal class ObserverScenarios(
         orphan(second)
         val third = successor(probe)
         active() shouldBe setOf(third)
+        verifyConcurrentObserver(third, probe)
         val operators = List(2) { coordinator.acquireCli(source, UUID.randomUUID(), "operator-$it") }
         active() shouldBe operators.toSet() + third
+    }
+
+    private fun verifyConcurrentObserver(
+        third: PermitGrant,
+        probe: DrainProbe,
+    ) {
+        var late: PermitGrant? = null
+        shouldThrow<StoreRefusal> {
+            coordinator.acquireReceiver(
+                source,
+                UUID.randomUUID(),
+                "host",
+                "racing",
+                predecessorTerminated = {
+                    late = orphan(it)
+                    true
+                },
+                verifySenderDrained = { probe.drained(it, DrainProbe.RECEIVER_TAG) },
+            )
+        }
+        active() shouldBe setOf(third, checkNotNull(late))
+        coordinator.release(source, checkNotNull(late).grantId) shouldBe true
     }
 
     private fun active() = coordinator.read(source).activeGrants.toSet()

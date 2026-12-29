@@ -78,6 +78,9 @@ internal class CustodianProcess(
         }
     }
 
+    // A bounded lost-reply window lets an uncoordinated JVM finish all its native shutdown hooks.
+    fun awaitExitDuringReply() = process?.waitFor(REPLY_HOLD_SECONDS, TimeUnit.SECONDS)
+
     fun stop() {
         process?.destroy()
         check(process?.waitFor(LIMIT, TimeUnit.SECONDS) != false) { "The custodian outlived its stop signal" }
@@ -143,6 +146,7 @@ internal class CustodianProcess(
     )
 
     private companion object {
+        const val REPLY_HOLD_SECONDS = 3L
         const val GRANT_WAIT_SECONDS = 10L
         const val LIMIT = 40L
         const val POLL_MS = 200L
