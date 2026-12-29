@@ -1,29 +1,21 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.application.SharedPostgres
-import co.datapipelines.application.TestRepoFiles
 import co.datapipelines.datasources.crypto.CredentialDecryptionException
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.DataKey
 import co.datapipelines.datasources.crypto.KeyProvider
 import co.datapipelines.pages.ContentCreateReceipt
-import co.datapipelines.pages.ContentStoreAttachRequest
 import co.datapipelines.pages.ContentStoreBusyException
 import co.datapipelines.pages.ContentStoreContract
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContentStoreUnavailableException
-import co.datapipelines.pages.ContinuityScope
-import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.StoreLogin
 import co.datapipelines.pages.StoreRole
-import co.datapipelines.pages.witness.BindingTuple
-import co.datapipelines.pages.witness.EnrollmentPhase
-import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.PhysicalTarget
-import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.typesystem.DatapipelinesException
@@ -37,18 +29,14 @@ import org.junit.jupiter.api.io.TempDir
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
-import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import javax.sql.DataSource
 
 /**
  * Verifies P4 Section H.2.1 (`T2`–`T5`), A1 runtime credential envelopes, content-store SQL confinement,
@@ -58,32 +46,20 @@ class PagesContentStorePoolsPostgresTest {
     @TempDir
     lateinit var tempDir: Path
 
-    private val createdSchemas = mutableListOf<String>()
-    private val createdRoles = mutableListOf<String>()
+    private val stores = ContentStoreSchemas()
     private val fleet: PagesCapabilities =
         requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE))
             .use { PagesCapabilities.decode(it.readBytes()) }
 
     @AfterEach
-    fun cleanup() {
-        val admin = SharedPostgres.ownerJdbc
-        createdSchemas.asReversed().forEach { schema ->
-            runCatching { admin.execute("""DROP SCHEMA IF EXISTS "$schema" CASCADE""") }
-        }
-        createdRoles.asReversed().forEach { role ->
-            runCatching { admin.execute("""DROP OWNED BY "$role" CASCADE""") }
-            runCatching { admin.execute("""DROP ROLE IF EXISTS "$role"""") }
-        }
-        createdSchemas.clear()
-        createdRoles.clear()
-    }
+    fun cleanup() = stores.drop()
 
     @Test
     fun `T2 static per-instance connection-limit admits two bindings, rotates under load, and refuses third`() {
         val installation = UUID.randomUUID()
-        val store1 = provisionStore(installation, "t2a")
-        val store2 = provisionStore(installation, "t2b")
-        val store3 = provisionStore(installation, "t2c")
+        val store1 = stores.provision(installation, "t2a")
+        val store2 = stores.provision(installation, "t2b")
+        val store3 = stores.provision(installation, "t2c")
         val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 500)
         pools.use {
             it.attach(store1.tuple, 1L, fleet, store1.reader, store1.writer)
@@ -160,9 +136,9 @@ class PagesContentStorePoolsPostgresTest {
     @Test
     fun `T2 concurrent attach race at limit 12 admits one and failed probe frees its 6`() {
         val installation = UUID.randomUUID()
-        val store1 = provisionStore(installation, "t2r1")
-        val store2 = provisionStore(installation, "t2r2")
-        val store3 = provisionStore(installation, "t2r3")
+        val store1 = stores.provision(installation, "t2r1")
+        val store2 = stores.provision(installation, "t2r2")
+        val store3 = stores.provision(installation, "t2r3")
         val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 500)
         pools.use {
             it.attach(store1.tuple, 1L, fleet, store1.reader, store1.writer)
@@ -208,7 +184,7 @@ class PagesContentStorePoolsPostgresTest {
     @Test
     fun `T3 lazy zero-idle pools open zero sessions before borrow and evict returned sessions`() {
         val installation = UUID.randomUUID()
-        val store = provisionStore(installation, "t3")
+        val store = stores.provision(installation, "t3")
 
         // Verify production default idleTimeout == 300_000 ms and maxima 2/4.
         PagesContentStorePools(connectionLimit = 24).use { prod ->
@@ -257,7 +233,7 @@ class PagesContentStorePoolsPostgresTest {
     @Test
     fun `T4 pool exhaustion returns 429 page_busy within deadline and caps live sessions at 4 reader and 2 writer`() {
         val installation = UUID.randomUUID()
-        val store = provisionStore(installation, "t4")
+        val store = stores.provision(installation, "t4")
         PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 500).use { pools ->
             pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
             verifyExhaustion(pools, store.tuple.bindingId, StoreRole.READER, store.reader.username, max = 4)
@@ -272,7 +248,7 @@ class PagesContentStorePoolsPostgresTest {
      */
     @Test
     fun `T4 a connection obtained right after the deadline is closed and never counted as a borrow`() {
-        val store = provisionStore(UUID.randomUUID(), "t4late")
+        val store = stores.provision(UUID.randomUUID(), "t4late")
         val late = LateCheckout()
         PagesContentStorePools(connectionLimit = 6, defaultDeadlineMs = 500, checkout = late::open).use { pools ->
             pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
@@ -314,7 +290,7 @@ class PagesContentStorePoolsPostgresTest {
     /** 1350-r3.8: a generation disposed while its checkout is in flight closes the connection and drains to zero. */
     @Test
     fun `T5 a checkout completing after its generation was disposed is closed and uncounted`() {
-        val store = provisionStore(UUID.randomUUID(), "t5disp")
+        val store = stores.provision(UUID.randomUUID(), "t5disp")
         val late = LateCheckout()
         PagesContentStorePools(connectionLimit = 6, defaultDeadlineMs = 3000, checkout = late::open).use { pools ->
             pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
@@ -338,7 +314,7 @@ class PagesContentStorePoolsPostgresTest {
     /** 1350-r3.8: while `rotate` drains a binding, a second attach of it is refused before any probe or reservation. */
     @Test
     fun `T2 attach of a binding that is still draining is refused and leaves the reservation unchanged`() {
-        val store = provisionStore(UUID.randomUUID(), "t2drain")
+        val store = stores.provision(UUID.randomUUID(), "t2drain")
         PagesContentStorePools(connectionLimit = 24, defaultDeadlineMs = 500).use { pools ->
             pools.attach(store.tuple, 1L, fleet, store.reader, store.writer)
             val held = CountDownLatch(1)
@@ -376,56 +352,10 @@ class PagesContentStorePoolsPostgresTest {
         }
     }
 
-    /** Checkout seam: opens the real connection, then parks uninterruptibly until the test lets it return. */
-    private class LateCheckout {
-        private class Gate {
-            val opened = LinkedBlockingQueue<Connection>()
-            val proceed = CountDownLatch(1)
-        }
-
-        @Volatile
-        private var gate: Gate? = null
-
-        fun hold() {
-            gate = Gate()
-        }
-
-        fun passThrough() {
-            gate = null
-        }
-
-        fun open(source: DataSource): Connection {
-            val current = gate
-            val connection = source.connection
-            if (current == null) return connection
-            current.opened.add(connection)
-            while (true) {
-                try {
-                    current.proceed.await()
-                    return connection
-                } catch (_: InterruptedException) {
-                    // A completed driver call ignores a late cancel; keep the flag clear as that call would.
-                }
-            }
-        }
-
-        fun awaitOpened() {
-            val current = checkNotNull(gate)
-            awaitTrue { current.opened.isNotEmpty() }
-        }
-
-        fun releaseAfterDeadline(): Connection {
-            val current = checkNotNull(gate)
-            val connection = checkNotNull(current.opened.poll(5, TimeUnit.SECONDS)) { "checkout never opened a connection" }
-            current.proceed.countDown()
-            return connection
-        }
-    }
-
     @Test
     fun `T5 unreachable target and disposed generation return 503 page_unavailable never 429`() {
         val installation = UUID.randomUUID()
-        val store = provisionStore(installation, "t5")
+        val store = stores.provision(installation, "t5")
         val unusedPort = ServerSocket(0).use { it.localPort }
         val unreachableTuple =
             store.tuple.copy(
@@ -505,7 +435,7 @@ class PagesContentStorePoolsPostgresTest {
     @Test
     fun `A1 content SQL enforces reader view confinement, writer DDL denial, identity routine grants, and 6-part create receipts`() {
         val installation = UUID.randomUUID()
-        val store = provisionStore(installation, "a1sql")
+        val store = stores.provision(installation, "a1sql")
         val schema = store.tuple.target.server.schema
         verifyReaderSqlConfinement(store, schema)
         verifyOutsiderIdentityDenied(schema)
@@ -549,7 +479,7 @@ class PagesContentStorePoolsPostgresTest {
 
     private fun verifyOutsiderIdentityDenied(schema: String) {
         val outsider = "dp_p4_outsider_${UUID.randomUUID().toString().take(8)}"
-        createdRoles.add(outsider)
+        stores.role(outsider)
         SharedPostgres.ownerJdbc.execute("""CREATE ROLE "$outsider" LOGIN PASSWORD 'outpass'""")
         SharedPostgres.ownerJdbc.execute("""GRANT USAGE ON SCHEMA "$schema" TO "$outsider"""")
         DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, outsider, "outpass").use { db ->
@@ -622,7 +552,7 @@ class PagesContentStorePoolsPostgresTest {
     @Test
     fun `d5 unsupported physical content_store_state version refuses attach and rotation with page_incompatible and frees static 6`() {
         val installation = UUID.randomUUID()
-        val store = provisionStore(installation, "d5ver")
+        val store = stores.provision(installation, "d5ver")
         val schema = store.tuple.target.server.schema
         // Mutate schema_version check and value to 2 (unsupported by released content-store=[1,1]).
         SharedPostgres.ownerJdbc.execute(
@@ -756,64 +686,4 @@ class PagesContentStorePoolsPostgresTest {
                 roleName,
             ),
         )
-
-    private data class ProvisionedStore(
-        val tuple: BindingTuple,
-        val reader: StoreLogin,
-        val writer: StoreLogin,
-    )
-
-    private fun provisionStore(
-        installation: UUID,
-        tag: String,
-    ): ProvisionedStore {
-        val suffix = "${tag}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
-        val schema = "cs_$suffix"
-        val migrator = "dp_mig_$suffix"
-        val reader = "dp_rdr_$suffix"
-        val writer = "dp_wtr_$suffix"
-        val migPass = "mig_$suffix"
-        val rdrPass = "rdr_$suffix"
-        val wtrPass = "wtr_$suffix"
-        val workspaceId = UUID.randomUUID()
-        val bindingId = UUID.randomUUID()
-        createdSchemas.add(schema)
-        createdRoles.addAll(listOf(reader, writer, migrator))
-
-        val admin = SharedPostgres.ownerJdbc
-        val dbName = SharedPostgres.postgres.databaseName
-        admin.execute("""CREATE ROLE "$migrator" LOGIN PASSWORD '$migPass'""")
-        admin.execute("""CREATE ROLE "$reader" LOGIN PASSWORD '$rdrPass'""")
-        admin.execute("""CREATE ROLE "$writer" LOGIN PASSWORD '$wtrPass'""")
-        admin.execute("""GRANT CREATE ON DATABASE "$dbName" TO "$migrator"""")
-        admin.execute("""GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "$migrator"""")
-
-        val rawSql = TestRepoFiles.read("modules/pages-store/src/main/resources/content-store/v1/install.sql")
-        val checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rawSql.toByteArray(Charsets.UTF_8)))
-        val rendered =
-            rawSql
-                .replace("\${contentSchema}", schema)
-                .replace("\${readerRole}", reader)
-                .replace("\${writerRole}", writer)
-                .replace("\${workspaceId}", workspaceId.toString())
-                .replace("\${bindingId}", bindingId.toString())
-                .replace("\${schemaChecksum}", checksum)
-        DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, migrator, migPass).use { conn ->
-            conn.createStatement().use { it.execute(rendered) }
-        }
-
-        val sysId =
-            checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
-        val server = WitnessLocation.Postgres(SharedPostgres.postgres.host, SharedPostgres.postgres.firstMappedPort, dbName, schema)
-        val tuple = BindingTuple(installation, workspaceId, bindingId, PhysicalTarget(server, sysId))
-        return ProvisionedStore(tuple, StoreLogin(reader, rdrPass.toCharArray()), StoreLogin(writer, wtrPass.toCharArray()))
-    }
-
-    private companion object {
-        fun awaitTrue(condition: () -> Boolean) {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
-            condition() shouldBe true
-        }
-    }
 }

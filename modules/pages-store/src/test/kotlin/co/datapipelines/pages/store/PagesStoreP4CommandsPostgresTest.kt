@@ -412,7 +412,9 @@ class PagesStoreP4CommandsPostgresTest {
     private fun provisionPermits(control: Path): Map<String, String> {
         val source = DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { it.single(SYSTEM_IDENTIFIER) }
         val aliases = listOf(SourceAlias.of(pg.host, pg.firstMappedPort))
-        PermitCoordinator(DirectoryPermitControlStore(control)).provision(SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = aliases))
+        PermitCoordinator(
+            DirectoryPermitControlStore(control),
+        ).provision(SourceReservation(source, 1L, 14, 3, 8, 2, allowedAliases = aliases))
         return mapOf("DP_PAGES_PERMIT_CONTROL_DIR" to control.toString())
     }
 

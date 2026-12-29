@@ -89,7 +89,11 @@ internal class RecoveryScenarios(
             part.receipts.shouldNotBeNull()
         }
         quiet.participants.forEach { it.receipts shouldBe null }
-        val versioned = rig.fx.profilePath.toFile().readText().contains("\"object\"")
+        val versioned =
+            rig.fx.profilePath
+                .toFile()
+                .readText()
+                .contains("\"object\"")
         (base.participants + written.participants).flatMap { it.objects }.forEach { (it.versionId != null) shouldBe versioned }
         base.participants.zip(written.participants).forEach { (from, to) -> to.startLsn shouldBe from.endLsn }
     }
@@ -134,6 +138,9 @@ internal class RecoveryScenarios(
     private fun refused(result: CliResult) {
         result.stderr.trim() shouldBe """{"code":"page.recovery_hold"}"""
         result.exitCode shouldBe 1
-        result.stdout.lines().filter { it.isNotBlank() }.shouldBeEmpty()
+        result.stdout
+            .lines()
+            .filter { it.isNotBlank() }
+            .shouldBeEmpty()
     }
 }

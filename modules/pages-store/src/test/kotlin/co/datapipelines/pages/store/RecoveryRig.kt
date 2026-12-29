@@ -78,7 +78,10 @@ internal class RecoveryRig(
         workspace.attach()
     }
 
-    fun manifest(name: String): Path = rig.fx.root.resolve("manifests").resolve("$name.jws")
+    fun manifest(name: String): Path =
+        rig.fx.root
+            .resolve("manifests")
+            .resolve("$name.jws")
 
     fun payload(name: String): BackupManifestPayload = ManifestTrust(profile).open(manifest(name), rig.workspace).payload
 
@@ -105,7 +108,12 @@ internal class RecoveryRig(
     fun restore(vararg names: String) {
         custodian.stop()
         val chain = names.map(::payload)
-        val sources = chain.first().participants.map { it.systemIdentifier }.toSet()
+        val sources =
+            chain
+                .first()
+                .participants
+                .map { it.systemIdentifier }
+                .toSet()
         listOf(rig.metadataSource to rig.metadataEndpoint, rig.contentSource to rig.contentEndpoint).forEach { (source, endpoint) ->
             if (source in sources) {
                 val cluster = RestoredCluster(chain, archive, source, rig.fx.root).also { restored += it }
@@ -137,7 +145,10 @@ internal class RecoveryRig(
 
     fun reports(): Int =
         if (rig.fx.backend == MatrixWitnessBackend.DIRECTORY) {
-            val reports = rig.fx.historyDir.resolve("custody-v1").resolve("reports")
+            val reports =
+                rig.fx.historyDir
+                    .resolve("custody-v1")
+                    .resolve("reports")
             if (Files.isDirectory(reports)) Files.list(reports).use { it.count().toInt() } else 0
         } else {
             MatrixWitnessDb.admin().use { it.single("SELECT count(*) FROM \"${rig.fx.pgSchema}_custody_v1\".recovery_reports").toInt() }

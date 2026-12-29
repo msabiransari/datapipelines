@@ -224,7 +224,13 @@ class MigrationConsentTest {
         refused("page.conflict") {
             val authority = fx.authority()
             fx.custody.settle(
-                MigrationAuthority(authority.pin, authority.selections + (other to ORDINARY), false, authority.successor, authority.publish) {},
+                MigrationAuthority(
+                    authority.pin,
+                    authority.selections + (other to ORDINARY),
+                    false,
+                    authority.successor,
+                    authority.publish,
+                ) {},
                 other,
                 V1,
             )
@@ -245,7 +251,11 @@ class MigrationConsentTest {
     ) {
         result.exitCode shouldBe 1
         result.stdout shouldBe ""
-        result.stderr.lines().dropLast(1).last().takeLast(code.length + 11) shouldBe "{\"code\":\"$code\"}"
+        result.stderr
+            .lines()
+            .dropLast(1)
+            .last()
+            .takeLast(code.length + 11) shouldBe "{\"code\":\"$code\"}"
         Files.exists(fx.custody.confirmFile) shouldBe false
         Files
             .list(fx.registry.parent)

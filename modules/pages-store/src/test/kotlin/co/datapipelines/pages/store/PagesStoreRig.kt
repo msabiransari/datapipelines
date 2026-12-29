@@ -1,5 +1,6 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.StoreLogin
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.WitnessCoordinates
@@ -54,7 +55,11 @@ internal class PagesStoreRig(
     val fx = OperatorMatrixFixture(backend, root)
     val workspace: UUID = UUID.randomUUID()
     val binding: UUID = UUID.randomUUID()
-    private val suffix = fx.installation.toString().replace("-", "").take(8)
+    private val suffix =
+        fx.installation
+            .toString()
+            .replace("-", "")
+            .take(8)
     val schema = "cs_$suffix"
     val reader = "cr_$suffix"
     val writer = "cw_$suffix"
@@ -134,7 +139,13 @@ internal class PagesStoreRig(
             listOf("migrate", "--workspace", "$workspace", "--binding", "$binding", "--target", "t1") + MIGRATOR_ARGS,
         )
 
-    fun migrateRegistered(): CliResult = fx.runCli(listOf("migrate", "--binding", "$binding") + MIGRATOR_ARGS)
+    fun migrateRegistered(environment: Map<String, String> = emptyMap()): CliResult =
+        fx.runCli(listOf("migrate", "--binding", "$binding") + MIGRATOR_ARGS, environment)
+
+    /** Where the custodian and the command leave a proposal and its approval, beside the registry. */
+    fun sidecar(name: String): Path = fx.registry.resolveSibling("${fx.registry.fileName}.migration-$name.json")
+
+    fun contentLogin(login: String) = StoreLogin(login, password.toCharArray())
 
     fun contentConnection(login: String): Connection = DriverManager.getConnection(database.jdbcUrl, login, password)
 

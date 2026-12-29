@@ -10,16 +10,13 @@ import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.WorkspaceJournal
-import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
-import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
-import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
@@ -43,6 +40,7 @@ import java.util.UUID
  */
 internal class EnrolledPeerRig(
     private val root: Path,
+    private val backend: CustodyBackend = CustodyBackend.DIRECTORY,
 ) {
     val build = requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
     val fleet = PagesCapabilities.decode(build)
@@ -63,44 +61,53 @@ internal class EnrolledPeerRig(
     /** The writers' transactions; a peer's sweep uses its own. */
     val transactions = HookedTransactions(plain)
     var now = 0L
-    lateinit var location: WitnessLocation.Directory
+    lateinit var witness: WitnessInstallation
     lateinit var custodian: RegistryCustodian
     lateinit var operator: Path
     lateinit var published: RegistryPin
 
-    val authority get() = WorkspaceAuthority(DirectoryWitness(location.path, identity))
+    val location: WitnessLocation get() = witness.location
 
-    fun enroll() {
+    /** The journal's own files; only the directory kind has them. */
+    val directory: Path get() = (location as WitnessLocation.Directory).path
+
+    /** What the serving runtime may do; only [custody] places a hold. */
+    val authority: WorkspaceAuthority get() = witness.runtime
+    val custody: WorkspaceAuthority get() = witness.custody
+
+    fun enroll(requiredIds: List<String> = emptyList()) {
         drop()
         copy(migrated, live)
         serve(live)
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, 'peers', 'Before')", workspace) shouldBe 1
 
-        location = WitnessLocation.Directory(Files.createDirectory(root.toRealPath().resolve("journal")))
-        Files.createFile(location.path.resolve("writer.lock"))
+        witness = WitnessInstallation.of(backend, root.toRealPath(), identity)
         operator = Files.createDirectory(root.toRealPath().resolve("custody")).resolve("registry.json")
         custodian = RegistryCustodian(operator)
         val virgin = custodian.first(record(1, EnrollmentPhase.ENROLLING))
         published = custodian.update(virgin) { record(2) }
-        DirectoryWitness(location.path, identity).provision(1L, seed(virgin, published))
+        witness.provision(seed(virgin, published, requiredIds))
     }
 
     fun drop() {
+        if (::witness.isInitialized) witness.close()
         listOf(restored, live).forEach { SharedPostgres.ownerJdbc.execute("""DROP DATABASE IF EXISTS "$it" WITH (FORCE)""") }
     }
 
     /** One replica: its own mount and startup; the ordinary witness writer stands in for the host's socket service. */
     inner class Peer(
         name: String,
+        private val fleet: PagesCapabilities = this@EnrolledPeerRig.fleet,
     ) {
         val registry: Path = Files.createDirectory(root.toRealPath().resolve("peer-$name")).resolve("registry.json")
-        private var startup = startup()
+        var startup = startup()
+            private set
 
         init {
             mount(Files.readAllBytes(operator), published)
         }
 
-        private fun startup() = EnrolledStartup(identity.installation, WitnessTarget(location, null), registry)
+        private fun startup() = EnrolledStartup(identity.installation, witness.target, registry, witness.mount)
 
         fun mount(
             bytes: ByteArray?,
@@ -145,11 +152,11 @@ internal class EnrolledPeerRig(
         /** This peer's own recovery sweep; it keeps its sightings between ticks. */
         fun sweep(): PagesRecoverySweep = PagesRecoverySweep(rules(), plain, jdbc, AGE, clock = { now })
 
-        private fun browser() = DesignBrowser(jdbc, true, continuity())
+        fun browser() = DesignBrowser(jdbc, true, continuity())
 
-        private fun writer() = DesignWriter(MetadataWriterGuard.NONE, transactions, jdbc, DesignFleetFence(jdbc, 4), rules())
+        fun writer() = DesignWriter(MetadataWriterGuard.NONE, transactions, jdbc, DesignFleetFence(jdbc, 4), rules())
 
-        private fun rules() = DesignCompatibility(fleet, continuity(), authority)
+        fun rules() = DesignCompatibility(fleet, continuity(), authority)
     }
 
     fun workspace(name: String): UUID =
@@ -168,7 +175,7 @@ internal class EnrolledPeerRig(
 
     fun prefix(id: UUID = workspace): WorkspacePrefix = authority.observe(scope(id))
 
-    fun head() = DirectoryWitness(location.path, identity).read().head
+    fun head() = witness.head()
 
     fun rows(
         table: String,
@@ -236,18 +243,14 @@ internal class EnrolledPeerRig(
 
     /** The operator retires the installation under the next fence. */
     fun retire() {
-        val head = head()
-        DirectoryWitness(location.path, identity).advance(head, head.fence + 1, WitnessKind.RETIRE, "retired".toByteArray())
+        witness.retire()
     }
 
     fun name(id: UUID = workspace): String? =
         jdbc.queryForObject("SELECT display_name FROM workspaces WHERE id = ?", String::class.java, id)
 
     fun committed(): Long {
-        val prefix =
-            WorkspaceAuthority(
-                DirectoryWitness(location.path, identity),
-            ).observe(ContinuityScope(identity.installation, workspace))
+        val prefix = prefix()
         prefix.state shouldBe WorkspacePrefix.State.READY
         return checkNotNull(prefix.markers).metadata.committedSequence
     }
@@ -271,13 +274,14 @@ internal class EnrolledPeerRig(
                 "admission" to 1L,
                 "generation" to pin.generation,
                 "digest" to pin.digest,
-            ),
+            ) + witness.receipt,
         )
 
     /** The closed first-enrollment evidence the operator command journals before activation. */
     fun seed(
         before: RegistryPin,
         after: RegistryPin,
+        requiredIds: List<String>,
     ): ByteArray {
         val shared =
             mapOf(
@@ -288,7 +292,7 @@ internal class EnrolledPeerRig(
             )
         val requirements =
             mapOf(
-                "required_ids" to emptyList<String>(),
+                "required_ids" to requiredIds,
                 "schema_floors" to emptyMap<String, Long>(),
                 "writer_floors" to emptyMap<String, Long>(),
                 "active_pins" to emptyList<String>(),

@@ -64,15 +64,15 @@ class EnrolledPeersPostgresTest {
         val active = rig.Peer("a").also { it.start() }
         val second = rig.Peer("b").also { it.start() }
         active.write("First")
-        val stale = Files.readAllBytes(rig.location.path.resolve("head"))
+        val stale = Files.readAllBytes(rig.directory.resolve("head"))
         active.write("Second")
-        val current = Files.readAllBytes(rig.location.path.resolve("head"))
+        val current = Files.readAllBytes(rig.directory.resolve("head"))
 
-        Files.write(rig.location.path.resolve("head"), stale)
+        Files.write(rig.directory.resolve("head"), stale)
         refusedEverywhere(active, second, rig.Peer("c"))
         rig.name() shouldBe "Second"
 
-        Files.write(rig.location.path.resolve("head"), current)
+        Files.write(rig.directory.resolve("head"), current)
         active.admitted()
         second.write("Third")
         rig.committed() shouldBe 3L

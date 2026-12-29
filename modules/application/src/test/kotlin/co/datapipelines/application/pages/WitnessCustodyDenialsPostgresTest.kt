@@ -113,7 +113,11 @@ class WitnessCustodyDenialsPostgresTest {
         refused.forEach { (name, call) -> withClue(name) { shouldThrow<WitnessRefusedException> { call() } } }
         port.pendingOperation(evidence) shouldBe operation
         port.pendingOperation(sibling.evidenceId).shouldBeNull()
-        port.findReport(evidence).shouldNotBeNull().consumedBy.shouldBeNull()
+        port
+            .findReport(evidence)
+            .shouldNotBeNull()
+            .consumedBy
+            .shouldBeNull()
         port.recordStep(operation, "probe", byteArrayOf(1))
         shouldThrow<WitnessRefusedException> { port.recordStep(operation, "probe", byteArrayOf(2)) }
         port.consumeReport(evidence, operation)
@@ -279,6 +283,31 @@ class WitnessCustodyDenialsPostgresTest {
                 .exceptionOrNull()
                 .let { it is WitnessRefusedException } shouldBe true
             listOf(first, second).count { rig.port.pendingOperation(it.evidenceId) == operation } shouldBe 1
+        }
+    }
+
+    @Test
+    fun `Plant 14c a release whose pending and consumed rows are gone closes every consistency read`() {
+        CustodyWitnessRig(CustodyBackend.POSTGRES, work).use { rig ->
+            val report = twoReports(rig).first
+            val evidence = report.evidenceId
+            val operation = rig.port.beginReconciliation(report, UUID.randomUUID(), 1L, UUID.randomUUID())
+            rig.port.consumeReport(evidence, operation)
+            rig.port.reconciledRelease(evidence, operation, report.canonicalReleasePayload)
+            val custodian = rig.writer as PostgresCustodyExtension
+            custodian.verifyConsistency() shouldBe true
+            rig.port
+                .operationView(evidenceId = evidence)
+                .shouldNotBeNull()
+                .operationId shouldBe operation
+
+            for (table in listOf("reconciliation_consumed", "reconciliation_pending")) {
+                rig.pg.execute(rig.pg.owner, "DELETE FROM \"${rig.pg.extension}\".$table WHERE evidence_id = '$evidence'")
+                withClue("without its $table row") {
+                    custodian.verifyConsistency() shouldBe false
+                    shouldThrow<WitnessUnavailableException> { rig.port.operationView(evidenceId = evidence) }
+                }
+            }
         }
     }
 

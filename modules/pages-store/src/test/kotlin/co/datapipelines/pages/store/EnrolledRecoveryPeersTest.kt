@@ -1,17 +1,14 @@
 package co.datapipelines.pages.store
 
-import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.ReconcileAuthority
 import co.datapipelines.application.pages.SiteReconciliation
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.witness.DirectoryCustodyExtension
-import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessReconciliationPort
-import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspacePrefix
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowAny
@@ -26,7 +23,6 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
-import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
@@ -61,7 +57,10 @@ class EnrolledRecoveryPeersTest {
 
                 second.reconcile(evidence, second.port).operationId shouldBe operation
                 fx.releases() shouldBe listOf(evidence)
-                first.port.operationView(operationId = operation).shouldNotBeNull().releasedAtSequence shouldBe head.sequence + 1
+                first.port
+                    .operationView(operationId = operation)
+                    .shouldNotBeNull()
+                    .releasedAtSequence shouldBe head.sequence + 1
                 first.observe().state shouldBe WorkspacePrefix.State.READY
                 shouldThrowAny { first.reconcile(evidence, first.port) }
                 fx.releases() shouldBe listOf(evidence)
@@ -146,8 +145,7 @@ class EnrolledRecoveryPeersTest {
         WitnessServiceHost(fx.historyDir, fx.identity).use { block() }
     }
 
-    private fun OperatorMatrixFixture.releases(): List<UUID> =
-        replayEntries().filter { it.kind == WitnessKind.RELEASE }.map(::positionOf)
+    private fun OperatorMatrixFixture.releases(): List<UUID> = replayEntries().filter { it.kind == WitnessKind.RELEASE }.map(::positionOf)
 
     /** The first application stops after its consume and before its release. */
     private class StoppedBeforeRelease(
@@ -170,14 +168,9 @@ private class EnrolledPeer(
     private val fx = rig.fx
     private val site = recovery.workspace.design.site
     private val fleet = PagesCapabilities.decode(Files.readAllBytes(fx.fleetFile))
-    private val source =
-        DriverManagerDataSource(
-            "jdbc:postgresql://${SwitchableEndpoint.HOST}:${rig.metadataEndpoint.port}/${MatrixMetadataDb.container.databaseName}",
-            MatrixMetadataDb.RUNTIME,
-            "dp",
-        )
+    private val source = rig.servingMetadata()
     private val jdbc = JdbcTemplate(source)
-    private val startup = startup(registry)
+    private val startup = fx.servingStartup(registry)
     private val continuity = startup.continuity(fleet, jdbc)
     val port: WitnessReconciliationPort = startup.reconciliationPort(fleet)
 
@@ -196,14 +189,4 @@ private class EnrolledPeer(
             evidence = startup.recoveryEvidence(fleet),
             reconciliationPort = port,
         ).reconcile(site, 1L, evidence)
-
-    private fun startup(registry: Path): EnrolledStartup {
-        if (fx.backend == MatrixWitnessBackend.DIRECTORY) {
-            return EnrolledStartup(fx.installation, WitnessTarget(fx.location, null), registry)
-        }
-        val mount = Files.createDirectories(registry.resolveSibling("witness"))
-        Files.write(mount.resolve("runtime"), WitnessCoordinates.encode(mapOf("username" to fx.pgRuntime, "password" to fx.pgSecret)))
-        Files.copy(MatrixWitnessDb.caCert, mount.resolve("root.crt"))
-        return EnrolledStartup(fx.installation, WitnessTarget(fx.location, "runtime"), registry, mount)
-    }
 }

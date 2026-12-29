@@ -145,10 +145,10 @@ class RestoredEnrolledPeersPostgresTest {
     fun `a witness rewound by the membership alone is the first use before it joined`() {
         var saved = byteArrayOf()
         rig.killed(active) {
-            if (rig.recorded()) saved = Files.readAllBytes(rig.location.path.resolve("head"))
+            if (rig.recorded()) saved = Files.readAllBytes(rig.directory.resolve("head"))
             rig.prefix().joined
         }
-        Files.write(rig.location.path.resolve("head"), saved)
+        Files.write(rig.directory.resolve("head"), saved)
         rig.recorded() shouldBe true
 
         recovers()
@@ -188,7 +188,7 @@ class RestoredEnrolledPeersPostgresTest {
     @Test
     fun `a reconstruction holds a recorded first use that never joined`() {
         rig.killed(active) { rig.recorded() }
-        WitnessReconstruction(DirectoryWitness(rig.location.path, rig.identity)).rebuild(rig.head(), 2L, "deployment_owner")
+        WitnessReconstruction(DirectoryWitness(rig.directory, rig.identity)).rebuild(rig.head(), 2L, "deployment_owner")
         active.refused(PagesErrorCodes.PAGE_UNAVAILABLE)
         val before = rig.evidence()
 

@@ -86,8 +86,7 @@ internal class ConfirmationScript(
         }
     }
 
-    private fun flock(vararg command: String) =
-        ProcessBuilder(listOf("flock", "-xn", lockFile.toString()) + command)
+    private fun flock(vararg command: String) = ProcessBuilder(listOf("flock", "-xn", lockFile.toString()) + command)
 
     private fun readUntil(
         stream: InputStream,

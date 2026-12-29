@@ -97,7 +97,11 @@ internal class WitnessServiceHost(
             "${tagged.substringBefore(':')}@$digest"
         }
         val CLASSPATH: List<String> by lazy {
-            System.getProperty("java.class.path").split(File.pathSeparator).filter { File(it).exists() }.distinct()
+            System
+                .getProperty("java.class.path")
+                .split(File.pathSeparator)
+                .filter { File(it).exists() }
+                .distinct()
         }
     }
 }

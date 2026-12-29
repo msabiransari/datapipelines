@@ -83,7 +83,13 @@ internal class CustodyScenarios(
     private fun bytes(name: String): ByteArray = recovery.archive.readObjectBytes(key(name), null, deadline())
 
     private fun completed(): List<String> =
-        Files.list(spool).use { files -> files.map(Path::getFileName).map(Path::toString).filter(WalNames::completed).toList() }
+        Files.list(spool).use { files ->
+            files
+                .map(Path::getFileName)
+                .map(Path::toString)
+                .filter(WalNames::completed)
+                .toList()
+        }
 
     private fun deadline() = OperationDeadline(Duration.ofSeconds(LIMIT_SECONDS))
 

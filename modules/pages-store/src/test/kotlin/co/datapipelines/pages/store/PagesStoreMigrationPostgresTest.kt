@@ -49,7 +49,10 @@ class PagesStoreMigrationPostgresTest {
             rig.record.bindings.values
                 .single() shouldBe SettlementPackage.V1
             Files.readAllBytes(rig.fx.peer2) shouldBe Files.readAllBytes(rig.fx.registry)
-            rig.fx.reconciliationPort().lookupRegisteredMigrationPin(rig.workspace, rig.binding, 1L)?.dedicatedLogin shouldBe rig.writer
+            rig.fx
+                .reconciliationPort()
+                .lookupRegisteredMigrationPin(rig.workspace, rig.binding, 1L)
+                ?.dedicatedLogin shouldBe rig.writer
 
             rig.repin()
             PagesStoreRig.document(succeed(rig.migrateRegistered()))["pin_appended"] shouldBe false
@@ -111,8 +114,6 @@ class PagesStoreMigrationPostgresTest {
             Files.exists(rig.sidecar("accepted")) shouldBe false
         }
     }
-
-    private fun PagesStoreRig.sidecar(name: String): Path = fx.registry.resolveSibling("${fx.registry.fileName}.migration-$name.json")
 
     /** Rewrites the registry and both peers as the closed format-1 file an earlier release left behind. */
     private fun downgrade(rig: PagesStoreRig) {

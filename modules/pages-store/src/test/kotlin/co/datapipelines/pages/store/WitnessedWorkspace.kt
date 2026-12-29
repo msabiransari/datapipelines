@@ -117,7 +117,8 @@ private class ContentRows(
         run("DELETE FROM $schema.published_content_records WHERE record_id = '$record'")
         run(
             "INSERT INTO $schema.published_content_records VALUES " +
-                "('$record', '${design.site}', 'article', 'story-$revision', '${design.shape}', 1, $revision, '{\"title\": \"r$revision\"}')",
+                "('$record', '${design.site}', 'article', 'story-$revision', '${design.shape}', 1, $revision, " +
+                "'{\"title\": \"r$revision\"}')",
         )
         return revision
     }
@@ -146,8 +147,7 @@ internal class SiteDesign(
             run.execute("INSERT INTO public.site_routes VALUES ('$workspace', '$site', '$page', 1, '/', '/', true)")
         }
 
-    private fun pin(name: String) =
-        """[{"family": "shape", "name": "$name", "version": 1, "released": true, "digest": "$DIGEST"}]"""
+    private fun pin(name: String) = """[{"family": "shape", "name": "$name", "version": 1, "released": true, "digest": "$DIGEST"}]"""
 
     private fun version(
         run: Statement,

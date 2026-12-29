@@ -47,7 +47,10 @@ internal class AllowanceScenarios(
         admitted.stderr shouldBe ""
         admitted.exitCode shouldBe 0
         rig.permits.release(source, held.last().grantId) shouldBe true
-        rig.permits.read(source).activeGrants.count { it.kind != PermitKind.RECEIVER } shouldBe 0
+        rig.permits
+            .read(source)
+            .activeGrants
+            .count { it.kind != PermitKind.RECEIVER } shouldBe 0
     }
 
     private fun contacts() = listOf(rig.contentEndpoint.connections, rig.metadataEndpoint.connections)
