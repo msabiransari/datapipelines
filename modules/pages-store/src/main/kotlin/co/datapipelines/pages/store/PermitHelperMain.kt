@@ -214,9 +214,8 @@ object PermitHelperMain {
         val podUid = requireNotNull(meta["uid"] as? String)
         val status = requireNotNull(doc["status"] as? Map<*, *>)
         val statuses = (status["containerStatuses"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }
-        val mine = statuses.firstOrNull { it["name"] == containerName }
-        requireAvailable(mine != null)
-        val state = mine!!["state"] as? Map<*, *>
+        val mine = requireAvailableValue(statuses.firstOrNull { it["name"] == containerName })
+        val state = mine["state"] as? Map<*, *>
         requireAvailable(state?.containsKey("running") == true)
         val runningId = requireNotNull(mine["containerID"] as? String)
         val lastState = mine["lastState"] as? Map<*, *>
@@ -272,6 +271,8 @@ object PermitHelperMain {
                 }
         }
     }
+
+    private fun <T : Any> requireAvailableValue(value: T?): T = value ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
 
     private fun requireAvailable(condition: Boolean) {
         if (!condition) throw StoreRefusal(StoreFailure.UNAVAILABLE)

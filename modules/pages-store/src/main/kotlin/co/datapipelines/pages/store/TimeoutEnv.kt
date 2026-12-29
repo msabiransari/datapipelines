@@ -18,7 +18,7 @@ internal object TimeoutEnv {
 
     fun parseSeconds(raw: String?): Duration {
         val validShape = !raw.isNullOrEmpty() && ASCII_DIGITS.matches(raw) && !(raw.length > 1 && raw[0] == '0')
-        val seconds = if (validShape) raw!!.toLongOrNull() else null
+        val seconds = raw?.takeIf { validShape }?.toLongOrNull()
         if (seconds == null || seconds !in 1L..Int.MAX_VALUE.toLong()) {
             throw StoreRefusal(StoreFailure.UNAVAILABLE)
         }
