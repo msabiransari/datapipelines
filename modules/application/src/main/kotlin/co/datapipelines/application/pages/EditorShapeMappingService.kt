@@ -384,7 +384,7 @@ class EditorShapeMappingService(
             reservation.predecessor.markers.content
                 ?.store ?: return null
         val stores = contentStores ?: unavailable()
-        val binding = stores.activeBinding(workspaceId)?.takeIf { it.bindingId == priorStore.bindingId } ?: unavailable()
+        val binding = stores.activeBindingAt(workspaceId, probeDeadline)?.takeIf { it.bindingId == priorStore.bindingId } ?: unavailable()
         return try {
             stores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(probeDeadline)) { db ->
                 val prevAuto = db.autoCommit

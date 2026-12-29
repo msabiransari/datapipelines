@@ -357,7 +357,7 @@ internal class EditorialReadCoordinator(
             prefix.markers?.content?.store
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, "Workspace has no attached content store")
         if (site.bindingId != bound.bindingId) notFound("Site is not bound to workspace content store")
-        return contentStores.activeBinding(workspaceId)?.takeIf { it.bindingId == bound.bindingId }
+        return contentStores.activeBindingAt(workspaceId, deadlineNanos)?.takeIf { it.bindingId == bound.bindingId }
             ?: unavailable()
     }
 
