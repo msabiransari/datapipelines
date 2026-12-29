@@ -102,7 +102,10 @@ internal class CustodianProcess(
         if (rig.shared) listOf(rig::admin) else listOf(rig::admin, MatrixMetadataDb::adminConnection)
 
     private fun grant(request: Map<String, Any?>): Map<String, Any?> {
-        if ("action" in request) return CommandBroker(rig.permits, DrainProbe(emptyMap())).handle(request)
+        if ("action" in request) {
+            val broker = Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET"))
+            return PermitSocketServer.requestGrant(broker, request, java.time.Duration.ofSeconds(GRANT_WAIT_SECONDS))
+        }
         val grant =
             rig.permits.acquireReceiver(
                 systemIdentifier = rig.permits.sourceOf(request["target"] as String),
@@ -122,6 +125,7 @@ internal class CustodianProcess(
     )
 
     private companion object {
+        const val GRANT_WAIT_SECONDS = 10L
         const val LIMIT = 40L
         const val POLL_MS = 200L
         val PRIVATE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
