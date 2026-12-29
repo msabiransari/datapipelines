@@ -12,6 +12,7 @@ import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessReconciliationPort
+import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WitnessTarget
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import java.nio.file.Files
@@ -31,6 +32,7 @@ internal sealed interface WitnessInstallation : AutoCloseable {
     val runtime: WorkspaceAuthority
     val writer: WitnessCustodyWriter
     val port: WitnessReconciliationPort
+    val reconstruction: WitnessReconstruction
 
     /** What the admission receipt of this kind carries beyond the shared fields. */
     val receipt: Map<String, Any?>
@@ -46,6 +48,9 @@ internal sealed interface WitnessInstallation : AutoCloseable {
     fun replay(visit: (WitnessEntry) -> Unit): WitnessHead
 
     fun head(): WitnessHead = replay { }
+
+    /** Stored recovery reports, current or not. */
+    fun reports(): Int
 
     /** Raw committed RELEASE frames, counted from the journal itself and not from a folded workspace state. */
     fun releases(): Int {
@@ -68,7 +73,7 @@ internal sealed interface WitnessInstallation : AutoCloseable {
 }
 
 internal class DirectoryInstallation(
-    root: Path,
+    private val root: Path,
     identity: WitnessIdentity,
 ) : WitnessInstallation {
     init {
@@ -84,6 +89,7 @@ internal class DirectoryInstallation(
     override val runtime = custody
     override val writer: WitnessCustodyWriter = extension
     override val port: WitnessReconciliationPort = extension
+    override val reconstruction = WitnessReconstruction(base)
     override val receipt = emptyMap<String, Any?>()
 
     override fun provision(seed: ByteArray): WitnessHead = base.provision(1L, seed)
@@ -95,6 +101,8 @@ internal class DirectoryInstallation(
     override fun retire(): WitnessHead = head().let { base.advance(it, it.fence + 1, WitnessKind.RETIRE, "retired".toByteArray()) }
 
     override fun replay(visit: (WitnessEntry) -> Unit): WitnessHead = base.replay(visit)
+
+    override fun reports(): Int = Files.list(root.resolve("custody-v1/reports")).use { it.count().toInt() }
 
     override fun close() = Unit
 }
@@ -113,6 +121,7 @@ internal class PostgresInstallation(
         PostgresCustodyExtension(database.source(database.operator), database.pin(database.operator))
     override val port: WitnessReconciliationPort =
         PostgresCustodyExtension(database.source(database.runtime), database.pin(database.runtime))
+    override val reconstruction = WitnessReconstruction(base)
     override val receipt =
         mapOf(
             "system_identifier" to CustodyPostgres.systemIdentifier,
@@ -133,6 +142,8 @@ internal class PostgresInstallation(
     override fun retire(): WitnessHead = head().let { base.advance(it, it.fence + 1, WitnessKind.RETIRE, "retired".toByteArray()) }
 
     override fun replay(visit: (WitnessEntry) -> Unit): WitnessHead = base.replay(visit)
+
+    override fun reports(): Int = database.count("recovery_reports").toInt()
 
     override fun close() = database.close()
 

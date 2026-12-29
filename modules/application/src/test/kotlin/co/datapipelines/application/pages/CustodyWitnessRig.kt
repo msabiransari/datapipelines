@@ -7,6 +7,7 @@ import co.datapipelines.pages.witness.WitnessCustodyWriter
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessReconciliationPort
+import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.pages.witness.WorkspacePrefix
 import java.nio.file.Path
@@ -27,6 +28,7 @@ internal class CustodyWitnessRig(
     val runtime: WorkspaceAuthority = witness.runtime
     val writer: WitnessCustodyWriter = witness.writer
     val port: WitnessReconciliationPort = witness.port
+    val reconstruction: WitnessReconstruction = witness.reconstruction
     val pg: CustodyPostgres get() = (witness as PostgresInstallation).database
 
     fun scope(workspace: UUID) = ContinuityScope(identity.installation, workspace)
@@ -41,6 +43,8 @@ internal class CustodyWitnessRig(
     ): UUID = writer.recordReport(metadataReport(custody.observe(scope(workspace)), evidence, manifest))
 
     fun releases(): Int = witness.releases()
+
+    fun reports(): Int = witness.reports()
 
     fun head(): WitnessHead = witness.head()
 
