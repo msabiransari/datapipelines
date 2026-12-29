@@ -736,7 +736,10 @@ internal object PagesEditorialCoreScenarios {
     ) {
         val before = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId)
         before.editRevision shouldBe 1L
-        val race = EditorialRaceReservations()
+        val race =
+            EditorialRaceReservations {
+                peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", recordId).editRevision shouldBe 1L
+            }
         val op1 = UUID.randomUUID()
         val op2 = UUID.randomUUID()
         val beforeSequence = checkNotNull(c.prefix().markers).metadata.committedSequence

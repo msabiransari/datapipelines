@@ -641,14 +641,18 @@ internal object PagesEditorialRaceScenarios {
 }
 
 /** Observe both contenders after preflight and capture the actual reservations acquired under the single-head protocol. */
-internal class EditorialRaceReservations {
+internal class EditorialRaceReservations(onPinned: () -> Unit = {}) {
     private val barrier = CyclicBarrier(2)
     private val arrivals = ConcurrentHashMap.newKeySet<Thread>()
     val reservations = ConcurrentHashMap<UUID, WorkspaceReservation>()
     val hooks =
         EditorialHooks(
             beforeContentReservation = {
-                if (arrivals.add(Thread.currentThread())) barrier.await(5, TimeUnit.SECONDS)
+                if (arrivals.add(Thread.currentThread())) {
+                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                    onPinned()
+                    barrier.await(5, TimeUnit.SECONDS)
+                }
             },
             afterReservationBeforeContentLock = {
                 EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
