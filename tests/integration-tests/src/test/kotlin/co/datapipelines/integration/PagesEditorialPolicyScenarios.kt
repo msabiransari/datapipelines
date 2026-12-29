@@ -852,6 +852,7 @@ internal object PagesEditorialPolicyScenarios {
                     "faq",
                     RecordCommand.Create("role-$idx", faqPin, mapOf("question" to "Q$idx", "answer" to "A$idx"), "kr-$idx"),
                 )
+
             fun snapshot() = peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id)
             val initial = snapshot()
             initial.createdBy shouldBe principal.userId.toString()

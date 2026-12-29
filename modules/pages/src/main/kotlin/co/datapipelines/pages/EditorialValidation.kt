@@ -798,8 +798,10 @@ private object EditorialWireHelpers {
             mapOf("setting" to "max-request-bytes", "limit" to maxBytes),
         )
 
-    fun invalidJson(message: String, issueCode: String = PagesErrorCodes.CONTENT_INVALID_RECORD): Nothing =
-        throw EditorialValidationException(listOf(RecordIssue("", issueCode, message)))
+    fun invalidJson(
+        message: String,
+        issueCode: String = PagesErrorCodes.CONTENT_INVALID_RECORD,
+    ): Nothing = throw EditorialValidationException(listOf(RecordIssue("", issueCode, message)))
 
     fun invalidField(
         path: String,

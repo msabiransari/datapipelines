@@ -558,12 +558,19 @@ internal class EditorialReadCoordinator(
             shapes[sId to sVer] ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $sId@$sVer not found")
         }
 
-    fun pinAt(workspaceId: UUID, deadlineNanos: Long): WorkspaceReadPin =
-        continuity.pin(workspaceId) { scope ->
-            localBounded(deadlineNanos) { db -> ServingParticipants.captured(db, scope.installationId, scope.workspaceId) }
-        }.also { checkNotExpired(deadlineNanos) }
+    fun pinAt(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): WorkspaceReadPin =
+        continuity
+            .pin(workspaceId) { scope ->
+                localBounded(deadlineNanos) { db -> ServingParticipants.captured(db, scope.installationId, scope.workspaceId) }
+            }.also { checkNotExpired(deadlineNanos) }
 
-    private fun isPinStillValid(pin: WorkspaceReadPin, deadlineNanos: Long): Boolean =
+    private fun isPinStillValid(
+        pin: WorkspaceReadPin,
+        deadlineNanos: Long,
+    ): Boolean =
         try {
             pinAt(pin.scope.workspaceId, deadlineNanos) == pin
         } catch (_: WitnessHeadChangedException) {

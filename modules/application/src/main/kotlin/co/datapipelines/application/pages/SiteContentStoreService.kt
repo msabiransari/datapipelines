@@ -65,11 +65,15 @@ class SiteContentStoreService(
     fun activeBinding(workspaceId: UUID): ContentStoreBinding? =
         repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
 
-    internal fun activeBindingAt(workspaceId: UUID, deadlineNanos: Long): ContentStoreBinding? =
-        bindingAt(workspaceId, deadlineNanos)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
+    internal fun activeBindingAt(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): ContentStoreBinding? = bindingAt(workspaceId, deadlineNanos)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
 
-    private fun bindingAt(workspaceId: UUID, deadlineNanos: Long): ContentStoreBinding? =
-        localBounded(deadlineNanos) { listOfNotNull(repo.loadWorkspaceBinding(workspaceId)) }.singleOrNull()
+    private fun bindingAt(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): ContentStoreBinding? = localBounded(deadlineNanos) { listOfNotNull(repo.loadWorkspaceBinding(workspaceId)) }.singleOrNull()
 
     /** Exposes the managed instance pools for P5 editorial readers and writers. */
     fun storePools(): PagesContentStorePools = pools

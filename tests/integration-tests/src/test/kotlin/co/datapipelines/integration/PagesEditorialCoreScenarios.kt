@@ -790,7 +790,10 @@ internal object PagesEditorialCoreScenarios {
             val (winner, loser) = if (replaced) op1 to op2 else op2 to op1
             verifySettledOperation(c, peerB, store, race.reservations.getValue(winner), OperationOutcome.COMMITTED)
             verifySettledOperation(c, peerB, store, race.reservations.getValue(loser), OperationOutcome.CANCELLED)
-            peerB.editorial.listOperator(author, c.workspaceId, siteId, "faq").items.count { it.id == recordId } shouldBe 1
+            peerB.editorial
+                .listOperator(author, c.workspaceId, siteId, "faq")
+                .items
+                .count { it.id == recordId } shouldBe 1
             persisted.editRevision shouldBe 2L
             persisted.working.revision shouldBe if (replaced) 2L else 1L
             persisted.working.slug shouldBe if (replaced) "free-race-slug-v2" else "free-race-slug"
@@ -872,7 +875,9 @@ internal object PagesEditorialCoreScenarios {
             ) shouldBe 1
             val ordered = race.reservations.values.sortedBy { it.target.metadata.committedSequence }
             checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe beforeSequence + ordered.size
-            ordered.first().target.metadata.committedSequence shouldBe beforeSequence + 1L
+            ordered
+                .first()
+                .target.metadata.committedSequence shouldBe beforeSequence + 1L
             verifySettledOperation(c, peerB, store, ordered.first(), OperationOutcome.COMMITTED)
             ordered.drop(1).forEach { verifySettledOperation(c, peerB, store, it, OperationOutcome.CANCELLED) }
             c.prefix().state shouldBe co.datapipelines.pages.witness.WorkspacePrefix.State.READY

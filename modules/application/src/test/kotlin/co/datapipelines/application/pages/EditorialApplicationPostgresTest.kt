@@ -438,7 +438,16 @@ class EditorialApplicationPostgresTest {
             actor: AuthenticatedPrincipal?,
             grant: PublicWideningApproval?,
             operationId: UUID = UUID.randomUUID(),
-        ) = h.mapping.setMapping(env.workspace, siteId, "faq", revision, pin, operationId = operationId, principal = actor, approval = grant)
+        ) = h.mapping.setMapping(
+            env.workspace,
+            siteId,
+            "faq",
+            revision,
+            pin,
+            operationId = operationId,
+            principal = actor,
+            approval = grant,
+        )
         val blocked = listOf(author, seedUser(env, WorkspaceRole.VIEWER, false), seedUser(env, WorkspaceRole.PROMOTER, false))
         for (actor in blocked) {
             shouldThrow<DatapipelinesException> { change(actor, approval) }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
@@ -508,7 +517,10 @@ class EditorialApplicationPostgresTest {
         verifyEditorialJournalOutcome(env, h, store, cancelled.shouldNotBeNull(), OperationOutcome.CANCELLED)
     }
 
-    private fun mappingSiteState(env: EnrolledPeerRig, siteId: UUID): List<String?> =
+    private fun mappingSiteState(
+        env: EnrolledPeerRig,
+        siteId: UUID,
+    ): List<String?> =
         listOf(
             "SELECT revision::text FROM sites WHERE id = ?",
             "SELECT jsonb_agg(to_jsonb(m) ORDER BY m.editor_type)::text FROM site_editor_shapes m WHERE m.site_id = ?",
@@ -1019,7 +1031,10 @@ class EditorialApplicationPostgresTest {
                             siteId,
                             "faq",
                             RecordCommand.Create(
-                                "wait-owner", activePin, mapOf("question" to "OQ", "answer" to "OA"), "kw-own-$expected",
+                                "wait-owner",
+                                activePin,
+                                mapOf("question" to "OQ", "answer" to "OA"),
+                                "kw-own-$expected",
                             ),
                             deadlineMs = 4000L,
                             operationId = ownerId,
@@ -1057,7 +1072,9 @@ class EditorialApplicationPostgresTest {
             countOps(env, store) shouldBe (before.first + 1 to before.second + 1)
             verifyEditorialJournalOutcome(env, h, store, ownerId, OperationOutcome.COMMITTED)
             verifyEditorialJournalOutcome(env, h, store, contenderId, null)
-            h.editorial.getOperator(freshAuthor, env.workspace, siteId, "faq", acceptedId).working.slug shouldBe "wait-owner"
+            h.editorial
+                .getOperator(freshAuthor, env.workspace, siteId, "faq", acceptedId)
+                .working.slug shouldBe "wait-owner"
             val added = persistedRecords(h, store)
             added[2].contains("kw-cnt") shouldBe false
             added[0].contains("wait-contender") shouldBe false
@@ -1078,12 +1095,13 @@ class EditorialApplicationPostgresTest {
             val receipt = ContentStoreJournal(db, store.tuple.target.server.schema).readOperation(operationId)
             receipt?.outcome shouldBe expected
         }
-        env.owner.query(
-            "SELECT status FROM site_operations WHERE workspace_id = ? AND operation_id = ?",
-            { rs, _ -> rs.getString("status") },
-            env.workspace,
-            operationId,
-        ).singleOrNull() shouldBe expected?.name
+        env.owner
+            .query(
+                "SELECT status FROM site_operations WHERE workspace_id = ? AND operation_id = ?",
+                { rs, _ -> rs.getString("status") },
+                env.workspace,
+                operationId,
+            ).singleOrNull() shouldBe expected?.name
     }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -1457,11 +1475,12 @@ class EditorialApplicationPostgresTest {
                 ),
         )
         try {
-            val failure = shouldThrow<DatapipelinesException> {
-                delayedPublish(draft.id) {
-                    env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+            val failure =
+                shouldThrow<DatapipelinesException> {
+                    delayedPublish(draft.id) {
+                        env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+                    }
                 }
-            }
             io.kotest.assertions.withClue(failure.stackTraceToString()) {
                 failure.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
             }
@@ -1492,9 +1511,10 @@ class EditorialApplicationPostgresTest {
         receipt.editRevision shouldBe 2L
         receipt.publishedRevision shouldBe 1L
         val moved = createDraft("lost-ack-moved")
-        val historical = delayedPublish(moved.id) {
-            peerB.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(moved.id, 2L))
-        }
+        val historical =
+            delayedPublish(moved.id) {
+                peerB.editorial.executeSession(author, env.workspace, siteId, "faq", RecordCommand.Withdraw(moved.id, 2L))
+            }
         historical.editRevision shouldBe 2L
         historical.publishedRevision shouldBe 1L
         val withdrawn = h.editorial.getOperator(author, env.workspace, siteId, "faq", moved.id)
@@ -1546,14 +1566,24 @@ class EditorialApplicationPostgresTest {
                     shouldThrow<DatapipelinesException> {
                         if (mapping) {
                             h.mapping.setMapping(
-                                env.workspace, siteId, "corrupt-proof", siteRev, pin, 1_000L,
+                                env.workspace,
+                                siteId,
+                                "corrupt-proof",
+                                siteRev,
+                                pin,
+                                1_000L,
                                 EditorMappingHooks(beforeMetadataLock = settleAndAlter),
                                 principal = h.mappingAdmin,
                             )
                         } else {
                             val cmd = RecordCommand.Create("corrupt-proof", pin, mapOf("question" to "Q", "answer" to "A"), "k-proof")
                             h.editorial.executeSession(
-                                author, env.workspace, siteId, "faq", cmd, deadlineMs = 1_000L,
+                                author,
+                                env.workspace,
+                                siteId,
+                                "faq",
+                                cmd,
+                                deadlineMs = 1_000L,
                                 hooks = EditorialHooks(afterReservationBeforeContentLock = settleAndAlter),
                             )
                         }
@@ -1631,7 +1661,14 @@ class EditorialApplicationPostgresTest {
             )
         shouldThrow<DatapipelinesException> {
             h.mapping.setMapping(
-                env.workspace, siteId, "post-dl-cancel", siteRev, activePin, 1_000L, cancelHooks, principal = h.mappingAdmin,
+                env.workspace,
+                siteId,
+                "post-dl-cancel",
+                siteRev,
+                activePin,
+                1_000L,
+                cancelHooks,
+                principal = h.mappingAdmin,
             )
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 

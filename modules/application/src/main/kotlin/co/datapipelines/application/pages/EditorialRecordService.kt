@@ -574,7 +574,10 @@ class EditorialRecordService(
             throw failure
         }
 
-    private fun tryPinForReplay(workspaceId: UUID, deadlineNanos: Long): co.datapipelines.pages.WorkspaceReadPin? =
+    private fun tryPinForReplay(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): co.datapipelines.pages.WorkspaceReadPin? =
         try {
             reads.pinAt(workspaceId, deadlineNanos)
         } catch (_: WitnessHeadChangedException) {
