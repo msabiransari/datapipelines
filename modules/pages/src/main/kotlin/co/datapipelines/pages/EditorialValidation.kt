@@ -10,22 +10,39 @@ import co.datapipelines.typesystem.body.StructuredBody
 import co.datapipelines.typesystem.body.StructuredBodyDecoder
 import co.datapipelines.typesystem.body.StructuredBodyDecoding
 import co.datapipelines.typesystem.body.StructuredBodyLimits
+import co.datapipelines.typesystem.body.StructuredBodyRefusalReason
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.UUID
 
 /**
  * Closed editorial body validation, canonical create-receipt digesting, and shape compatibility checks
  * (B 88–90, 133–135, 255, 359, 378; I 179, 305–307; P5 A1–A3).
  */
 object EditorialValidation {
+    /** Effective JSON container nesting ceiling shared by wire and programmatic submissions (= 64). */
+    val MAX_WIRE_NESTING_DEPTH: Int = minOf(RequestLimits.MAX_NESTING_DEPTH, StructuredBodyLimits.MAX_DEPTH)
+
     private val slugGrammar = Regex("^[a-z0-9]+(-[a-z0-9]+)*$")
+    private val createEnvelopeKeys = setOf("slug", "shape_version", "values")
+    private val replaceEnvelopeKeys = setOf("expected_revision", "slug", "shape_version", "values")
 
     /** B 255: 1..63 lowercase ASCII slug bytes with no escapes, percent-encoding or repeated hyphens. */
     fun validSlug(slug: String): Boolean =
         slug.length in 1..EditorialLimits.MAX_SLUG_LENGTH &&
             slugGrammar.matches(slug) &&
             SLUG.matches(slug)
+
+    /** Resolves a detail path for [slug] under [pathPrefix], returning null when shadowed by [literalPaths]. */
+    fun detailLinkOrNull(
+        slug: String,
+        pathPrefix: String,
+        literalPaths: Set<String>,
+    ): String? {
+        val path = if (pathPrefix == "/") "/$slug" else "${pathPrefix.trimEnd('/')}/$slug"
+        return if (path in literalPaths) null else path
+    }
 
     /** Counts UTF-8 input bytes incrementally before materializing; refuses excess with 413 `page.limit_exceeded`. */
     fun readBoundedBytes(
@@ -55,18 +72,121 @@ object EditorialValidation {
     fun decodeStrictJsonObject(
         rawBytes: ByteArray,
         maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
-    ): Map<String, Any?> {
-        if (rawBytes.size.toLong() > maxBytes) payloadTooLarge(maxBytes)
-        val limits = StructuredBodyLimits(maxBytes, minOf(RequestLimits.MAX_NESTING_DEPTH, StructuredBodyLimits.MAX_DEPTH))
-        return when (val decoded = StructuredBodyDecoder(limits).decode(rawBytes)) {
+    ): Map<String, Any?> = decodeStrictJsonObjectStream(rawBytes.inputStream(), maxBytes).first
+
+    /**
+     * Streams one raw UTF-8 JSON object incrementally via [StructuredBodyDecoder], counting raw bytes
+     * before materialization and refusing excess bytes with 413 `page.limit_exceeded` and invalid UTF-8,
+     * duplicate keys, trailing tokens, non-object roots, or excess depth (> 64) with 400 `content.invalid_record`.
+     */
+    fun decodeStrictJsonObjectStream(
+        input: InputStream,
+        maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+    ): Pair<Map<String, Any?>, Long> {
+        val counter = ByteCountingInputStream(input)
+        val limits = StructuredBodyLimits(maxBytes, MAX_WIRE_NESTING_DEPTH)
+        return when (val decoded = StructuredBodyDecoder(limits).decode(counter)) {
             is StructuredBodyDecoding.Decoded -> {
-                (decoded.body as? StructuredBody.ObjectRoot)?.members
-                    ?: invalidJson("Body must be one JSON object")
+                val members =
+                    (decoded.body as? StructuredBody.ObjectRoot)?.members
+                        ?: invalidJson("Body must be one JSON object")
+                members to counter.bytesRead
             }
 
-            else -> {
-                invalidJson("Body must be strict UTF-8 JSON without duplicate keys")
+            is StructuredBodyDecoding.Refused -> {
+                if (decoded.refusal.reason == StructuredBodyRefusalReason.TOO_MANY_BYTES) {
+                    payloadTooLarge(maxBytes)
+                }
+                invalidJson("Body refused: ${decoded.refusal.reason.wire}")
             }
+        }
+    }
+
+    /** Single-producer wire decoding for closed `Create` `{slug, shape_version, values}` envelopes. */
+    fun decodeCreateWire(
+        rawUtf8: InputStream,
+        idempotencyKey: String,
+        resolveShape: (String) -> RecordShapePin,
+        maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+    ): RecordCommand.Create {
+        val (root, byteCount) = decodeStrictJsonObjectStream(rawUtf8, maxBytes)
+        requireClosedEnvelopeKeys(root, createEnvelopeKeys)
+        val slug = root["slug"] as? String ?: invalidField("slug", "slug must be a string")
+        val shapeRef = root["shape_version"] as? String ?: invalidField("shape_version", "shape_version must be a string")
+        val values = extractValuesMap(root["values"])
+        return RecordCommand.Create(
+            slug = slug,
+            shapeVersion = resolveShape(shapeRef),
+            values = values,
+            idempotencyKey = idempotencyKey,
+            wireByteCount = byteCount,
+        )
+    }
+
+    /** Single-producer wire decoding for closed `Replace` `{expected_revision, slug, shape_version, values}` envelopes. */
+    fun decodeReplaceWire(
+        recordId: UUID,
+        rawUtf8: InputStream,
+        resolveShape: (String) -> RecordShapePin,
+        maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+    ): RecordCommand.Replace {
+        val (root, byteCount) = decodeStrictJsonObjectStream(rawUtf8, maxBytes)
+        requireClosedEnvelopeKeys(root, replaceEnvelopeKeys)
+        val expectedRev = extractExpectedRevision(root["expected_revision"])
+        val slug = root["slug"] as? String ?: invalidField("slug", "slug must be a string")
+        val shapeRef = root["shape_version"] as? String ?: invalidField("shape_version", "shape_version must be a string")
+        val values = extractValuesMap(root["values"])
+        return RecordCommand.Replace(
+            recordId = recordId,
+            expectedRevision = expectedRev,
+            slug = slug,
+            shapeVersion = resolveShape(shapeRef),
+            values = values,
+            wireByteCount = byteCount,
+        )
+    }
+
+    /**
+     * Enforces identical byte-ceiling (`maxBytes`) and container-depth (`64`) budgets on programmatic and wire
+     * `Create`/`Replace` commands before any reservation or database effect.
+     */
+    fun enforceCommandBounds(
+        command: RecordCommand,
+        maxBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+    ) {
+        val (wireBytes, envelope) =
+            when (command) {
+                is RecordCommand.Create -> {
+                    command.wireByteCount to
+                        linkedMapOf<String, Any?>(
+                            "shape_version" to "${command.shapeVersion.shapeName}@${command.shapeVersion.shapeVersion}",
+                            "slug" to command.slug,
+                            "values" to command.values,
+                        )
+                }
+
+                is RecordCommand.Replace -> {
+                    command.wireByteCount to
+                        linkedMapOf<String, Any?>(
+                            "expected_revision" to command.expectedRevision,
+                            "shape_version" to "${command.shapeVersion.shapeName}@${command.shapeVersion.shapeVersion}",
+                            "slug" to command.slug,
+                            "values" to command.values,
+                        )
+                }
+
+                else -> {
+                    return
+                }
+            }
+        if (wireBytes != null && wireBytes > maxBytes) payloadTooLarge(maxBytes)
+        val limits = StructuredBodyLimits(maxBytes, MAX_WIRE_NESTING_DEPTH)
+        val canonicalEstimate = boundedCanonicalByteEstimate(envelope, maxBytes)
+        if (canonicalEstimate > maxBytes) payloadTooLarge(maxBytes)
+        val structuralRefusal = limits.refusalOf(envelope)
+        if (structuralRefusal != null) {
+            if (structuralRefusal == StructuredBodyRefusalReason.TOO_MANY_BYTES) payloadTooLarge(maxBytes)
+            invalidJson("Submission refused: ${structuralRefusal.wire}")
         }
     }
 
@@ -237,8 +357,84 @@ object EditorialValidation {
     /** Compact UTF-8 byte length of a raw or projected row for binding byte budgets. */
     fun canonicalRowBytes(values: Map<String, PagesValue?>): Long = DemoChecker.canonicalBytes(values)
 
-    /** Compact UTF-8 byte length of raw JSONB payload text. */
-    fun rawJsonBytes(json: String): Long = json.toByteArray(Charsets.UTF_8).size.toLong()
+    /** Compact UTF-8 byte length of JSON payload text, stripping PostgreSQL `jsonb::text` separator spaces outside strings. */
+    fun rawJsonBytes(json: String): Long = compactJsonByteLength(json.toByteArray(Charsets.UTF_8))
+
+    /** Counts compact UTF-8 JSON bytes (excluding ASCII whitespace outside string literals). */
+    fun compactJsonByteLength(utf8: ByteArray): Long {
+        var count = 0L
+        var inString = false
+        var escaped = false
+        for (b in utf8) {
+            if (inString) {
+                count++
+                if (escaped) {
+                    escaped = false
+                } else if (b == '\\'.code.toByte()) {
+                    escaped = true
+                } else if (b == '"'.code.toByte()) {
+                    inString = false
+                }
+            } else if (!isJsonWhitespace(b)) {
+                count++
+                if (b == '"'.code.toByte()) inString = true
+            }
+        }
+        return count
+    }
+
+    internal fun isJsonWhitespace(b: Byte): Boolean =
+        b == ' '.code.toByte() || b == '\t'.code.toByte() || b == '\n'.code.toByte() || b == '\r'.code.toByte()
+
+    /** Verifies two shape field definitions preserve type and semantic meaning (display, scale, precision, choices). */
+    fun fieldMeaningCompatible(
+        existing: PagesField,
+        proposed: PagesField,
+    ): Boolean =
+        existing.type == proposed.type &&
+            existing.display == proposed.display &&
+            existing.displayScale == proposed.displayScale &&
+            existing.precision == proposed.precision &&
+            existing.scale == proposed.scale &&
+            existing.choices == proposed.choices
+
+    /**
+     * Checks working-preview field projection safety against the active mapping [activeShape], the target
+     * binding shape [targetShape], and optionally a working revision's original shape [revisionShape].
+     * Never exposes any column that is editor-only on [activeShape] or [revisionShape] unless promoted via an
+     * approved active mapping switch.
+     */
+    fun isWorkingPreviewCompatible(
+        activeShape: EditorialShape,
+        targetShape: EditorialShape,
+        selectedFields: List<String>,
+        revisionShape: EditorialShape? = null,
+    ): Boolean {
+        val targetPublic = targetShape.publicIds.toSet()
+        val activePublic = activeShape.publicIds.toSet()
+        if (!targetPublic.containsAll(selectedFields) || !activePublic.containsAll(selectedFields)) return false
+        val activeCompatible =
+            selectedFields.all { fieldId ->
+                val aField = activeShape.fieldMap[fieldId]
+                val tField = targetShape.fieldMap[fieldId]
+                aField != null && tField != null && fieldCompatibleForReader(aField, tField)
+            }
+        if (!activeCompatible) return false
+        if (revisionShape == null) return true
+        val revPublic = revisionShape.publicIds.toSet()
+        val revEditorOnly = revisionShape.editorIds.toSet() - revPublic
+        val switchedActive =
+            activeShape.pin.shapeId != revisionShape.pin.shapeId ||
+                activeShape.pin.shapeVersion != revisionShape.pin.shapeVersion
+        return selectedFields.all { fieldId ->
+            val wasEditorOnly = fieldId in revEditorOnly
+            val allowedBySwitch = !wasEditorOnly || (switchedActive && fieldId in activePublic)
+            val rField = revisionShape.fieldMap[fieldId]
+            val tField = targetShape.fieldMap.getValue(fieldId)
+            val typeOk = if (rField == null) tField.nullable else fieldCompatibleForReader(rField, tField)
+            allowedBySwitch && typeOk
+        }
+    }
 
     /**
      * Checks whether an existing revision (with [values] valid under [revisionShape]) is compatible with
@@ -260,7 +456,7 @@ object EditorialValidation {
         val structuralOk =
             targetFields.all { targetField ->
                 val orig = revisionShape.fieldMap[targetField.id]
-                if (orig == null) targetField.nullable else orig.type == targetField.type
+                if (orig == null) targetField.nullable else fieldMeaningCompatible(orig, targetField)
             }
         if (!structuralOk) return false
         val issues = mutableListOf<RecordIssue>()
@@ -271,22 +467,68 @@ object EditorialValidation {
     }
 
     /**
-     * Checks whether switching a site/type editor mapping to [proposed] is compatible with all [liveRevisions]
-     * and all [exposedReaders] (B 378, P5 A3). Added public fields not already approved by an exposed reader
-     * do not silently widen that reader; breaking changes or missing required fields refuse with false.
+     * Checks whether switching a site/type editor mapping from [previousShape] to [proposed] is compatible with
+     * [previousShape], all [liveRevisions], and all [exposedReaders], and whether any public-projection widening
+     * matches the exact [approvedAddedPublicFields] set (B 265, 378; P5 A3).
      */
+    @Suppress("LongParameterList")
     fun isMappingSwitchCompatible(
+        previousShape: EditorialShape?,
         proposed: EditorialShape,
         liveRevisions: List<Pair<LiveRecordRevision, EditorialShape>>,
         exposedReaders: List<ExposedReaderRequirement>,
         presentation: PagesPresentation,
+        approvedAddedPublicFields: Set<String> = emptySet(),
     ): Boolean {
+        val previousOk = previousShape == null || previousShapeCompatibleWithProposed(previousShape, proposed)
+        val wideningOk = publicWideningApproved(previousShape, proposed, liveRevisions, approvedAddedPublicFields)
         val readersOk = exposedReaders.all { readerCompatibleWithShape(proposed, it) }
         val revisionsOk =
             liveRevisions.all { (rev, revShape) ->
                 revisionCompatibleWithSwitch(rev, revShape, proposed, exposedReaders, presentation)
             }
-        return readersOk && revisionsOk
+        return previousOk && wideningOk && readersOk && revisionsOk
+    }
+
+    /** Backwards-compatible overload when there is no prior mapping (e.g., pure domain unit checks). */
+    fun isMappingSwitchCompatible(
+        proposed: EditorialShape,
+        liveRevisions: List<Pair<LiveRecordRevision, EditorialShape>>,
+        exposedReaders: List<ExposedReaderRequirement>,
+        presentation: PagesPresentation,
+    ): Boolean = isMappingSwitchCompatible(null, proposed, liveRevisions, exposedReaders, presentation, emptySet())
+
+    private fun previousShapeCompatibleWithProposed(
+        previous: EditorialShape,
+        proposed: EditorialShape,
+    ): Boolean {
+        val proposedPublic = proposed.publicIds.toSet()
+        if (!proposedPublic.containsAll(previous.publicIds)) return false
+        return previous.fields.all { prevField ->
+            val nextField = proposed.fieldMap[prevField.id]
+            if (prevField.id in previous.publicIds) {
+                nextField != null && fieldCompatibleForReader(nextField, prevField)
+            } else {
+                nextField == null || fieldMeaningCompatible(prevField, nextField)
+            }
+        }
+    }
+
+    private fun publicWideningApproved(
+        previous: EditorialShape?,
+        proposed: EditorialShape,
+        liveRevisions: List<Pair<LiveRecordRevision, EditorialShape>>,
+        approvedAddedPublicFields: Set<String>,
+    ): Boolean {
+        val proposedPublic = proposed.publicIds.toSet()
+        val baselinePublic =
+            when {
+                previous != null -> previous.publicIds.toSet()
+                liveRevisions.isNotEmpty() -> liveRevisions.map { it.second.publicIds.toSet() }.reduce { a, b -> a intersect b }
+                else -> proposedPublic
+            }
+        val addedPublic = proposedPublic - baselinePublic
+        return approvedAddedPublicFields == addedPublic
     }
 
     private fun readerCompatibleWithShape(
@@ -342,7 +584,7 @@ object EditorialValidation {
         proposed: PagesField,
         reader: PagesField,
     ): Boolean {
-        if (proposed.type != reader.type) return false
+        if (!fieldMeaningCompatible(reader, proposed)) return false
         if (proposed.nullable && !reader.nullable) return false
         return true
     }
@@ -410,6 +652,97 @@ object EditorialValidation {
         }
     }
 
+    private fun requireClosedEnvelopeKeys(
+        root: Map<String, Any?>,
+        allowed: Set<String>,
+    ) {
+        val unknown = root.keys - allowed
+        if (unknown.isNotEmpty()) invalidField(unknown.first(), "Unknown top-level key '${unknown.first()}'")
+        val missing = allowed - root.keys
+        if (missing.isNotEmpty()) invalidField(missing.first(), "Missing required top-level key '${missing.first()}'")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun extractValuesMap(raw: Any?): Map<String, Any?> {
+        val map = raw as? Map<*, *> ?: invalidField("/values", "values must be a JSON object")
+        val out = LinkedHashMap<String, Any?>(map.size)
+        map.forEach { (k, v) ->
+            val key = k as? String ?: invalidField("/values", "values keys must be strings")
+            out[key] = v
+        }
+        return out
+    }
+
+    private fun extractExpectedRevision(raw: Any?): Long {
+        val value =
+            when (raw) {
+                is Long -> raw
+                is Int -> raw.toLong()
+                else -> invalidField("expected_revision", "expected_revision must be a positive integer")
+            }
+        if (value <= 0L) invalidField("expected_revision", "expected_revision must be positive")
+        return value
+    }
+
+    private fun boundedCanonicalByteEstimate(
+        root: Any?,
+        limit: Long,
+    ): Long {
+        val stack = ArrayDeque<Any?>()
+        stack.addLast(root)
+        var bytes = 0L
+        while (stack.isNotEmpty()) {
+            when (val cur = stack.removeLast()) {
+                is Map<*, *> -> {
+                    bytes += 2L
+                    cur.forEach { (k, v) ->
+                        bytes += (k as? String)?.toByteArray(Charsets.UTF_8)?.size?.toLong()?.plus(3L) ?: 3L
+                        if (bytes > limit) return bytes
+                        stack.addLast(v)
+                    }
+                }
+
+                is List<*> -> {
+                    bytes += 2L
+                    cur.forEach { stack.addLast(it) }
+                }
+
+                is String -> {
+                    bytes += cur.toByteArray(Charsets.UTF_8).size.toLong() + 2L
+                }
+
+                else -> {
+                    bytes += 1L
+                }
+            }
+            if (bytes > limit) return bytes
+        }
+        return bytes
+    }
+
+    private class ByteCountingInputStream(
+        private val delegate: InputStream,
+    ) : InputStream() {
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0) bytesRead++
+            return b
+        }
+
+        override fun read(
+            b: ByteArray,
+            off: Int,
+            len: Int,
+        ): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) bytesRead += n.toLong()
+            return n
+        }
+    }
+
     private fun payloadTooLarge(maxBytes: Long): Nothing =
         throw DatapipelinesException(
             PagesErrorCodes.PAGE_LIMIT_EXCEEDED,
@@ -419,6 +752,11 @@ object EditorialValidation {
 
     private fun invalidJson(message: String): Nothing =
         throw EditorialValidationException(listOf(RecordIssue("", PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
+
+    private fun invalidField(
+        path: String,
+        message: String,
+    ): Nothing = throw EditorialValidationException(listOf(RecordIssue(path, PagesErrorCodes.CONTENT_INVALID_RECORD, message)))
 
     private fun bindingInvalid(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, message)
 

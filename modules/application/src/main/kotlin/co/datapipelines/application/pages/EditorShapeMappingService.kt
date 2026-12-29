@@ -1,11 +1,13 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.EditorialShape
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.ExposedReaderRequirement
 import co.datapipelines.pages.LiveRecordRevision
@@ -42,6 +44,7 @@ data class EditorMappingHooks(
     val beforeMetadataLock: (WorkspaceReservation) -> Unit = {},
     val afterMetadataCommit: (WorkspaceReservation) -> Unit = {},
     val afterContentCommit: (WorkspaceReservation) -> Unit = {},
+    val afterWitnessReady: (WorkspaceReservation) -> Unit = {},
 ) {
     companion object {
         val NONE = EditorMappingHooks()
@@ -51,11 +54,12 @@ data class EditorMappingHooks(
 /**
  * Keyed `site_editor_shapes` writer (B 255, 265, 378, 519; P5 P-3 & A3).
  *
- * Serializes with record writes through the exclusive [WorkspaceContinuity] reservation. Releases all metadata
- * connections before witness or content calls, inspects live working/published revisions under the reservation,
- * then commits or rolls back under the metadata marker lock (`site_continuity FOR UPDATE`).
+ * Serializes with record writes through the exclusive [WorkspaceContinuity] reservation, requires an interactive
+ * human actor, verifies field types/nullability/meaning and explicit approval of any added public fields against
+ * both the previous mapping and live revisions plus exposed readers, releases all metadata connections before
+ * witness or content calls, and enforces remaining monotonic lock/statement deadlines.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class EditorShapeMappingService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
@@ -64,12 +68,16 @@ class EditorShapeMappingService(
     private val contentStores: SiteContentStoreService?,
     private val presentation: PagesPresentation,
     private val defaultDeadlineMs: Long = DEFAULT_DEADLINE_MS,
-) {
+    override val protocolVersion: Int = 1,
+) : PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.EDITOR_SHAPE_MAPPING
+
     private val metadataRepo = EditorialMetadataQueries(jdbc, presentation)
 
     /**
      * Sets or removes (`shapePin == null`) the keyed editor shape mapping for `(siteId, recordType)`.
-     * Returns the committed `sites.revision` from the settled metadata receipt.
+     * Requires an interactive human actor and exact [approvedAddedPublicFields] naming any newly added
+     * public fields relative to the prior mapping/live revisions. Returns the committed `sites.revision`.
      */
     @Suppress("LongParameterList")
     fun setMapping(
@@ -81,145 +89,189 @@ class EditorShapeMappingService(
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorMappingHooks = EditorMappingHooks.NONE,
         operationId: UUID = UUID.randomUUID(),
+        approvedAddedPublicFields: Set<String> = emptySet(),
+        interactiveHuman: Boolean = true,
     ): Long {
         outside()
+        if (!interactiveHuman) {
+            throw DatapipelinesException(
+                EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
+                "Editor shape mapping changes require an interactive human actor",
+            )
+        }
         if (!SiteNames.valid(recordType)) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Invalid record type '$recordType'")
         }
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
-        return executeWithRepin(workspaceId, siteId, recordType, expectedSiteRevision, shapePin, deadlineNanos, hooks, operationId)
-    }
-
-    @Suppress("LongParameterList")
-    private fun executeWithRepin(
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
-        expectedSiteRevision: Long,
-        shapePin: RecordShapePin?,
-        deadlineNanos: Long,
-        hooks: EditorMappingHooks,
-        operationId: UUID,
-    ): Long {
-        val scope = ContinuityScope(continuity.installation, workspaceId)
-        while (true) {
-            val before = waitForReady(scope, deadlineNanos, hooks)
-            val plan = planMapping(workspaceId, siteId, recordType, expectedSiteRevision, shapePin)
-            if (plan.noOp) return expectedSiteRevision
-            val reservation = tryReserve(before, operationId, deadlineNanos, hooks) ?: continue
-            return applyUnderReservation(
-                reservation,
+        val request =
+            MappingRequest(
                 workspaceId,
                 siteId,
                 recordType,
                 expectedSiteRevision,
-                plan,
+                shapePin,
+                approvedAddedPublicFields,
+                deadlineMs,
                 deadlineNanos,
                 hooks,
+                operationId,
             )
+        return executeWithRepin(request)
+    }
+
+    private data class MappingRequest(
+        val workspaceId: UUID,
+        val siteId: UUID,
+        val recordType: String,
+        val expectedSiteRevision: Long,
+        val shapePin: RecordShapePin?,
+        val approvedAddedPublicFields: Set<String>,
+        val originalDeadlineMs: Long,
+        val deadlineNanos: Long,
+        val hooks: EditorMappingHooks,
+        val operationId: UUID,
+    )
+
+    private fun executeWithRepin(req: MappingRequest): Long {
+        val scope = ContinuityScope(continuity.installation, req.workspaceId)
+        while (true) {
+            val before = waitForReady(scope, req.deadlineNanos, req.hooks)
+            val plan = planMapping(req)
+            if (plan.noOp) return req.expectedSiteRevision
+            val reservation = tryReserve(before, req.operationId, req.deadlineNanos, req.hooks) ?: continue
+            return applyUnderReservation(reservation, req)
         }
     }
 
     private data class MappingPlan(
+        val previousShape: EditorialShape?,
         val proposed: EditorialShape?,
         val exposedReaders: List<ExposedReaderRequirement>,
         val noOp: Boolean,
     )
 
     private fun planMapping(
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
-        expectedSiteRevision: Long,
-        shapePin: RecordShapePin?,
-    ): MappingPlan =
-        local { db ->
-            val currentRev = metadataRepo.readSiteRevision(db, workspaceId, siteId)
-            if (currentRev != expectedSiteRevision) {
+        req: MappingRequest,
+        deadlineNanos: Long? = null,
+    ): MappingPlan {
+        val work: (Connection) -> MappingPlan = { db ->
+            val currentRev = metadataRepo.readSiteRevision(db, req.workspaceId, req.siteId)
+            if (currentRev != req.expectedSiteRevision) {
                 throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
             }
-            val currentPin = metadataRepo.readEditorShapePin(db, workspaceId, siteId, recordType)
-            if (shapePin == null && currentPin == null) {
-                return@local MappingPlan(null, emptyList(), noOp = true)
+            val currentPin = metadataRepo.readEditorShapePin(db, req.workspaceId, req.siteId, req.recordType)
+            val isNoOp =
+                (req.shapePin == null && currentPin == null) ||
+                    (req.shapePin != null && currentPin == (req.shapePin.shapeId to req.shapePin.shapeVersion))
+            if (isNoOp) {
+                MappingPlan(null, null, emptyList(), noOp = true)
+            } else {
+                val previous = currentPin?.let { (id, ver) -> metadataRepo.loadShape(db, req.workspaceId, id, ver) }
+                val proposed = req.shapePin?.let { loadReleasedShape(db, req.workspaceId, it) }
+                val readers = metadataRepo.loadExposedReaders(db, req.workspaceId, req.siteId, req.recordType)
+                MappingPlan(previous, proposed, readers, noOp = false)
             }
-            val samePin =
-                shapePin != null &&
-                    currentPin != null &&
-                    currentPin == (shapePin.shapeId to shapePin.shapeVersion)
-            if (samePin) {
-                return@local MappingPlan(null, emptyList(), noOp = true)
-            }
-            val proposed = shapePin?.let { loadReleasedShape(db, workspaceId, it) }
-            val readers = metadataRepo.loadExposedReaders(db, workspaceId, siteId, recordType)
-            MappingPlan(proposed, readers, noOp = false)
         }
+        return if (deadlineNanos == null) local(work) else localBounded(deadlineNanos, work)
+    }
 
-    @Suppress("LongParameterList")
     private fun applyUnderReservation(
         reservation: WorkspaceReservation,
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
-        expectedSiteRevision: Long,
-        plan: MappingPlan,
-        deadlineNanos: Long,
-        hooks: EditorMappingHooks,
+        req: MappingRequest,
     ): Long {
         val scope = reservation.target.metadata.scope
-        val valid =
+        val authoritativePlan =
             try {
-                verifyLiveRevisionsCompatible(reservation, workspaceId, siteId, recordType, plan, deadlineNanos)
-                true
+                val freshPlan = planMapping(req, req.deadlineNanos)
+                if (freshPlan.noOp) {
+                    cancelMappingReservation(reservation, req.deadlineNanos, req.hooks)
+                    return req.expectedSiteRevision
+                }
+                verifyMappingCompatibleUnderReservation(reservation, req, freshPlan)
+                freshPlan
             } catch (refusal: DatapipelinesException) {
-                cancelMappingReservation(reservation)
+                if (refusal.code != PagesErrorCodes.PAGE_UNAVAILABLE) {
+                    cancelMappingReservation(reservation, req.deadlineNanos, req.hooks)
+                }
                 throw refusal
             }
-        check(valid)
-        hooks.afterContentInspection(reservation)
-        hooks.beforeMetadataLock(reservation)
-        val control = continuity.observe(scope)
+        req.hooks.afterContentInspection(reservation)
+        req.hooks.beforeMetadataLock(reservation)
+        val preSettled = checkPreSettledAfterDeadline(reservation, req)
+        if (preSettled != null) return preSettled
+        val control = observeStable(scope)
         val metaReceipt =
             try {
-                commitMetadataMapping(reservation, control, workspaceId, siteId, recordType, expectedSiteRevision, plan)
+                commitMetadataMapping(reservation, control, req, authoritativePlan)
             } catch (refusal: DatapipelinesException) {
-                cancelMappingReservation(reservation)
+                if (refusal.code != PagesErrorCodes.PAGE_UNAVAILABLE) {
+                    cancelMappingReservation(reservation, req.deadlineNanos, req.hooks)
+                }
                 throw refusal
             }
         if (metaReceipt.outcome == OperationOutcome.CANCELLED) {
-            settlePeerAndWitness(reservation, metaReceipt, hooks)
+            settlePeerAndWitness(reservation, metaReceipt, req.deadlineNanos, req.hooks)
             mappingConflict("Editor shape mapping reservation was cancelled")
         }
-        hooks.afterMetadataCommit(reservation)
-        settlePeerAndWitness(reservation, metaReceipt, hooks)
+        req.hooks.afterMetadataCommit(reservation)
+        settlePeerAndWitness(reservation, metaReceipt, req.deadlineNanos, req.hooks)
         return checkNotNull(metaReceipt.resultingSiteRevision)
     }
 
-    private fun verifyLiveRevisionsCompatible(
+    @Suppress("TooGenericExceptionCaught")
+    private fun verifyMappingCompatibleUnderReservation(
         reservation: WorkspaceReservation,
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
+        req: MappingRequest,
         plan: MappingPlan,
-        deadlineNanos: Long,
     ) {
-        val contentStore =
-            reservation.predecessor.markers.content
-                ?.store ?: return
-        val stores = contentStores ?: unavailable()
-        val binding = stores.activeBinding(workspaceId)?.takeIf { it.bindingId == contentStore.bindingId } ?: unavailable()
-        val remainingMs = remainingMs(deadlineNanos)
-        val liveRevisions: List<LiveRecordRevision> =
-            stores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs) { db ->
-                EditorialRecordRepository(db, binding.schemaName).listLiveRevisionsForType(siteId, recordType)
-            }
+        val liveRevisions = readLiveRevisionsForReservation(reservation, req)
         if (plan.proposed == null) {
-            if (liveRevisions.isNotEmpty()) mappingConflict("Cannot remove editor mapping while live records exist")
+            if (liveRevisions.isNotEmpty() || plan.exposedReaders.isNotEmpty()) {
+                mappingConflict("Cannot remove editor mapping while live records or dependent readers exist")
+            }
             return
         }
-        val shapesByPin = loadShapesForRevisions(workspaceId, liveRevisions)
+        val shapesByPin = loadShapesForRevisions(req.workspaceId, liveRevisions)
         val pairs = liveRevisions.map { rev -> rev to shapesByPin.getValue(rev.shapeId to rev.shapeVersion) }
-        val ok = EditorialValidation.isMappingSwitchCompatible(plan.proposed, pairs, plan.exposedReaders, presentation)
-        if (!ok) mappingConflict("Proposed editor shape is incompatible with live revisions or exposed readers")
+        val ok =
+            EditorialValidation.isMappingSwitchCompatible(
+                previousShape = plan.previousShape,
+                proposed = plan.proposed,
+                liveRevisions = pairs,
+                exposedReaders = plan.exposedReaders,
+                presentation = presentation,
+                approvedAddedPublicFields = req.approvedAddedPublicFields,
+            )
+        if (!ok) mappingConflict("Proposed editor shape is incompatible or widens public fields without explicit approval")
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun readLiveRevisionsForReservation(
+        reservation: WorkspaceReservation,
+        req: MappingRequest,
+    ): List<LiveRecordRevision> {
+        val contentStore = reservation.predecessor.markers.content?.store ?: return emptyList()
+        val stores = contentStores ?: unavailable()
+        val binding = stores.activeBinding(req.workspaceId)?.takeIf { it.bindingId == contentStore.bindingId } ?: unavailable()
+        val leftMs = remainingMs(req.deadlineNanos)
+        return try {
+            stores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, leftMs) { db ->
+                val prevAuto = db.autoCommit
+                db.autoCommit = false
+                try {
+                    EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(req.deadlineNanos))
+                    val rows = EditorialRecordRepository(db, binding.schemaName).listLiveRevisionsForType(req.siteId, req.recordType)
+                    db.rollback()
+                    rows
+                } finally {
+                    runCatching { db.rollback() }
+                    runCatching { db.autoCommit = prevAuto }
+                }
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
+        }
     }
 
     private fun loadShapesForRevisions(
@@ -231,32 +283,115 @@ class EditorShapeMappingService(
         return local { db -> unique.associateWith { (id, ver) -> metadataRepo.loadShape(db, workspaceId, id, ver) } }
     }
 
-    @Suppress("LongParameterList")
     private fun commitMetadataMapping(
         reservation: WorkspaceReservation,
         control: WorkspacePrefix,
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
-        expectedSiteRevision: Long,
+        req: MappingRequest,
         plan: MappingPlan,
-    ) = local { db ->
-        val currentRev = metadataRepo.lockSiteRevision(db, workspaceId, siteId)
-        if (currentRev != expectedSiteRevision) {
+    ) = localBounded(req.deadlineNanos) { db ->
+        val currentRev = metadataRepo.lockSiteRevision(db, req.workspaceId, req.siteId)
+        if (currentRev != req.expectedSiteRevision) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
         }
+        val lockedPin = metadataRepo.readEditorShapePin(db, req.workspaceId, req.siteId, req.recordType)
+        val expectedPin = plan.previousShape?.pin?.let { it.shapeId to it.shapeVersion }
+        if (lockedPin != expectedPin) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Editor shape mapping changed under reservation")
+        }
+        val lockedReaders = metadataRepo.loadExposedReaders(db, req.workspaceId, req.siteId, req.recordType)
+        if (lockedReaders != plan.exposedReaders) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Exposed readers changed under reservation")
+        }
         WorkspaceJournal(db).write(reservation, control.deployment.fence) {
-            writeEditorShapeRow(db, workspaceId, siteId, recordType, plan.proposed?.pin)
-            val nextRev = expectedSiteRevision + 1L
+            writeEditorShapeRow(db, req.workspaceId, req.siteId, req.recordType, plan.proposed?.pin)
+            val nextRev = req.expectedSiteRevision + 1L
             db.prepareStatement("UPDATE sites SET revision = ? WHERE workspace_id = ? AND id = ?").use { st ->
                 var i = 1
                 st.setLong(i++, nextRev)
-                st.setObject(i++, workspaceId)
-                st.setObject(i, siteId)
+                st.setObject(i++, req.workspaceId)
+                st.setObject(i, req.siteId)
                 check(st.executeUpdate() == 1)
             }
             nextRev
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun checkPreSettledAfterDeadline(
+        reservation: WorkspaceReservation,
+        req: MappingRequest,
+    ): Long? {
+        if (TimeUnit.NANOSECONDS.toMillis(req.deadlineNanos - System.nanoTime()) > 0L) return null
+        val scope = reservation.target.metadata.scope
+        val observed = observeStable(scope)
+        if (observed.state == WorkspacePrefix.State.HELD) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace admission held")
+        }
+        if (observed.state == WorkspacePrefix.State.PENDING && observed.pending == reservation) {
+            unavailable()
+        }
+        val witnessed = observed.settledOutcome(reservation) ?: unavailable()
+        val probeBudgetMs = minOf(POST_DEADLINE_PROBE_MS, req.originalDeadlineMs.coerceAtLeast(1L))
+        val probeDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeBudgetMs)
+        val metaReceipt =
+            try {
+                localBounded(probeDeadline) { db ->
+                    listOfNotNull(WorkspaceJournal(db).readback(scope, reservation.operationId))
+                }.singleOrNull()
+            } catch (_: Exception) {
+                null
+            } ?: unavailable()
+        val contentOutcome = probePeerContentOutcome(reservation, req.workspaceId, probeDeadline)
+        return evaluateMappingPostDeadline(reservation, witnessed, metaReceipt, contentOutcome)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun probePeerContentOutcome(
+        reservation: WorkspaceReservation,
+        workspaceId: UUID,
+        probeDeadline: Long,
+    ): OperationOutcome? {
+        val priorStore = reservation.predecessor.markers.content?.store ?: return null
+        val stores = contentStores ?: unavailable()
+        val binding = stores.activeBinding(workspaceId)?.takeIf { it.bindingId == priorStore.bindingId } ?: unavailable()
+        return try {
+            stores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(probeDeadline)) { db ->
+                val prevAuto = db.autoCommit
+                db.autoCommit = false
+                try {
+                    EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(probeDeadline))
+                    val op = ContentStoreJournal(db, binding.schemaName).readOperation(reservation.operationId)
+                    db.rollback()
+                    op?.takeIf { it.reservedSequence == reservation.target.metadata.committedSequence }?.outcome
+                } finally {
+                    runCatching { db.rollback() }
+                    runCatching { db.autoCommit = prevAuto }
+                }
+            } ?: unavailable()
+        } catch (_: Exception) {
+            unavailable()
+        }
+    }
+
+    private fun evaluateMappingPostDeadline(
+        reservation: WorkspaceReservation,
+        witnessed: OperationOutcome,
+        metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
+        contentOutcome: OperationOutcome?,
+    ): Long {
+        val boundOk = contentOutcome == null || contentOutcome == witnessed
+        val seqOk = metaReceipt.metadata.committedSequence == reservation.target.metadata.committedSequence
+        if (!boundOk || !seqOk) unavailable()
+        if (witnessed == OperationOutcome.CANCELLED && metaReceipt.outcome == OperationOutcome.CANCELLED) {
+            mappingConflict("Editor shape mapping reservation was cancelled")
+        }
+        if (witnessed == OperationOutcome.COMMITTED &&
+            metaReceipt.outcome == OperationOutcome.COMMITTED &&
+            metaReceipt.metadata == reservation.target.metadata
+        ) {
+            return checkNotNull(metaReceipt.resultingSiteRevision)
+        }
+        unavailable()
     }
 
     private fun writeEditorShapeRow(
@@ -298,6 +433,7 @@ class EditorShapeMappingService(
     private fun settlePeerAndWitness(
         reservation: WorkspaceReservation,
         metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
+        deadlineNanos: Long,
         hooks: EditorMappingHooks,
     ) {
         val settledContent =
@@ -308,17 +444,23 @@ class EditorShapeMappingService(
                 reservation.target.content
             }
         if (settledContent != null) {
-            checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
+            checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome, deadlineNanos)
             hooks.afterContentCommit(reservation)
         }
         settleIfPending(reservation, metaReceipt, settledContent)
+        hooks.afterWitnessReady(reservation)
     }
 
-    private fun cancelMappingReservation(reservation: WorkspaceReservation) {
+    private fun cancelMappingReservation(
+        reservation: WorkspaceReservation,
+        deadlineNanos: Long,
+        hooks: EditorMappingHooks,
+    ) {
         val scope = reservation.target.metadata.scope
         val control = observeStable(scope)
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
-        val metaReceipt = local { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
+        val metaReceipt = localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
+        hooks.afterMetadataCommit(reservation)
         val settledContent =
             if (metaReceipt.outcome == OperationOutcome.CANCELLED) {
                 reservation.predecessor.markers.content
@@ -327,9 +469,11 @@ class EditorShapeMappingService(
                 reservation.target.content
             }
         if (settledContent != null) {
-            checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome)
+            checkNotNull(contentStores).asPeerSettlement().settlePeer(reservation, metaReceipt.outcome, deadlineNanos)
+            hooks.afterContentCommit(reservation)
         }
         settleIfPending(reservation, metaReceipt, settledContent)
+        hooks.afterWitnessReady(reservation)
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -472,6 +616,21 @@ class EditorShapeMappingService(
 
     private fun unavailable(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
 
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T =
+        try {
+            local { db ->
+                EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingMs(deadlineNanos))
+                work(db)
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
+        }
+
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
 
@@ -499,6 +658,7 @@ class EditorShapeMappingService(
 
     companion object {
         private const val DEFAULT_DEADLINE_MS = 3_000L
+        private const val POST_DEADLINE_PROBE_MS = 250L
         private const val POLL_MS = 10L
         private const val WITNESS_RETRY_ATTEMPTS = 5
     }

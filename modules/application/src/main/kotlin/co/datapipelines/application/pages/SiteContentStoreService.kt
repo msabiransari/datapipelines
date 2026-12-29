@@ -9,6 +9,7 @@ import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContentStoreUnavailableException
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.EditorialRecordRepository
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
@@ -48,7 +49,9 @@ class SiteContentStoreService(
     private val credentials: ContentStoreCredentials,
     private val pools: PagesContentStorePools,
     private val registryReader: () -> EnrollmentRecord,
-) {
+    override val protocolVersion: Int = 1,
+) : PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.SITE_CONTENT_STORE
     private val repo = SiteContentStoreRepository(jdbc)
     private val everAttached =
         java.util.concurrent.ConcurrentHashMap
@@ -79,9 +82,9 @@ class SiteContentStoreService(
             pools.asMarkerProbe().readMarker(scope, bindingId)
         }
 
-    /** Peer-marker settlement callback for metadata-owned bound writes (P5 P-10b). */
+    /** Peer-marker settlement callback for metadata-owned bound writes (P5 P-10b, bounded lock/statement timeout). */
     fun asPeerSettlement(): BoundPeerSettlement =
-        BoundPeerSettlement { reservation, outcome ->
+        BoundPeerSettlement { reservation, outcome, deadlineNanos ->
             val scope = reservation.target.metadata.scope
             val priorStore =
                 reservation.predecessor.markers.content
@@ -91,7 +94,13 @@ class SiteContentStoreService(
                 repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == bindingId }
                     ?: throw ContentStoreUnavailableException("Bound content store missing for peer settlement")
             ensurePoolAttached(binding)
-            withContentTx(binding.bindingId) { db ->
+            val effectiveDeadline =
+                if (deadlineNanos == Long.MAX_VALUE) {
+                    System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(pools.defaultDeadlineMs)
+                } else {
+                    deadlineNanos
+                }
+            withBoundedContentTx(binding.bindingId, effectiveDeadline) { db ->
                 ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, outcome)
             }
         }
@@ -419,14 +428,18 @@ class SiteContentStoreService(
     }
 
     /**
-     * Recovers a pending bound-store reservation by competing on the owning content marker lock first,
-     * finishing metadata, and settling ready. Optional [afterContentCommit] supports restart tests (B 519).
+     * Recovers a pending bound-store reservation by competing on the owning content marker lock first
+     * with bounded transaction-local PostgreSQL lock/statement deadlines, finishing metadata, and settling ready.
+     * Optional [afterContentCommit] supports restart tests (B 519).
      */
     fun recoverBound(
         reservation: WorkspaceReservation,
         afterContentCommit: (() -> Unit)? = null,
+        deadlineMs: Long = pools.defaultDeadlineMs,
     ): ContentOperationReceipt {
         outside()
+        val deadlineNanos =
+            System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
         val scope = reservation.target.metadata.scope
         val storeParticipant =
             reservation.target.content?.store
@@ -439,12 +452,12 @@ class SiteContentStoreService(
         ensurePoolAttached(binding)
         val control = continuity.observe(scope)
         val contentReceipt =
-            withContentTx(binding.bindingId) { db ->
+            withBoundedContentTx(binding.bindingId, deadlineNanos) { db ->
                 ContentStoreJournal(db, binding.schemaName).recover(reservation)
             }
         afterContentCommit?.invoke()
         val metaReceipt =
-            local { db ->
+            localBounded(deadlineNanos) { db ->
                 if (contentReceipt.outcome == OperationOutcome.COMMITTED) {
                     WorkspaceJournal(db).write(reservation, control.deployment.fence) { null }
                 } else {
@@ -624,6 +637,59 @@ class SiteContentStoreService(
                 it.target.systemIdentifier == binding.databaseIdentity &&
                 it.target.server.schema == binding.schemaName
         } ?: throw ContentStoreUnavailableException("Active content store reservation missing")
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T> withBoundedContentTx(
+        bindingId: UUID,
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T {
+        val checkoutMs = remainingDeadlineMs(deadlineNanos)
+        return try {
+            pools.withConnection(bindingId, StoreRole.WRITER, checkoutMs) { db ->
+                db.autoCommit = false
+                var committed = false
+                try {
+                    EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingDeadlineMs(deadlineNanos))
+                    val result = work(db)
+                    db.commit()
+                    committed = true
+                    result
+                } finally {
+                    if (!committed) runCatching { db.rollback() }
+                    db.autoCommit = true
+                }
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Content store lock or statement deadline exceeded")
+            }
+            throw failure
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T =
+        try {
+            local { db ->
+                EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingDeadlineMs(deadlineNanos))
+                work(db)
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Metadata lock or statement deadline exceeded")
+            }
+            throw failure
+        }
+
+    private fun remainingDeadlineMs(deadlineNanos: Long): Long {
+        val left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+        if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Recovery deadline exceeded")
+        return left
+    }
 
     private fun <T> withContentTx(
         bindingId: UUID,

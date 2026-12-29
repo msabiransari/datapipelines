@@ -156,18 +156,28 @@ class RecordService(
         )
     }
 
-    /** Reads non-archived working revisions for preview on the writer pool, projecting only public fields. */
+    /** Reads non-archived working revisions for preview on the writer pool, projecting only trusted public fields. */
+    @Suppress("LongParameterList")
     fun readWorkingPreview(
         actor: ScopedActor,
         db: Connection,
         schema: String,
         query: RecordBindingQuery,
         presentation: PagesPresentation,
+        activeShape: EditorialShape = query.shape,
+        shapeLoader: ((UUID, Int) -> EditorialShape)? = null,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
         requireCapability(actor, EditorialCapability.READ)
         require(actor.siteId == query.siteId && actor.recordType == query.recordType)
         counters.workingReads.incrementAndGet()
-        return EditorialBindingReader(db, schema).readWorkingBindingRows(query, presentation)
+        return EditorialBindingReader(db, schema).readWorkingBindingRows(
+            query,
+            presentation,
+            activeShape,
+            shapeLoader,
+            deadlineNanos,
+        )
     }
 
     /** Reads published records through P4's restricted `published_content_view` on the reader pool. */
@@ -176,9 +186,10 @@ class RecordService(
         schema: String,
         query: RecordBindingQuery,
         presentation: PagesPresentation,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
         counters.publishedReads.incrementAndGet()
-        return EditorialBindingReader(db, schema).readPublishedBindingRows(query, presentation)
+        return EditorialBindingReader(db, schema).readPublishedBindingRows(query, presentation, deadlineNanos)
     }
 
     /** Enumerates published detail URLs through P4's restricted `published_content_view`. */

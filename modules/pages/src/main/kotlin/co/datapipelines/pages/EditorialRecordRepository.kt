@@ -88,6 +88,33 @@ class EditorialRecordRepository(
         }
     }
 
+    /** Checks whether [recordId] exists in `(siteId, recordType)` on a read-only snapshot (visibility before mapping). */
+    fun recordExists(
+        siteId: UUID,
+        recordType: String,
+        recordId: UUID,
+    ): Boolean {
+        val sql = "SELECT 1 FROM $recordsTable WHERE id = ? AND site_id = ? AND record_type = ? LIMIT 1"
+        return db.prepareStatement(sql).use { st ->
+            var i = 1
+            st.setObject(i++, recordId)
+            st.setObject(i++, siteId)
+            st.setString(i, recordType)
+            st.executeQuery().use { it.next() }
+        }
+    }
+
+    /** Reads the current persisted `published_revision` for [recordId] (used for lost-ack post-deadline confirmation). */
+    fun readPublishedRevision(recordId: UUID): Long? {
+        val sql = "SELECT published_revision FROM $recordsTable WHERE id = ?"
+        return db.prepareStatement(sql).use { st ->
+            st.setObject(1, recordId)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) null else rs.getObject("published_revision", Long::class.javaObjectType)
+            }
+        }
+    }
+
     /** Locks a single record row FOR UPDATE scoped to `(siteId, recordType)`. */
     fun lockRecord(
         siteId: UUID,

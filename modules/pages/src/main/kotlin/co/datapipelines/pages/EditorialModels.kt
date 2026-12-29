@@ -126,12 +126,29 @@ sealed interface RecordCommand {
     class Create(
         val slug: String,
         val shapeVersion: RecordShapePin,
-        val values: Map<String, Any?>,
+        values: Map<String, Any?>,
         val idempotencyKey: String,
-        rawBodyBytes: ByteArray? = null,
+        internal val wireByteCount: Long? = null,
     ) : RecordCommand {
-        private val bytes = rawBodyBytes?.copyOf()
-        val rawBodyBytes: ByteArray? get() = bytes?.copyOf()
+        val values: Map<String, Any?> = deepFreezeMap(values)
+
+        companion object {
+            /** Streams and decodes one closed `{slug, shape_version, values}` JSON envelope once under [maxBytes]. */
+            fun fromWire(
+                rawUtf8: java.io.InputStream,
+                idempotencyKey: String,
+                resolveShape: (String) -> RecordShapePin,
+                maxBytes: Long = co.datapipelines.pipeline.RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+            ): Create = EditorialValidation.decodeCreateWire(rawUtf8, idempotencyKey, resolveShape, maxBytes)
+
+            /** Byte-array convenience overload for [fromWire]. */
+            fun fromWire(
+                rawUtf8: ByteArray,
+                idempotencyKey: String,
+                resolveShape: (String) -> RecordShapePin,
+                maxBytes: Long = co.datapipelines.pipeline.RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+            ): Create = fromWire(rawUtf8.inputStream(), idempotencyKey, resolveShape, maxBytes)
+        }
     }
 
     /** Full working-revision replacement checked against [expectedRevision]. */
@@ -140,11 +157,28 @@ sealed interface RecordCommand {
         val expectedRevision: Long,
         val slug: String,
         val shapeVersion: RecordShapePin,
-        val values: Map<String, Any?>,
-        rawBodyBytes: ByteArray? = null,
+        values: Map<String, Any?>,
+        internal val wireByteCount: Long? = null,
     ) : RecordCommand {
-        private val bytes = rawBodyBytes?.copyOf()
-        val rawBodyBytes: ByteArray? get() = bytes?.copyOf()
+        val values: Map<String, Any?> = deepFreezeMap(values)
+
+        companion object {
+            /** Streams and decodes one closed `{expected_revision, slug, shape_version, values}` JSON envelope once under [maxBytes]. */
+            fun fromWire(
+                recordId: UUID,
+                rawUtf8: java.io.InputStream,
+                resolveShape: (String) -> RecordShapePin,
+                maxBytes: Long = co.datapipelines.pipeline.RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+            ): Replace = EditorialValidation.decodeReplaceWire(recordId, rawUtf8, resolveShape, maxBytes)
+
+            /** Byte-array convenience overload for [fromWire]. */
+            fun fromWire(
+                recordId: UUID,
+                rawUtf8: ByteArray,
+                resolveShape: (String) -> RecordShapePin,
+                maxBytes: Long = co.datapipelines.pipeline.RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
+            ): Replace = fromWire(recordId, rawUtf8.inputStream(), resolveShape, maxBytes)
+        }
     }
 
     /** Materialize working revision into public projection (interactive human only). */
@@ -196,6 +230,7 @@ data class PublicRecordGrant(
     val audience: String,
     val enabled: Boolean,
 ) {
+    @Suppress("LongParameterList")
     fun matches(
         expectedBindingId: UUID,
         expectedSiteId: UUID,
@@ -203,6 +238,7 @@ data class PublicRecordGrant(
         expectedShapeId: UUID,
         expectedShapeVersion: Int,
         requestedFields: List<String>,
+        expectedShapeDigest: String? = null,
     ): Boolean =
         enabled &&
             audience == PUBLIC_AUDIENCE &&
@@ -212,6 +248,8 @@ data class PublicRecordGrant(
             recordType == expectedType &&
             shape.pin.shapeId == expectedShapeId &&
             shape.pin.shapeVersion == expectedShapeVersion &&
+            (expectedShapeDigest == null || shape.pin.digest == expectedShapeDigest) &&
+            shape.publicIds.toSet().containsAll(fields) &&
             fields.toSet().containsAll(requestedFields)
 
     companion object {
@@ -258,6 +296,8 @@ data class RecordBindingResult(
     val hasNext: Boolean,
     val sourceBytes: Long,
     val projectedBytes: Long,
+    val optionalBindingFailed: Boolean = false,
+    val optionalFailureCode: String? = null,
 )
 
 /** Eligible published detail URL emitted for sitemap or link enumeration. */
@@ -299,3 +339,72 @@ object EditorialLimits {
     const val SESSION_CHANNEL_ACTOR_REVISION: String = "session"
     const val RECORD_WRITER_PROTOCOL_VERSION: Int = ContentStoreContract.WRITER
 }
+
+/** Shared transaction-local PostgreSQL lock and statement deadline helpers (A1/A3, B 396–398, 439). */
+object EditorialSqlDeadlines {
+    private const val PG_LOCK_NOT_AVAILABLE = "55P03"
+    private const val PG_QUERY_CANCELED = "57014"
+
+    /** Sets transaction-local PostgreSQL `lock_timeout` and `statement_timeout` from remaining request/recovery time. */
+    fun applyTransactionDeadlines(
+        db: java.sql.Connection,
+        remainingMs: Long,
+    ) {
+        check(!db.autoCommit) { "Transaction-local deadlines require an explicit transaction" }
+        val setting = "${remainingMs.coerceAtLeast(1L)}ms"
+        db.prepareStatement("SELECT set_config('lock_timeout', ?, true), set_config('statement_timeout', ?, true)").use { st ->
+            st.setString(1, setting)
+            st.setString(2, setting)
+            st.executeQuery().use { rs -> check(rs.next()) }
+        }
+    }
+
+    /** Sets transaction-local PostgreSQL `statement_timeout` on a read-only snapshot transaction. */
+    fun applyStatementTimeout(
+        db: java.sql.Connection,
+        remainingMs: Long,
+    ) {
+        check(!db.autoCommit) { "Transaction-local statement_timeout requires an explicit transaction" }
+        val setting = "${remainingMs.coerceAtLeast(1L)}ms"
+        db.prepareStatement("SELECT set_config('statement_timeout', ?, true)").use { st ->
+            st.setString(1, setting)
+            st.executeQuery().use { rs -> check(rs.next()) }
+        }
+    }
+
+    /** True when [failure] or any cause is a PostgreSQL lock timeout (`55P03`), query cancel (`57014`), or JDBC timeout. */
+    fun isPgTimeout(failure: Throwable): Boolean {
+        var cur: Throwable? = failure
+        while (cur != null) {
+            if (cur is java.sql.SQLTimeoutException) return true
+            if (cur is java.sql.SQLException && (cur.sqlState == PG_LOCK_NOT_AVAILABLE || cur.sqlState == PG_QUERY_CANCELED)) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+}
+
+private fun deepFreezeMap(source: Map<String, Any?>): Map<String, Any?> {
+    val copy = LinkedHashMap<String, Any?>(source.size)
+    source.forEach { (k, v) -> copy[k] = deepFreezeValue(v) }
+    return java.util.Collections.unmodifiableMap(copy)
+}
+
+private fun deepFreezeValue(value: Any?): Any? =
+    when (value) {
+        is Map<*, *> -> {
+            val copy = LinkedHashMap<Any?, Any?>(value.size)
+            value.forEach { (k, v) -> copy[k] = deepFreezeValue(v) }
+            java.util.Collections.unmodifiableMap(copy)
+        }
+
+        is List<*> -> {
+            java.util.Collections.unmodifiableList(value.map { deepFreezeValue(it) })
+        }
+
+        else -> {
+            value
+        }
+    }

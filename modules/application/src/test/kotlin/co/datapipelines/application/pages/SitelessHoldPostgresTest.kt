@@ -102,7 +102,7 @@ class SitelessHoldPostgresTest {
         val rules = DesignCompatibility(PagesCapabilities.decode(build), continuity, peer)
         val writer = DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules)
         val commands = DesignCommands(writer, compilation, rules, true, RefusingProtectedSelectionPort())
-        val sites = SiteCommands(writer)
+        val sites = SiteCommands(writer, PagesWriterInventory.empty())
         val shape = DesignAddress(designed, DesignKind.SHAPE, UUID.randomUUID())
         commands.save(DesignEdit(shape, actor, null), SHAPE)
         observe(designed).state shouldBe WorkspacePrefix.State.READY

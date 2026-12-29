@@ -4,8 +4,13 @@ import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.typesystem.body.StructuredBodyDecoder
+import co.datapipelines.typesystem.body.StructuredBodyDecoding
+import co.datapipelines.typesystem.body.StructuredBodyLimits
+import co.datapipelines.typesystem.body.StructuredBodyRefusalReason
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import org.junit.jupiter.api.Test
@@ -85,6 +90,120 @@ class EditorialDomainUnitTest {
         for (bad in invalid) {
             EditorialValidation.validSlug(bad) shouldBe false
         }
+    }
+
+    @Test
+    fun `bounded wire decoding enforces exact byte fit, depth 64 vs 65, nested value rejections, closed keys and invalid UTF-8`() {
+        val shape = faqShape()
+        val resolve: (String) -> RecordShapePin = { ref ->
+            ref shouldBe "FaqEntry@1"
+            shape.pin
+        }
+        val wireJson = """{"slug":"ok","shape_version":"FaqEntry@1","values":{"question":"Q","answer":"A"}}"""
+        val wireBytes = wireJson.toByteArray(Charsets.UTF_8)
+
+        // Exact maxRequestBytes fit succeeds; +1 byte fails 413 page.limit_exceeded.
+        val decodedCreate = RecordCommand.Create.fromWire(wireBytes, "k-fit", resolve, maxBytes = wireBytes.size.toLong())
+        decodedCreate.slug shouldBe "ok"
+        decodedCreate.values["question"] shouldBe "Q"
+        EditorialValidation.enforceCommandBounds(decodedCreate, maxBytes = wireBytes.size.toLong())
+
+        shouldThrow<DatapipelinesException> {
+            RecordCommand.Create.fromWire(wireBytes, "k-over", resolve, maxBytes = wireBytes.size.toLong() - 1L)
+        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+
+        val replaceJson = """{"expected_revision":1,"slug":"ok","shape_version":"FaqEntry@1","values":{"question":"Q","answer":"A"}}"""
+        val replaceBytes = replaceJson.toByteArray(Charsets.UTF_8)
+        val decodedReplace = RecordCommand.Replace.fromWire(UUID.randomUUID(), replaceBytes, resolve, maxBytes = replaceBytes.size.toLong())
+        decodedReplace.expectedRevision shouldBe 1L
+        shouldThrow<DatapipelinesException> {
+            RecordCommand.Replace.fromWire(UUID.randomUUID(), replaceBytes, resolve, maxBytes = replaceBytes.size.toLong() - 1L)
+        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+
+        // Direct StructuredBodyDecoder boundary: depth 64 decodes, depth 65 refuses TOO_DEEP.
+        val decoder = StructuredBodyDecoder(StructuredBodyLimits(65_536L, EditorialValidation.MAX_WIRE_NESTING_DEPTH))
+        EditorialValidation.MAX_WIRE_NESTING_DEPTH shouldBe 64
+        val depth64Json = nestedValueEnvelope(totalDepth = 64)
+        val depth65Json = nestedValueEnvelope(totalDepth = 65)
+        val dec64 = decoder.decode(depth64Json.toByteArray(Charsets.UTF_8))
+        (dec64 is StructuredBodyDecoding.Decoded) shouldBe true
+        val dec65 = decoder.decode(depth65Json.toByteArray(Charsets.UTF_8)) as StructuredBodyDecoding.Refused
+        dec65.refusal.reason shouldBe StructuredBodyRefusalReason.TOO_DEEP
+
+        // Through RecordCommand.Create.fromWire + validateEditorSubmission:
+        // depth 64 decodes and fails released-field scalar validation at /values/question;
+        // depths 65, 100, and 101 fail at the 64-container decoder ceiling before field validation.
+        val cmd64 = RecordCommand.Create.fromWire(depth64Json.toByteArray(Charsets.UTF_8), "k-d64", resolve, maxBytes = 65_536L)
+        val err64 =
+            shouldThrow<EditorialValidationException> {
+                EditorialValidation.validateEditorSubmission(cmd64.slug, cmd64.values, shape, presentation)
+            }
+        err64.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        err64.issues.any { it.path == "/values/question" } shouldBe true
+
+        for (depth in listOf(65, 100, 101)) {
+            val payload = nestedValueEnvelope(totalDepth = depth).toByteArray(Charsets.UTF_8)
+            val err =
+                shouldThrow<EditorialValidationException> {
+                    RecordCommand.Create.fromWire(payload, "k-d$depth", resolve, maxBytes = 65_536L)
+                }
+            err.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+            err.issues.none { it.path == "/values/question" } shouldBe true
+        }
+
+        // Programmatic depth 65 and oversize canonical UTF-8 payload also fail cleanly.
+        val deepMap = buildNestedMap(extraDepth = 63) // envelope (1) + values (2) + 63 = 65
+        shouldThrow<EditorialValidationException> {
+            EditorialValidation.enforceCommandBounds(
+                RecordCommand.Create("ok", shape.pin, mapOf("question" to deepMap, "answer" to "A"), "k-prog-d65"),
+                maxBytes = 65_536L,
+            )
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        shouldThrow<DatapipelinesException> {
+            EditorialValidation.enforceCommandBounds(
+                RecordCommand.Create("ok", shape.pin, mapOf("question" to "x".repeat(200), "answer" to "A"), "k-prog-big"),
+                maxBytes = 128L,
+            )
+        }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+
+        // Duplicate keys, unknown top-level keys, trailing tokens, non-object root, and invalid UTF-8 fail 400.
+        val dupWire = """{"slug":"ok","slug":"ok2","shape_version":"FaqEntry@1","values":{"question":"Q","answer":"A"}}"""
+        shouldThrow<EditorialValidationException> {
+            RecordCommand.Create.fromWire(dupWire.toByteArray(Charsets.UTF_8), "k-dup", resolve, 4096L)
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        val unknownTop = """{"slug":"ok","shape_version":"FaqEntry@1","values":{"question":"Q","answer":"A"},"extra":1}"""
+        shouldThrow<EditorialValidationException> {
+            RecordCommand.Create.fromWire(unknownTop.toByteArray(Charsets.UTF_8), "k-unk", resolve, 4096L)
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        val invalidUtf8 = byteArrayOf('{'.code.toByte(), '"'.code.toByte(), 0xFF.toByte(), 0xFE.toByte(), '"'.code.toByte(), '}'.code.toByte())
+        shouldThrow<EditorialValidationException> {
+            RecordCommand.Create.fromWire(invalidUtf8, "k-utf8", resolve, 4096L)
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+        val trailing = "$wireJson {}".toByteArray(Charsets.UTF_8)
+        shouldThrow<EditorialValidationException> {
+            RecordCommand.Create.fromWire(trailing, "k-trail", resolve, 4096L)
+        }.code shouldBe PagesErrorCodes.CONTENT_INVALID_RECORD
+
+        // Compact UTF-8 byte counter ignores PostgreSQL jsonb::text separator spaces outside strings.
+        val pgSpaced = """{"answer": "A : , B", "question": "Q"}"""
+        val compact = """{"answer":"A : , B","question":"Q"}"""
+        EditorialValidation.rawJsonBytes(pgSpaced) shouldBe compact.toByteArray(Charsets.UTF_8).size.toLong()
+        EditorialValidation.detailLinkOrNull("a".repeat(63), "/faq", setOf("/faq/${"a".repeat(63)}")).shouldBeNull()
+        EditorialValidation.detailLinkOrNull("other", "/faq", setOf("/faq/${"a".repeat(63)}")) shouldBe "/faq/other"
+    }
+
+    private fun nestedValueEnvelope(totalDepth: Int): String {
+        val innerDepth = totalDepth - 2 // 1 root + 1 values map
+        val open = "{\"a\":".repeat(innerDepth)
+        val close = "}".repeat(innerDepth)
+        return """{"slug":"ok","shape_version":"FaqEntry@1","values":{"question":${open}1$close,"answer":"A"}}"""
+    }
+
+    private fun buildNestedMap(extraDepth: Int): Map<String, Any?> {
+        var cur: Any = 1
+        repeat(extraDepth) { cur = mapOf("a" to cur) }
+        @Suppress("UNCHECKED_CAST")
+        return cur as Map<String, Any?>
     }
 
     @Test
@@ -200,8 +319,49 @@ class EditorialDomainUnitTest {
         val payloadJson = EditorialValidation.encodeCanonicalPayload(v1.editorIds, revValues)
         val liveRev = LiveRecordRevision(UUID.randomUUID(), 1L, true, v1.pin.shapeId, 1, "q-1", payloadJson)
 
-        EditorialValidation.isMappingSwitchCompatible(v2Compat, listOf(liveRev to v1), listOf(reader), presentation) shouldBe true
+        EditorialValidation.isMappingSwitchCompatible(v1, v2Compat, listOf(liveRev to v1), listOf(reader), presentation) shouldBe true
         EditorialValidation.isPublishCompatible(revValues, v1, v2Compat, listOf(reader), presentation) shouldBe true
+
+        // Promoting editor_note into public requires explicit approval matching added public fields.
+        val promotedJson =
+            """
+            {
+              "name":"FaqEntry",
+              "fields":[
+                {"id":"question","label":"Question","type":"STRING","nullable":false},
+                {"id":"answer","label":"Answer","type":"STRING","nullable":false},
+                {"id":"editor_note","label":"Editor Note","type":"STRING","nullable":true}
+              ],
+              "projections":{"public":["question","answer","editor_note"],"editor":["question","answer","editor_note"]}
+            }
+            """.trimIndent()
+        val v2Promoted =
+            EditorialValidation.decodeShape(RecordShapePin(shapeId, 2, "FaqEntry", "d".repeat(64)), promotedJson.toByteArray(), presentation)
+        EditorialValidation.isMappingSwitchCompatible(
+            v1,
+            v2Promoted,
+            listOf(liveRev to v1),
+            listOf(reader),
+            presentation,
+            approvedAddedPublicFields = emptySet(),
+        ) shouldBe false
+        EditorialValidation.isMappingSwitchCompatible(
+            v1,
+            v2Promoted,
+            listOf(liveRev to v1),
+            listOf(reader),
+            presentation,
+            approvedAddedPublicFields = setOf("editor_note"),
+        ) shouldBe true
+
+        // Display-meaning drift (changing displayScale or display) is refused even with same type.
+        val m1 = moneyShape(displayScale = 2)
+        val m2 = moneyShape(displayScale = 4)
+        EditorialValidation.isMappingSwitchCompatible(m1, m2, emptyList(), emptyList(), presentation) shouldBe false
+
+        // Working preview rejects unrelated shape exposing editor_note when active shape keeps it editor-only.
+        EditorialValidation.isWorkingPreviewCompatible(v1, v2Promoted, listOf("question", "editor_note"), v1) shouldBe false
+        EditorialValidation.isWorkingPreviewCompatible(v1, v1, listOf("question", "answer"), v1) shouldBe true
 
         val incompatibleJson =
             """
@@ -336,9 +496,8 @@ class EditorialDomainUnitTest {
                 shapeVersion = faqShape().pin,
                 values = mapOf("question" to "Q", "answer" to "A"),
                 idempotencyKey = "k1",
-                rawBodyBytes = "{}".toByteArray(),
             )
-        create.rawBodyBytes?.decodeToString() shouldBe "{}"
+        create.values["question"] shouldBe "Q"
         val replace =
             RecordCommand.Replace(
                 recordId = UUID.randomUUID(),
@@ -346,9 +505,8 @@ class EditorialDomainUnitTest {
                 slug = "q1",
                 shapeVersion = faqShape().pin,
                 values = mapOf("question" to "Q", "answer" to "A"),
-                rawBodyBytes = "{}".toByteArray(),
             )
-        replace.rawBodyBytes?.decodeToString() shouldBe "{}"
+        replace.values["answer"] shouldBe "A"
         val query = RecordBindingQuery(actor.siteId, "faq", faqShape(), listOf("question"), many = true, required = true, pageSize = 10)
         query.fields shouldHaveSize 1
     }

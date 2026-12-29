@@ -114,6 +114,7 @@ class SiteContentStoreServicePostgresTest {
                 DesignFleetFence(env.jdbc, 4),
                 DesignCompatibility(env.fleet, peer.continuity(), env.authority),
             ),
+            PagesWriterInventory.empty(),
         )
 
     private fun provisionAndRegisterStore(

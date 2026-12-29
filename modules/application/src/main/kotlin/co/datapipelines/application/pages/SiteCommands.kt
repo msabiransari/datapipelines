@@ -31,7 +31,7 @@ data class SiteHead(
  */
 class SiteCommands(
     private val writer: DesignWriter,
-    private val writerInventory: PagesWriterInventory = PagesWriterInventory.complete(),
+    private val writerInventory: PagesWriterInventory,
     private val policyPort: PolicyPort = RefusingPolicyPort(),
 ) {
     fun createDisabled(

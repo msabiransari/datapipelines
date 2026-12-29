@@ -1,12 +1,17 @@
 package co.datapipelines.pages
 
 import co.datapipelines.typesystem.DatapipelinesException
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
- * Bounded working-preview, restricted-public and published-sitemap readers over P4's content schema
- * (B 178, B 354–360, P5 A3).
+ * Bounded streaming working-preview, restricted-public and published-sitemap readers over P4's content schema
+ * (B 126, 178, 184, 199–200, 255, 354–360, 439; P5 A3).
  */
 class EditorialBindingReader(
     private val db: Connection,
@@ -16,35 +21,55 @@ class EditorialBindingReader(
     private val revisionsTable = ContentStoreContract.qualified(schema, "content_record_revisions")
     private val publishedView = ContentStoreContract.qualified(schema, ContentStoreContract.PUBLISHED_VIEW)
 
-    private data class RawBindingRow(
-        val recordId: UUID,
-        val slug: String,
-        val payloadJson: String,
-    )
-
-    /** Reads non-archived working revisions for preview on the writer pool, projecting only public fields. */
+    /** Reads non-archived working revisions for preview on the writer pool, projecting only trusted public fields. */
     fun readWorkingBindingRows(
         query: RecordBindingQuery,
         presentation: PagesPresentation,
+        activeShape: EditorialShape = query.shape,
+        shapeLoader: ((UUID, Int) -> EditorialShape)? = null,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
         EditorialValidation.validateBindingDescriptors(query.shape, query.fields, presentation)
-        val rawRows = fetchWorkingRawRows(query)
-        return materializeBindingRows(query, rawRows, presentation)
+        if (!EditorialValidation.isWorkingPreviewCompatible(activeShape, query.shape, query.fields)) {
+            bindingInvalid("Working preview fields are not approved by active editor mapping")
+        }
+        val limit = fetchLimit(query)
+        val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
+        val slugFilter = if (!query.many) " AND rev.working_slug = ?" else ""
+        val sql =
+            "SELECT r.id AS record_id, rev.working_slug AS slug, rev.shape_id, rev.shape_version, " +
+                "rev.payload_json::text AS payload " +
+                "FROM $recordsTable r " +
+                "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
+                "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
+                "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
+        val ctx = StreamContext(query, presentation, activeShape, shapeLoader, deadlineNanos, includeShapePin = true)
+        return streamBindingRows(sql, ctx, limit, offset)
     }
 
     /** Reads published records strictly through P4's restricted `published_content_view` on the reader pool. */
     fun readPublishedBindingRows(
         query: RecordBindingQuery,
         presentation: PagesPresentation,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): RecordBindingResult {
         EditorialValidation.validateBindingDescriptors(query.shape, query.fields, presentation)
-        val rawRows = fetchPublishedRawRows(query)
-        return materializeBindingRows(query, rawRows, presentation)
+        val limit = fetchLimit(query)
+        val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
+        val slugFilter = if (!query.many) " AND published_slug = ?" else ""
+        val sql =
+            "SELECT record_id, published_slug AS slug, public_payload_json::text AS payload " +
+                "FROM $publishedView " +
+                "WHERE site_id = ? AND record_type = ?$slugFilter " +
+                "ORDER BY published_slug ASC, record_id ASC LIMIT ? OFFSET ?"
+        val ctx = StreamContext(query, presentation, activeShape = null, shapeLoader = null, deadlineNanos, includeShapePin = false)
+        return streamBindingRows(sql, ctx, limit, offset)
     }
 
     /**
-     * Enumerates published detail slugs strictly through `published_content_view`, omitting [literalPaths]
-     * and respecting URL, byte and deadline budgets (B 178, P5 A3).
+     * Enumerates published detail slugs strictly through `published_content_view`, pushing SQL `LIMIT`,
+     * omitting [literalPaths], returning complete-group zero-partial output on URL/byte overflow, and
+     * throwing 503 `page.unavailable` on deadline expiry (B 178, P5 A3).
      */
     @Suppress("LongParameterList")
     fun readPublishedSitemap(
@@ -56,22 +81,33 @@ class EditorialBindingReader(
         maxBytes: Long,
         deadlineNanos: Long,
     ): SitemapReadResult {
+        require(maxUrls >= 0 && maxBytes >= 0L)
+        checkReadDeadline(deadlineNanos)
+        val sqlLimit = minOf(Int.MAX_VALUE.toLong(), maxUrls.toLong() + literalPaths.size.toLong() + 1L).toInt()
         val sql =
             "SELECT record_id, published_slug FROM $publishedView " +
-                "WHERE site_id = ? AND record_type = ? ORDER BY published_slug ASC, record_id ASC"
-        return db.prepareStatement(sql).use { st ->
-            var i = 1
-            st.setObject(i++, siteId)
-            st.setString(i, recordType)
-            st.executeQuery().use { rs ->
-                drainSitemapRows(rs, pathPrefix, literalPaths, maxUrls, maxBytes, deadlineNanos)
+                "WHERE site_id = ? AND record_type = ? ORDER BY published_slug ASC, record_id ASC LIMIT ?"
+        return try {
+            db.prepareStatement(sql).use { st ->
+                configureStatementTimeout(st, deadlineNanos)
+                st.fetchSize = minOf(sqlLimit, STREAM_FETCH_SIZE)
+                var i = 1
+                st.setObject(i++, siteId)
+                st.setString(i++, recordType)
+                st.setInt(i, sqlLimit)
+                st.executeQuery().use { rs ->
+                    drainSitemapRows(rs, pathPrefix, literalPaths, maxUrls, maxBytes, deadlineNanos)
+                }
             }
+        } catch (failure: java.sql.SQLException) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) readUnavailable()
+            throw failure
         }
     }
 
     @Suppress("LongParameterList")
     private fun drainSitemapRows(
-        rs: java.sql.ResultSet,
+        rs: ResultSet,
         pathPrefix: String,
         literalPaths: Set<String>,
         maxUrls: Int,
@@ -80,161 +116,114 @@ class EditorialBindingReader(
     ): SitemapReadResult {
         val entries = mutableListOf<SitemapCandidate>()
         var bytes = 0L
-        var complete = true
-        while (rs.next() && complete) {
-            val outcome =
-                collectSitemapRow(
-                    rs.getObject("record_id", UUID::class.java),
-                    rs.getString("published_slug"),
-                    pathPrefix,
-                    literalPaths,
-                    entries.size,
-                    bytes,
-                    maxUrls,
-                    maxBytes,
-                    deadlineNanos,
-                )
-            when (outcome) {
-                is SitemapStep.Admit -> {
-                    entries += outcome.candidate
-                    bytes = outcome.totalBytes
-                }
-
-                SitemapStep.Skip -> {}
-
-                SitemapStep.Stop -> {
-                    complete = false
-                }
+        while (rs.next()) {
+            checkReadDeadline(deadlineNanos)
+            val slug = rs.getString("published_slug")
+            val path = EditorialValidation.detailLinkOrNull(slug, pathPrefix, literalPaths) ?: continue
+            val nextBytes = bytes + path.toByteArray(Charsets.UTF_8).size.toLong()
+            if (entries.size >= maxUrls || nextBytes > maxBytes) {
+                return SitemapReadResult(emptyList(), 0L, complete = false)
             }
+            entries += SitemapCandidate(rs.getObject("record_id", UUID::class.java), slug, path)
+            bytes = nextBytes
         }
-        return SitemapReadResult(entries, bytes, complete)
+        checkReadDeadline(deadlineNanos)
+        return SitemapReadResult(entries, bytes, complete = true)
     }
 
-    private sealed interface SitemapStep {
-        data class Admit(
-            val candidate: SitemapCandidate,
-            val totalBytes: Long,
-        ) : SitemapStep
+    private data class StreamContext(
+        val query: RecordBindingQuery,
+        val presentation: PagesPresentation,
+        val activeShape: EditorialShape?,
+        val shapeLoader: ((UUID, Int) -> EditorialShape)?,
+        val deadlineNanos: Long,
+        val includeShapePin: Boolean,
+    )
 
-        data object Skip : SitemapStep
-
-        data object Stop : SitemapStep
-    }
-
-    @Suppress("LongParameterList")
-    private fun collectSitemapRow(
-        recordId: UUID,
-        slug: String,
-        pathPrefix: String,
-        literalPaths: Set<String>,
-        currentCount: Int,
-        currentBytes: Long,
-        maxUrls: Int,
-        maxBytes: Long,
-        deadlineNanos: Long,
-    ): SitemapStep {
-        if (System.nanoTime() > deadlineNanos) return SitemapStep.Stop
-        val path = if (pathPrefix == "/") "/$slug" else "${pathPrefix.trimEnd('/')}/$slug"
-        if (path in literalPaths) return SitemapStep.Skip
-        val nextBytes = currentBytes + path.toByteArray(Charsets.UTF_8).size.toLong()
-        if (currentCount >= maxUrls || nextBytes > maxBytes) return SitemapStep.Stop
-        return SitemapStep.Admit(SitemapCandidate(recordId, slug, path), nextBytes)
-    }
-
-    private fun fetchWorkingRawRows(query: RecordBindingQuery): List<RawBindingRow> {
-        val limit = fetchLimit(query)
-        val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
-        val slugFilter = if (!query.many) " AND rev.working_slug = ?" else ""
-        val sql =
-            "SELECT r.id AS record_id, rev.working_slug AS slug, rev.payload_json::text AS payload " +
-                "FROM $recordsTable r " +
-                "JOIN $revisionsTable rev ON rev.record_id = r.id AND rev.revision = r.working_revision " +
-                "WHERE r.site_id = ? AND r.record_type = ? AND NOT r.archived$slugFilter " +
-                "ORDER BY rev.working_slug ASC, r.id ASC LIMIT ? OFFSET ?"
-        return executeBindingSelect(sql, query, limit, offset)
-    }
-
-    private fun fetchPublishedRawRows(query: RecordBindingQuery): List<RawBindingRow> {
-        val limit = fetchLimit(query)
-        val offset = if (query.many && query.pageSize != null) (query.page - 1L) * query.pageSize else 0L
-        val slugFilter = if (!query.many) " AND published_slug = ?" else ""
-        val sql =
-            "SELECT record_id, published_slug AS slug, public_payload_json::text AS payload " +
-                "FROM $publishedView " +
-                "WHERE site_id = ? AND record_type = ?$slugFilter " +
-                "ORDER BY published_slug ASC, record_id ASC LIMIT ? OFFSET ?"
-        return executeBindingSelect(sql, query, limit, offset)
-    }
-
-    private fun executeBindingSelect(
+    private fun streamBindingRows(
         sql: String,
-        query: RecordBindingQuery,
+        ctx: StreamContext,
         limit: Int,
         offset: Long,
-    ): List<RawBindingRow> =
-        db.prepareStatement(sql).use { st ->
-            var i = 1
-            st.setObject(i++, query.siteId)
-            st.setString(i++, query.recordType)
-            if (!query.many) st.setString(i++, requireNotNull(query.slug) { "Detail read requires slug" })
-            st.setInt(i++, limit)
-            st.setLong(i, offset)
-            st.executeQuery().use { rs ->
-                buildList {
-                    while (rs.next()) {
-                        add(
-                            RawBindingRow(
-                                recordId = rs.getObject("record_id", UUID::class.java),
-                                slug = rs.getString("slug"),
-                                payloadJson = rs.getString("payload"),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-    private fun fetchLimit(query: RecordBindingQuery): Int =
-        when {
-            !query.many -> 2
-            query.pageSize != null -> query.pageSize + 1
-            else -> query.maxRows + 1
-        }
-
-    private fun materializeBindingRows(
-        query: RecordBindingQuery,
-        rawRows: List<RawBindingRow>,
-        presentation: PagesPresentation,
     ): RecordBindingResult {
-        checkCardinalityBounds(query, rawRows.size)
+        checkReadDeadline(ctx.deadlineNanos)
+        return try {
+            db.prepareStatement(sql).use { st ->
+                configureStatementTimeout(st, ctx.deadlineNanos)
+                st.fetchSize = minOf(limit, STREAM_FETCH_SIZE)
+                var i = 1
+                st.setObject(i++, ctx.query.siteId)
+                st.setString(i++, ctx.query.recordType)
+                if (!ctx.query.many) st.setString(i++, requireNotNull(ctx.query.slug) { "Detail read requires slug" })
+                st.setInt(i++, limit)
+                st.setLong(i, offset)
+                st.executeQuery().use { rs -> drainBindingRows(rs, ctx) }
+            }
+        } catch (failure: java.sql.SQLException) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) readUnavailable()
+            throw failure
+        }
+    }
+
+    private fun drainBindingRows(
+        rs: ResultSet,
+        ctx: StreamContext,
+    ): RecordBindingResult {
+        val query = ctx.query
         val validated = mutableListOf<RecordBindingRow>()
+        var count = 0
         var sourceBytes = 0L
         var projectedBytes = 0L
-        for (raw in rawRows) {
-            sourceBytes += EditorialValidation.rawJsonBytes(raw.payloadJson)
-            if (sourceBytes > query.maxSourceBytes) {
-                bindingInvalid("Exceeded max-source-bytes (${query.maxSourceBytes})")
+        while (rs.next()) {
+            checkReadDeadline(ctx.deadlineNanos)
+            count++
+            checkRowCardinality(query, count)
+            verifyWorkingRowShapePin(rs, ctx)
+            val remainingSource = query.maxSourceBytes - sourceBytes
+            val streamed = readCompactJsonWithinBudget(rs.getBinaryStream("payload"), remainingSource)
+            if (streamed == null) {
+                return handleSourceBudgetExceeded(query, sourceBytes + remainingSource + 1L)
             }
-            val projected = decodeAndProject(raw, query, presentation)
+            sourceBytes += streamed.compactBytes
+            val projected = decodeAndProjectCompact(streamed.compactJson, query, ctx.presentation)
             projectedBytes += EditorialValidation.canonicalRowBytes(projected)
             if (projectedBytes > query.maxProjectedBytes) {
                 projectedLimitExceeded(query.maxProjectedBytes)
             }
-            validated += RecordBindingRow(raw.recordId, raw.slug, projected)
+            val pageSize = query.pageSize
+            if (pageSize == null || validated.size < pageSize) {
+                validated += RecordBindingRow(rs.getObject("record_id", UUID::class.java), rs.getString("slug"), projected)
+            }
         }
-        val pageSize = query.pageSize
-        val hasNext = query.many && pageSize != null && validated.size > pageSize
-        val emitted = if (hasNext) validated.take(checkNotNull(pageSize)) else validated
-        return RecordBindingResult(emitted, hasNext, sourceBytes, projectedBytes)
-    }
-
-    private fun checkCardinalityBounds(
-        query: RecordBindingQuery,
-        count: Int,
-    ) {
+        checkReadDeadline(ctx.deadlineNanos)
         if (!query.many && count == 0) {
             throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Record not found")
         }
+        val pageSize = query.pageSize
+        val hasNext = query.many && pageSize != null && count > pageSize
+        return RecordBindingResult(validated, hasNext, sourceBytes, projectedBytes)
+    }
+
+    private fun verifyWorkingRowShapePin(
+        rs: ResultSet,
+        ctx: StreamContext,
+    ) {
+        if (!ctx.includeShapePin) return
+        val active = ctx.activeShape ?: return
+        val loader = ctx.shapeLoader ?: return
+        val revShapeId = rs.getObject("shape_id", UUID::class.java)
+        val revShapeVersion = rs.getInt("shape_version")
+        val revShape = loader(revShapeId, revShapeVersion)
+        val ok = EditorialValidation.isWorkingPreviewCompatible(active, ctx.query.shape, ctx.query.fields, revShape)
+        if (!ok) {
+            bindingInvalid("Working revision original shape is incompatible with requested preview projection")
+        }
+    }
+
+    private fun checkRowCardinality(
+        query: RecordBindingQuery,
+        count: Int,
+    ) {
         if (!query.many && count > 1) {
             bindingInvalid("Multiple detail matches")
         }
@@ -243,18 +232,130 @@ class EditorialBindingReader(
         }
     }
 
-    private fun decodeAndProject(
-        raw: RawBindingRow,
+    private fun handleSourceBudgetExceeded(
+        query: RecordBindingQuery,
+        observedSourceBytes: Long,
+    ): RecordBindingResult {
+        if (!query.required) {
+            return RecordBindingResult(
+                rows = emptyList(),
+                hasNext = false,
+                sourceBytes = observedSourceBytes,
+                projectedBytes = 0L,
+                optionalBindingFailed = true,
+                optionalFailureCode = PagesErrorCodes.PAGE_BINDING_INVALID,
+            )
+        }
+        bindingInvalid("Exceeded max-source-bytes (${query.maxSourceBytes})")
+    }
+
+    private data class CompactJsonRow(
+        val compactJson: String,
+        val compactBytes: Long,
+    )
+
+    /**
+     * Streams raw JSON bytes from PostgreSQL incrementally, stripping JSON separator whitespace outside
+     * string literals and aborting immediately once compact bytes exceed [remainingBudget] — never
+     * materializing an oversized row in memory.
+     */
+    private fun readCompactJsonWithinBudget(
+        stream: InputStream?,
+        remainingBudget: Long,
+    ): CompactJsonRow? {
+        if (stream == null || remainingBudget < 0L) return null
+        val acc = CompactJsonAccumulator(remainingBudget)
+        val buf = ByteArray(STREAM_BUFFER_SIZE)
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (!acc.append(buf, n)) return null
+            }
+        }
+        return acc.finish()
+    }
+
+    private class CompactJsonAccumulator(
+        private val remainingBudget: Long,
+    ) {
+        private val out = ByteArrayOutputStream(minOf(remainingBudget.toInt().coerceAtLeast(16), STREAM_BUFFER_SIZE))
+        private var compact = 0L
+        private var inString = false
+        private var escaped = false
+
+        fun append(
+            buf: ByteArray,
+            count: Int,
+        ): Boolean {
+            for (idx in 0 until count) {
+                if (!acceptByte(buf[idx])) return false
+            }
+            return true
+        }
+
+        private fun acceptByte(b: Byte): Boolean {
+            val keep = inString || !EditorialValidation.isJsonWhitespace(b)
+            updateStringState(b)
+            if (!keep) return true
+            compact++
+            if (compact > remainingBudget) return false
+            out.write(b.toInt())
+            return true
+        }
+
+        private fun updateStringState(b: Byte) {
+            when {
+                !inString && b == '"'.code.toByte() -> inString = true
+                !inString -> Unit
+                escaped -> escaped = false
+                b == '\\'.code.toByte() -> escaped = true
+                b == '"'.code.toByte() -> inString = false
+            }
+        }
+
+        fun finish(): CompactJsonRow = CompactJsonRow(out.toString(Charsets.UTF_8), compact)
+    }
+
+    private fun decodeAndProjectCompact(
+        compactJson: String,
         query: RecordBindingQuery,
         presentation: PagesPresentation,
     ): Map<String, PagesValue?> {
         val decoded =
-            EditorialValidation.decodePayloadMap(raw.payloadJson)
+            EditorialValidation.decodePayloadMap(compactJson)
                 ?: bindingInvalid("Malformed stored row JSON")
         return EditorialValidation.projectAndValidateRow(decoded, query.shape, query.fields, presentation)
     }
 
+    private fun fetchLimit(query: RecordBindingQuery): Int =
+        when {
+            !query.many -> 2
+            query.pageSize != null -> query.pageSize + 1
+            else -> query.maxRows + 1
+        }
+
+    private fun configureStatementTimeout(
+        st: PreparedStatement,
+        deadlineNanos: Long,
+    ) {
+        if (deadlineNanos == Long.MAX_VALUE) return
+        val leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+        if (leftMs <= 0L) readUnavailable()
+        val secs = ((leftMs + 999L) / 1000L).coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        st.queryTimeout = secs
+    }
+
+    private fun checkReadDeadline(deadlineNanos: Long) {
+        if (deadlineNanos != Long.MAX_VALUE && System.nanoTime() > deadlineNanos) {
+            readUnavailable()
+        }
+    }
+
     private fun bindingInvalid(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, message)
+
+    private fun readUnavailable(): Nothing =
+        throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Editorial read deadline exceeded")
 
     private fun projectedLimitExceeded(limit: Long): Nothing =
         throw DatapipelinesException(
@@ -262,4 +363,9 @@ class EditorialBindingReader(
             "Exceeded max-projected-bytes ($limit)",
             mapOf("setting" to LimitSetting.MAX_PROJECTED_BYTES.key, "limit" to limit),
         )
+
+    private companion object {
+        const val STREAM_FETCH_SIZE = 32
+        const val STREAM_BUFFER_SIZE = 4_096
+    }
 }

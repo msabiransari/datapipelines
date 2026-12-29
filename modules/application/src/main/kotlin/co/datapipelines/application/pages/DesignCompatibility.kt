@@ -24,7 +24,7 @@ import java.util.Locale
 
 /** Compile the same requirements for admission and for edits, including dormant historical versions. */
 class DesignCompatibility(
-    private val fleet: PagesCapabilities,
+    val fleet: PagesCapabilities,
     val continuity: WorkspaceContinuity? = null,
     val authority: WorkspaceAuthority? = null,
     val reconciliationPort: WitnessReconciliationPort? = null,

@@ -2,11 +2,14 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.ContentStoreBinding
+import co.datapipelines.pages.ContentStoreBusyException
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.EditorialCapability
 import co.datapipelines.pages.EditorialLimits
+import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.EditorialShape
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.ExposedReaderRequirement
 import co.datapipelines.pages.OperationOutcome
@@ -37,17 +40,21 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import java.io.InputStream
 import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** Deterministic test hooks for B 519/531/534/555 lock interleavings and pending-wait proofs. */
+/** Deterministic test hooks for B 519/531/534/555 lock interleavings, cancellation interrupts, and pending-wait proofs. */
 data class EditorialHooks(
     val onPendingWait: () -> Unit = {},
     val afterReservationBeforeContentLock: (WorkspaceReservation) -> Unit = {},
     val afterContentLockBeforeCommit: (WorkspaceReservation) -> Unit = {},
     val afterContentCommit: (WorkspaceReservation) -> Unit = {},
     val afterMetadataCommit: (WorkspaceReservation) -> Unit = {},
+    val afterWitnessReady: (WorkspaceReservation) -> Unit = {},
+    val afterOwningCancelCommit: (WorkspaceReservation) -> Unit = {},
+    val afterPeerCancelCommit: (WorkspaceReservation) -> Unit = {},
     val beforePublicDisclosure: () -> Unit = {},
 ) {
     companion object {
@@ -60,9 +67,12 @@ data class EditorialHooks(
  *
  * Coordinates [EditorialSessionAuthority], [WorkspaceContinuity], [SiteContentStoreService],
  * [PagesContentStorePools] and [RecordService] while holding zero metadata transactions or connections
- * across witness or content-store calls and never using `@Transactional` for content operations.
+ * across witness or content-store calls, re-verifying live authority and authoritative site/type state
+ * after waits and under reservation before effect/disclosure, enforcing visibility before mapping
+ * diagnostics, decoding bounded wire inputs once, and propagating remaining monotonic lock/statement
+ * deadlines across all content and metadata transactions.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class EditorialRecordService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
@@ -74,7 +84,10 @@ class EditorialRecordService(
     val recordService: RecordService = RecordService(),
     private val maxRequestBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
     private val defaultDeadlineMs: Long = DEFAULT_DEADLINE_MS,
-) {
+    override val protocolVersion: Int = RecordService.WRITER_PROTOCOL_VERSION,
+) : PagesWriterAdapter {
+    override val adapterId: String = RecordService.WRITER_ADAPTER_ID
+
     private val meta = EditorialMetadataQueries(jdbc, presentation)
     private val reads =
         EditorialReadCoordinator(
@@ -106,6 +119,108 @@ class EditorialRecordService(
         return executeAuthorized(authorize, command, deadlineMs, hooks, operationId)
     }
 
+    /** Single-producer wire `Create` entry over a raw UTF-8 stream (closed `{slug, shape_version, values}`). */
+    @Suppress("LongParameterList")
+    fun executeSessionCreateWire(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+        idempotencyKey: String,
+        rawUtf8: InputStream,
+        deadlineMs: Long = defaultDeadlineMs,
+        hooks: EditorialHooks = EditorialHooks.NONE,
+        operationId: UUID = UUID.randomUUID(),
+    ): RecordMutationReceipt {
+        outside()
+        val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
+        authorize()
+        val cmd =
+            RecordCommand.Create.fromWire(
+                rawUtf8 = rawUtf8,
+                idempotencyKey = idempotencyKey,
+                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
+                maxBytes = maxRequestBytes,
+            )
+        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId)
+    }
+
+    /** Byte-array convenience overload for [executeSessionCreateWire]. */
+    @Suppress("LongParameterList")
+    fun executeSessionCreateWire(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+        idempotencyKey: String,
+        rawUtf8: ByteArray,
+        deadlineMs: Long = defaultDeadlineMs,
+        hooks: EditorialHooks = EditorialHooks.NONE,
+        operationId: UUID = UUID.randomUUID(),
+    ): RecordMutationReceipt =
+        executeSessionCreateWire(
+            principal,
+            workspaceId,
+            siteId,
+            recordType,
+            idempotencyKey,
+            rawUtf8.inputStream(),
+            deadlineMs,
+            hooks,
+            operationId,
+        )
+
+    /** Single-producer wire `Replace` entry over a raw UTF-8 stream (closed `{expected_revision, slug, shape_version, values}`). */
+    @Suppress("LongParameterList")
+    fun executeSessionReplaceWire(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+        recordId: UUID,
+        rawUtf8: InputStream,
+        deadlineMs: Long = defaultDeadlineMs,
+        hooks: EditorialHooks = EditorialHooks.NONE,
+        operationId: UUID = UUID.randomUUID(),
+    ): RecordMutationReceipt {
+        outside()
+        val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
+        authorize()
+        val cmd =
+            RecordCommand.Replace.fromWire(
+                recordId = recordId,
+                rawUtf8 = rawUtf8,
+                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, workspaceId, ref) } },
+                maxBytes = maxRequestBytes,
+            )
+        return executeAuthorized(authorize, cmd, deadlineMs, hooks, operationId)
+    }
+
+    /** Byte-array convenience overload for [executeSessionReplaceWire]. */
+    @Suppress("LongParameterList")
+    fun executeSessionReplaceWire(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+        recordId: UUID,
+        rawUtf8: ByteArray,
+        deadlineMs: Long = defaultDeadlineMs,
+        hooks: EditorialHooks = EditorialHooks.NONE,
+        operationId: UUID = UUID.randomUUID(),
+    ): RecordMutationReceipt =
+        executeSessionReplaceWire(
+            principal,
+            workspaceId,
+            siteId,
+            recordType,
+            recordId,
+            rawUtf8.inputStream(),
+            deadlineMs,
+            hooks,
+            operationId,
+        )
+
     /**
      * Common [RecordService] entry accepting a pre-verified [ScopedActor] with an explicit
      * `channel_actor_revision` (`"session"`, `"consent:<id>:<rev>"`, or `"service:<id>:<rev>"`).
@@ -123,6 +238,30 @@ class EditorialRecordService(
             throw DatapipelinesException(EditorialSessionAuthority.AUTH_FORBIDDEN, "Actor lacks $requiredCap")
         }
         return executeAuthorized({ actor }, command, deadlineMs, hooks, operationId)
+    }
+
+    /** Single-producer wire `Create` entry for direct [ScopedActor] callers. */
+    @Suppress("LongParameterList")
+    fun executeDirectCreateWire(
+        actor: ScopedActor,
+        idempotencyKey: String,
+        rawUtf8: InputStream,
+        deadlineMs: Long = defaultDeadlineMs,
+        hooks: EditorialHooks = EditorialHooks.NONE,
+        operationId: UUID = UUID.randomUUID(),
+    ): RecordMutationReceipt {
+        outside()
+        if (!actor.holds(EditorialCapability.EDIT)) {
+            throw DatapipelinesException(EditorialSessionAuthority.AUTH_FORBIDDEN, "Actor lacks EDIT")
+        }
+        val cmd =
+            RecordCommand.Create.fromWire(
+                rawUtf8 = rawUtf8,
+                idempotencyKey = idempotencyKey,
+                resolveShape = { ref -> local { db -> meta.resolveShapePinByRef(db, actor.workspaceId, ref) } },
+                maxBytes = maxRequestBytes,
+            )
+        return executeAuthorized({ actor }, cmd, deadlineMs, hooks, operationId)
     }
 
     /** Authorized operator summary listing from a read-only writer-pool snapshot (A3). */
@@ -157,7 +296,7 @@ class EditorialRecordService(
         return reads.getOperator(principal, workspaceId, siteId, recordType, recordId, deadlineNanos(deadlineMs), hooks)
     }
 
-    /** Authorized working-preview reader on the writer pool projecting only public fields (A3). */
+    /** Authorized working-preview reader on the writer pool projecting only trusted public fields (A3). */
     @Suppress("LongParameterList")
     fun readWorkingPreview(
         principal: AuthenticatedPrincipal,
@@ -234,23 +373,42 @@ class EditorialRecordService(
         hooks: EditorialHooks,
         operationId: UUID,
     ): RecordMutationReceipt {
-        enforceCommandRawBytes(command)
+        EditorialValidation.enforceCommandBounds(command, maxRequestBytes)
         val deadlineNanos = deadlineNanos(deadlineMs)
         val initialActor = authorize()
         val scope = ContinuityScope(continuity.installation, initialActor.workspaceId)
         while (true) {
+            authorize()
+            val (pin, before, binding) =
+                reads.pinBoundSiteAndPrefix(scope, initialActor.siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val actor = authorize()
-            val before = reads.waitForReadyPrefix(scope, deadlineNanos, hooks)
-            val binding = reads.resolveSiteBinding(actor.workspaceId, actor.siteId, before)
             if (command is RecordCommand.Create) {
                 val replayed = checkSettledCreateReplay(actor, command, binding, before, authorize, deadlineNanos)
                 if (replayed != null) return replayed
             }
-            val prep = prepareNewMutation(actor, command, binding)
+            val addressedId = addressedRecordId(command)
+            if (addressedId != null) {
+                val visible = reads.verifyRecordVisible(binding, scope, pin, actor.siteId, actor.recordType, addressedId, deadlineNanos)
+                if (visible == null) {
+                    sleepOrUnavailable(deadlineNanos)
+                    continue
+                }
+                if (!visible) throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Record not found")
+            }
+            prepareNewMutation(actor, command, binding)
             val reservation = tryReserveContentWrite(before, operationId, deadlineNanos, hooks) ?: continue
-            return runReservedContentWrite(reservation, actor, command, binding, prep, authorize, deadlineNanos, hooks)
+            return runReservedContentWrite(reservation, command, binding, authorize, deadlineNanos, deadlineMs, hooks)
         }
     }
+
+    private fun addressedRecordId(command: RecordCommand): UUID? =
+        when (command) {
+            is RecordCommand.Create -> null
+            is RecordCommand.Replace -> command.recordId
+            is RecordCommand.Publish -> command.recordId
+            is RecordCommand.Withdraw -> command.recordId
+            is RecordCommand.Archive -> command.recordId
+        }
 
     private data class MutationPrep(
         val activeShape: EditorialShape?,
@@ -263,8 +421,49 @@ class EditorialRecordService(
         command: RecordCommand,
         binding: ContentStoreBinding,
     ): MutationPrep {
+        val prep = loadMutationPrep(actor, command)
+        preValidateBeforeReserve(command, prep, binding)
+        return prep
+    }
+
+    private fun loadMutationPrep(
+        actor: ScopedActor,
+        command: RecordCommand,
+        deadlineNanos: Long? = null,
+    ): MutationPrep {
+        val work: (Connection) -> MutationPrep = { db ->
+            val activeShape = meta.loadActiveEditorShape(db, actor.workspaceId, actor.siteId, actor.recordType)
+            val readers =
+                if (command is RecordCommand.Publish) {
+                    meta.loadExposedReaders(db, actor.workspaceId, actor.siteId, actor.recordType)
+                } else {
+                    emptyList()
+                }
+            val shapes =
+                if (command is RecordCommand.Publish) {
+                    meta.loadWorkspaceShapes(db, actor.workspaceId)
+                } else {
+                    emptyMap()
+                }
+            MutationPrep(activeShape, readers, shapes)
+        }
+        return if (deadlineNanos == null) local(work) else localBounded(deadlineNanos, work)
+    }
+
+    private fun reloadAuthoritativePrepUnderReservation(
+        actor: ScopedActor,
+        command: RecordCommand,
+        binding: ContentStoreBinding,
+        deadlineNanos: Long,
+    ): MutationPrep {
         val prep =
-            local { db ->
+            localBounded(deadlineNanos) { db ->
+                val site =
+                    meta.readSite(db, actor.workspaceId, actor.siteId)
+                        ?: throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
+                if (site.bindingId != binding.bindingId) {
+                    throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site is not bound to content store")
+                }
                 val activeShape = meta.loadActiveEditorShape(db, actor.workspaceId, actor.siteId, actor.recordType)
                 val readers =
                     if (command is RecordCommand.Publish) {
@@ -280,7 +479,10 @@ class EditorialRecordService(
                     }
                 MutationPrep(activeShape, readers, shapes)
             }
-        preValidateBeforeReserve(command, prep, binding)
+        if (command is RecordCommand.Create) {
+            val active = requireMatchingActiveShape(prep.activeShape, command.shapeVersion)
+            EditorialValidation.validateEditorSubmission(command.slug, command.values, active, presentation)
+        }
         return prep
     }
 
@@ -318,7 +520,7 @@ class EditorialRecordService(
         return active
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "TooGenericExceptionCaught")
     private fun checkSettledCreateReplay(
         actor: ScopedActor,
         command: RecordCommand.Create,
@@ -328,29 +530,52 @@ class EditorialRecordService(
         deadlineNanos: Long,
     ): RecordMutationReceipt? {
         val existing =
-            contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(deadlineNanos)) { db ->
-                ContentStoreJournal(db, binding.schemaName).findCreateReceipt(
-                    binding.bindingId,
-                    actor.siteId,
-                    actor.recordType,
-                    actor.stableActor,
-                    actor.channelActorRevision,
-                    command.idempotencyKey,
-                )
+            try {
+                contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(deadlineNanos)) { db ->
+                    val prevAuto = db.autoCommit
+                    db.autoCommit = false
+                    try {
+                        EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(deadlineNanos))
+                        val found =
+                            ContentStoreJournal(db, binding.schemaName).findCreateReceipt(
+                                binding.bindingId,
+                                actor.siteId,
+                                actor.recordType,
+                                actor.stableActor,
+                                actor.channelActorRevision,
+                                command.idempotencyKey,
+                            )
+                        db.rollback()
+                        found
+                    } finally {
+                        runCatching { db.rollback() }
+                        runCatching { db.autoCommit = prevAuto }
+                    }
+                }
+            } catch (failure: Exception) {
+                if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+                throw failure
             } ?: return null
         val submittedShape =
-            local { db -> meta.loadShape(db, actor.workspaceId, command.shapeVersion.shapeId, command.shapeVersion.shapeVersion) }
+            localBounded(deadlineNanos) { db ->
+                meta.loadShape(db, actor.workspaceId, command.shapeVersion.shapeId, command.shapeVersion.shapeVersion)
+            }
         val validatedValues = EditorialValidation.validateEditorSubmission(command.slug, command.values, submittedShape, presentation)
         val digest = EditorialValidation.canonicalCreateDigest(command.slug, submittedShape, validatedValues)
         if (existing.commandDigest != digest) {
             throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Idempotency-Key reused with a different body")
         }
         authorize()
+        val siteStillActive = localOrNull { db -> meta.readSite(db, actor.workspaceId, actor.siteId) } != null
+        if (!siteStillActive) throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
         val pin =
             try {
                 continuity.pin(actor.workspaceId)
             } catch (_: WitnessHeadChangedException) {
                 return null
+            } catch (e: DatapipelinesException) {
+                if (e.code == PagesErrorCodes.PAGE_UNAVAILABLE) return null
+                throw e
             }
         if (pin.ready?.head != before.position) return null
         return RecordMutationReceipt(
@@ -365,36 +590,39 @@ class EditorialRecordService(
     @Suppress("LongParameterList")
     private fun runReservedContentWrite(
         reservation: WorkspaceReservation,
-        actor: ScopedActor,
         command: RecordCommand,
         binding: ContentStoreBinding,
-        prep: MutationPrep,
         authorize: () -> ScopedActor,
         deadlineNanos: Long,
+        originalDeadlineMs: Long,
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
-        val preSettled = checkPreSettledAfterDeadline(reservation, binding, deadlineNanos)
+        val preSettled = checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs)
         if (preSettled != null) return preSettled
-        val shapeLoader = shapeLookup(prep.workspaceShapes)
         var outcome: RecordService.ExecutionOutcome? = null
+        var admittedActor: ScopedActor? = null
         val contentReceipt =
             try {
-                withContentTx(binding.bindingId, remainingMs(deadlineNanos)) { db ->
+                val currentActor = authorize()
+                admittedActor = currentActor
+                val freshPrep = reloadAuthoritativePrepUnderReservation(currentActor, command, binding, deadlineNanos)
+                val shapeLoader = shapeLookup(freshPrep.workspaceShapes)
+                withContentTx(binding.bindingId, deadlineNanos) { db ->
                     val journal = ContentStoreJournal(db, binding.schemaName)
-                    journal.write(reservation, auditActor = actor.stableActor) { lockedDb ->
+                    journal.write(reservation, auditActor = currentActor.stableActor) { lockedDb ->
                         hooks.afterContentLockBeforeCommit(reservation)
                         val ctx =
                             RecordService.WriteContext(
                                 db = lockedDb,
                                 schema = binding.schemaName,
                                 bindingId = binding.bindingId,
-                                activeShape = prep.activeShape,
+                                activeShape = freshPrep.activeShape,
                                 shapeLoader = shapeLoader,
-                                exposedReaders = prep.exposedReaders,
+                                exposedReaders = freshPrep.exposedReaders,
                                 presentation = presentation,
                             )
-                        val exec = recordService.execute(actor, command, ctx)
+                        val exec = recordService.execute(currentActor, command, ctx)
                         outcome = exec
                         when (exec) {
                             is RecordService.ExecutionOutcome.Applied -> exec.receipt.id to exec.receipt.editRevision
@@ -403,25 +631,41 @@ class EditorialRecordService(
                     }
                 }
             } catch (replay: ConcurrentReplaySignal) {
-                settleCancellation(reservation, binding)
-                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId)
+                settleCancellation(reservation, binding, deadlineNanos, hooks)
+                val actor = checkNotNull(admittedActor)
+                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId, actor.siteId)
             } catch (refusal: DatapipelinesException) {
-                settleCancellation(reservation, binding)
+                if (refusal is ContentStoreBusyException) throw refusal
+                if (refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) {
+                    val settled = checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs)
+                    if (settled != null) return settled
+                    throw refusal
+                }
+                settleCancellation(reservation, binding, deadlineNanos, hooks)
                 throw refusal
             }
         hooks.afterContentCommit(reservation)
         if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
-            finishMetadataAndWitness(reservation, contentReceipt.outcome, hooks)
+            finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = true)
             contentConflict("Record write reservation was cancelled")
         }
-        finishMetadataAndWitness(reservation, contentReceipt.outcome, hooks)
+        finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = false)
         val applied = outcome as? RecordService.ExecutionOutcome.Applied
         return applied?.receipt
-            ?: RecordMutationReceipt(
-                id = checkNotNull(contentReceipt.recordId),
-                editRevision = checkNotNull(contentReceipt.resultRevision),
-                publishedRevision = null,
-            )
+            ?: readBackAppliedReceipt(binding, contentReceipt, deadlineNanos)
+    }
+
+    private fun readBackAppliedReceipt(
+        binding: ContentStoreBinding,
+        contentReceipt: co.datapipelines.pages.ContentOperationReceipt,
+        deadlineNanos: Long,
+    ): RecordMutationReceipt {
+        val recId = checkNotNull(contentReceipt.recordId)
+        val pubRev =
+            contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(deadlineNanos)) { db ->
+                EditorialRecordRepository(db, binding.schemaName).readPublishedRevision(recId)
+            }
+        return RecordMutationReceipt(recId, checkNotNull(contentReceipt.resultRevision), pubRev)
     }
 
     private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
@@ -439,11 +683,14 @@ class EditorialRecordService(
         replay: RecordService.ExecutionOutcome.ConcurrentCreateReplay,
         authorize: () -> ScopedActor,
         workspaceId: UUID,
+        siteId: UUID,
     ): RecordMutationReceipt {
         if (replay.existing.commandDigest != replay.submittedDigest) {
             throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Idempotency-Key reused with a different body")
         }
         authorize()
+        val siteStillActive = localOrNull { db -> meta.readSite(db, workspaceId, siteId) } != null
+        if (!siteStillActive) throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
         continuity.pin(workspaceId)
         return RecordMutationReceipt(
             id = replay.existing.recordId,
@@ -454,10 +701,12 @@ class EditorialRecordService(
         )
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun checkPreSettledAfterDeadline(
         reservation: WorkspaceReservation,
         binding: ContentStoreBinding,
         deadlineNanos: Long,
+        originalDeadlineMs: Long,
     ): RecordMutationReceipt? {
         if (TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()) > 0L) return null
         val scope = reservation.target.metadata.scope
@@ -468,17 +717,83 @@ class EditorialRecordService(
         if (observed.state == WorkspacePrefix.State.PENDING && observed.pending == reservation) {
             unavailable()
         }
-        val recorded =
-            contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, defaultDeadlineMs) { db ->
-                ContentStoreJournal(db, binding.schemaName).readOperation(reservation.operationId)
+        val witnessed = observed.settledOutcome(reservation) ?: unavailable()
+        val probeBudgetMs = minOf(POST_DEADLINE_PROBE_MS, originalDeadlineMs.coerceAtLeast(1L))
+        val probeDeadline = deadlineNanos(probeBudgetMs)
+        val metaReceipt =
+            try {
+                localBounded(probeDeadline) { db ->
+                    listOfNotNull(WorkspaceJournal(db).readback(scope, reservation.operationId))
+                }.singleOrNull()
+            } catch (_: Exception) {
+                null
             } ?: unavailable()
-        if (recorded.outcome == OperationOutcome.CANCELLED) {
+        val (contentReceipt, publishedRev) =
+            try {
+                probeContentSettlement(binding, reservation.operationId, probeDeadline)
+            } catch (_: Exception) {
+                null
+            } ?: unavailable()
+        return evaluateSettledProof(reservation, witnessed, metaReceipt, contentReceipt, publishedRev)
+    }
+
+    private fun probeContentSettlement(
+        binding: ContentStoreBinding,
+        operationId: UUID,
+        probeDeadline: Long,
+    ): Pair<co.datapipelines.pages.ContentOperationReceipt, Long?>? =
+        contentStores.storePools().withConnection(binding.bindingId, StoreRole.WRITER, remainingMs(probeDeadline)) { db ->
+            val prevAuto = db.autoCommit
+            val prevReadOnly = db.isReadOnly
+            db.autoCommit = false
+            db.isReadOnly = true
+            try {
+                EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(probeDeadline))
+                val op = ContentStoreJournal(db, binding.schemaName).readOperation(operationId)
+                val pubRev = op?.recordId?.let { EditorialRecordRepository(db, binding.schemaName).readPublishedRevision(it) }
+                db.rollback()
+                op?.let { it to pubRev }
+            } finally {
+                runCatching { db.rollback() }
+                runCatching { db.isReadOnly = prevReadOnly }
+                runCatching { db.autoCommit = prevAuto }
+            }
+        }
+
+    private fun evaluateSettledProof(
+        reservation: WorkspaceReservation,
+        witnessed: OperationOutcome,
+        metaReceipt: co.datapipelines.pages.WorkspaceReceipt,
+        contentReceipt: co.datapipelines.pages.ContentOperationReceipt,
+        publishedRev: Long?,
+    ): RecordMutationReceipt {
+        val targetSeq = reservation.target.metadata.committedSequence
+        val priorContent = checkNotNull(reservation.predecessor.markers.content)
+        val targetContent = checkNotNull(reservation.target.content)
+        val idsMatch =
+            metaReceipt.operationId == reservation.operationId &&
+                contentReceipt.operationId == reservation.operationId &&
+                metaReceipt.metadata.committedSequence == targetSeq &&
+                contentReceipt.reservedSequence == targetSeq
+        if (!idsMatch) unavailable()
+        if (witnessed == OperationOutcome.CANCELLED &&
+            metaReceipt.outcome == OperationOutcome.CANCELLED &&
+            contentReceipt.outcome == OperationOutcome.CANCELLED &&
+            contentReceipt.committedEpoch == priorContent.epoch
+        ) {
             contentConflict("Record write reservation was cancelled")
         }
+        val committedOk =
+            witnessed == OperationOutcome.COMMITTED &&
+                metaReceipt.outcome == OperationOutcome.COMMITTED &&
+                contentReceipt.outcome == OperationOutcome.COMMITTED &&
+                metaReceipt.metadata == reservation.target.metadata &&
+                contentReceipt.committedEpoch == targetContent.epoch
+        if (!committedOk) unavailable()
         return RecordMutationReceipt(
-            id = checkNotNull(recorded.recordId),
-            editRevision = checkNotNull(recorded.resultRevision),
-            publishedRevision = null,
+            id = checkNotNull(contentReceipt.recordId),
+            editRevision = checkNotNull(contentReceipt.resultRevision),
+            publishedRevision = publishedRev,
         )
     }
 
@@ -496,34 +811,39 @@ class EditorialRecordService(
     private fun settleCancellation(
         reservation: WorkspaceReservation,
         binding: ContentStoreBinding,
-    ) {
-        val scope = reservation.target.metadata.scope
-        val control = observeStable(scope)
-        if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
-        val contentReceipt =
-            withContentTx(binding.bindingId, defaultDeadlineMs) { db ->
-                ContentStoreJournal(db, binding.schemaName).recover(reservation)
-            }
-        finishMetadataAndWitness(reservation, contentReceipt.outcome, EditorialHooks.NONE)
-    }
-
-    private fun finishMetadataAndWitness(
-        reservation: WorkspaceReservation,
-        outcome: OperationOutcome,
+        deadlineNanos: Long,
         hooks: EditorialHooks,
     ) {
         val scope = reservation.target.metadata.scope
         val control = observeStable(scope)
         if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
+        val contentReceipt =
+            withContentTx(binding.bindingId, deadlineNanos) { db ->
+                ContentStoreJournal(db, binding.schemaName).recover(reservation)
+            }
+        hooks.afterOwningCancelCommit(reservation)
+        finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = true)
+    }
+
+    private fun finishMetadataAndWitness(
+        reservation: WorkspaceReservation,
+        outcome: OperationOutcome,
+        deadlineNanos: Long,
+        hooks: EditorialHooks,
+        isCancel: Boolean,
+    ) {
+        val scope = reservation.target.metadata.scope
+        val control = observeStable(scope)
+        if (control.state != WorkspacePrefix.State.PENDING || control.pending != reservation) return
         val metaReceipt =
-            local { db ->
+            localBounded(deadlineNanos) { db ->
                 if (outcome == OperationOutcome.CANCELLED) {
                     WorkspaceJournal(db).recover(reservation, control.deployment.fence)
                 } else {
                     WorkspaceJournal(db).write(reservation, control.deployment.fence) { null }
                 }
             }
-        hooks.afterMetadataCommit(reservation)
+        if (isCancel) hooks.afterPeerCancelCommit(reservation) else hooks.afterMetadataCommit(reservation)
         val settledContent =
             if (metaReceipt.outcome == OperationOutcome.CANCELLED) {
                 checkNotNull(reservation.predecessor.markers.content)
@@ -532,6 +852,7 @@ class EditorialRecordService(
                 checkNotNull(reservation.target.content)
             }
         settleIfPending(reservation, metaReceipt, settledContent)
+        if (!isCancel) hooks.afterWitnessReady(reservation)
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -574,46 +895,53 @@ class EditorialRecordService(
         }
     }
 
-    private fun enforceCommandRawBytes(command: RecordCommand) {
-        val raw =
-            when (command) {
-                is RecordCommand.Create -> command.rawBodyBytes
-                is RecordCommand.Replace -> command.rawBodyBytes
-                else -> null
-            } ?: return
-        if (raw.size.toLong() > maxRequestBytes) {
-            throw DatapipelinesException(
-                PagesErrorCodes.PAGE_LIMIT_EXCEEDED,
-                "Editorial body exceeds max-request-bytes ($maxRequestBytes)",
-                mapOf("setting" to "max-request-bytes", "limit" to maxRequestBytes),
-            )
-        }
-        EditorialValidation.decodeStrictJsonObject(raw, maxRequestBytes)
-    }
-
     private fun requiredCapability(command: RecordCommand): EditorialCapability =
         when (command) {
             is RecordCommand.Create, is RecordCommand.Replace -> EditorialCapability.EDIT
             is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> EditorialCapability.PUBLISH
         }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun <T> withContentTx(
         bindingId: UUID,
-        deadlineMs: Long,
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T {
+        val checkoutMs = remainingMs(deadlineNanos)
+        return try {
+            contentStores.storePools().withConnection(bindingId, StoreRole.WRITER, checkoutMs) { db ->
+                db.autoCommit = false
+                var committed = false
+                try {
+                    EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingMs(deadlineNanos))
+                    val result = work(db)
+                    db.commit()
+                    committed = true
+                    result
+                } finally {
+                    if (!committed) runCatching { db.rollback() }
+                    db.autoCommit = true
+                }
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
         work: (Connection) -> T,
     ): T =
-        contentStores.storePools().withConnection(bindingId, StoreRole.WRITER, deadlineMs) { db ->
-            db.autoCommit = false
-            var committed = false
-            try {
-                val result = work(db)
-                db.commit()
-                committed = true
-                result
-            } finally {
-                if (!committed) runCatching { db.rollback() }
-                db.autoCommit = true
+        try {
+            local { db ->
+                EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingMs(deadlineNanos))
+                work(db)
             }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
         }
 
     private fun deadlineNanos(deadlineMs: Long): Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
@@ -624,10 +952,17 @@ class EditorialRecordService(
         return left
     }
 
+    private fun sleepOrUnavailable(deadlineNanos: Long) {
+        if (System.nanoTime() >= deadlineNanos) unavailable()
+        Thread.sleep(POLL_MS)
+    }
+
     private fun unavailable(): Nothing = throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Workspace admission unavailable")
 
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
+
+    private fun <T> localOrNull(work: (Connection) -> T?): T? = transaction.execute { jdbc.execute(ConnectionCallback(work)) }
 
     private fun outside() {
         check(!TransactionSynchronizationManager.isActualTransactionActive())
@@ -636,6 +971,7 @@ class EditorialRecordService(
 
     companion object {
         private const val DEFAULT_DEADLINE_MS = 3_000L
+        private const val POST_DEADLINE_PROBE_MS = 250L
         private const val POLL_MS = 10L
         private const val WITNESS_RETRY_ATTEMPTS = 5
         private const val DEFAULT_SITEMAP_MAX_URLS = 1_000

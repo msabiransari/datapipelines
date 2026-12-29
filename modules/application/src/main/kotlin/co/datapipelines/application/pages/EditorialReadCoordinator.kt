@@ -6,7 +6,10 @@ import co.datapipelines.pages.ContentStoreBinding
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.EditorialCapability
+import co.datapipelines.pages.EditorialRecordRepository
 import co.datapipelines.pages.EditorialShape
+import co.datapipelines.pages.EditorialSqlDeadlines
+import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PublicRecordGrant
@@ -32,9 +35,11 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Coordinates operator snapshots, working previews, public binding reads and sitemap enumeration
- * under [EditorialRecordService], ensuring zero metadata connections are held during witness or content calls.
+ * under [EditorialRecordService], ensuring zero metadata connections are held during witness or content calls,
+ * re-verifying live authority after waits and before disclosure, trusting only authoritative released shapes,
+ * and enforcing transaction-local statement timeouts and whole-request deadlines.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class EditorialReadCoordinator(
     private val continuity: WorkspaceContinuity,
     private val transaction: TransactionOperations,
@@ -59,8 +64,9 @@ internal class EditorialReadCoordinator(
     ): RecordListPage {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
+            sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val actor = sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
-            val (pin, binding) = pinBoundSite(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, page) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
@@ -77,6 +83,7 @@ internal class EditorialReadCoordinator(
                 }
             if (observedMarker == expectedContent && isPinStillValid(pin)) {
                 sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+                checkNotExpired(deadlineNanos)
                 return page
             }
             checkDeadline(deadlineNanos)
@@ -95,8 +102,9 @@ internal class EditorialReadCoordinator(
     ): RecordDetail {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
+            sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val actor = sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
-            val (pin, binding) = pinBoundSite(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
             val shapes = local { db -> meta.loadWorkspaceShapes(db, workspaceId) }
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, detail) =
@@ -105,11 +113,18 @@ internal class EditorialReadCoordinator(
                 }
             if (observedMarker == expectedContent && isPinStillValid(pin)) {
                 sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+                checkNotExpired(deadlineNanos)
                 return detail
             }
             checkDeadline(deadlineNanos)
         }
     }
+
+    private data class PreviewMeta(
+        val targetShape: EditorialShape,
+        val activeShape: EditorialShape,
+        val workspaceShapes: Map<Pair<UUID, Int>, EditorialShape>,
+    )
 
     @Suppress("LongParameterList")
     fun readWorkingPreview(
@@ -124,17 +139,31 @@ internal class EditorialReadCoordinator(
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
             requirePreviewFlags(previewAuthorized, previewGrantApproved)
+            sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
+            val (pin, _, binding) = pinBoundSiteAndPrefix(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled = false)
+            requirePreviewFlags(previewAuthorized, previewGrantApproved)
             val actor = sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
-            val (pin, binding) = pinBoundSite(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled = false)
-            requireActiveMappingForPreview(workspaceId, query.siteId, query.recordType)
+            val pm = loadTrustedPreviewMeta(workspaceId, query)
+            val trustedQuery = query.copy(shape = pm.targetShape)
+            validatePreviewProjection(pm.activeShape, trustedQuery)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
-                    recordService.readWorkingPreview(actor, db, binding.schemaName, query, presentation)
+                    recordService.readWorkingPreview(
+                        actor = actor,
+                        db = db,
+                        schema = binding.schemaName,
+                        query = trustedQuery,
+                        presentation = presentation,
+                        activeShape = pm.activeShape,
+                        shapeLoader = shapeLookup(pm.workspaceShapes),
+                        deadlineNanos = deadlineNanos,
+                    )
                 }
             val consistent = observedMarker == expectedContent && isPinStillValid(pin)
             if (consistent && previewAuthorized() && previewGrantApproved()) {
                 sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
+                checkNotExpired(deadlineNanos)
                 return result
             }
             checkDeadline(deadlineNanos)
@@ -150,19 +179,25 @@ internal class EditorialReadCoordinator(
     ): RecordBindingResult {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
-            val (pin, binding) = pinBoundSite(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled)
-            requireMatchingPublicGrant(workspaceId, binding.bindingId, query)
+            val (pin, _, binding) = pinBoundSiteAndPrefix(scope, query.siteId, deadlineNanos, hooks, requireSiteEnabled)
+            val authoritativeShape = local { db -> meta.loadReleasedShapeByPin(db, workspaceId, query.shape.pin) }
+            val trustedQuery = query.copy(shape = authoritativeShape)
+            EditorialValidation.validateBindingDescriptors(authoritativeShape, trustedQuery.fields, presentation)
+            requireMatchingPublicGrant(workspaceId, binding.bindingId, trustedQuery)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.READER, scope, expectedContent, deadlineNanos) { db ->
-                    recordService.readPublished(db, binding.schemaName, query, presentation)
+                    recordService.readPublished(db, binding.schemaName, trustedQuery, presentation, deadlineNanos)
                 }
             hooks.beforePublicDisclosure()
-            val grantStillValid = hasMatchingPublicGrant(workspaceId, binding.bindingId, query, requireSiteEnabled)
+            val grantStillValid = hasMatchingPublicGrant(workspaceId, binding.bindingId, trustedQuery, requireSiteEnabled)
             if (!grantStillValid) {
-                throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Public record grant revoked or site disabled")
+                pageNotFound("Public record grant revoked or site disabled")
             }
-            if (observedMarker == expectedContent && isPinStillValid(pin)) return result
+            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+                checkNotExpired(deadlineNanos)
+                return result
+            }
             checkDeadline(deadlineNanos)
         }
     }
@@ -185,10 +220,20 @@ internal class EditorialReadCoordinator(
     ): SitemapReadResult {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
-            val (pin, binding) = pinBoundSite(scope, siteId, deadlineNanos, hooks, requireSiteEnabled)
-            if (!hasMatchingSitemapGrant(workspaceId, binding.bindingId, siteId, recordType, shapeId, shapeVersion, fields, false)) {
-                throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "No matching enabled public record grant for sitemap")
-            }
+            val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled)
+            val authoritativeShape = local { db -> meta.loadReleasedShape(db, workspaceId, shapeId, shapeVersion) }
+            EditorialValidation.validateBindingDescriptors(authoritativeShape, fields, presentation)
+            val validGrant =
+                hasMatchingSitemapGrant(
+                    workspaceId,
+                    binding.bindingId,
+                    siteId,
+                    recordType,
+                    authoritativeShape,
+                    fields,
+                    requireSiteEnabled = false,
+                )
+            if (!validGrant) pageNotFound("No matching enabled public record grant for sitemap")
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.READER, scope, expectedContent, deadlineNanos) { db ->
@@ -210,15 +255,39 @@ internal class EditorialReadCoordinator(
                     binding.bindingId,
                     siteId,
                     recordType,
-                    shapeId,
-                    shapeVersion,
+                    authoritativeShape,
                     fields,
                     requireSiteEnabled,
                 )
-            if (!stillValid) throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Public record grant revoked")
-            if (observedMarker == expectedContent && isPinStillValid(pin)) return result
+            if (!stillValid) pageNotFound("Public record grant revoked")
+            if (observedMarker == expectedContent && isPinStillValid(pin)) {
+                checkNotExpired(deadlineNanos)
+                return result
+            }
             checkDeadline(deadlineNanos)
         }
+    }
+
+    /**
+     * Checks addressed record existence on a verified read-only content snapshot before mapping/pin preflight
+     * (`1351-r2.4`). Returns `null` if the snapshot was stale so the caller can repin within its deadline.
+     */
+    @Suppress("LongParameterList")
+    fun verifyRecordVisible(
+        binding: ContentStoreBinding,
+        scope: ContinuityScope,
+        pin: WorkspaceReadPin,
+        siteId: UUID,
+        recordType: String,
+        recordId: UUID,
+        deadlineNanos: Long,
+    ): Boolean? {
+        val expectedContent = checkNotNull(pin.ready?.markers?.content)
+        val (observedMarker, exists) =
+            readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
+                EditorialRecordRepository(db, binding.schemaName).recordExists(siteId, recordType, recordId)
+            }
+        return if (observedMarker == expectedContent && isPinStillValid(pin)) exists else null
     }
 
     fun waitForReadyPrefix(
@@ -274,13 +343,13 @@ internal class EditorialReadCoordinator(
             ?: unavailable()
     }
 
-    private fun pinBoundSite(
+    fun pinBoundSiteAndPrefix(
         scope: ContinuityScope,
         siteId: UUID,
         deadlineNanos: Long,
         hooks: EditorialHooks,
         requireSiteEnabled: Boolean,
-    ): Pair<WorkspaceReadPin, ContentStoreBinding> {
+    ): Triple<WorkspaceReadPin, WorkspacePrefix, ContentStoreBinding> {
         while (true) {
             val prefix = waitForReadyPrefix(scope, deadlineNanos, hooks)
             val pin =
@@ -289,9 +358,44 @@ internal class EditorialReadCoordinator(
                 } catch (_: WitnessHeadChangedException) {
                     checkDeadline(deadlineNanos)
                     continue
+                } catch (e: DatapipelinesException) {
+                    if (e.code != PagesErrorCodes.PAGE_UNAVAILABLE) throw e
+                    hooks.onPendingWait()
+                    checkDeadline(deadlineNanos)
+                    continue
                 }
+            if (pin.ready?.head != prefix.position) {
+                checkDeadline(deadlineNanos)
+                continue
+            }
             val binding = resolveSiteBinding(scope.workspaceId, siteId, prefix, requireSiteEnabled)
-            return pin to binding
+            return Triple(pin, prefix, binding)
+        }
+    }
+
+    private fun loadTrustedPreviewMeta(
+        workspaceId: UUID,
+        query: RecordBindingQuery,
+    ): PreviewMeta =
+        local { db ->
+            val targetShape = meta.loadReleasedShapeByPin(db, workspaceId, query.shape.pin)
+            val activeShape =
+                meta.loadActiveEditorShape(db, workspaceId, query.siteId, query.recordType)
+                    ?: throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Active editor mapping absent for working preview")
+            val workspaceShapes = meta.loadWorkspaceShapes(db, workspaceId)
+            PreviewMeta(targetShape, activeShape, workspaceShapes)
+        }
+
+    private fun validatePreviewProjection(
+        activeShape: EditorialShape,
+        trustedQuery: RecordBindingQuery,
+    ) {
+        EditorialValidation.validateBindingDescriptors(trustedQuery.shape, trustedQuery.fields, presentation)
+        if (!EditorialValidation.isWorkingPreviewCompatible(activeShape, trustedQuery.shape, trustedQuery.fields)) {
+            throw DatapipelinesException(
+                PagesErrorCodes.PAGE_BINDING_INVALID,
+                "Working preview projection is incompatible with active editor mapping",
+            )
         }
     }
 
@@ -304,17 +408,6 @@ internal class EditorialReadCoordinator(
         }
         if (!previewGrantApproved()) {
             pageNotFound("Preview source grant absent")
-        }
-    }
-
-    private fun requireActiveMappingForPreview(
-        workspaceId: UUID,
-        siteId: UUID,
-        recordType: String,
-    ) {
-        val pin = localOrNull { db -> meta.readEditorShapePin(db, workspaceId, siteId, recordType) }
-        if (pin == null) {
-            throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Active editor mapping absent for working preview")
         }
     }
 
@@ -339,7 +432,15 @@ internal class EditorialReadCoordinator(
             if (requireSiteEnabled && !site.enabled) return@local false
             val grants: List<PublicRecordGrant> = meta.loadRecordGrants(db, workspaceId, query.siteId, query.recordType)
             grants.any {
-                it.matches(bindingId, query.siteId, query.recordType, query.shape.pin.shapeId, query.shape.pin.shapeVersion, query.fields)
+                it.matches(
+                    bindingId,
+                    query.siteId,
+                    query.recordType,
+                    query.shape.pin.shapeId,
+                    query.shape.pin.shapeVersion,
+                    query.fields,
+                    query.shape.pin.digest,
+                )
             }
         }
 
@@ -349,8 +450,7 @@ internal class EditorialReadCoordinator(
         bindingId: UUID,
         siteId: UUID,
         recordType: String,
-        shapeId: UUID,
-        shapeVersion: Int,
+        authoritativeShape: EditorialShape,
         fields: List<String>,
         requireSiteEnabled: Boolean,
     ): Boolean =
@@ -358,10 +458,19 @@ internal class EditorialReadCoordinator(
             val site = meta.readSite(db, workspaceId, siteId) ?: return@local false
             if (requireSiteEnabled && !site.enabled) return@local false
             meta.loadRecordGrants(db, workspaceId, siteId, recordType).any {
-                it.matches(bindingId, siteId, recordType, shapeId, shapeVersion, fields)
+                it.matches(
+                    bindingId,
+                    siteId,
+                    recordType,
+                    authoritativeShape.pin.shapeId,
+                    authoritativeShape.pin.shapeVersion,
+                    fields,
+                    authoritativeShape.pin.digest,
+                )
             }
         }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun <T> readOnlySnapshot(
         binding: ContentStoreBinding,
         role: StoreRole,
@@ -370,25 +479,42 @@ internal class EditorialReadCoordinator(
         deadlineNanos: Long,
         work: (Connection) -> T,
     ): Pair<ContentMarker?, T> =
-        contentStores.storePools().withConnection(binding.bindingId, role, remainingMs(deadlineNanos)) { db ->
-            val prevAutoCommit = db.autoCommit
-            val prevReadOnly = db.isReadOnly
-            val prevIsolation = db.transactionIsolation
-            db.autoCommit = false
-            db.isReadOnly = true
-            db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
-            try {
-                val marker = ContentStoreJournal(db, binding.schemaName).observeMarker(scope, expected.store)
-                val value = work(db)
-                db.rollback()
-                marker to value
-            } finally {
-                runCatching { db.rollback() }
-                runCatching { db.transactionIsolation = prevIsolation }
-                runCatching { db.isReadOnly = prevReadOnly }
-                runCatching { db.autoCommit = prevAutoCommit }
+        try {
+            contentStores.storePools().withConnection(binding.bindingId, role, remainingMs(deadlineNanos)) { db ->
+                executeReadOnlySnapshotTx(db, binding, scope, expected, deadlineNanos, work)
             }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) unavailable()
+            throw failure
         }
+
+    private fun <T> executeReadOnlySnapshotTx(
+        db: Connection,
+        binding: ContentStoreBinding,
+        scope: ContinuityScope,
+        expected: ContentMarker,
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): Pair<ContentMarker?, T> {
+        val prevAutoCommit = db.autoCommit
+        val prevReadOnly = db.isReadOnly
+        val prevIsolation = db.transactionIsolation
+        db.autoCommit = false
+        db.isReadOnly = true
+        db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+        try {
+            EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(deadlineNanos))
+            val marker = ContentStoreJournal(db, binding.schemaName).observeMarker(scope, expected.store)
+            val value = work(db)
+            db.rollback()
+            return marker to value
+        } finally {
+            runCatching { db.rollback() }
+            runCatching { db.transactionIsolation = prevIsolation }
+            runCatching { db.isReadOnly = prevReadOnly }
+            runCatching { db.autoCommit = prevAutoCommit }
+        }
+    }
 
     private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
         { sId, sVer ->
@@ -409,6 +535,10 @@ internal class EditorialReadCoordinator(
         val left = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
         if (left <= 0L) unavailable()
         return left
+    }
+
+    private fun checkNotExpired(deadlineNanos: Long) {
+        if (System.nanoTime() >= deadlineNanos) unavailable()
     }
 
     private fun checkDeadline(deadlineNanos: Long) {

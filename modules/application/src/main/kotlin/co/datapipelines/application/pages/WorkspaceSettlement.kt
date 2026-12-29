@@ -1,6 +1,7 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
@@ -28,6 +29,7 @@ class WorkspaceSettlement(
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
     private val boundPeer: BoundPeerSettlement? = null,
+    private val defaultRecoveryDeadlineMs: Long = DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val local =
         object : LocalTransactions {
@@ -127,11 +129,16 @@ class WorkspaceSettlement(
     }
 
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
-    fun recover(reservation: WorkspaceReservation): WorkspaceReceipt {
+    fun recover(
+        reservation: WorkspaceReservation,
+        deadlineMs: Long = defaultRecoveryDeadlineMs,
+    ): WorkspaceReceipt {
         outside()
+        val deadlineNanos =
+            System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
         val fence = pending(reservation).deployment.fence
-        val observed = local { db -> WorkspaceJournal(db).recover(reservation, fence) }
-        return finish(reservation, observed)
+        val observed = localBounded(deadlineNanos) { db -> WorkspaceJournal(db).recover(reservation, fence) }
+        return finish(reservation, observed, deadlineNanos)
     }
 
     /**
@@ -304,18 +311,36 @@ class WorkspaceSettlement(
     private fun finish(
         reservation: WorkspaceReservation,
         receipt: WorkspaceReceipt,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): WorkspaceReceipt {
         outside()
         val control = pending(reservation)
         local { db -> WorkspaceJournal(db).requireCommitted(reservation, receipt) }
         val settledContent = settledContentMarker(reservation, receipt.outcome)
         if (settledContent != null) {
-            checkNotNull(boundPeer).settlePeer(reservation, receipt.outcome)
+            checkNotNull(boundPeer).settlePeer(reservation, receipt.outcome, deadlineNanos)
         }
         val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, settledContent))
         check(complete.state == WorkspacePrefix.State.READY && complete.markers?.metadata == receipt.metadata)
         return receipt
     }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T =
+        try {
+            local { db ->
+                val left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (left <= 0L) throw unavailable()
+                EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
+                work(db)
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) throw unavailable()
+            throw failure
+        }
 
     private fun settledContentMarker(
         reservation: WorkspaceReservation,
@@ -348,5 +373,6 @@ class WorkspaceSettlement(
     companion object {
         /** How often one step reads a head that keeps moving under it: a first-use append and a writer's confirmation. */
         const val MAX_HEAD_ATTEMPTS = 3
+        const val DEFAULT_RECOVERY_DEADLINE_MS = 3_000L
     }
 }

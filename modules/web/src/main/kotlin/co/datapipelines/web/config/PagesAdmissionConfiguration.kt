@@ -1,7 +1,6 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.lens.PromoterLens
-import co.datapipelines.application.pages.BoundWriterAdapter
 import co.datapipelines.application.pages.ClosedDesignReader
 import co.datapipelines.application.pages.ContentStoreCredentialAdapter
 import co.datapipelines.application.pages.DesignBrowser
@@ -16,6 +15,7 @@ import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.PagesContentStorePools
+import co.datapipelines.application.pages.PagesWriterAdapter
 import co.datapipelines.application.pages.PagesWriterInventory
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
@@ -96,31 +96,26 @@ class PagesAdmissionConfiguration {
     @Suppress("LongParameterList")
     fun pagesWriterInventory(
         startup: PagesStartup,
+        compatibility: DesignCompatibility,
         lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
         grantFence: ObjectProvider<DatasourceGrantFence>,
         pipelinePins: ObjectProvider<PipelinePageReferences>,
-        designWriter: ObjectProvider<DesignWriter>,
-        recordService: ObjectProvider<RecordService>,
+        selectionService: ObjectProvider<SelectionService>,
+        editorShapeMappingService: ObjectProvider<EditorShapeMappingService>,
+        editorialRecordService: ObjectProvider<EditorialRecordService>,
     ): PagesWriterInventory {
-        val adapters = linkedMapOf<String, BoundWriterAdapter>()
-        if (lifecycleFence.ifAvailable != null) {
-            adapters[PagesWriterInventory.WORKSPACE_LIFECYCLE] = BoundWriterAdapter(PagesWriterInventory.WORKSPACE_LIFECYCLE, 1)
-        }
-        if (grantFence.ifAvailable != null) {
-            adapters[PagesWriterInventory.DATASOURCE_GRANTS] = BoundWriterAdapter(PagesWriterInventory.DATASOURCE_GRANTS, 1)
-        }
-        if (pipelinePins.ifAvailable != null) {
-            adapters[PagesWriterInventory.PIPELINE_LIFECYCLE] = BoundWriterAdapter(PagesWriterInventory.PIPELINE_LIFECYCLE, 1)
-        }
-        if (designWriter.ifAvailable != null) {
-            adapters[PagesWriterInventory.DESIGN_WRITER] = BoundWriterAdapter(PagesWriterInventory.DESIGN_WRITER, 1)
-        }
-        if (recordService.ifAvailable != null) {
-            adapters[PagesWriterInventory.EDITORIAL_RECORD_WRITER] =
-                BoundWriterAdapter(PagesWriterInventory.EDITORIAL_RECORD_WRITER, RecordService.WRITER_PROTOCOL_VERSION)
-        }
-        val inventory = PagesWriterInventory(adapters)
-        if (startup.enrolled) inventory.verifyAllRequired()
+        val installed =
+            listOfNotNull(
+                lifecycleFence.ifAvailable as? PagesWriterAdapter,
+                grantFence.ifAvailable as? PagesWriterAdapter,
+                pipelinePins.ifAvailable as? PagesWriterAdapter,
+                selectionService.ifAvailable,
+                compatibility.contentStores,
+                editorShapeMappingService.ifAvailable,
+                editorialRecordService.ifAvailable,
+            )
+        val inventory = PagesWriterInventory.fromAdapters(installed, compatibility.fleet)
+        if (startup.enrolled) inventory.verifyAllRequired(compatibility.fleet)
         return inventory
     }
 

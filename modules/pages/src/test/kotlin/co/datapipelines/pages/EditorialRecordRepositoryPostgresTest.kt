@@ -133,6 +133,146 @@ class EditorialRecordRepositoryPostgresTest {
         verifyWorkingPreview(service, store, actor, siteId, ids.first)
         verifyPublishedBindingAndErrors(service, store, siteId)
         verifySitemapAndSettlePeer(service, store, siteId)
+        verifyStreamingCompactUtf8OptionalAndStatementTimeout(service, store, actor, siteId)
+    }
+
+    private fun verifyStreamingCompactUtf8OptionalAndStatementTimeout(
+        service: RecordService,
+        store: ProvisionedStore,
+        actor: ScopedActor,
+        siteId: UUID,
+    ) {
+        // Store one ~7 KiB row in a separate type and read with maxSourceBytes = 128:
+        // incremental streaming aborts immediately without materializing the full row.
+        val largeType = "big"
+        val bigActor = actor.copy(recordType = largeType)
+        val largeQ = "L".repeat(3_500)
+        val largeA = "A".repeat(3_500)
+        store.withWriter { db ->
+            val ctx = writeCtx(db, store, faqV1)
+            val created = createFaq(service, bigActor, ctx, "k-big", "huge-row", largeQ, largeA, null)
+            service.execute(bigActor, RecordCommand.Publish(created.id, 1L), ctx)
+        }
+        store.withReader { db ->
+            val reqQ = RecordBindingQuery(siteId, largeType, faqV1, listOf("question"), many = true, required = true, maxSourceBytes = 128L)
+            shouldThrow<DatapipelinesException> { service.readPublished(db, store.schema, reqQ, presentation) }.code shouldBe
+                PagesErrorCodes.PAGE_BINDING_INVALID
+            // Optional binding source-byte overflow returns typed optional failure with zero partial rows.
+            val optRes = service.readPublished(db, store.schema, reqQ.copy(required = false), presentation)
+            optRes.optionalBindingFailed shouldBe true
+            optRes.optionalFailureCode shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+            optRes.rows.shouldBeEmpty()
+            // Optional binding maxProjectedBytes overflow still throws 413 page.limit_exceeded (whole-page overflow).
+            val projOver =
+                RecordBindingQuery(
+                    siteId,
+                    largeType,
+                    faqV1,
+                    listOf("question"),
+                    many = true,
+                    required = false,
+                    maxSourceBytes = 100_000L,
+                    maxProjectedBytes = 128L,
+                )
+            shouldThrow<DatapipelinesException> { service.readPublished(db, store.schema, projOver, presentation) }.code shouldBe
+                PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+        }
+
+        // Independent compact-UTF-8 calculation (verifying PostgreSQL jsonb::text separator whitespace is NOT charged):
+        // Stored rows in "faq": alpha -> {"answer":"A-alpha","question":"Q-alpha"} (40 compact bytes)
+        //                       beta  -> {"answer":"A-beta","question":"Q-beta"} (38 compact bytes)
+        // Lookahead on pageSize=1 charges BOTH alpha + beta = 78 compact bytes (whereas PG jsonb::text has 6 extra spaces = 84).
+        val independentSourceBytes =
+            """{"answer":"A-alpha","question":"Q-alpha"}""".toByteArray(Charsets.UTF_8).size.toLong() +
+                """{"answer":"A-beta","question":"Q-beta"}""".toByteArray(Charsets.UTF_8).size.toLong()
+        val independentProjectedBytes =
+            """{"answer":"A-alpha","question":"Q-alpha","summary":null}""".toByteArray(Charsets.UTF_8).size.toLong() +
+                """{"answer":"A-beta","question":"Q-beta","summary":null}""".toByteArray(Charsets.UTF_8).size.toLong()
+        store.withReader { db ->
+            val fitQ =
+                RecordBindingQuery(
+                    siteId = siteId,
+                    recordType = "faq",
+                    shape = faqV2,
+                    fields = listOf("question", "answer", "summary"),
+                    many = true,
+                    required = true,
+                    pageSize = 1,
+                    page = 1,
+                    maxSourceBytes = independentSourceBytes,
+                    maxProjectedBytes = independentProjectedBytes,
+                )
+            val fit = service.readPublished(db, store.schema, fitQ, presentation)
+            fit.rows shouldHaveSize 1
+            fit.hasNext shouldBe true
+            fit.sourceBytes shouldBe independentSourceBytes
+            fit.projectedBytes shouldBe independentProjectedBytes
+
+            shouldThrow<DatapipelinesException> {
+                service.readPublished(db, store.schema, fitQ.copy(maxSourceBytes = independentSourceBytes - 1L), presentation)
+            }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+            shouldThrow<DatapipelinesException> {
+                service.readPublished(db, store.schema, fitQ.copy(maxProjectedBytes = independentProjectedBytes - 1L), presentation)
+            }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+
+            // Sitemap complete-group URL and UTF-8 byte overflow returns emptyList(), 0L, complete = false.
+            val urlOver =
+                service.readPublishedSitemap(
+                    db,
+                    store.schema,
+                    siteId,
+                    "faq",
+                    "/faq/",
+                    emptySet(),
+                    maxUrls = 1,
+                    maxBytes = 1024L,
+                    deadlineNanos = System.nanoTime() + 5_000_000_000L,
+                )
+            urlOver.complete shouldBe false
+            urlOver.entries.shouldBeEmpty()
+            urlOver.byteCount shouldBe 0L
+
+            val exactAlphaBytes = "/faq/alpha".toByteArray(Charsets.UTF_8).size.toLong()
+            val byteOver =
+                service.readPublishedSitemap(
+                    db,
+                    store.schema,
+                    siteId,
+                    "faq",
+                    "/faq/",
+                    emptySet(),
+                    maxUrls = 10,
+                    maxBytes = exactAlphaBytes,
+                    deadlineNanos = System.nanoTime() + 5_000_000_000L,
+                )
+            byteOver.complete shouldBe false
+            byteOver.entries.shouldBeEmpty()
+            byteOver.byteCount shouldBe 0L
+        }
+
+        // Delayed SQL statement timeout (PostgreSQL 57014) under ACCESS EXCLUSIVE table lock returns 503 page.unavailable.
+        val pubTbl = ContentStoreContract.qualified(store.schema, "published_content_records")
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { locker ->
+            locker.autoCommit = false
+            locker.createStatement().use { it.execute("LOCK TABLE $pubTbl IN ACCESS EXCLUSIVE MODE") }
+            try {
+                store.withReader { db ->
+                    EditorialSqlDeadlines.applyStatementTimeout(db, 80L)
+                    val deadline = System.nanoTime() + 5_000_000_000L
+                    shouldThrow<DatapipelinesException> {
+                        service.readPublished(
+                            db,
+                            store.schema,
+                            RecordBindingQuery(siteId, "faq", faqV1, listOf("question"), many = true, required = true),
+                            presentation,
+                            deadlineNanos = deadline,
+                        )
+                    }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                }
+            } finally {
+                locker.rollback()
+            }
+        }
     }
 
     @Suppress("LongParameterList")

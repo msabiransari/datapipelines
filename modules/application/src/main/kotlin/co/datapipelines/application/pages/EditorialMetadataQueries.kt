@@ -156,12 +156,70 @@ internal class EditorialMetadataQueries(
         val repo = PostgresDesignRepository(db, NoOpAdmission, authoring = true)
         val stored =
             repo.find(DesignAddress(workspaceId, DesignKind.SHAPE, shapeId), shapeVersion)
-                ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Shape $shapeId@$shapeVersion not found")
+                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, "Shape $shapeId@$shapeVersion not found")
         if (stored.status != DesignStatus.RELEASED) {
-            throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Shape $shapeId@$shapeVersion is not released")
+            throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, "Shape $shapeId@$shapeVersion is not released")
         }
         val pin = RecordShapePin(shapeId, stored.version, stored.head.name, stored.digest)
         return EditorialValidation.decodeShape(pin, stored.canonical, presentation)
+    }
+
+    /**
+     * Resolves the authoritative [DesignStatus.RELEASED] shape for [pin], verifying exact `shapeId`,
+     * `shapeVersion`, `shapeName`, and canonical `digest` before any binding read or preview.
+     */
+    fun loadReleasedShapeByPin(
+        db: Connection,
+        workspaceId: UUID,
+        pin: RecordShapePin,
+    ): EditorialShape {
+        val authoritative = loadReleasedShape(db, workspaceId, pin.shapeId, pin.shapeVersion)
+        if (authoritative.pin.shapeName != pin.shapeName || authoritative.pin.digest != pin.digest) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_BINDING_INVALID, "Submitted shape descriptor disagrees with released shape")
+        }
+        return authoritative
+    }
+
+    /** Resolves a wire `shape_version` string (`Name@version`) in [workspaceId] to its [RecordShapePin]. */
+    fun resolveShapePinByRef(
+        db: Connection,
+        workspaceId: UUID,
+        shapeRef: String,
+    ): RecordShapePin {
+        val match = shapeRefPattern.matchEntire(shapeRef)
+        if (match == null) {
+            throw co.datapipelines.pages.EditorialValidationException(
+                listOf(
+                    co.datapipelines.pages.RecordIssue(
+                        "shape_version",
+                        PagesErrorCodes.CONTENT_INVALID_RECORD,
+                        "shape_version must match Name@version",
+                    ),
+                ),
+            )
+        }
+        val name = match.groupValues[1]
+        val version = match.groupValues[2].toInt()
+        val sql =
+            """
+            SELECT h.id, v.version, v.body_hash
+              FROM shapes h
+              JOIN shape_versions v ON h.workspace_id = v.workspace_id AND h.id = v.object_id
+             WHERE h.workspace_id = ? AND h.name = ? AND v.version = ?
+            """.trimIndent()
+        return db.prepareStatement(sql).use { st ->
+            var i = 1
+            st.setObject(i++, workspaceId)
+            st.setString(i++, name)
+            st.setInt(i, version)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) {
+                    RecordShapePin(UUID(0L, 0L), version, name, "")
+                } else {
+                    RecordShapePin(rs.getObject("id", UUID::class.java), rs.getInt("version"), name, rs.getString("body_hash"))
+                }
+            }
+        }
     }
 
     /** Loads all enabled record exposure grants for `(siteId, recordType)` as [ExposedReaderRequirement]s. */
@@ -268,5 +326,6 @@ internal class EditorialMetadataQueries(
 
     private companion object {
         val mapper = ObjectMapper()
+        val shapeRefPattern = Regex("^([A-Za-z][A-Za-z0-9_-]*)@([1-9][0-9]*)$")
     }
 }

@@ -22,7 +22,10 @@ class DesignPinLookup(
      */
     private val siteGrantsVisible: (UUID) -> Boolean = { false },
     private val scope: (UUID) -> ReadLens,
-) : PipelinePageReferences {
+) : PipelinePageReferences,
+    PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.PIPELINE_LIFECYCLE
+    override val protocolVersion: Int = 1
     override fun pins(
         workspace: UUID,
         name: String,

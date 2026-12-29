@@ -49,6 +49,7 @@ class PagesRecoverySweep(
     private val batch: Int = DEFAULT_BATCH,
     private val clock: () -> Long = System::nanoTime,
     private val boundRecovery: ((WorkspaceReservation) -> Unit)? = null,
+    private val recoveryDeadlineMs: Long = WorkspaceSettlement.DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val continuity: WorkspaceContinuity? = compatibility.continuity
     private val settlement =
@@ -59,6 +60,7 @@ class PagesRecoverySweep(
                 transaction,
                 jdbc,
                 compatibility.contentStores?.asPeerSettlement(),
+                recoveryDeadlineMs,
             )
         }
     private var seen: Map<UUID, Sighting> = emptyMap()
@@ -106,15 +108,19 @@ class PagesRecoverySweep(
 
     /**
      * Explicit immediate recovery of one pending [reservation] (B 396–398, 519; P5 P-10b): acquires the
-     * reservation's owning marker lock first (content for record/attach/detach, metadata for mapping/selection/site).
+     * reservation's owning marker lock first (content for record/attach/detach, metadata for mapping/selection/site)
+     * bounded by [deadlineMs].
      */
-    fun recoverReservation(reservation: WorkspaceReservation) {
+    fun recoverReservation(
+        reservation: WorkspaceReservation,
+        deadlineMs: Long = recoveryDeadlineMs,
+    ) {
         val coordinator = checkNotNull(settlement) { "Recovery sweep requires an enrolled installation" }
         val recoverBound = boundRecovery
         if (recoverBound != null && isContentOwned(reservation)) {
             recoverBound(reservation)
         } else {
-            coordinator.recover(reservation)
+            coordinator.recover(reservation, deadlineMs)
         }
     }
 
