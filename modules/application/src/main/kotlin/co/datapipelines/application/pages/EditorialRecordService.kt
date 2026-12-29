@@ -51,6 +51,8 @@ data class EditorialHooks(
     val afterWitnessReady: (WorkspaceReservation) -> Unit = {},
     val afterOwningCancelCommit: (WorkspaceReservation) -> Unit = {},
     val afterPeerCancelCommit: (WorkspaceReservation) -> Unit = {},
+    val beforeOperatorDisclosure: () -> Unit = {},
+    val beforeReplayDisclosure: () -> Unit = {},
     val beforePublicDisclosure: () -> Unit = {},
 ) {
     companion object {
@@ -396,7 +398,7 @@ class EditorialRecordService(
             reads.pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
         val actor = authorize()
         if (command is RecordCommand.Create) {
-            val replayed = checkSettledCreateReplay(actor, command, binding, before, authorize, deadlineNanos)
+            val replayed = checkSettledCreateReplay(actor, command, binding, before, authorize, deadlineNanos, hooks)
             if (replayed != null) return replayed
         }
         val addressedId = addressedRecordId(command)
@@ -540,6 +542,7 @@ class EditorialRecordService(
         before: WorkspacePrefix,
         authorize: () -> ScopedActor,
         deadlineNanos: Long,
+        hooks: EditorialHooks,
     ): RecordMutationReceipt? {
         val existing = lookupCreateReceipt(actor, command, binding, deadlineNanos) ?: return null
         val submittedShape =
@@ -548,12 +551,13 @@ class EditorialRecordService(
             }
         val validatedValues = EditorialValidation.validateEditorSubmission(command.slug, command.values, submittedShape, presentation)
         val digest = EditorialValidation.canonicalCreateDigest(command.slug, submittedShape, validatedValues)
-        if (existing.commandDigest != digest) {
-            settlement.contentConflict("Idempotency-Key reused with a different body")
-        }
+        hooks.beforeReplayDisclosure()
         authorize()
         val siteStillActive = localOrNull { db -> meta.readSite(db, actor.workspaceId, actor.siteId) } != null
         if (!siteStillActive) notFound("Site not found")
+        if (existing.commandDigest != digest) {
+            settlement.contentConflict("Idempotency-Key reused with a different body")
+        }
         val pin = tryPinForReplay(actor.workspaceId)
         return if (pin?.ready?.head == before.position) {
             RecordMutationReceipt(
@@ -622,7 +626,9 @@ class EditorialRecordService(
         hooks: EditorialHooks,
     ): RecordMutationReceipt {
         hooks.afterReservationBeforeContentLock(reservation)
-        settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs)?.let { return it }
+        settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
+            requireDisclosureAuthority(authorize)
+        }?.let { return it }
         var outcome: RecordService.ExecutionOutcome? = null
         var admittedActor: ScopedActor? = null
         val contentReceipt =
@@ -656,11 +662,11 @@ class EditorialRecordService(
             } catch (replay: ConcurrentReplaySignal) {
                 settlement.settleCancellation(reservation, binding, deadlineNanos, hooks)
                 val actor = checkNotNull(admittedActor)
-                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId, actor.siteId)
+                return resolveConcurrentReplay(replay.outcome, authorize, actor.workspaceId, actor.siteId, hooks)
             } catch (busy: ContentStoreBusyException) {
                 throw busy
             } catch (refusal: DatapipelinesException) {
-                return handleWriteRefusal(refusal, reservation, binding, deadlineNanos, originalDeadlineMs, hooks)
+                return handleWriteRefusal(refusal, reservation, binding, deadlineNanos, originalDeadlineMs, hooks, authorize)
             }
         hooks.afterContentCommit(reservation)
         if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
@@ -668,6 +674,7 @@ class EditorialRecordService(
             settlement.contentConflict("Record write reservation was cancelled")
         }
         settlement.finishMetadataAndWitness(reservation, contentReceipt.outcome, deadlineNanos, hooks, isCancel = false)
+        requireDisclosureAuthority(authorize)
         val applied = outcome as? RecordService.ExecutionOutcome.Applied
         return applied?.receipt
             ?: settlement.readBackAppliedReceipt(binding, contentReceipt, deadlineNanos)
@@ -681,13 +688,21 @@ class EditorialRecordService(
         deadlineNanos: Long,
         originalDeadlineMs: Long,
         hooks: EditorialHooks,
+        authorize: () -> ScopedActor,
     ): RecordMutationReceipt {
         if (refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) {
-            settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs)?.let { return it }
+            settlement.checkPreSettledAfterDeadline(reservation, binding, deadlineNanos, originalDeadlineMs) {
+                requireDisclosureAuthority(authorize)
+            }?.let { return it }
             throw refusal
         }
         settlement.settleCancellation(reservation, binding, deadlineNanos, hooks)
         throw refusal
+    }
+
+    private fun requireDisclosureAuthority(authorize: () -> ScopedActor) {
+        val actor = authorize()
+        if (localOrNull { db -> meta.readSite(db, actor.workspaceId, actor.siteId) } == null) notFound("Site not found")
     }
 
     private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, Int) -> EditorialShape =
@@ -704,13 +719,15 @@ class EditorialRecordService(
         authorize: () -> ScopedActor,
         workspaceId: UUID,
         siteId: UUID,
+        hooks: EditorialHooks,
     ): RecordMutationReceipt {
-        if (replay.existing.commandDigest != replay.submittedDigest) {
-            settlement.contentConflict("Idempotency-Key reused with a different body")
-        }
+        hooks.beforeReplayDisclosure()
         authorize()
         val siteStillActive = localOrNull { db -> meta.readSite(db, workspaceId, siteId) } != null
         if (!siteStillActive) notFound("Site not found")
+        if (replay.existing.commandDigest != replay.submittedDigest) {
+            settlement.contentConflict("Idempotency-Key reused with a different body")
+        }
         continuity.pin(workspaceId)
         return RecordMutationReceipt(
             id = replay.existing.recordId,

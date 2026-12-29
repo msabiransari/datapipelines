@@ -221,6 +221,7 @@ class EditorialApplicationPostgresTest {
 
             verifyTrustedProjectionsAndApprovedWidening(env, h, store, author, site1.id, revMap1, shapeV1, shapeV2)
             verifyVisibilityBeforeMappingAndBoundedWire(env, h, store, author, site1.id, site2.id, shapeV1, shapeV2)
+            verifyDisclosureRevocation(env, h, author, site1.id, shapeV2, clockNanos)
             verifyWaitAndReservationRevocation(env, h, store, author, freshAuthor, site1.id, shapeV2, clockNanos)
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
         }
@@ -506,6 +507,60 @@ class EditorialApplicationPostgresTest {
             }
         }
         countOps(env, store) shouldBe opsBeforeRefusals
+    }
+
+    @Suppress("LongParameterList", "LongMethod")
+    private fun verifyDisclosureRevocation(
+        env: EnrolledPeerRig,
+        h: AppHarness,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        activePin: RecordShapePin,
+        clockNanos: AtomicLong,
+    ) {
+        val values = mapOf("question" to "disclose", "answer" to "only when authorized")
+        val create = RecordCommand.Create("disclose", activePin, values, "disclose")
+        fun replay(command: RecordCommand.Create, hooks: EditorialHooks) =
+            h.editorial.executeSession(author, env.workspace, siteId, "faq", command, hooks = hooks)
+        val record = replay(create, EditorialHooks.NONE)
+        val mismatch = RecordCommand.Create("changed", activePin, values, "disclose")
+        val revoke =
+            EditorialHooks(
+                beforeReplayDisclosure = {
+                    env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
+                },
+            )
+        for (command in listOf(create, mismatch)) {
+            try {
+                shouldThrow<DatapipelinesException> { replay(command, revoke) }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
+            } finally {
+                env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
+            }
+        }
+        replay(create, EditorialHooks.NONE).id shouldBe record.id
+        shouldThrow<DatapipelinesException> { replay(mismatch, EditorialHooks.NONE) }.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
+        val shape = EditorialValidation.decodeShape(activePin, faqShapeV2Json(), presentation)
+        val query = RecordBindingQuery(siteId, "faq", shape, listOf("question"), many = true, required = true)
+        val reads =
+            listOf<(EditorialHooks) -> Any>(
+                { h.editorial.listOperator(author, env.workspace, siteId, "faq", hooks = it) },
+                { h.editorial.getOperator(author, env.workspace, siteId, "faq", record.id, hooks = it) },
+                { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, hooks = it) },
+            )
+        fun role(value: String) {
+            env.jdbc.update("UPDATE workspace_members SET role = ? WHERE user_id = ?", value, author.userId)
+            clockNanos.addAndGet(Duration.ofSeconds(120).toNanos())
+        }
+        for (read in reads) {
+            read(EditorialHooks.NONE)
+            try {
+                shouldThrow<DatapipelinesException> {
+                    read(EditorialHooks(beforeOperatorDisclosure = { role("viewer") }))
+                }.code shouldBe EditorialSessionAuthority.AUTH_FORBIDDEN
+            } finally {
+                role("author")
+            }
+        }
     }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -830,14 +885,15 @@ class EditorialApplicationPostgresTest {
         siteId: UUID,
         activePin: RecordShapePin,
     ) {
-        val draft =
+        fun createDraft(slug: String) =
             h.editorial.executeSession(
                 author,
                 env.workspace,
                 siteId,
                 "faq",
-                RecordCommand.Create("lost-ack-pub", activePin, mapOf("question" to "LA", "answer" to "LA"), "k-la"),
+                RecordCommand.Create(slug, activePin, mapOf("question" to "LA", "answer" to "LA"), slug),
             )
+        val draft = createDraft("lost-ack-pub")
         // 1. Post-deadline proven CANCELLED across witness + metadata + content -> 409 content.conflict.
         var cancelHookRan = false
         shouldThrow<DatapipelinesException> {
@@ -873,13 +929,13 @@ class EditorialApplicationPostgresTest {
                 true,
             )
         var commitHookRan = false
-        val receipt =
+        fun delayedPublish(id: UUID, revoke: Boolean) =
             h.editorial.executeSession(
                 author,
                 env.workspace,
                 siteId,
                 "faq",
-                RecordCommand.Publish(draft.id, 1L),
+                RecordCommand.Publish(id, 1L),
                 deadlineMs = 250L,
                 hooks =
                     EditorialHooks(
@@ -899,19 +955,29 @@ class EditorialApplicationPostgresTest {
                                             exposedReaders = emptyList(),
                                             presentation = presentation,
                                         )
-                                    val exec = RecordService().execute(actor, RecordCommand.Publish(draft.id, 1L), ctx)
+                                    val exec = RecordService().execute(actor, RecordCommand.Publish(id, 1L), ctx)
                                     val applied = exec as RecordService.ExecutionOutcome.Applied
                                     applied.receipt.id to applied.receipt.editRevision
                                 }
                                 db.commit()
                             }
                             h.contentStores.recoverBound(res)
+                            if (revoke) env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
                             Thread.sleep(300L)
                         },
                     ),
             )
+        try {
+            shouldThrow<DatapipelinesException> { delayedPublish(draft.id, revoke = true) }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
+        } finally {
+            env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
+        }
+        val detail = h.editorial.getOperator(author, env.workspace, siteId, "faq", draft.id)
+        detail.published.shouldNotBeNull()
+        val control = createDraft("lost-ack-control")
+        val receipt = delayedPublish(control.id, revoke = false)
         commitHookRan shouldBe true
-        receipt.id shouldBe draft.id
+        receipt.id shouldBe control.id
         receipt.editRevision shouldBe 2L
         receipt.publishedRevision shouldBe 1L
         verifyDirectWireAndMappingPostDeadline(env, h, author, siteId, activePin)

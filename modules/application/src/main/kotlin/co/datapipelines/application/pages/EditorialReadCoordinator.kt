@@ -82,6 +82,7 @@ internal class EditorialReadCoordinator(
                     )
                 }
             if (observedMarker == expectedContent && isPinStillValid(pin)) {
+                hooks.beforeOperatorDisclosure()
                 sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
                 checkNotExpired(deadlineNanos)
                 return page
@@ -112,6 +113,7 @@ internal class EditorialReadCoordinator(
                     recordService.getOperator(actor, db, binding.schemaName, recordId, shapeLookup(shapes), presentation)
                 }
             if (observedMarker == expectedContent && isPinStillValid(pin)) {
+                hooks.beforeOperatorDisclosure()
                 sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
                 checkNotExpired(deadlineNanos)
                 return detail
@@ -161,6 +163,7 @@ internal class EditorialReadCoordinator(
                     )
                 }
             val consistent = observedMarker == expectedContent && isPinStillValid(pin)
+            if (consistent) hooks.beforeOperatorDisclosure()
             if (consistent && previewAuthorized() && previewGrantApproved()) {
                 sessionAuthority.authorize(principal, workspaceId, query.siteId, query.recordType, EditorialCapability.READ)
                 checkNotExpired(deadlineNanos)

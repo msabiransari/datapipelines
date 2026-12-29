@@ -57,6 +57,7 @@ internal class EditorialWriteSettlement(
         binding: ContentStoreBinding,
         deadlineNanos: Long,
         originalDeadlineMs: Long,
+        beforeDisclosure: () -> Unit,
     ): RecordMutationReceipt? {
         if (TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()) > 0L) return null
         val scope = reservation.target.metadata.scope
@@ -84,6 +85,7 @@ internal class EditorialWriteSettlement(
             } catch (_: Exception) {
                 null
             } ?: unavailable()
+        beforeDisclosure()
         return evaluateSettledProof(reservation, witnessed, metaReceipt, contentReceipt, publishedRev)
     }
 
