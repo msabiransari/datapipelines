@@ -35,7 +35,7 @@ internal class RecoveryEvidenceCommand(
             ArchiveAccess.open(profile, mounts).use { archive ->
                 contradicting { ManifestChain.verify(terminal, trust, ledger, archive, deadline) }
             }
-        requireBindings(action.bindings, chain.bindings)
+        requireHistory(coversExactly(action.bindings, chain.bindings))
         val bindings = record.bindings.keys.filter { it.workspaceId == action.workspace }
         val directory = ParticipantDirectory(profile, mounts, bindings)
         contradicting { RestoredParticipants(scope, directory, deadline).verify(chain, held.markers) }
@@ -54,15 +54,6 @@ internal class RecoveryEvidenceCommand(
         requireHistory(prefix.state == WorkspacePrefix.State.HELD && prefix.pending == null)
         val hold = StoreRefusal(StoreFailure.HOLD)
         return Held(prefix, prefix.holdGeneration ?: throw hold, prefix.position ?: throw hold, prefix.markers ?: throw hold)
-    }
-
-    /** An omitted list means every binding of the interval. A given list has to be that same set, each one once. */
-    private fun requireBindings(
-        requested: List<UUID>,
-        derived: Set<UUID>,
-    ) {
-        if (requested.isEmpty()) return
-        requireHistory(requested.size == requested.toSet().size && requested.toSet() == derived)
     }
 
     /** Evidence that does not even decode contradicts the witness just as much as evidence that decodes to something else. */
@@ -129,3 +120,9 @@ internal class RecoveryEvidenceCommand(
                 )
             }.sortedWith(compareBy({ it.role }, { it.bindingId?.toString().orEmpty() }))
 }
+
+/** An omitted list means every binding of the interval. A given list has to be that same set, each one named once. */
+internal fun coversExactly(
+    requested: List<UUID>,
+    derived: Set<UUID>,
+): Boolean = requested.isEmpty() || (requested.size == derived.size && requested.toSet() == derived)

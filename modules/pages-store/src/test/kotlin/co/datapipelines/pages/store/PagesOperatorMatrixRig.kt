@@ -238,6 +238,8 @@ internal object MatrixWitnessDb {
         }
     }
 
+    fun admin(): Connection = DriverManager.getConnection(container.jdbcUrl, ADMIN, PASSWORD)
+
     /** A witness database holds one installation, so the next one needs this one gone. */
     fun dropSchema(schema: String) {
         DriverManager.getConnection(container.jdbcUrl, ADMIN, PASSWORD).use { db ->

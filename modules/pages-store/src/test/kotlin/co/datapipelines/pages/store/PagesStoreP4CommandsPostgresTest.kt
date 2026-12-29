@@ -18,6 +18,9 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.EnumSource
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
@@ -229,6 +232,55 @@ class PagesStoreP4CommandsPostgresTest {
             mapOf("system_identifier" to sysId, "start_uuid" to startUuid.toString()),
             Duration.ofSeconds(5),
         )
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource("DIRECTORY,DIRECTORY", "DIRECTORY,OBJECT", "POSTGRES,DIRECTORY", "POSTGRES,OBJECT")
+    fun `A3 a bound history is captured, restored from its archive and only then evidenced`(
+        backend: MatrixWitnessBackend,
+        archive: RecoveryArchive,
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(backend, archive, temp).use { RecoveryScenarios(it).boundHistory() }
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource("DIRECTORY,OBJECT", "POSTGRES,DIRECTORY")
+    fun `A3 a detached binding is evidenced by its signed receipts alone`(
+        backend: MatrixWitnessBackend,
+        archive: RecoveryArchive,
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(backend, archive, temp).use { RecoveryScenarios(it).detachedHistory() }
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource("DIRECTORY,DIRECTORY", "POSTGRES,OBJECT")
+    fun `A3 a workspace without a content store is evidenced from its metadata`(
+        backend: MatrixWitnessBackend,
+        archive: RecoveryArchive,
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(backend, archive, temp).use { RecoveryScenarios(it).metadataOnlyHistory() }
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource("DIRECTORY,DIRECTORY", "POSTGRES,OBJECT")
+    fun `A3 the custodian holds an active slot and keeps every segment until its readback matched`(
+        backend: MatrixWitnessBackend,
+        archive: RecoveryArchive,
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(backend, archive, temp).use { CustodyScenarios(it).continuousCustody() }
+    }
+
+    @ParameterizedTest
+    @EnumSource(MatrixWitnessBackend::class)
+    fun `A2 a third CLI command refuses before any contact and is admitted after one release`(
+        backend: MatrixWitnessBackend,
+        @TempDir temp: Path,
+    ) {
+        RecoveryRig(backend, RecoveryArchive.DIRECTORY, temp).use { AllowanceScenarios(it).exhaustedAllowance() }
+    }
 
     @Test
     fun `A1 virgin and registered migrate with d3 preflight, OffHostCustody, and Test 6(a)`(

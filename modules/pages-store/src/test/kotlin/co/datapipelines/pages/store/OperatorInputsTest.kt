@@ -36,6 +36,19 @@ class OperatorInputsTest {
     }
 
     @Test
+    fun `requested bindings cover the interval only when each of them is named once and none is missing`() {
+        val other = UUID.randomUUID()
+        val derived = setOf(binding, other)
+        coversExactly(emptyList(), derived) shouldBe true
+        coversExactly(listOf(other, binding), derived) shouldBe true
+        coversExactly(emptyList(), emptySet()) shouldBe true
+        val refused =
+            listOf(listOf(binding), listOf(binding, binding), listOf(binding, other, other), listOf(binding, other, UUID.randomUUID()))
+        refused.forEach { coversExactly(it, derived) shouldBe false }
+        coversExactly(listOf(binding), emptySet()) shouldBe false
+    }
+
+    @Test
     fun `recognize both provisioning modes and the separate physical capture verbs`() {
         val upgrade = arrayOf("migrate", "--binding", binding.toString(), "--migrator-secret-ref", "migration_1")
         val scope = arrayOf("--workspace", workspace.toString())

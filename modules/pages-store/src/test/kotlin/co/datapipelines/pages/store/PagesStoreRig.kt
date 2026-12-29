@@ -15,8 +15,8 @@ import java.util.UUID
 /** One PostgreSQL 16 content primary, physically distinct from the metadata and witness primaries. */
 internal object MatrixContentDb {
     const val DATABASE = "datapipelines_pages_content"
-    private const val ADMIN = "content_admin"
-    private const val PASSWORD = "content-password"
+    const val ADMIN = "content_admin"
+    const val PASSWORD = "content-password"
 
     val container: PostgreSQLContainer by lazy {
         PostgreSQLContainer("postgres:16-alpine")

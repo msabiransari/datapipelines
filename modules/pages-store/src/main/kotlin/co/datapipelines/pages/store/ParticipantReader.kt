@@ -129,6 +129,22 @@ internal class ParticipantReader private constructor(
         private const val VERSION =
             "v.object_id, v.version, v.schema_format, v.body_json, v.body_hash, v.pins_json, v.requirements_json"
 
+        /** The shapes a site names itself, those its exposed pages pin, and every shape that those pin in turn. */
+        private const val SHAPES =
+            "WITH RECURSIVE named AS (" +
+                "SELECT workspace_id, shape_id AS object_id, shape_version AS version FROM public.site_editor_shapes " +
+                "UNION SELECT workspace_id, shape_id, shape_version FROM public.site_exposure_grants " +
+                "UNION SELECT s.workspace_id, s.id, (p.pin->>'version')::int FROM public.site_routes r " +
+                "JOIN public.page_versions v " +
+                "ON (v.workspace_id, v.object_id, v.version) = (r.workspace_id, r.page_id, r.exposed_version) " +
+                "CROSS JOIN LATERAL jsonb_array_elements(v.pins_json) p(pin) " +
+                "JOIN public.shapes s ON s.workspace_id = v.workspace_id AND s.name = p.pin->>'name' WHERE p.pin->>'family' = 'shape' " +
+                "UNION SELECT s.workspace_id, s.id, (p.pin->>'version')::int FROM named n " +
+                "JOIN public.shape_versions v ON v.workspace_id = n.workspace_id AND v.object_id = n.object_id AND v.version = n.version " +
+                "CROSS JOIN LATERAL jsonb_array_elements(v.pins_json) p(pin) " +
+                "JOIN public.shapes s ON s.workspace_id = v.workspace_id AND s.name = p.pin->>'name' WHERE p.pin->>'family' = 'shape') " +
+                "SELECT $VERSION FROM named n JOIN public.shape_versions v USING (workspace_id, object_id, version) WHERE workspace_id = ?"
+
         /** A credential rotation is not a witnessed step, so nothing that one may change is part of the proof. */
         private val METADATA =
             listOf(
@@ -142,12 +158,7 @@ internal class ParticipantReader private constructor(
                 "page_versions" to
                     "SELECT $VERSION FROM public.page_versions v WHERE v.workspace_id = ? AND EXISTS (SELECT 1 FROM public.site_routes r " +
                     "WHERE r.workspace_id = v.workspace_id AND r.page_id = v.object_id AND r.exposed_version = v.version)",
-                "shape_versions" to
-                    "SELECT $VERSION FROM public.shape_versions v WHERE v.workspace_id = ? AND " +
-                    "(EXISTS (SELECT 1 FROM public.site_editor_shapes e WHERE e.workspace_id = v.workspace_id " +
-                    "AND e.shape_id = v.object_id AND e.shape_version = v.version) " +
-                    "OR EXISTS (SELECT 1 FROM public.site_exposure_grants g WHERE g.workspace_id = v.workspace_id " +
-                    "AND g.shape_id = v.object_id AND g.shape_version = v.version))",
+                "shape_versions" to SHAPES,
                 "site_content_stores" to
                     "SELECT binding_id, database_identity, schema_name, epoch, retired_at FROM public.site_content_stores " +
                     "WHERE workspace_id = ?",
