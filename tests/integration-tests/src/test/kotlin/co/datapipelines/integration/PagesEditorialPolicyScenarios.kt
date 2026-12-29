@@ -852,7 +852,8 @@ internal object PagesEditorialPolicyScenarios {
                     "faq",
                     RecordCommand.Create("role-$idx", faqPin, mapOf("question" to "Q$idx", "answer" to "A$idx"), "kr-$idx"),
                 )
-            val initial = peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id)
+            fun snapshot() = peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id)
+            val initial = snapshot()
             initial.createdBy shouldBe principal.userId.toString()
             initial.updatedBy shouldBe initial.createdBy
             initial.createdAt shouldBe initial.updatedAt
@@ -860,31 +861,31 @@ internal object PagesEditorialPolicyScenarios {
                 .listOperator(principal, c.workspaceId, siteId, "faq")
                 .items
                 .any { it.id == created.id } shouldBe true
+            snapshot() shouldBe initial
             peerB.editorial.readWorkingPreview(principal, c.workspaceId, previewQ, { true }, { true }).rows.any {
                 it.recordId == created.id
             } shouldBe true
-            peerA.editorial
-                .executeSession(
-                    principal,
-                    c.workspaceId,
-                    siteId,
-                    "faq",
+            snapshot() shouldBe initial
+            val edits =
+                listOf(
                     RecordCommand.Replace(created.id, 1L, "role-$idx", faqPin, mapOf("question" to "Q${idx}b", "answer" to "A${idx}b")),
-                ).editRevision shouldBe 2L
-            peerA.editorial
-                .executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Publish(created.id, 2L))
-                .publishedRevision shouldBe 2L
-            peerA.editorial
-                .executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Withdraw(created.id, 3L))
-                .publishedRevision
-                .shouldBeNull()
-            peerA.editorial.executeSession(principal, c.workspaceId, siteId, "faq", RecordCommand.Archive(created.id, 4L))
-            val archived = peerB.editorial.getOperator(principal, c.workspaceId, siteId, "faq", created.id)
-            archived.archived shouldBe true
-            archived.createdAt shouldBe initial.createdAt
-            archived.createdBy shouldBe initial.createdBy
-            archived.updatedBy shouldBe initial.updatedBy
-            (archived.updatedAt > initial.updatedAt) shouldBe true
+                    RecordCommand.Publish(created.id, 2L),
+                    RecordCommand.Withdraw(created.id, 3L),
+                    RecordCommand.Archive(created.id, 4L),
+                )
+            var previous = initial
+            for ((index, command) in edits.withIndex()) {
+                val receipt = peerA.editorial.executeSession(principal, c.workspaceId, siteId, "faq", command)
+                receipt.editRevision shouldBe index + 2L
+                receipt.publishedRevision shouldBe if (command is RecordCommand.Publish) 2L else null
+                val next = snapshot()
+                next.createdAt shouldBe initial.createdAt
+                next.createdBy shouldBe initial.createdBy
+                next.updatedBy shouldBe principal.userId.toString()
+                (next.updatedAt > previous.updatedAt) shouldBe true
+                previous = next
+            }
+            previous.archived shouldBe true
             val revisions = ContentStoreContract.qualified(store.schema, "content_record_revisions")
             val creators =
                 EditorialMetaDb.adminJdbc.queryForList(
@@ -915,6 +916,7 @@ internal object PagesEditorialPolicyScenarios {
             )
 
         val completeState = editorialState(c, store)
+        val unchanged: () -> Unit = { editorialState(c, store) shouldBe completeState }
         // Denied member roles (viewer, promoter) fail across ALL rows with 0 effects & 0 operation rows.
         for (denied in listOf(viewer, promoter)) {
             assertAllActionsDenied(
@@ -926,8 +928,8 @@ internal object PagesEditorialPolicyScenarios {
                 faqPin,
                 previewQ,
                 EditorialSessionAuthority.AUTH_FORBIDDEN,
+                unchanged,
             )
-            editorialState(c, store) shouldBe completeState
         }
         // Denied non-session channels & kinds fail across ALL rows with 0 effects & 0 operation rows.
         val deniedChannels =
@@ -951,8 +953,8 @@ internal object PagesEditorialPolicyScenarios {
                 faqPin,
                 previewQ,
                 EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
+                unchanged,
             )
-            editorialState(c, store) shouldBe completeState
         }
         c
             .prefix()
@@ -993,14 +995,18 @@ internal object PagesEditorialPolicyScenarios {
         faqPin: RecordShapePin,
         previewQ: RecordBindingQuery,
         expectedCode: String,
+        unchanged: () -> Unit,
     ) {
         shouldThrow<DatapipelinesException> { peer.editorial.listOperator(principal, workspaceId, siteId, "faq") }.code shouldBe
             expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> { peer.editorial.getOperator(principal, workspaceId, siteId, "faq", liveId) }.code shouldBe
             expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.readWorkingPreview(principal, workspaceId, previewQ, { true }, { true })
         }.code shouldBe expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.executeSession(
                 principal,
@@ -1010,6 +1016,7 @@ internal object PagesEditorialPolicyScenarios {
                 RecordCommand.Create("denied-c", faqPin, mapOf("question" to "Q", "answer" to "A"), "k-den-${UUID.randomUUID()}"),
             )
         }.code shouldBe expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.executeSession(
                 principal,
@@ -1019,15 +1026,19 @@ internal object PagesEditorialPolicyScenarios {
                 RecordCommand.Replace(liveId, 2L, "denied-r", faqPin, mapOf("question" to "Q", "answer" to "A")),
             )
         }.code shouldBe expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.executeSession(principal, workspaceId, siteId, "faq", RecordCommand.Publish(liveId, 2L))
         }.code shouldBe expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.executeSession(principal, workspaceId, siteId, "faq", RecordCommand.Withdraw(liveId, 2L))
         }.code shouldBe expectedCode
+        unchanged()
         shouldThrow<DatapipelinesException> {
             peer.editorial.executeSession(principal, workspaceId, siteId, "faq", RecordCommand.Archive(liveId, 2L))
         }.code shouldBe expectedCode
+        unchanged()
     }
 
     fun runSelectionServiceRetainedPinsAndStockControls(tempDir: Path) {
