@@ -100,8 +100,8 @@ internal class CustodyPostgres(
                 val request =
                     "req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost " +
                         "-addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout server.key -out server.crt"
-                val command = listOf("openssl") + request.split(" ")
-                val process = ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start()
+                val builder = ProcessBuilder(listOf("openssl") + request.split(" ")).directory(directory.toFile()).redirectErrorStream(true)
+                val process = builder.start()
                 val output = process.inputStream.bufferedReader().readText()
                 check(process.waitFor(OPENSSL_SECONDS, TimeUnit.SECONDS) && process.exitValue() == 0) { "openssl failed: $output" }
             }
