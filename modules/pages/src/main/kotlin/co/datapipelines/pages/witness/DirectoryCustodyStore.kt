@@ -84,7 +84,7 @@ internal object DirectoryCustodyFiles {
         bytes: ByteArray,
     ) {
         val parent = target.parent
-        Files.createDirectories(parent)
+        createConfinedDir(parent)
         val tmp = parent.resolve(".tmp-${UUID.randomUUID()}")
         FileChannel.open(tmp, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { ch ->
             val buf = ByteBuffer.wrap(bytes)
@@ -94,6 +94,20 @@ internal object DirectoryCustodyFiles {
         Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-r-----"))
         Files.move(tmp, target, ATOMIC_MOVE, REPLACE_EXISTING)
         syncDir(parent)
+    }
+
+    private fun createConfinedDir(dir: Path) {
+        val missing = mutableListOf<Path>()
+        var cursor: Path? = dir
+        while (cursor != null && Files.notExists(cursor, NOFOLLOW_LINKS)) {
+            missing.add(cursor)
+            cursor = cursor.parent
+        }
+        val mode = PosixFilePermissions.fromString("rwxr-x---")
+        missing.asReversed().forEach { path ->
+            Files.createDirectory(path, PosixFilePermissions.asFileAttribute(mode))
+            Files.setPosixFilePermissions(path, mode)
+        }
     }
 
     fun syncDir(dir: Path) {
@@ -132,7 +146,7 @@ internal object DirectoryCustodyFiles {
         val fileOwner = Files.getOwner(path, NOFOLLOW_LINKS)
         val perms = Files.getPosixFilePermissions(path, NOFOLLOW_LINKS)
         val safe = fileOwner == owner && GROUP_WRITE !in perms && OTHERS_WRITE !in perms
-        val notServingOwned = fileOwner.name != servingUser || owner.name == servingUser
+        val notServingOwned = fileOwner.name != servingUser
         requireCustody(safe && notServingOwned) { "Writable or foreign file in custody-v1" }
     }
 

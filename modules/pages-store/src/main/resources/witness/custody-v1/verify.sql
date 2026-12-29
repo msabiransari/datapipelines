@@ -262,30 +262,24 @@ BEGIN
 
     -- Row 4: Unrelated non-superuser logins across transitive assumption closure A(L).
     IF EXISTS (
-        WITH RECURSIVE unrelated AS (
-            SELECT oid AS login_oid
-              FROM pg_catalog.pg_roles
-             WHERE rolcanlogin AND NOT rolsuper
-               AND oid NOT IN (v_owner_oid, v_runtime_oid, v_operator_oid)
-        ),
-        assumed(login_oid, role_oid) AS (
-            SELECT u.login_oid, r.oid
-              FROM unrelated u
+        WITH RECURSIVE assumed(role_oid) AS (
+            SELECT r.oid
+              FROM pg_catalog.pg_roles u
               JOIN pg_catalog.pg_roles r
-                ON pg_catalog.pg_has_role(u.login_oid, r.oid, 'USAGE')
-                OR pg_catalog.pg_has_role(u.login_oid, r.oid, 'SET')
+                ON r.oid = u.oid
+                OR (EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = u.oid)
+                    AND (pg_catalog.pg_has_role(u.oid, r.oid, 'USAGE')
+                         OR pg_catalog.pg_has_role(u.oid, r.oid, 'SET')))
+             WHERE u.rolcanlogin AND NOT u.rolsuper
+               AND u.oid NOT IN (v_owner_oid, v_runtime_oid, v_operator_oid)
             UNION
-            SELECT a.login_oid, r.oid
+            SELECT r.oid
               FROM assumed a
+              JOIN pg_catalog.pg_auth_members m ON m.member = a.role_oid
               JOIN pg_catalog.pg_roles r
-                ON pg_catalog.pg_has_role(a.role_oid, r.oid, 'USAGE')
-            UNION
-            SELECT a.login_oid, r.oid
-              FROM assumed a
-              JOIN pg_catalog.pg_auth_members m ON m.member = a.role_oid AND m.admin_option
-              JOIN pg_catalog.pg_roles r
-                ON pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE')
-                OR pg_catalog.pg_has_role(m.roleid, r.oid, 'SET')
+                ON (m.inherit_option AND pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE'))
+                OR (m.admin_option AND (pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE')
+                                        OR pg_catalog.pg_has_role(m.roleid, r.oid, 'SET')))
         )
         SELECT 1
           FROM assumed a

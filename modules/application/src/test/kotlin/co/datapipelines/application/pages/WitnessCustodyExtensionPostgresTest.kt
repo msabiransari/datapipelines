@@ -44,7 +44,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -71,7 +73,7 @@ class WitnessCustodyExtensionPostgresTest {
 
     @AfterEach
     fun cleanup() {
-        val admin = SharedPostgres.ownerJdbc
+        val admin = witnessAdmin
         createdSchemas.asReversed().forEach { s ->
             runCatching { admin.execute("""DROP SCHEMA IF EXISTS "${s}_custody_v1" CASCADE""") }
             runCatching { admin.execute("""DROP SCHEMA IF EXISTS "$s" CASCADE""") }
@@ -188,9 +190,9 @@ class WitnessCustodyExtensionPostgresTest {
         }
 
         // Test 4a: incomplete reconstruction barrier followed by unrelated SETTLE(ws2) refuses R1 until complete=true.
-        val j2 = fx.custodyAuthority.join(fx.custodyAuthority.observe(scope2))
+        val j2 = fx.runtimeAuthority.join(fx.runtimeAuthority.observe(scope2))
         val m2 = checkNotNull(j2.markers).metadata
-        val res2 = fx.custodyAuthority.reserve(j2, UUID.randomUUID(), ParticipantMarkers(m2.copy(committedSequence = 1, epoch = 1), null))
+        fx.runtimeAuthority.reserve(j2, UUID.randomUUID(), ParticipantMarkers(m2.copy(committedSequence = 1, epoch = 1), null))
         val reconHead = fx.reconstruction.rebuild(fx.custodyAuthority.observe(scope1).deployment, 2L, "operator")
         // After completed reconstruction at epoch 2, old eid2 is obsolete (Plant 4a).
         fx.runtimePort.findReport(eid2).shouldBeNull()
@@ -321,7 +323,7 @@ class WitnessCustodyExtensionPostgresTest {
         fx.custodyAuthority.observe(scope).deployment shouldBe headAtN
 
         // D1a: cross-caller privileges denied (42501) on ext_nsp routines and direct table DML.
-        DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, pg.runtimeRole, pg.pass).use { db ->
+        DriverManager.getConnection(witnessPg.jdbcUrl, pg.runtimeRole, pg.pass).use { db ->
             shouldThrow<SQLException> {
                 db.prepareStatement("""SELECT * FROM "${pg.extSchema}".recovery_reports""").use { it.executeQuery() }
             }.sqlState shouldBe "42501"
@@ -345,7 +347,7 @@ class WitnessCustodyExtensionPostgresTest {
         }
 
         // D3 positive controls: unrelated reporting-schema default grant, unrelated BYPASSRLS login, and inert membership PASS E-2!
-        val admin = SharedPostgres.ownerJdbc
+        val admin = witnessAdmin
         val reportingSchema = "rep_${pg.suffix}"
         val unrelated = "dp_unrel_${pg.suffix}"
         val bypassLogin = "dp_byp_${pg.suffix}"
@@ -543,8 +545,8 @@ class WitnessCustodyExtensionPostgresTest {
                 createdSchemas.add(baseSchema)
                 createdRoles.addAll(listOf(runtime, operator, owner))
 
-                val admin = SharedPostgres.ownerJdbc
-                val dbName = SharedPostgres.postgres.databaseName
+                val admin = witnessAdmin
+                val dbName = witnessPg.databaseName
                 admin.execute("""CREATE ROLE "$owner" LOGIN PASSWORD '$pass'""")
                 admin.execute("""CREATE ROLE "$runtime" LOGIN PASSWORD '$pass'""")
                 admin.execute("""CREATE ROLE "$operator" LOGIN PASSWORD '$pass'""")
@@ -552,23 +554,24 @@ class WitnessCustodyExtensionPostgresTest {
 
                 val bootSql =
                     TestRepoFiles
-                        .read("modules/pages/src/main/resources/witness/v1/bootstrap.sql")
+                        .read("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql")
                         .replace("\${witnessSchema}", baseSchema)
                         .replace("\${witnessRuntime}", runtime)
                         .replace("\${witnessOperator}", operator)
-                        .replace("\${installationId}", identity.installation.toString())
-                        .replace("\${witnessId}", identity.witness.toString())
-                DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, owner, pass).use { db ->
+                        .replace("\${installation}", identity.installation.toString())
+                        .replace("\${witness}", identity.witness.toString())
+                DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
                     db.createStatement().use { it.execute(bootSql) }
                 }
 
                 val sysId =
                     checkNotNull(admin.queryForObject("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", String::class.java))
-                val loc = WitnessLocation.Postgres(SharedPostgres.postgres.host, SharedPostgres.postgres.firstMappedPort, dbName, baseSchema)
-                val opDs = DriverManagerDataSource(SharedPostgres.postgres.jdbcUrl, operator, pass)
-                val rtDs = DriverManagerDataSource(SharedPostgres.postgres.jdbcUrl, runtime, pass)
-                val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, emptySet())
-                val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, emptySet())
+                val metaSysId = if (sysId == "9999999999999999999") "9999999999999999998" else "9999999999999999999"
+                val loc = WitnessLocation.Postgres(witnessPg.host, witnessPg.firstMappedPort, dbName, baseSchema)
+                val opDs = DriverManagerDataSource(witnessPg.jdbcUrl, operator, pass)
+                val rtDs = DriverManagerDataSource(witnessPg.jdbcUrl, runtime, pass)
+                val opPin = PrimaryWitnessPin(identity, loc, sysId, operator, custodian = true, setOf(metaSysId))
+                val rtPin = PrimaryWitnessPin(identity, loc, sysId, runtime, custodian = false, setOf(metaSysId))
                 val opBase = PostgresWitness(opDs, opPin)
                 val rtBase = PostgresWitness(rtDs, rtPin)
                 opBase.provision(1L, "enrolled".toByteArray())
@@ -583,7 +586,7 @@ class WitnessCustodyExtensionPostgresTest {
                 // Install custody-v1 + verify.sql as owner_oid.
                 val installSql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/install.sql")
                 val verifySql = TestRepoFiles.read("modules/pages-store/src/main/resources/witness/custody-v1/verify.sql")
-                DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, owner, pass).use { db ->
+                DriverManager.getConnection(witnessPg.jdbcUrl, owner, pass).use { db ->
                     db.autoCommit = false
                     try {
                         db.createStatement().use { st ->
@@ -622,5 +625,20 @@ class WitnessCustodyExtensionPostgresTest {
             if (Files.isDirectory(path)) Files.createDirectories(target) else Files.copy(path, target)
         }
         return dst
+    }
+
+    private companion object {
+        val witnessPg: PostgreSQLContainer by lazy {
+            PostgreSQLContainer("postgres:16-alpine")
+                .withDatabaseName("dp_witness_ext")
+                .withUsername("postgres")
+                .withPassword("postgres")
+                .withCommand("postgres", "-c", "fsync=on", "-c", "synchronous_commit=on", "-c", "full_page_writes=on")
+                .also { it.start() }
+        }
+
+        val witnessAdmin: JdbcTemplate by lazy {
+            JdbcTemplate(DriverManagerDataSource(witnessPg.jdbcUrl, witnessPg.username, witnessPg.password))
+        }
     }
 }

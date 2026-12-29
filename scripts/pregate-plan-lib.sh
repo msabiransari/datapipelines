@@ -229,6 +229,7 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.pages.FirstUsePag
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesContentStorePoolsPostgresTest"  # #1350: reads deploy/postgres, modules/app/src/main/resources/db/migration and content-store/v1/install.sql
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteContentStoreServicePostgresTest"  # #1350: reads deploy/postgres, modules/app/src/main/resources/db/migration and content-store/v1/install.sql
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WitnessCustodyExtensionPostgresTest"  # #1350: reads deploy/postgres, witness/v1/bootstrap.sql and witness/custody-v1 SQL
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SectionEReconciliationPostgresTest"  # #1350: reads deploy/postgres, witness/v1/bootstrap.sql and witness/custody-v1 SQL
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md

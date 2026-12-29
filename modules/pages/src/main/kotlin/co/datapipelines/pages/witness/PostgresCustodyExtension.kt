@@ -458,12 +458,22 @@ internal object PostgresCustodyVerifier {
             JOIN pg_catalog.pg_roles r ON pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
             WHERE r.oid <> b.owner_oid AND NOT r.rolsuper
         ),
-        ids AS (
+        ids AS MATERIALIZED (
             SELECT b.base_oid, b.owner_oid, e.ext_oid, e.ext_owner_oid, e.nspacl, rt.rt_oid, op.op_oid
             FROM base_ns b, ext_ns e, rt_role rt, op_role op
             WHERE (SELECT count(*) FROM rt_role) = 1 AND (SELECT count(*) FROM op_role) = 1
         ),
-        expected(rt_fns, op_fns, all_fns, all_tabs) AS (
+        ext_tabs AS MATERIALIZED (
+            SELECT c.oid, c.relname, c.relkind, c.relowner, c.relacl
+            FROM pg_catalog.pg_class c, ids i
+            WHERE c.relnamespace = i.ext_oid AND c.relkind IN ('r','v','m','p')
+        ),
+        ext_procs AS MATERIALIZED (
+            SELECT p.oid, p.proname, p.proowner, p.prosecdef, p.proconfig, p.proacl
+            FROM pg_catalog.pg_proc p, ids i
+            WHERE p.pronamespace = i.ext_oid
+        ),
+        expected(rt_fns, op_fns, all_fns, all_tabs) AS MATERIALIZED (
             VALUES (
                 ARRAY['begin_reconciliation','consume_report','find_report','live_operation',
                       'lookup_registered_migration_pin','operation_view','pending_reconciliation',
@@ -485,37 +495,32 @@ internal object PostgresCustodyVerifier {
             SELECT
                 i.ext_owner_oid = i.owner_oid
                 AND i.owner_oid NOT IN (i.rt_oid, i.op_oid) AND i.rt_oid <> i.op_oid
-                AND (SELECT array_agg(c.relname::text ORDER BY c.relname)
-                     FROM pg_catalog.pg_class c WHERE c.relnamespace = i.ext_oid AND c.relkind IN ('r','v','m','p')) = x.all_tabs
+                AND (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM ext_tabs c) = x.all_tabs
+                AND NOT EXISTS (SELECT 1 FROM ext_tabs c WHERE c.relkind = 'r' AND c.relowner <> i.owner_oid)
+                AND (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM ext_procs p) = x.all_fns
                 AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace = i.ext_oid AND c.relkind = 'r' AND c.relowner <> i.owner_oid
-                )
-                AND (SELECT array_agg(p.proname::text ORDER BY p.proname)
-                     FROM pg_catalog.pg_proc p WHERE p.pronamespace = i.ext_oid) = x.all_fns
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_proc p
-                    WHERE p.pronamespace = i.ext_oid
-                      AND (p.proowner <> i.owner_oid OR NOT p.prosecdef OR p.proconfig IS NULL
-                           OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%pg_catalog%pg_temp%'))
+                    SELECT 1 FROM ext_procs p
+                    WHERE p.proowner <> i.owner_oid OR NOT p.prosecdef OR p.proconfig IS NULL
+                       OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%pg_catalog%pg_temp%')
                 )
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger t
                     JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-                    JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+                    JOIN ext_procs p ON p.oid = t.tgfoid
                     WHERE c.relnamespace = i.base_oid AND c.relname = 'journal'
                       AND t.tgname = 'trg_custody_v1_post_cutover_release'
                       AND t.tgenabled = 'O' AND NOT t.tgisinternal
                       AND (t.tgtype & 2) <> 0 AND (t.tgtype & 4) <> 0
-                      AND p.pronamespace = i.ext_oid AND p.proname = 'guard_post_cutover_release' AND p.proowner = i.owner_oid
+                      AND p.proname = 'guard_post_cutover_release' AND p.proowner = i.owner_oid
                 )
                 AND EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
-                    WHERE c.relnamespace = i.ext_oid AND c.relname = 'reconciliation_pending'
+                    SELECT 1 FROM pg_catalog.pg_constraint con JOIN ext_tabs c ON c.oid = con.conrelid
+                    WHERE c.relname = 'reconciliation_pending'
                       AND con.contype = 'u' AND con.conname = 'uq_reconciliation_pending_operation'
                 )
                 AND EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
-                    WHERE c.relnamespace = i.ext_oid AND c.relname = 'reconciliation_pending'
+                    SELECT 1 FROM pg_catalog.pg_constraint con JOIN ext_tabs c ON c.oid = con.conrelid
+                    WHERE c.relname = 'reconciliation_pending'
                       AND con.contype = 'f' AND con.conname = 'fk_reconciliation_pending_report'
                 ) AS ok1
             FROM ids i, expected x
@@ -531,15 +536,15 @@ internal object PostgresCustodyVerifier {
                            OR pg_catalog.has_schema_privilege(r.oid, i.ext_oid, 'CREATE'))
                 )
                 AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_class c, (VALUES (i.rt_oid), (i.op_oid)) AS ops(oid)
-                    WHERE c.relnamespace = i.ext_oid AND c.relkind = 'r'
+                    SELECT 1 FROM ext_tabs c, (VALUES (i.rt_oid), (i.op_oid)) AS ops(oid)
+                    WHERE c.relkind = 'r'
                       AND (pg_catalog.has_table_privilege(ops.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
                            OR pg_catalog.has_any_column_privilege(ops.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
                 )
-                AND (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM pg_catalog.pg_proc p
-                     WHERE p.pronamespace = i.ext_oid AND pg_catalog.has_function_privilege(i.rt_oid, p.oid, 'EXECUTE')) = x.rt_fns
-                AND (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM pg_catalog.pg_proc p
-                     WHERE p.pronamespace = i.ext_oid AND pg_catalog.has_function_privilege(i.op_oid, p.oid, 'EXECUTE')) = x.op_fns AS ok2
+                AND (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM ext_procs p
+                     WHERE pg_catalog.has_function_privilege(i.rt_oid, p.oid, 'EXECUTE')) = x.rt_fns
+                AND (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM ext_procs p
+                     WHERE pg_catalog.has_function_privilege(i.op_oid, p.oid, 'EXECUTE')) = x.op_fns AS ok2
             FROM ids i, expected x
         ),
         row3 AS (
@@ -550,20 +555,20 @@ internal object PostgresCustodyVerifier {
                       AND NOT (a.grantee IN (i.rt_oid, i.op_oid) AND a.privilege_type = 'USAGE' AND NOT a.is_grantable)
                 )
                 AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_class c,
+                    SELECT 1 FROM ext_tabs c,
                          LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
-                    WHERE c.relnamespace = i.ext_oid AND c.relkind = 'r' AND a.grantee <> i.owner_oid
+                    WHERE c.relkind = 'r' AND a.grantee <> i.owner_oid
                 )
                 AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_attribute att JOIN pg_catalog.pg_class c ON c.oid = att.attrelid
+                    SELECT 1 FROM ext_tabs c JOIN pg_catalog.pg_attribute att ON att.attrelid = c.oid
                     CROSS JOIN LATERAL pg_catalog.aclexplode(att.attacl) a
-                    WHERE c.relnamespace = i.ext_oid AND c.relkind = 'r' AND att.attnum > 0 AND NOT att.attisdropped
+                    WHERE c.relkind = 'r' AND att.attnum > 0 AND NOT att.attisdropped
                       AND att.attacl IS NOT NULL AND a.grantee <> i.owner_oid
                 )
                 AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_proc p,
+                    SELECT 1 FROM ext_procs p,
                          LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
-                    WHERE p.pronamespace = i.ext_oid AND a.grantee <> i.owner_oid
+                    WHERE a.grantee <> i.owner_oid
                       AND NOT (a.privilege_type = 'EXECUTE' AND NOT a.is_grantable AND (
                           (a.grantee = i.rt_oid AND p.proname = ANY(x.rt_fns))
                           OR (a.grantee = i.op_oid AND p.proname = ANY(x.op_fns))
@@ -578,36 +583,33 @@ internal object PostgresCustodyVerifier {
         ),
         row4 AS (
             SELECT NOT EXISTS (
-                WITH RECURSIVE unrelated AS (
-                    SELECT r.oid AS login_oid FROM pg_catalog.pg_roles r
-                    WHERE r.rolcanlogin AND NOT r.rolsuper AND r.oid NOT IN (i.owner_oid, i.rt_oid, i.op_oid)
-                ),
-                assumed(login_oid, role_oid) AS (
-                    SELECT u.login_oid, r.oid FROM unrelated u
+                WITH RECURSIVE assumed(role_oid) AS (
+                    SELECT r.oid FROM pg_catalog.pg_roles u
                     JOIN pg_catalog.pg_roles r
-                      ON pg_catalog.pg_has_role(u.login_oid, r.oid, 'USAGE')
-                      OR pg_catalog.pg_has_role(u.login_oid, r.oid, 'SET')
+                      ON r.oid = u.oid
+                      OR (EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = u.oid)
+                          AND (pg_catalog.pg_has_role(u.oid, r.oid, 'USAGE')
+                               OR pg_catalog.pg_has_role(u.oid, r.oid, 'SET')))
+                    WHERE u.rolcanlogin AND NOT u.rolsuper AND u.oid NOT IN (i.owner_oid, i.rt_oid, i.op_oid)
                     UNION
-                    SELECT a.login_oid, r.oid FROM assumed a
-                    JOIN pg_catalog.pg_roles r ON pg_catalog.pg_has_role(a.role_oid, r.oid, 'USAGE')
-                    UNION
-                    SELECT a.login_oid, r.oid FROM assumed a
-                    JOIN pg_catalog.pg_auth_members m ON m.member = a.role_oid AND m.admin_option
+                    SELECT r.oid FROM assumed a
+                    JOIN pg_catalog.pg_auth_members m ON m.member = a.role_oid
                     JOIN pg_catalog.pg_roles r
-                      ON pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE')
-                      OR pg_catalog.pg_has_role(m.roleid, r.oid, 'SET')
+                      ON (m.inherit_option AND pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE'))
+                      OR (m.admin_option AND (pg_catalog.pg_has_role(m.roleid, r.oid, 'USAGE')
+                                              OR pg_catalog.pg_has_role(m.roleid, r.oid, 'SET')))
                 )
                 SELECT 1 FROM assumed a JOIN pg_catalog.pg_roles t ON t.oid = a.role_oid
                 WHERE t.oid = i.owner_oid OR t.rolsuper
                    OR pg_catalog.has_schema_privilege(t.oid, i.ext_oid, 'USAGE, CREATE')
                    OR EXISTS (
-                       SELECT 1 FROM pg_catalog.pg_class c WHERE c.relnamespace = i.ext_oid AND c.relkind = 'r'
+                       SELECT 1 FROM ext_tabs c WHERE c.relkind = 'r'
                          AND (pg_catalog.has_table_privilege(t.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
                               OR pg_catalog.has_any_column_privilege(t.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
                    )
                    OR EXISTS (
-                       SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = i.ext_oid
-                         AND pg_catalog.has_function_privilege(t.oid, p.oid, 'EXECUTE')
+                       SELECT 1 FROM ext_procs p
+                       WHERE pg_catalog.has_function_privilege(t.oid, p.oid, 'EXECUTE')
                    )
             ) AS ok4
             FROM ids i
