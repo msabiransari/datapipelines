@@ -54,14 +54,77 @@ internal class StoreOperator(
             val hold =
                 WorkspaceHold(
                     backend.workspaces,
+                    { scope, bindingId -> probeBoundContentMarker(record, scope, bindingId) },
                 ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
             return hold.apply(ContinuityScope(profile.installation, action.workspace))
         }
         if (action is StoreAction.Successor) {
             val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
-            SuccessorDispatch(mounts).dispatch(args, profile, current)
+            var output: String? = null
+            SuccessorDispatch(mounts) { cmd, logins ->
+                output =
+                    when (cmd) {
+                        is StoreAction.Migrate ->
+                            MigrateCommand(profile, authority, backend, environment, registry, ::publish)
+                                .execute(cmd, record, logins)
+
+                        is StoreAction.Backup ->
+                            BackupCommand(profile, mounts, backend, environment)
+                                .execute(cmd, record, logins)
+
+                        is StoreAction.Evidence ->
+                            RecoveryEvidenceCommand(profile, mounts, backend, environment)
+                                .execute(cmd)
+                    }
+            }.dispatch(args, profile, current)
+            return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
         }
         throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun probeBoundContentMarker(
+        record: EnrollmentRecord,
+        scope: ContinuityScope,
+        bindingId: java.util.UUID,
+    ): co.datapipelines.pages.ContentMarker? {
+        val tuple =
+            record.bindings.keys.singleOrNull {
+                it.installationId == profile.installation && it.workspaceId == scope.workspaceId && it.bindingId == bindingId
+            } ?: return null
+        val endpoint = profile.targets.values.singleOrNull { it.database == tuple.target.server } ?: return null
+        val readerRef = endpoint.readerRef ?: return null
+        return mounts.login(CredentialPurpose.READER, readerRef) { user, password ->
+            val ds =
+                org.postgresql.ds.PGSimpleDataSource().apply {
+                    serverNames = arrayOf(endpoint.database.host)
+                    portNumbers = intArrayOf(endpoint.database.port)
+                    databaseName = endpoint.database.database
+                    targetServerType = "primary"
+                    connectTimeout = 5
+                    socketTimeout = 5
+                }
+            val q = "\"" + endpoint.database.schema.replace("\"", "\"\"") + "\""
+            ds.getConnection(user, password).use { db ->
+                db.prepareStatement("SELECT committed_sequence, epoch FROM $q.workspace_marker_view").use { st ->
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) return@login null
+                        val gen =
+                            backend.workspaces
+                                .observe(scope)
+                                .markers
+                                ?.metadata
+                                ?.store
+                                ?.generation ?: 1L
+                        co.datapipelines.pages.ContentMarker(
+                            scope,
+                            co.datapipelines.pages.StoreParticipant(bindingId, gen),
+                            rs.getLong("committed_sequence"),
+                            rs.getLong("epoch"),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun retire(): String =

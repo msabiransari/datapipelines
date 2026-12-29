@@ -50,9 +50,10 @@ class PagesStoreMainTest {
     }
 
     @Test
-    fun `only a conflict refusal names its installation`() {
+    fun `only an enrollment conflict refusal names its installation while P4 conflicts are code-only`() {
         val id = UUID.fromString(installation)
         StoreRefusal(StoreFailure.CONFLICT, id).envelope() shouldBe """{"code":"page.conflict","installation_id":"$installation"}"""
+        StoreRefusal(StoreFailure.CONFLICT).envelope() shouldBe """{"code":"page.conflict"}"""
         StoreFailure.entries.filter { it != StoreFailure.CONFLICT }.forEach { failure ->
             StoreRefusal(failure).envelope() shouldBe """{"code":"${failure.code}"}"""
         }

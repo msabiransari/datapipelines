@@ -41,8 +41,9 @@ internal class SuccessorDispatch(
             if (command.target == null) {
                 resolve(profile, registered.single()).value
             } else {
-                require(registered.isEmpty())
-                profile.targets.getValue(command.target)
+                val configured = profile.targets.getValue(command.target)
+                require(registered.isEmpty() || (registered.size == 1 && registered.single().target.server == configured.database))
+                configured
             }
         val reader = login(CredentialPurpose.READER, target.readerRef)
         val writer = login(CredentialPurpose.WRITER, target.writerRef)

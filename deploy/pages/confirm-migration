@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -eu
+umask 077
+cd -- "$(dirname -- "$0")/../.."
+source deploy/pages/custody.sh
+
+if [[ -z "${DP_PAGES_STORE_PROFILE:-}" ]]; then
+    printf '%s\n' '{"code":"page.unavailable"}' >&2
+    exit 1
+fi
+
+exec /usr/bin/python3 -IB - "$DP_PAGES_STORE_PROFILE" "$@" <<'PY'
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+
+def refuse(code: str = "page.unavailable") -> None:
+    sys.stderr.write(json.dumps({"code": code}) + "\n")
+    sys.exit(1)
+
+
+def fsync_dir(directory: Path) -> None:
+    fd = os.open(str(directory), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_json(path: Path) -> dict:
+    with open(path, "rb") as fh:
+        return json.loads(fh.read().decode("utf-8"))
+
+
+def write_atomic(target: Path, data: bytes) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=".confirm-", dir=str(target.parent))
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(target))
+        fsync_dir(target.parent)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def main() -> None:
+    profile_path = Path(sys.argv[1])
+    args = sys.argv[2:]
+    if not profile_path.is_file():
+        refuse("page.unavailable")
+    profile = read_json(profile_path)
+    registry = Path(profile["enrollment_file"])
+    proposal = registry.with_name(registry.name + ".migration-proposal.json")
+    confirm = registry.with_name(registry.name + ".migration-confirm.json")
+
+    if len(args) == 2 and args[0] == "--withdraw":
+        op_id = args[1]
+        if not confirm.is_file():
+            refuse("page.conflict")
+        conf_doc = read_json(confirm)
+        if conf_doc.get("operation_id") != op_id:
+            refuse("page.conflict")
+        if proposal.is_file():
+            prop_doc = read_json(proposal)
+            if prop_doc.get("operation_id") == op_id:
+                os.unlink(proposal)
+                fsync_dir(registry.parent)
+        os.unlink(confirm)
+        fsync_dir(registry.parent)
+        print(json.dumps({"withdrawn": op_id}))
+        return
+
+    if not proposal.is_file():
+        refuse("page.conflict")
+    prop_bytes = proposal.read_bytes()
+    prop_doc = json.loads(prop_bytes.decode("utf-8"))
+    op_id = prop_doc["operation_id"]
+
+    if len(args) == 2 and args[0] == "--confirm":
+        supplied = args[1]
+    elif len(args) == 0:
+        sys.stderr.write(f"Confirm migration operation {op_id}: ")
+        sys.stderr.flush()
+        supplied = sys.stdin.readline().strip()
+    else:
+        refuse("page.unavailable")
+
+    if supplied != op_id:
+        refuse("page.conflict")
+    write_atomic(confirm, prop_bytes)
+    print(json.dumps({"confirmed": op_id}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:
+        refuse("page.unavailable")
+PY

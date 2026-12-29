@@ -18,6 +18,14 @@ val settlementInputs by configurations.creating {
 dependencies {
     implementation(project(":modules:pages"))
     implementation(libs.postgresql)
+    implementation(libs.jose4j)
+    implementation(libs.json.canonicalization)
+    implementation(libs.awssdk.s3) {
+        listOf("netty-nio-client", "apache-client", "apache5-client", "aws-crt-client").forEach {
+            exclude(group = "software.amazon.awssdk", module = it)
+        }
+    }
+    implementation(libs.awssdk.url.connection.client)
     testImplementation(libs.testcontainers.postgresql)
     settlementInputs(project(path = ":modules:application", configuration = "settlementResources"))
 }
@@ -32,6 +40,27 @@ distributions {
         contents {
             from(rootProject.file("deploy/pages/custody.sh")) {
                 into("libexec")
+            }
+            from(settlementInputs) {
+                into("share")
+            }
+            from(file("src/main/resources/content-store")) {
+                into("share/content-store")
+            }
+            from(file("src/main/resources/witness/custody-v1")) {
+                into("share/witness/custody-v1")
+            }
+        }
+    }
+}
+
+listOf(tasks.distTar, tasks.installDist).forEach { taskProvider ->
+    taskProvider.configure {
+        eachFile {
+            if (name == "dp-pages-permit-helper") {
+                permissions {
+                    unix("rwxr-xr-x")
+                }
             }
         }
     }
@@ -50,7 +79,12 @@ tasks.startScripts {
                 set -eu
                 source "${'$'}1/libexec/custody.sh"
                 shift
-                exec "${'$'}@"
+                jvm=${'$'}1
+                shift
+                if [ -n "${'$'}{DP_PAGES_STORE_JVM_TMPDIR:-}" ]; then
+                    exec "${'$'}jvm" "-Djava.io.tmpdir=${'$'}DP_PAGES_STORE_JVM_TMPDIR" "${'$'}@"
+                fi
+                exec "${'$'}jvm" "${'$'}@"
             ' dp-pages-store "${'$'}APP_HOME" "${'$'}JAVACMD" "${'$'}@"
             """.trimIndent()
         unixScript.writeText(script.replace(invoke, guarded))
