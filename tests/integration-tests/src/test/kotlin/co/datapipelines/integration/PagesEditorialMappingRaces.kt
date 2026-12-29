@@ -7,6 +7,7 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.ContentStoreBusyException
+import co.datapipelines.pages.ContentStoreContract
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
@@ -49,6 +50,7 @@ internal object PagesEditorialMappingRaces {
             verifyMappingOrder2(c, peerA, peerB, author, site.id, revSwitched, faqV2, incompat)
             val revLiveTo =
                 verifyLiveMappingOwnerThroughCreateDeadline(c, peerA, peerB, store, author, site.id, revSwitched, faqV1, incompat)
+            verifyDeployedRecoveryLimits(c, peerA, peerB, store, author, site.id, revLiveTo, faqV1)
             verifyMetadataFirstMappingSweep(c, peerA, peerB, store, site.id, revLiveTo, incompat)
             verifyMappingPostCommitAndCancelInterrupts(c, peerA, peerB, store, site.id, revLiveTo, faqV1, incompat)
         }
@@ -80,6 +82,12 @@ internal object PagesEditorialMappingRaces {
                 "faq",
                 RecordCommand.Create("slug-race", faqV1, mapOf("question" to "SR2", "answer" to "SR2"), "k-sr2"),
             )
+        val beforeSlug = checkNotNull(c.prefix().markers).metadata.committedSequence
+        val bothPinned = java.util.concurrent.CyclicBarrier(2)
+        val pinned = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+        val contender = EditorialHooks(beforeContentReservation = {
+            if (pinned.add(Thread.currentThread())) bothPinned.await(5, TimeUnit.SECONDS)
+        })
         val op1 = UUID.randomUUID()
         val op2 = UUID.randomUUID()
         val pool = Executors.newFixedThreadPool(2)
@@ -96,6 +104,7 @@ internal object PagesEditorialMappingRaces {
                             "faq",
                             RecordCommand.Publish(r1.id, 1L),
                             deadlineMs = 4000L,
+                            hooks = contender,
                             operationId = op1,
                         )
                     }
@@ -111,6 +120,7 @@ internal object PagesEditorialMappingRaces {
                             "faq",
                             RecordCommand.Publish(r2.id, 1L),
                             deadlineMs = 4000L,
+                            hooks = contender,
                             operationId = op2,
                         )
                     }
@@ -138,7 +148,13 @@ internal object PagesEditorialMappingRaces {
                 val lOp = j.readOperation(loseOp).shouldNotBeNull()
                 wOp.outcome shouldBe OperationOutcome.COMMITTED
                 lOp.outcome shouldBe OperationOutcome.CANCELLED
-                maxOf(wOp.reservedSequence, lOp.reservedSequence) shouldBe readySeq
+                pinned.size shouldBe 2
+                readySeq shouldBe beforeSlug + 2L
+                setOf(wOp.reservedSequence, lOp.reservedSequence) shouldBe setOf(beforeSlug + 1L, beforeSlug + 2L)
+                wOp.recordId shouldBe winId
+                wOp.resultRevision shouldBe 2L
+                lOp.recordId shouldBe null
+                lOp.resultRevision shouldBe null
             }
             PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, winOp) shouldBe "COMMITTED"
             PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, loseOp) shouldBe "CANCELLED"
@@ -252,6 +268,7 @@ internal object PagesEditorialMappingRaces {
         faqV1: RecordShapePin,
         incompat: RecordShapePin,
     ) {
+        lateinit var interrupted: co.datapipelines.pages.WorkspaceReservation
         // 1. Mapping mutation interrupt afterMetadataCommit -> Peer B recovers & finishes content peer + READY.
         val opMeta = UUID.randomUUID()
         shouldThrow<IllegalStateException> {
@@ -264,6 +281,7 @@ internal object PagesEditorialMappingRaces {
                 hooks =
                     EditorMappingHooks(
                         afterMetadataCommit = {
+                            interrupted = it
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                             error("Interrupt after metadata commit")
                         },
@@ -272,6 +290,8 @@ internal object PagesEditorialMappingRaces {
             )
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opMeta
+        PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             ContentStoreJournal(db, store.schema).readOperation(opMeta).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
@@ -290,6 +310,7 @@ internal object PagesEditorialMappingRaces {
                 hooks =
                     EditorMappingHooks(
                         afterContentCommit = {
+                            interrupted = it
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                             error("Interrupt after content commit")
                         },
@@ -298,6 +319,8 @@ internal object PagesEditorialMappingRaces {
             )
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opContent
+        PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             ContentStoreJournal(db, store.schema).readOperation(opContent).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
@@ -312,10 +335,16 @@ internal object PagesEditorialMappingRaces {
                 "int-ready",
                 revSite + 2L,
                 faqV1, principal = c.mappingAdmin,
-                hooks = EditorMappingHooks(afterWitnessReady = { error("Lost reply after READY") }),
+                hooks = EditorMappingHooks(afterWitnessReady = {
+                    interrupted = it
+                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                    error("Lost reply after READY")
+                }),
                 operationId = opReady,
             )
         }
+        interrupted.operationId shouldBe opReady
+        PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opReady) shouldBe "COMMITTED"
 
@@ -332,6 +361,7 @@ internal object PagesEditorialMappingRaces {
                 hooks =
                     EditorMappingHooks(
                         afterMetadataCommit = { res ->
+                            interrupted = res
                             capturedRes.set(res)
                             EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                             error("Interrupt during mapping cancellation")
@@ -341,11 +371,30 @@ internal object PagesEditorialMappingRaces {
             )
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opCancel
+        PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             ContentStoreJournal(db, store.schema).readOperation(opCancel).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
         }
         PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, opCancel) shouldBe "CANCELLED"
+        for (atReady in listOf(false, true)) {
+            val op = UUID.randomUUID()
+            val stop: (co.datapipelines.pages.WorkspaceReservation) -> Unit = {
+                interrupted = it
+                EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                error("Mapping cancellation interrupted at ready=$atReady")
+            }
+            val hook = if (atReady) EditorMappingHooks(afterWitnessReady = stop) else EditorMappingHooks(afterContentCommit = stop)
+            shouldThrow<IllegalStateException> {
+                peerA.mapping.setMapping(
+                    c.workspaceId, siteId, "articles", revSite + 3L, null, principal = c.mappingAdmin, hooks = hook, operationId = op,
+                )
+            }
+            interrupted.operationId shouldBe op
+            if (!atReady) peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+            PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
+        }
         incompat.shapeVersion shouldBe 1
     }
 
@@ -498,6 +547,95 @@ internal object PagesEditorialMappingRaces {
             releaseCreate.countDown()
             pool.shutdownNow()
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyDeployedRecoveryLimits(
+        c: EditorialCluster,
+        peerA: PeerNode,
+        peerB: PeerNode,
+        store: ProvisionedContentStore,
+        author: AuthenticatedPrincipal,
+        siteId: UUID,
+        revSite: Long,
+        pin: RecordShapePin,
+    ) {
+        for (mapping in listOf(false, true)) {
+            for (holdMetadata in listOf(false, true)) {
+                val operation = UUID.randomUUID()
+                val stop: (co.datapipelines.pages.WorkspaceReservation) -> Unit = {
+                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                    error("Crash before owner acquires lock")
+                }
+                shouldThrow<IllegalStateException> {
+                    if (mapping) {
+                        peerA.mapping.setMapping(
+                            c.workspaceId, siteId, "recovery-budget", revSite, pin,
+                            hooks = EditorMappingHooks(beforeMetadataLock = stop), operationId = operation, principal = c.mappingAdmin,
+                        )
+                    } else {
+                        val cmd = RecordCommand.Create("pending-budget", pin, mapOf("question" to "Q", "answer" to "A"), "recovery")
+                        peerA.editorial.executeSession(
+                            author, c.workspaceId, siteId, "faq", cmd,
+                            hooks = EditorialHooks(afterReservationBeforeContentLock = stop), operationId = operation,
+                        )
+                    }
+                }
+                val pending = checkNotNull(c.prefix().pending)
+                pending.operationId shouldBe operation
+                verifyLockedTick(c, peerB, store, pending, holdMetadata)
+                PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, pending, OperationOutcome.CANCELLED)
+            }
+        }
+    }
+
+    private fun verifyLockedTick(
+        c: EditorialCluster,
+        peerB: PeerNode,
+        store: ProvisionedContentStore,
+        pending: co.datapipelines.pages.WorkspaceReservation,
+        holdMetadata: Boolean,
+    ) {
+        var time = 0L
+        val reports = mutableListOf<co.datapipelines.application.pages.PagesRecoveryReport>()
+        val scheduler =
+            co.datapipelines.web.config.PagesRecoverySchedulingConfiguration.scheduler(
+                peerB.compat,
+                checkNotNull(EditorialMetaDb.runtimeTx.transactionManager),
+                EditorialMetaDb.runtimeNamed,
+                co.datapipelines.pipeline.release.ReleaseBounds(),
+                clock = { time },
+                onReport = { reports.add(it) },
+                recoveryDeadlineMs = 180L,
+            )
+        val lock =
+            if (holdMetadata) {
+                checkNotNull(EditorialMetaDb.runtimeDataSource.connection)
+            } else {
+                store.openWriterConnection()
+            }
+        lock.use { db ->
+            db.autoCommit = false
+            val state = ContentStoreContract.qualified(store.schema, "content_store_state")
+            val sql =
+                if (holdMetadata) "SELECT 1 FROM site_continuity WHERE workspace_id = ? FOR UPDATE"
+                else "SELECT 1 FROM $state WHERE singleton FOR UPDATE"
+            db.prepareStatement(sql).use { st ->
+                if (holdMetadata) st.setObject(1, c.workspaceId)
+                st.executeQuery().use { it.next() shouldBe true }
+            }
+            scheduler.sweep()
+            time += TimeUnit.DAYS.toNanos(1L)
+            val started = System.nanoTime()
+            scheduler.sweep()
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            (elapsed in 100L..1500L) shouldBe true
+            reports.last().deferred shouldBe 1
+            c.prefix().pending shouldBe pending
+            db.rollback()
+        }
+        scheduler.sweep()
+        reports.last().recovered shouldBe 1
     }
 
     @Suppress("LongParameterList")

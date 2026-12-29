@@ -253,17 +253,26 @@ internal object PagesEditorialPolicyScenarios {
             // All 6 base tables (including published_content_records) denied.
             ContentStoreContract.tables.forEach { table ->
                 val fq = ContentStoreContract.qualified(store.schema, table)
-                shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $fq LIMIT 1") } }
+                shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $fq LIMIT 1") } }.sqlState shouldBe "42501"
             }
             // Real seeded second workspace content schema denied on both published_content_view and content_records.
             val ws2View = ContentStoreContract.qualified(ws2Store.schema, ContentStoreContract.PUBLISHED_VIEW)
             val ws2Records = ContentStoreContract.qualified(ws2Store.schema, "content_records")
-            shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $ws2View LIMIT 1") } }
-            shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $ws2Records LIMIT 1") } }
+            shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $ws2View LIMIT 1") } }.sqlState shouldBe "42501"
+            shouldThrow<SQLException> { db.createStatement().use { it.executeQuery("SELECT 1 FROM $ws2Records LIMIT 1") } }.sqlState shouldBe "42501"
 
             // Through EditorialBindingReader: field naming ws2Schema.published_content_view refused by field validation,
             // followed by admitted released field returning expected value.
-            val reader = EditorialBindingReader(db, store.schema)
+            var queries = 0
+            val observer =
+                java.lang.reflect.Proxy.newProxyInstance(
+                    java.sql.Connection::class.java.classLoader,
+                    arrayOf(java.sql.Connection::class.java),
+                ) { _, method, args ->
+                    if (method.name in setOf("prepareStatement", "createStatement", "prepareCall")) queries++
+                    method.invoke(db, *(args ?: emptyArray()))
+                } as java.sql.Connection
+            val reader = EditorialBindingReader(observer, store.schema)
             shouldThrow<DatapipelinesException> {
                 reader.readPublishedBindingRows(
                     RecordBindingQuery(
@@ -277,11 +286,13 @@ internal object PagesEditorialPolicyScenarios {
                     c.presentation,
                 )
             }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID
+            queries shouldBe 0
             val admitted =
                 reader.readPublishedBindingRows(
                     RecordBindingQuery(siteId, "faq", faqShape, listOf("question"), many = true, required = true),
                     c.presentation,
                 )
+            (queries > 0) shouldBe true
             admitted.rows.single().values["question"] shouldBe PagesValue.Text("PubQ1")
         }
     }
@@ -325,6 +336,9 @@ internal object PagesEditorialPolicyScenarios {
         faqPin: RecordShapePin,
     ) {
         seedBulkRecords(store, siteId, faqPin, count = 9_999)
+        val initial = checkNotNull(c.prefix().markers).metadata.committedSequence
+        val reservations = java.util.concurrent.ConcurrentHashMap<UUID, co.datapipelines.pages.WorkspaceReservation>()
+        val captured = EditorialHooks(afterReservationBeforeContentLock = { reservations[it.operationId] = it })
         val opA = UUID.randomUUID()
         val opB = UUID.randomUUID()
         val vals = mapOf("question" to "Last", "answer" to "Slot")
@@ -344,6 +358,7 @@ internal object PagesEditorialPolicyScenarios {
                             "type-a",
                             RecordCommand.Create("last-a", faqPin, vals, "k-10k-a"),
                             deadlineMs = 10_000L,
+                            hooks = captured,
                             operationId = opA,
                         )
                     }
@@ -359,6 +374,7 @@ internal object PagesEditorialPolicyScenarios {
                             "type-b",
                             RecordCommand.Create("last-b", faqPin, vals, "k-10k-b"),
                             deadlineMs = 10_000L,
+                            hooks = captured,
                             operationId = opB,
                         )
                     }
@@ -375,6 +391,12 @@ internal object PagesEditorialPolicyScenarios {
                 loserEx.code shouldBe PagesErrorCodes.CONTENT_QUOTA
             }
 
+            reservations.keys.toSet() shouldBe setOf(winOp, loseOp)
+            checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe initial + 2L
+            val win = reservations.getValue(winOp)
+            val loss = reservations.getValue(loseOp)
+            PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, win, OperationOutcome.COMMITTED)
+            PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, loss, OperationOutcome.CANCELLED)
             verifyQuotaRaceParticipantReceipts(c, peerB, store, winOp, loseOp)
             peerB.editorial.getOperator(author, c.workspaceId, siteId, winType, winId).editRevision shouldBe 1L
         } finally {
@@ -424,6 +446,9 @@ internal object PagesEditorialPolicyScenarios {
             )
         seedBulkRevisions(store, recA.id, faqPin, startRev = 2, count = 99_997) // 2 initial + 99,997 = 99,999 total!
 
+        val initial = checkNotNull(c.prefix().markers).metadata.committedSequence
+        val reservations = java.util.concurrent.ConcurrentHashMap<UUID, co.datapipelines.pages.WorkspaceReservation>()
+        val captured = EditorialHooks(afterReservationBeforeContentLock = { reservations[it.operationId] = it })
         val opA = UUID.randomUUID()
         val opB = UUID.randomUUID()
         val pool = Executors.newFixedThreadPool(2)
@@ -442,6 +467,7 @@ internal object PagesEditorialPolicyScenarios {
                             "type-a",
                             RecordCommand.Replace(recA.id, 1L, "ra", faqPin, mapOf("question" to "W100kA", "answer" to "A")),
                             deadlineMs = 10_000L,
+                            hooks = captured,
                             operationId = opA,
                         )
                     }
@@ -457,6 +483,7 @@ internal object PagesEditorialPolicyScenarios {
                             "type-b",
                             RecordCommand.Replace(recB.id, 1L, "rb", faqPin, mapOf("question" to "W100kB", "answer" to "B")),
                             deadlineMs = 10_000L,
+                            hooks = captured,
                             operationId = opB,
                         )
                     }
@@ -473,6 +500,12 @@ internal object PagesEditorialPolicyScenarios {
                 loserEx.code shouldBe PagesErrorCodes.CONTENT_QUOTA
             }
 
+            reservations.keys.toSet() shouldBe setOf(winOp, loseOp)
+            checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe initial + 2L
+            val win = reservations.getValue(winOp)
+            val loss = reservations.getValue(loseOp)
+            PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, win, OperationOutcome.COMMITTED)
+            PagesEditorialRaceScenarios.verifySettledOperation(c, peerB, store, loss, OperationOutcome.CANCELLED)
             verifyQuotaRaceParticipantReceipts(c, peerB, store, winOp, loseOp)
             peerB.editorial.getOperator(author, c.workspaceId, siteId, winType, winId).editRevision shouldBe 2L
         } finally {
@@ -513,7 +546,10 @@ internal object PagesEditorialPolicyScenarios {
             val l = j.readOperation(loseOp).shouldNotBeNull()
             w.outcome shouldBe OperationOutcome.COMMITTED
             l.outcome shouldBe OperationOutcome.CANCELLED
-            maxOf(w.reservedSequence, l.reservedSequence) shouldBe readySeq
+            setOf(w.reservedSequence, l.reservedSequence) shouldBe setOf(readySeq - 1L, readySeq)
+            w.recordId.shouldNotBeNull()
+            l.recordId.shouldBeNull()
+            l.resultRevision.shouldBeNull()
         }
         PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, winOp) shouldBe "COMMITTED"
         PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, loseOp) shouldBe "CANCELLED"
@@ -722,6 +758,13 @@ internal object PagesEditorialPolicyScenarios {
                     verifyWriterInventoryOnStartup = false,
                     policyPort = eligible,
                 )
+            val peerAWrongProto =
+                c.startPeer(
+                    "a",
+                    editorialProtocolVersion = 2,
+                    verifyWriterInventoryOnStartup = false,
+                    policyPort = eligible,
+                )
             val peerBWrongProto =
                 c.startPeer(
                     "b",
@@ -733,12 +776,16 @@ internal object PagesEditorialPolicyScenarios {
             val site = peerAMissing.siteCommands.createDisabled(c.workspaceId, "site")
             val rev1 = c.attachSite(peerAMissing, store, site)
 
-            listOf(peerAMissing, peerBMissing, peerBWrongProto).forEach { p ->
+            listOf(peerAMissing, peerBMissing, peerAWrongProto, peerBWrongProto).forEach { p ->
                 shouldThrow<DatapipelinesException> { p.siteCommands.enableSite(c.workspaceId, site.id, rev1) }.code shouldBe
                     PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+                EditorialMetaDb.runtimeJdbc.queryForObject(
+                    "SELECT NOT enabled AND revision = ? FROM sites WHERE id = ?",
+                    Boolean::class.java,
+                    rev1,
+                    site.id,
+                ) shouldBe true
             }
-            EditorialMetaDb.runtimeJdbc.queryForObject("SELECT enabled FROM sites WHERE id = ?", Boolean::class.java, site.id) shouldBe
-                false
 
             // Restoring real EditorialRecordService on both peers admits startup, enableSite,
             // and a real persisted Create read back on Peer B.

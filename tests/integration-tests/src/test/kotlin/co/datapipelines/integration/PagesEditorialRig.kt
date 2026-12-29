@@ -958,7 +958,7 @@ internal data class PeerNode(
             EditorialMetaDb.runtimeJdbc,
             minimumAge,
             clock = clock,
-            boundRecovery = { res -> contentStores.recoverBound(res, deadlineMs = recoveryDeadlineMs) },
+            boundRecovery = { res, deadline -> contentStores.recoverBoundAt(res, deadline) },
             recoveryDeadlineMs = recoveryDeadlineMs,
         )
 }

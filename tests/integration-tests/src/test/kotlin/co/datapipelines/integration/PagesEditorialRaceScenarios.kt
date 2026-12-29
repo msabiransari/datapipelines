@@ -4,6 +4,9 @@ import co.datapipelines.application.pages.EditorialHooks
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.ContentStoreJournal
+import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesValue
@@ -418,6 +421,7 @@ internal object PagesEditorialRaceScenarios {
         siteId: UUID,
         faqPin: RecordShapePin,
     ): UUID {
+        lateinit var interrupted: WorkspaceReservation
         // 1. Applied record mutation interrupt afterContentCommit -> Peer B recovers & settles metadata + READY.
         val opContent = UUID.randomUUID()
         shouldThrow<IllegalStateException> {
@@ -425,6 +429,7 @@ internal object PagesEditorialRaceScenarios {
             val hook =
                 EditorialHooks(
                     afterContentCommit = {
+                        interrupted = it
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                         error("Crash after content commit")
                     },
@@ -432,6 +437,8 @@ internal object PagesEditorialRaceScenarios {
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opContent)
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opContent
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         val committedId =
             peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
@@ -447,6 +454,7 @@ internal object PagesEditorialRaceScenarios {
             val hook =
                 EditorialHooks(
                     afterMetadataCommit = {
+                        interrupted = it
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                         error("Crash after metadata commit")
                     },
@@ -462,6 +470,8 @@ internal object PagesEditorialRaceScenarios {
             )
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opMeta
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         readSiteOperationOutcome(c.workspaceId, opMeta) shouldBe "COMMITTED"
         peerB.editorial
@@ -474,9 +484,15 @@ internal object PagesEditorialRaceScenarios {
         val opReady = UUID.randomUUID()
         shouldThrow<IllegalStateException> {
             val cmd = RecordCommand.Replace(committedId, 2L, "post-int", faqPin, mapOf("question" to "PI2", "answer" to "PI2"))
-            val hook = EditorialHooks(afterWitnessReady = { error("Lost reply after READY") })
+            val hook = EditorialHooks(afterWitnessReady = {
+                    interrupted = it
+                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                    error("Lost reply after READY")
+                })
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", cmd, hooks = hook, operationId = opReady)
         }
+        interrupted.operationId shouldBe opReady
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.COMMITTED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         readSiteOperationOutcome(c.workspaceId, opReady) shouldBe "COMMITTED"
         val afterReady = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", committedId)
@@ -490,6 +506,7 @@ internal object PagesEditorialRaceScenarios {
             val hook =
                 EditorialHooks(
                     afterOwningCancelCommit = {
+                        interrupted = it
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                         error("Crash after owning cancel commit")
                     },
@@ -497,6 +514,8 @@ internal object PagesEditorialRaceScenarios {
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel1)
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opCancel1
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             ContentStoreJournal(db, store.schema).readOperation(opCancel1).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
@@ -510,6 +529,7 @@ internal object PagesEditorialRaceScenarios {
             val hook =
                 EditorialHooks(
                     afterPeerCancelCommit = {
+                        interrupted = it
                         EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                         error("Crash after peer cancel commit")
                     },
@@ -517,11 +537,29 @@ internal object PagesEditorialRaceScenarios {
             peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", staleCmd, hooks = hook, operationId = opCancel2)
         }
         peerB.sweep().recoverReservation(checkNotNull(c.prefix().pending))
+        interrupted.operationId shouldBe opCancel2
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
         c.prefix().state shouldBe WorkspacePrefix.State.READY
         peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
             ContentStoreJournal(db, store.schema).readOperation(opCancel2).shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
         }
         readSiteOperationOutcome(c.workspaceId, opCancel2) shouldBe "CANCELLED"
+        val opCancelReady = UUID.randomUUID()
+        shouldThrow<IllegalStateException> {
+            val stale = RecordCommand.Replace(committedId, 999L, "post-int", faqPin, mapOf("question" to "X", "answer" to "Y"))
+            val hooks =
+                EditorialHooks(
+                    afterWitnessReady = {
+                        interrupted = it
+                        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                        error("Lost cancellation acknowledgement")
+                    },
+                )
+            peerA.editorial.executeSession(author, c.workspaceId, siteId, "faq", stale, hooks = hooks, operationId = opCancelReady)
+        }
+        interrupted.operationId shouldBe opCancelReady
+        verifySettledOperation(c, peerB, store, interrupted, OperationOutcome.CANCELLED)
+        peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", committedId) shouldBe afterReady
         return committedId
     }
 
@@ -558,6 +596,56 @@ internal object PagesEditorialRaceScenarios {
             val blocked = RecordCommand.Replace(recordId, 5L, "post-int", faqPin, mapOf("question" to "Blocked", "answer" to "Blocked"))
             shouldThrow<DatapipelinesException> { p.editorial.executeSession(author, c.workspaceId, siteId, "faq", blocked) }.code shouldBe
                 PagesErrorCodes.PAGE_RECOVERY_HOLD
+        }
+    }
+
+    /** Read each receipt by the original UUID, then compare the two stored markers to the independently observed ready head. */
+    fun verifySettledOperation(
+        c: EditorialCluster,
+        peer: PeerNode,
+        store: ProvisionedContentStore,
+        reservation: WorkspaceReservation,
+        outcome: OperationOutcome,
+    ) {
+        val prefix = peer.continuity.observe(c.scope)
+        prefix.state shouldBe WorkspacePrefix.State.READY
+        prefix.settledOutcome(reservation) shouldBe outcome
+        val markers = checkNotNull(prefix.markers)
+        val seq = reservation.target.metadata.committedSequence
+        val cancelled = outcome == OperationOutcome.CANCELLED
+        val expectedMeta = if (cancelled) reservation.cancelledMarker() else reservation.target.metadata
+        val prior = checkNotNull(reservation.predecessor.markers.content)
+        val expectedContent = if (cancelled) prior.copy(committedSequence = seq) else checkNotNull(reservation.target.content)
+        val latest = markers.metadata.committedSequence == seq
+        if (latest) {
+            markers.metadata shouldBe expectedMeta
+            markers.content shouldBe expectedContent
+        } else {
+            markers.metadata.committedSequence shouldBe seq + 1L
+        }
+        val op = reservation.operationId
+        checkNotNull(EditorialMetaDb.runtimeDataSource.connection).use { db ->
+            val journal = WorkspaceJournal(db)
+            val receipt = journal.readback(c.scope, op).shouldNotBeNull()
+            receipt.operationId shouldBe op
+            receipt.outcome shouldBe outcome
+            receipt.metadata shouldBe expectedMeta
+            journal.observe(c.scope) shouldBe markers.metadata
+        }
+        EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+        peer.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+            val journal = ContentStoreJournal(db, store.schema)
+            val receipt = journal.readOperation(op).shouldNotBeNull()
+            receipt.operationId shouldBe op
+            receipt.reservedSequence shouldBe seq
+            receipt.outcome shouldBe outcome
+            receipt.committedEpoch shouldBe expectedContent.epoch
+            journal.observeMarker(c.scope, expectedContent.store) shouldBe markers.content
+            if (cancelled) {
+                receipt.recordId shouldBe null
+                receipt.resultRevision shouldBe null
+                receipt.refusalCode shouldBe null
+            }
         }
     }
 
