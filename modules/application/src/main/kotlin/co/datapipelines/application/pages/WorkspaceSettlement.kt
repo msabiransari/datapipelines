@@ -341,8 +341,17 @@ class WorkspaceSettlement(
                         .toMillis(deadlineNanos - System.nanoTime())
                 if (left <= 0L) throw unavailable()
                 val outerMs =
-                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)?.queryTimeout?.takeIf { it > 0 }?.let { java.util.concurrent.TimeUnit.SECONDS.toMillis(it.toLong()) }
-                if (outerMs == null || requestedBudgetMs < outerMs || left < outerMs && requestedBudgetMs > outerMs) {
+                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)
+                        ?.queryTimeout
+                        ?.takeIf {
+                            it > 0
+                        }?.let {
+                            java.util.concurrent.TimeUnit.SECONDS
+                                .toMillis(it.toLong())
+                        }
+                val shortened = outerMs == null || requestedBudgetMs < outerMs
+                val spent = outerMs != null && requestedBudgetMs > outerMs && left < outerMs
+                if (shortened || spent) {
                     EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
                 }
                 work(db).also { if (System.nanoTime() >= deadlineNanos) throw unavailable() }

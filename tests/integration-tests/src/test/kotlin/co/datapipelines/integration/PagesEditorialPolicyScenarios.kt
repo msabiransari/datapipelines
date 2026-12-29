@@ -63,6 +63,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @Suppress("TooManyFunctions", "LargeClass")
 internal object PagesEditorialPolicyScenarios {
@@ -272,7 +273,7 @@ internal object PagesEditorialPolicyScenarios {
 
             // Through EditorialBindingReader: field naming ws2Schema.published_content_view refused by field validation,
             // followed by admitted released field returning expected value.
-            val queries = java.util.concurrent.atomic.AtomicInteger()
+            val queries = AtomicInteger()
             val observer = countingReader(db, queries)
             val reader = EditorialBindingReader(observer, store.schema)
             shouldThrow<DatapipelinesException> {
@@ -299,7 +300,10 @@ internal object PagesEditorialPolicyScenarios {
         }
     }
 
-    private fun editorialState(c: EditorialCluster, store: ProvisionedContentStore): List<Any?> {
+    private fun editorialState(
+        c: EditorialCluster,
+        store: ProvisionedContentStore,
+    ): List<Any?> {
         val state = mutableListOf<Any?>(c.prefix().position, c.prefix().markers)
         state.add(
             EditorialMetaDb.runtimeJdbc.queryForObject(
@@ -316,14 +320,17 @@ internal object PagesEditorialPolicyScenarios {
         return state
     }
 
-    private fun countingReader(db: java.sql.Connection, queries: java.util.concurrent.atomic.AtomicInteger): java.sql.Connection =
-                java.lang.reflect.Proxy.newProxyInstance(
-                    java.sql.Connection::class.java.classLoader,
-                    arrayOf(java.sql.Connection::class.java),
-                ) { _, method, args ->
-                    if (method.name in setOf("prepareStatement", "createStatement", "prepareCall")) queries.incrementAndGet()
-                    method.invoke(db, *(args ?: emptyArray()))
-                } as java.sql.Connection
+    private fun countingReader(
+        db: java.sql.Connection,
+        queries: AtomicInteger,
+    ): java.sql.Connection =
+        java.lang.reflect.Proxy.newProxyInstance(
+            java.sql.Connection::class.java.classLoader,
+            arrayOf(java.sql.Connection::class.java),
+        ) { _, method, args ->
+            if (method.name in setOf("prepareStatement", "createStatement", "prepareCall")) queries.incrementAndGet()
+            method.invoke(db, *(args ?: emptyArray()))
+        } as java.sql.Connection
 
     private fun countCreateReceipts(
         store: ProvisionedContentStore,
@@ -786,6 +793,7 @@ internal object PagesEditorialPolicyScenarios {
                     verifyWriterInventoryOnStartup = false,
                     policyPort = eligible,
                 )
+
             fun wrongProtocol(name: String) =
                 c.startPeer(name, editorialProtocolVersion = 2, verifyWriterInventoryOnStartup = false, policyPort = eligible)
             val peerAWrongProto = wrongProtocol("a")
@@ -880,7 +888,9 @@ internal object PagesEditorialPolicyScenarios {
             val revisions = ContentStoreContract.qualified(store.schema, "content_record_revisions")
             val creators =
                 EditorialMetaDb.adminJdbc.queryForList(
-                    "SELECT author FROM $revisions WHERE record_id = ? ORDER BY revision", String::class.java, created.id,
+                    "SELECT author FROM $revisions WHERE record_id = ? ORDER BY revision",
+                    String::class.java,
+                    created.id,
                 )
             creators shouldBe listOf(initial.createdBy, initial.createdBy)
         }

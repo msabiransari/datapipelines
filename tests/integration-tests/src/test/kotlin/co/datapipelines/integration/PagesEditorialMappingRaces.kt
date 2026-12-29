@@ -7,7 +7,6 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.ContentStoreBusyException
-import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.pages.ContentStoreContract
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.OperationOutcome
@@ -17,6 +16,7 @@ import co.datapipelines.pages.RecordCommand
 import co.datapipelines.pages.RecordShapePin
 import co.datapipelines.pages.StoreRole
 import co.datapipelines.pages.witness.WorkspacePrefix
+import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.typesystem.DatapipelinesException
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldHaveSize
@@ -172,92 +172,6 @@ internal object PagesEditorialMappingRaces {
                 .published
                 .shouldBeNull()
         } finally {
-            pool.shutdownNow()
-        }
-    }
-
-    @Suppress("LongParameterList", "LongMethod")
-    private fun verifyLiveMappingOwnerThroughCreateDeadline(
-        c: EditorialCluster,
-        peerA: PeerNode,
-        peerB: PeerNode,
-        store: ProvisionedContentStore,
-        author: AuthenticatedPrincipal,
-        siteId: UUID,
-        revSite: Long,
-        faqV1: RecordShapePin,
-        incompat: RecordShapePin,
-    ): Long {
-        // Separate live-owner deadline run (1351:137): periodic sweep paused, NO recoverReservation call;
-        // mapping writer stays live paused after checking live revisions through Create's entire deadline ->
-        // Create returns 503 page.unavailable with 0 cancellations while mapping reservation stays PENDING,
-        // then mapping finishes cleanly with 0 metadata connections held during remote boundaries.
-        val paused = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val createWaiting = CountDownLatch(1)
-        val mapOp = UUID.randomUUID()
-        val createOp = UUID.randomUUID()
-        val pool = Executors.newFixedThreadPool(2)
-        try {
-            val fMap =
-                pool.submit<Long> {
-                    val hook =
-                        EditorMappingHooks(
-                            afterContentInspection = {
-                                EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
-                                paused.countDown()
-                                check(release.await(5, TimeUnit.SECONDS))
-                            },
-                        )
-                    peerA.mapping.setMapping(
-                        c.workspaceId,
-                        siteId,
-                        "live-dl-type",
-                        revSite,
-                        incompat,
-                        principal = c.mappingAdmin,
-                        deadlineMs = 4000L,
-                        hooks = hook,
-                        operationId = mapOp,
-                    )
-                }
-            check(paused.await(5, TimeUnit.SECONDS))
-            val fCreate =
-                pool.submit<Result<Any>> {
-                    runCatching {
-                        val cmd = RecordCommand.Create("dl-rec", faqV1, mapOf("question" to "Q", "answer" to "A"), "k-dl")
-                        val hook = EditorialHooks(onPendingWait = { createWaiting.countDown() })
-                        peerB.editorial.executeSession(
-                            author,
-                            c.workspaceId,
-                            siteId,
-                            "faq",
-                            cmd,
-                            deadlineMs = 150L,
-                            hooks = hook,
-                            operationId = createOp,
-                        )
-                    }
-                }
-            check(createWaiting.await(5, TimeUnit.SECONDS))
-            (fCreate.get(5, TimeUnit.SECONDS).exceptionOrNull() as DatapipelinesException).code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-            // Mapping reservation is still live PENDING with 0 cancellations!
-            c.prefix().state shouldBe WorkspacePrefix.State.PENDING
-            c.prefix().pending?.operationId shouldBe mapOp
-            PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, createOp).shouldBeNull()
-
-            release.countDown()
-            val newRev = fMap.get(10, TimeUnit.SECONDS)
-            newRev shouldBe revSite + 1L
-            c.prefix().state shouldBe WorkspacePrefix.State.READY
-            peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
-                ContentStoreJournal(db, store.schema).readOperation(mapOp).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
-                ContentStoreJournal(db, store.schema).readOperation(createOp).shouldBeNull()
-            }
-            PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, mapOp) shouldBe "COMMITTED"
-            return newRev
-        } finally {
-            release.countDown()
             pool.shutdownNow()
         }
     }
@@ -873,4 +787,90 @@ private fun verifyLockedTick(
     time += TimeUnit.DAYS.toNanos(1L)
     scheduler.sweep()
     reports.last().recovered shouldBe 1
+}
+
+@Suppress("LongParameterList", "LongMethod")
+private fun verifyLiveMappingOwnerThroughCreateDeadline(
+    c: EditorialCluster,
+    peerA: PeerNode,
+    peerB: PeerNode,
+    store: ProvisionedContentStore,
+    author: AuthenticatedPrincipal,
+    siteId: UUID,
+    revSite: Long,
+    faqV1: RecordShapePin,
+    incompat: RecordShapePin,
+): Long {
+    // Separate live-owner deadline run (1351:137): periodic sweep paused, NO recoverReservation call;
+    // mapping writer stays live paused after checking live revisions through Create's entire deadline ->
+    // Create returns 503 page.unavailable with 0 cancellations while mapping reservation stays PENDING,
+    // then mapping finishes cleanly with 0 metadata connections held during remote boundaries.
+    val paused = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val createWaiting = CountDownLatch(1)
+    val mapOp = UUID.randomUUID()
+    val createOp = UUID.randomUUID()
+    val pool = Executors.newFixedThreadPool(2)
+    try {
+        val fMap =
+            pool.submit<Long> {
+                val hook =
+                    EditorMappingHooks(
+                        afterContentInspection = {
+                            EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
+                            paused.countDown()
+                            check(release.await(5, TimeUnit.SECONDS))
+                        },
+                    )
+                peerA.mapping.setMapping(
+                    c.workspaceId,
+                    siteId,
+                    "live-dl-type",
+                    revSite,
+                    incompat,
+                    principal = c.mappingAdmin,
+                    deadlineMs = 4000L,
+                    hooks = hook,
+                    operationId = mapOp,
+                )
+            }
+        check(paused.await(5, TimeUnit.SECONDS))
+        val fCreate =
+            pool.submit<Result<Any>> {
+                runCatching {
+                    val cmd = RecordCommand.Create("dl-rec", faqV1, mapOf("question" to "Q", "answer" to "A"), "k-dl")
+                    val hook = EditorialHooks(onPendingWait = { createWaiting.countDown() })
+                    peerB.editorial.executeSession(
+                        author,
+                        c.workspaceId,
+                        siteId,
+                        "faq",
+                        cmd,
+                        deadlineMs = 150L,
+                        hooks = hook,
+                        operationId = createOp,
+                    )
+                }
+            }
+        check(createWaiting.await(5, TimeUnit.SECONDS))
+        (fCreate.get(5, TimeUnit.SECONDS).exceptionOrNull() as DatapipelinesException).code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        // Mapping reservation is still live PENDING with 0 cancellations!
+        c.prefix().state shouldBe WorkspacePrefix.State.PENDING
+        c.prefix().pending?.operationId shouldBe mapOp
+        PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, createOp).shouldBeNull()
+
+        release.countDown()
+        val newRev = fMap.get(10, TimeUnit.SECONDS)
+        newRev shouldBe revSite + 1L
+        c.prefix().state shouldBe WorkspacePrefix.State.READY
+        peerB.pools.withConnection(store.bindingId, StoreRole.WRITER) { db ->
+            ContentStoreJournal(db, store.schema).readOperation(mapOp).shouldNotBeNull().outcome shouldBe OperationOutcome.COMMITTED
+            ContentStoreJournal(db, store.schema).readOperation(createOp).shouldBeNull()
+        }
+        PagesEditorialRaceScenarios.readSiteOperationOutcome(c.workspaceId, mapOp) shouldBe "COMMITTED"
+        return newRev
+    } finally {
+        release.countDown()
+        pool.shutdownNow()
+    }
 }

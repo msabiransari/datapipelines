@@ -4,9 +4,6 @@ import co.datapipelines.application.pages.EditorialHooks
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.ContentStoreJournal
-import co.datapipelines.pages.WorkspaceJournal
-import co.datapipelines.pages.WorkspaceReservation
-import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesValue
@@ -15,6 +12,9 @@ import co.datapipelines.pages.RecordDetail
 import co.datapipelines.pages.RecordListPage
 import co.datapipelines.pages.RecordShapePin
 import co.datapipelines.pages.StoreRole
+import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.WorkspaceReservation
+import co.datapipelines.pages.cancelledMarker
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException

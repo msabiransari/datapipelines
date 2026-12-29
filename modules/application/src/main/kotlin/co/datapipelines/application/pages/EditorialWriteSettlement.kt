@@ -155,6 +155,20 @@ internal class EditorialWriteSettlement(
         return noEffect && cancelledMarkers
     }
 
+    private fun verifyProofIdentity(
+        reservation: WorkspaceReservation,
+        metaReceipt: WorkspaceReceipt,
+        contentReceipt: ContentOperationReceipt,
+    ) {
+        val targetSeq = reservation.target.metadata.committedSequence
+        val idsMatch =
+            metaReceipt.operationId == reservation.operationId &&
+                contentReceipt.operationId == reservation.operationId &&
+                metaReceipt.metadata.committedSequence == targetSeq &&
+                contentReceipt.reservedSequence == targetSeq
+        if (!idsMatch) unavailable()
+    }
+
     private fun evaluateSettledProof(
         reservation: WorkspaceReservation,
         witnessed: OperationOutcome,
@@ -162,14 +176,8 @@ internal class EditorialWriteSettlement(
         contentReceipt: ContentOperationReceipt,
         publishedRev: Long?,
     ): RecordMutationReceipt {
-        val targetSeq = reservation.target.metadata.committedSequence
+        verifyProofIdentity(reservation, metaReceipt, contentReceipt)
         val targetContent = checkNotNull(reservation.target.content)
-        val idsMatch =
-            metaReceipt.operationId == reservation.operationId &&
-                contentReceipt.operationId == reservation.operationId &&
-                metaReceipt.metadata.committedSequence == targetSeq &&
-                contentReceipt.reservedSequence == targetSeq
-        if (!idsMatch) unavailable()
         val allCancelled =
             witnessed == OperationOutcome.CANCELLED &&
                 metaReceipt.outcome == OperationOutcome.CANCELLED &&

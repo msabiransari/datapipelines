@@ -62,8 +62,12 @@ data class PublicWideningApproval(
     val shapePin: RecordShapePin,
     val addedPublicFields: Set<String>,
 ) {
-    fun matches(workspace: UUID, site: UUID, type: String, pin: RecordShapePin?): Boolean =
-        workspaceId == workspace && siteId == site && recordType == type && shapePin == pin
+    fun matches(
+        workspace: UUID,
+        site: UUID,
+        type: String,
+        pin: RecordShapePin?,
+    ): Boolean = workspaceId == workspace && siteId == site && recordType == type && shapePin == pin
 }
 
 /**
@@ -400,7 +404,11 @@ class EditorShapeMappingService(
         }
     }
 
-    private fun verifyPeerProof(reservation: WorkspaceReservation, witnessed: OperationOutcome, contentOutcome: ContentOperationReceipt?) {
+    private fun verifyPeerProof(
+        reservation: WorkspaceReservation,
+        witnessed: OperationOutcome,
+        contentOutcome: ContentOperationReceipt?,
+    ) {
         val seq = reservation.target.metadata.committedSequence
         val previous = reservation.predecessor.markers.content
         val epoch = if (witnessed == OperationOutcome.CANCELLED) previous?.epoch else reservation.target.content?.epoch

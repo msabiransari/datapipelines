@@ -431,21 +431,6 @@ class EditorialRecordService(
         return runReservedContentWrite(reservation, command, binding, authorize, deadlineNanos, deadlineMs, hooks)
     }
 
-    private fun addressedRecordId(command: RecordCommand): UUID? =
-        when (command) {
-            is RecordCommand.Create -> null
-            is RecordCommand.Replace -> command.recordId
-            is RecordCommand.Publish -> command.recordId
-            is RecordCommand.Withdraw -> command.recordId
-            is RecordCommand.Archive -> command.recordId
-        }
-
-    private data class MutationPrep(
-        val activeShape: EditorialShape?,
-        val exposedReaders: List<ExposedReaderRequirement>,
-        val workspaceShapes: Map<Pair<UUID, Int>, EditorialShape>,
-    )
-
     private fun prepareNewMutation(
         actor: ScopedActor,
         command: RecordCommand,
@@ -453,7 +438,7 @@ class EditorialRecordService(
         deadlineNanos: Long,
     ): MutationPrep {
         val prep = loadMutationPrep(actor, command, deadlineNanos)
-        preValidateBeforeReserve(command, prep, binding)
+        preValidateBeforeReserve(command, prep, binding, presentation)
         return prep
     }
 
@@ -517,41 +502,6 @@ class EditorialRecordService(
         return prep
     }
 
-    private fun preValidateBeforeReserve(
-        command: RecordCommand,
-        prep: MutationPrep,
-        binding: ContentStoreBinding,
-    ) {
-        check(binding.schemaLevel > 0)
-        when (command) {
-            is RecordCommand.Create -> {
-                val active = requireMatchingActiveShape(prep.activeShape, command.shapeVersion)
-                EditorialValidation.validateEditorSubmission(command.slug, command.values, active, presentation)
-            }
-
-            is RecordCommand.Replace -> {
-                val active = requireMatchingActiveShape(prep.activeShape, command.shapeVersion)
-                EditorialValidation.validateEditorSubmission(command.slug, command.values, active, presentation)
-            }
-
-            is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> {}
-        }
-    }
-
-    private fun requireMatchingActiveShape(
-        active: EditorialShape?,
-        submitted: RecordShapePin,
-    ): EditorialShape {
-        if (active == null ||
-            active.pin.shapeId != submitted.shapeId ||
-            active.pin.shapeVersion != submitted.shapeVersion
-        ) {
-            throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Active editor shape mapping missing or stale")
-        }
-        return active
-    }
-
-    @Suppress("LongParameterList")
     private fun checkSettledCreateReplay(
         actor: ScopedActor,
         command: RecordCommand.Create,
@@ -756,9 +706,7 @@ class EditorialRecordService(
         )
     }
 
-
     private fun notFound(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, message)
-
 
     companion object {
         private const val DISCLOSURE_PROBE_MS = 250L
@@ -769,10 +717,10 @@ class EditorialRecordService(
 }
 
 private fun requiredCapability(command: RecordCommand): EditorialCapability =
-        when (command) {
-            is RecordCommand.Create, is RecordCommand.Replace -> EditorialCapability.EDIT
-            is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> EditorialCapability.PUBLISH
-        }
+    when (command) {
+        is RecordCommand.Create, is RecordCommand.Replace -> EditorialCapability.EDIT
+        is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> EditorialCapability.PUBLISH
+    }
 
 private fun outside() {
     check(!TransactionSynchronizationManager.isActualTransactionActive())
@@ -787,3 +735,55 @@ private fun shapeLookup(shapes: Map<Pair<UUID, Int>, EditorialShape>): (UUID, In
 private class ConcurrentReplaySignal(
     val outcome: RecordService.ExecutionOutcome.ConcurrentCreateReplay,
 ) : RuntimeException()
+
+private fun addressedRecordId(command: RecordCommand): UUID? =
+    when (command) {
+        is RecordCommand.Create -> null
+        is RecordCommand.Replace -> command.recordId
+        is RecordCommand.Publish -> command.recordId
+        is RecordCommand.Withdraw -> command.recordId
+        is RecordCommand.Archive -> command.recordId
+    }
+
+private data class MutationPrep(
+    val activeShape: EditorialShape?,
+    val exposedReaders: List<ExposedReaderRequirement>,
+    val workspaceShapes: Map<Pair<UUID, Int>, EditorialShape>,
+)
+
+private fun preValidateBeforeReserve(
+    command: RecordCommand,
+    prep: MutationPrep,
+    binding: ContentStoreBinding,
+    presentation: PagesPresentation,
+) {
+    check(binding.schemaLevel > 0)
+    when (command) {
+        is RecordCommand.Create -> {
+            val active = requireMatchingActiveShape(prep.activeShape, command.shapeVersion)
+            EditorialValidation.validateEditorSubmission(command.slug, command.values, active, presentation)
+        }
+
+        is RecordCommand.Replace -> {
+            val active = requireMatchingActiveShape(prep.activeShape, command.shapeVersion)
+            EditorialValidation.validateEditorSubmission(command.slug, command.values, active, presentation)
+        }
+
+        is RecordCommand.Publish, is RecordCommand.Withdraw, is RecordCommand.Archive -> {}
+    }
+}
+
+private fun requireMatchingActiveShape(
+    active: EditorialShape?,
+    submitted: RecordShapePin,
+): EditorialShape {
+    if (active == null ||
+        active.pin.shapeId != submitted.shapeId ||
+        active.pin.shapeVersion != submitted.shapeVersion
+    ) {
+        throw DatapipelinesException(PagesErrorCodes.CONTENT_CONFLICT, "Active editor shape mapping missing or stale")
+    }
+    return active
+}
+
+@Suppress("LongParameterList")

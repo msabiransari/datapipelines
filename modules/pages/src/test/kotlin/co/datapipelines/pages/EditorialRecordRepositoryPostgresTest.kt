@@ -554,19 +554,7 @@ class EditorialRecordRepositoryPostgresTest {
             many.rows shouldHaveSize 2
             many.hasNext shouldBe true
             many.rows.forEach { row -> row.values.containsKey("editor_note") shouldBe false }
-            val allWorking =
-                service.readWorkingPreview(
-                    actor,
-                    db,
-                    store.schema,
-                    RecordBindingQuery(siteId, "faq", faqV1, listOf("question", "answer"), many = true, required = true, maxRows = 10),
-                    presentation,
-                    activeShape = faqV1,
-                    shapeLoader = { _, _ -> faqV1 },
-                )
-            allWorking.rows shouldHaveSize 3
-            allWorking.rows.any { it.recordId == r1Id && it.values["question"] == PagesValue.Text("Q-alpha-working") } shouldBe true
-
+            verifyAllWorking(service, db, store.schema, actor, siteId, r1Id)
             verifyForgedPreview(service, db, store.schema, actor, siteId)
             // Equal working slug "gamma" (shared by r1 and r3) gives invalid binding on ONE cardinality.
             shouldThrow<DatapipelinesException> {
@@ -592,7 +580,35 @@ class EditorialRecordRepositoryPostgresTest {
         service.counters.workingReads.get() shouldBe before + 4L
     }
 
-    private fun verifyForgedPreview(service: RecordService, db: Connection, schema: String, actor: ScopedActor, siteId: UUID) {
+    private fun verifyAllWorking(
+        service: RecordService,
+        db: Connection,
+        schema: String,
+        actor: ScopedActor,
+        siteId: UUID,
+        r1Id: UUID,
+    ) {
+        val allWorking =
+            service.readWorkingPreview(
+                actor,
+                db,
+                schema,
+                RecordBindingQuery(siteId, "faq", faqV1, listOf("question", "answer"), many = true, required = true, maxRows = 10),
+                presentation,
+                activeShape = faqV1,
+                shapeLoader = { _, _ -> faqV1 },
+            )
+        allWorking.rows shouldHaveSize 3
+        allWorking.rows.any { it.recordId == r1Id && it.values["question"] == PagesValue.Text("Q-alpha-working") } shouldBe true
+    }
+
+    private fun verifyForgedPreview(
+        service: RecordService,
+        db: Connection,
+        schema: String,
+        actor: ScopedActor,
+        siteId: UUID,
+    ) {
         val forged = faqV1.copy(publicIds = faqV1.publicIds + "editor_note")
         val query = RecordBindingQuery(siteId, "faq", forged, listOf("question", "editor_note"), many = true, required = true)
         val failure =

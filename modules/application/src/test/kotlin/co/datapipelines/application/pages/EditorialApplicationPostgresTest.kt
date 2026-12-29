@@ -698,7 +698,10 @@ class EditorialApplicationPostgresTest {
         var grantChecks = 0
         shouldThrow<DatapipelinesException> {
             h.editorial.readWorkingPreview(
-                author, env.workspace, query, { true },
+                author,
+                env.workspace,
+                query,
+                { true },
                 {
                     grantChecks++
                     issued
@@ -1011,7 +1014,11 @@ class EditorialApplicationPostgresTest {
         verifyPostDeadlineLostAckPublishedRevision(env, h, store, author, siteId, activePin)
     }
 
-    private fun whileLocked(owner: JdbcTemplate, relation: String, checkRead: () -> Unit) {
+    private fun whileLocked(
+        owner: JdbcTemplate,
+        relation: String,
+        checkRead: () -> Unit,
+    ) {
         checkNotNull(owner.dataSource).connection.use { db ->
             db.autoCommit = false
             db.createStatement().use { st ->
@@ -1638,10 +1645,12 @@ class EditorialApplicationPostgresTest {
         val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
         val startup = EnrolledStartup(env.identity.installation, WitnessTarget(env.location, null), peer.registry)
         val continuity = startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe())
-        val contentStores = SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
+        val contentStores =
+            SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
         val compat = DesignCompatibility(env.fleet, continuity, env.authority, contentStores = contentStores)
         val designWriter = DesignWriter(MetadataWriterGuard.NONE, env.transactions, env.jdbc, DesignFleetFence(env.jdbc, 4), compat)
-        val compilation = DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), presentation)
+        val compilation =
+            DesignCompilation(Pages.compiler(), mockk<PipelineRepository>(), ClosedDesignReader(), DesignLimits(), presentation)
         val designCommands = DesignCommands(designWriter, compilation, compat, true, RefusingProtectedSelectionPort(), contentStores)
         val selection = selectionServices(designCommands)
         val mapping =
@@ -1665,16 +1674,7 @@ class EditorialApplicationPostgresTest {
                 presentation,
                 maxRequestBytes = maxRequestBytes,
             )
-        val adapters: List<PagesWriterAdapter> =
-            listOf(
-                PagesWorkspaceLifecycleFence(designWriter),
-                PagesDatasourceGrantFence(designWriter),
-                DesignPinLookup(env.jdbc, true) { ReadLens.NOTHING },
-                selection,
-                contentStores,
-                mapping,
-                editorial,
-            )
+        val adapters = harnessAdapters(env, designWriter, selection, contentStores, mapping, editorial)
         val siteCommands = SiteCommands(designWriter, PagesWriterInventory.fromAdapters(adapters, env.fleet))
         return AppHarness(
             pools,
@@ -1690,6 +1690,24 @@ class EditorialApplicationPostgresTest {
             adapters,
         )
     }
+
+    private fun harnessAdapters(
+        env: EnrolledPeerRig,
+        designWriter: DesignWriter,
+        selection: SelectionService,
+        contentStores: SiteContentStoreService,
+        mapping: EditorShapeMappingService,
+        editorial: EditorialRecordService,
+    ): List<PagesWriterAdapter> =
+            listOf(
+                PagesWorkspaceLifecycleFence(designWriter),
+                PagesDatasourceGrantFence(designWriter),
+                DesignPinLookup(env.jdbc, true) { ReadLens.NOTHING },
+                selection,
+                contentStores,
+                mapping,
+                editorial,
+            )
 
     private fun expectedDesign(
         h: AppHarness,

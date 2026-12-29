@@ -110,7 +110,15 @@ class EditorialRecordRepository(
         return db.prepareStatement(sql).use { st ->
             st.setObject(1, recordId)
             st.executeQuery().use { rs ->
-                if (!rs.next()) null else RevisionPointers(rs.getLong(1), rs.getLong(2), rs.getObject("published_revision", Long::class.javaObjectType))
+                if (!rs.next()) {
+                    null
+                } else {
+                    RevisionPointers(
+                        rs.getLong(1),
+                        rs.getLong(2),
+                        rs.getObject("published_revision", Long::class.javaObjectType),
+                    )
+                }
             }
         }
     }

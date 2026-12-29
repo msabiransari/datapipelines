@@ -720,7 +720,6 @@ class SiteContentStoreService(
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
 
-
     private companion object {
         const val DEFAULT_DETACH_DEADLINE_MS: Long = 500L
         const val DETACH_POLL_MS: Long = 10L
