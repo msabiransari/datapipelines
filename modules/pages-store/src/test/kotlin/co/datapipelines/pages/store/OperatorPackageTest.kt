@@ -1,9 +1,11 @@
 package co.datapipelines.pages.store
 
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
+import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -86,8 +88,17 @@ class OperatorPackageTest {
                 val digest = MessageDigest.getInstance("SHA-256").digest(packaged.getValue(file))
                 "${HexFormat.of().formatHex(digest)}  $file"
             }
-        javaClass.classLoader.getResource("co/datapipelines/application/pages/DesignCompatibility.class") shouldBe null
+        installedOperator().use { operator ->
+            operator.getResource("co/datapipelines/pages/store/PagesStoreMain.class") shouldNotBe null
+            operator.getResource("co/datapipelines/application/pages/DesignCompatibility.class") shouldBe null
+        }
     }
+
+    /** What the installed operator can load. The test classpath is wider: it holds the serving classes as a test peer. */
+    private fun installedOperator(): URLClassLoader =
+        Files.list(Path.of("build/install/dp-pages-store/lib").toAbsolutePath()).use { jars ->
+            URLClassLoader(jars.map { it.toUri().toURL() }.toList().toTypedArray(), ClassLoader.getPlatformClassLoader())
+        }
 
     @Test
     fun `installDist and the unpacked distTar hold no Application class or JAR at any archive depth`() {

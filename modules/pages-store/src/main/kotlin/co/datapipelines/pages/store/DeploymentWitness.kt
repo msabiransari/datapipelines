@@ -1,6 +1,9 @@
 package co.datapipelines.pages.store
 
+import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.DirectoryWitness
+import co.datapipelines.pages.witness.PostgresCustodyExtension
 import co.datapipelines.pages.witness.PostgresWitness
 import co.datapipelines.pages.witness.PrimaryWitnessPin
 import co.datapipelines.pages.witness.WitnessCoordinates
@@ -11,6 +14,7 @@ import co.datapipelines.pages.witness.WitnessKind
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessReconstruction
 import co.datapipelines.pages.witness.WorkspaceAuthority
+import co.datapipelines.pages.witness.WorkspaceHistory
 import org.postgresql.ds.PGSimpleDataSource
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -26,7 +30,12 @@ internal class DeploymentWitness(
     val reconstruction: WitnessReconstruction,
     val read: () -> WitnessEntry?,
     private val replay: ((WitnessEntry) -> Unit) -> WitnessHead,
+    val verifyCustodyIfPresent: () -> Unit = {},
+    val custodyWriter: (() -> co.datapipelines.pages.witness.WitnessCustodyWriter)? = null,
+    val reconciliationPort: (() -> co.datapipelines.pages.witness.WitnessReconciliationPort)? = null,
 ) {
+    fun history(scope: ContinuityScope): WorkspaceHistory = WorkspaceHistory.read(scope, replay)
+
     /** A readable latest entry alone does not prove that the deployment has continuous enrollment history. */
     fun verifiedEnrollment(
         authority: EnrollmentAuthority,
@@ -72,7 +81,7 @@ internal class DeploymentWitness(
                 is WitnessLocation.Directory -> {
                     require(pins.keys == COMMON)
                     DirectoryWitness(coordinates.path, identity).let {
-                        connect(it, identity)
+                        connect(it, coordinates.path, identity)
                     }
                 }
 
@@ -85,10 +94,8 @@ internal class DeploymentWitness(
                     val pin = PrimaryWitnessPin(identity, coordinates, primary, user, custodian = true, systems.toSet())
                     mounts.login(CredentialPurpose.WITNESS, reference) { name, password ->
                         check(name == user)
-                        PostgresWitness(
-                            source(coordinates, name, password),
-                            pin,
-                        ).let { connect(it, identity) }
+                        val ds = source(coordinates, name, password)
+                        connect(PostgresWitness(ds, pin), ds, pin, identity)
                     }
                 }
             }
@@ -96,27 +103,56 @@ internal class DeploymentWitness(
 
         private fun connect(
             directory: DirectoryWitness,
+            root: Path,
             identity: WitnessIdentity,
-        ) = DeploymentWitness(
-            identity,
-            EnrollmentSeed(directory),
-            WorkspaceAuthority(directory),
-            WitnessReconstruction(directory),
-            directory::enrollmentHead,
-            directory::replay,
-        )
+        ): DeploymentWitness {
+            val ext = DirectoryCustodyExtension(root, identity)
+            return DeploymentWitness(
+                identity,
+                EnrollmentSeed(directory),
+                WorkspaceAuthority(directory),
+                WitnessReconstruction(directory),
+                directory::enrollmentHead,
+                directory::replay,
+                verifyCustodyIfPresent = {
+                    if (Files.exists(root.resolve("custody-v1"), NOFOLLOW_LINKS)) {
+                        check(ext.verifyConsistency()) { "Directory custody-v1 consistency failed" }
+                    }
+                },
+                custodyWriter = { ext },
+                reconciliationPort = { ext },
+            )
+        }
 
         private fun connect(
             database: PostgresWitness,
+            ds: PGSimpleDataSource,
+            pin: PrimaryWitnessPin,
             identity: WitnessIdentity,
-        ) = DeploymentWitness(
-            identity,
-            EnrollmentSeed(database),
-            WorkspaceAuthority(database),
-            WitnessReconstruction(database),
-            database::enrollmentHead,
-            database::replay,
-        )
+        ): DeploymentWitness {
+            val ext = PostgresCustodyExtension(ds, pin)
+            val extSchema = "${pin.target.schema}_custody_v1"
+            return DeploymentWitness(
+                identity,
+                EnrollmentSeed(database),
+                WorkspaceAuthority(database),
+                WitnessReconstruction(database),
+                database::enrollmentHead,
+                database::replay,
+                verifyCustodyIfPresent = {
+                    val exists =
+                        ds.connection.use { db ->
+                            db.prepareStatement("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?").use { st ->
+                                st.setString(1, extSchema)
+                                st.executeQuery().use { it.next() }
+                            }
+                        }
+                    if (exists) check(ext.verifyConsistency()) { "Postgres custody-v1 consistency failed" }
+                },
+                custodyWriter = { ext },
+                reconciliationPort = { ext },
+            )
+        }
 
         private fun source(
             target: WitnessLocation.Postgres,

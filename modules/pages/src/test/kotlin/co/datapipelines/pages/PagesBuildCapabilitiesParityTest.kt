@@ -2,7 +2,10 @@ package co.datapipelines.pages
 
 import co.datapipelines.components.ComponentTemplate
 import co.datapipelines.components.LayoutTemplate
+import co.datapipelines.pages.witness.RegisteredMigrationPin
 import co.datapipelines.pages.witness.WitnessFrames
+import co.datapipelines.pages.witness.WitnessIdentity
+import co.datapipelines.pages.witness.WitnessKind
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -11,6 +14,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 
 class PagesBuildCapabilitiesParityTest {
     private val resource = requireNotNull(javaClass.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
@@ -24,8 +28,14 @@ class PagesBuildCapabilitiesParityTest {
         val build = PagesCapabilities.verifyBuild(resource)
         assertEquals(templates.size, templates.toSet().size)
         assertEquals(templates.sorted(), build.catalogIds.sorted())
-        assertEquals(expected + mapOf("site-metadata" to 1..1, "witness-journal" to 1..1), build.schemas)
-        assertEquals(expected + ("workspace-continuity" to 1..1), build.writers)
+        assertEquals(
+            expected + mapOf("site-metadata" to 1..1, "witness-journal" to 1..2, "content-store" to 1..1),
+            build.schemas,
+        )
+        assertEquals(
+            expected + mapOf("workspace-continuity" to 1..1, "content-session" to 1..1),
+            build.writers,
+        )
         for (decode in listOf(PagesCapabilities.Companion::decode, PagesCapabilities.Companion::verifyBuild)) {
             assertEquals(build.schemas, decode(resource).schemas)
             assertEquals(build.writers, decode(resource).writers)
@@ -45,10 +55,50 @@ class PagesBuildCapabilitiesParityTest {
         assertEquals(tables, OperationalInventory.tables.toSet())
         val sql = Files.readString(root.resolve("modules/pages-store/src/main/resources/witness/v1/bootstrap.sql"))
         val build = PagesCapabilities.verifyBuild(resource)
-        val version = build.schemas.getValue("witness-journal").single()
-        assertEquals(WitnessFrames.FORMAT, version)
-        assertEquals(true, "CHECK (protocol = $version)" in sql && "AND protocol = $version" in sql)
+        val journalRange = build.schemas.getValue("witness-journal")
+        assertEquals(WitnessFrames.FORMAT..WitnessFrames.MAX_FORMAT, journalRange)
+        assertEquals(true, "CHECK (protocol = ${WitnessFrames.FORMAT})" in sql && "AND protocol = ${WitnessFrames.FORMAT}" in sql)
         assertEquals(WorkspaceJournal.WRITER, build.writers.getValue("workspace-continuity").single())
+        assertEquals(ContentStoreContract.SCHEMA, build.schemas.getValue("content-store").single())
+        assertEquals(ContentStoreContract.WRITER, build.writers.getValue("content-session").single())
+        val contentSql = Files.readString(root.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"))
+        for (table in ContentStoreContract.tables) {
+            assertEquals(true, "CREATE TABLE \"\${contentSchema}\".$table" in contentSql)
+        }
+        for (view in ContentStoreContract.views) {
+            assertEquals(true, "CREATE VIEW \"\${contentSchema}\".$view" in contentSql)
+        }
+    }
+
+    @Test
+    fun levelOneAndLevelTwoWitnessFrames() {
+        val identity = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val genesisBytes = WitnessFrames.encode(identity, null, 1L, WitnessKind.ENROLL, "{}".toByteArray())
+        val genesis = WitnessFrames.decode(genesisBytes, identity)
+        assertEquals(1, genesis.format)
+        val pin =
+            RegisteredMigrationPin(
+                installationId = identity.installation,
+                workspaceId = UUID.randomUUID(),
+                bindingId = UUID.randomUUID(),
+                bindingGeneration = 1L,
+                operationId = UUID.randomUUID(),
+                installedAt = "2026-12-28T00:00:00Z",
+                writerContractVersion = 1,
+                dedicatedLogin = "writer_runtime",
+            )
+        val pinBytes =
+            WitnessFrames.encode(
+                identity,
+                genesis.head,
+                1L,
+                WitnessKind.MEMBERSHIP,
+                pin.encode(),
+                format = WitnessFrames.MAX_FORMAT,
+            )
+        val decoded = WitnessFrames.decode(pinBytes, identity)
+        assertEquals(2, decoded.format)
+        assertEquals(pin, RegisteredMigrationPin.decode(decoded))
     }
 
     @TestFactory
@@ -62,8 +112,11 @@ class PagesBuildCapabilitiesParityTest {
             "understated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 1]")),
             "overstated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 3]")),
             "omitted metadata schema" to json.replace(""", "site-metadata": [1, 1]""", ""),
+            "omitted content schema" to json.replace(""""content-store": [1, 1], """, ""),
             "invented witness schema" to json.replace("witness-journal", "unknown-journal"),
+            "overstated witness schema" to json.replace(""""witness-journal": [1, 2]""", """"witness-journal": [1, 3]"""),
             "overstated continuity writer" to json.replace(""""workspace-continuity": [1, 1]""", """"workspace-continuity": [1, 2]"""),
+            "overstated content writer" to json.replace(""""content-session": [1, 1]""", """"content-session": [1, 2]"""),
         ).map { (name, changed) ->
             dynamicTest(name) {
                 assertNotEquals(json, changed)

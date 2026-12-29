@@ -106,13 +106,38 @@ class DeploymentImageBulletsSpecDriftTest {
         }
     }
 
+    @Test
+    fun `pages store operator Dockerfile matches deployment section 3_1A bullets`() {
+        val opDockerfile = repoFile("modules/pages-store/Dockerfile").readLines()
+        val opSection = deploymentSectionByHeading("### 3.1A Pages store operator image")
+
+        val fromLines = opDockerfile.withIndex().filter { it.value.trim().startsWith("FROM ") }
+        fromLines shouldHaveSize 1
+        val opTag = requireNotNull(FROM_LINE.matchEntire(fromLines.single().value.trim())?.groupValues?.get(1))
+        opTag shouldContain "@sha256:"
+        opSection.single { it.startsWith(BASE_IMAGE_BULLET) } shouldContain opTag
+
+        val userLine = opDockerfile.single { it.trim().startsWith("USER ") }
+        val account = userLine.trim().substringAfter("USER ").trim()
+        opDockerfile.filter { it.contains("useradd --system") && it.contains(account) } shouldHaveSize 1
+        val opUserBullet = opSection.single { it.startsWith(USER_BULLET) }
+        opUserBullet shouldContain account
+        opUserBullet shouldContain "useradd --system"
+
+        val epLine = opDockerfile.single { it.trim().startsWith("ENTRYPOINT ") }
+        val epArray = WHITESPACE.replace(epLine.substringAfter("ENTRYPOINT ").trim(), " ")
+        WHITESPACE.replace(opSection.single { it.startsWith(ENTRYPOINT_BULLET) }, " ") shouldContain epArray
+    }
+
     /** The §3.1 slice: the lines between the `### 3.1` heading and the next `### ` heading. */
-    private fun deploymentSection(): List<String> {
+    private fun deploymentSection(): List<String> = deploymentSectionByHeading(SECTION_HEADING)
+
+    private fun deploymentSectionByHeading(heading: String): List<String> {
         val lines = repoFile("docs/deployment.md").readLines()
-        val start = lines.indexOfFirst { it.startsWith(SECTION_HEADING) }
-        check(start >= 0) { "deployment.md `$SECTION_HEADING` heading not found" }
+        val start = lines.indexOfFirst { it.startsWith(heading) }
+        check(start >= 0) { "deployment.md `$heading` heading not found" }
         val next = lines.subList(start + 1, lines.size).indexOfFirst { it.startsWith("### ") }
-        check(next >= 0) { "deployment.md has no further `### ` heading after `$SECTION_HEADING`" }
+        check(next >= 0) { "deployment.md has no further `### ` heading after `$heading`" }
         return lines.subList(start + 1, start + 1 + next)
     }
 

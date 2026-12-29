@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.lens.PromoterLens
 import co.datapipelines.application.pages.ClosedDesignReader
+import co.datapipelines.application.pages.ContentStoreCredentialAdapter
 import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.application.pages.DesignCommands
 import co.datapipelines.application.pages.DesignCompatibility
@@ -10,11 +11,15 @@ import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.PagesContentStorePools
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
+import co.datapipelines.application.pages.SiteContentStoreService
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.datasources.crypto.CredentialEncryptor
+import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.Pages
@@ -25,6 +30,7 @@ import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelinePageReferences
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -32,6 +38,8 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 
 /** The pre-migration inventory is provisional. No private Pages consumer can bypass this bean on normal boot. */
 @Configuration(proxyBeanMethods = false)
@@ -99,22 +107,62 @@ class PagesAdmissionConfiguration {
     @Bean
     fun designDraftInventory(jdbc: NamedParameterJdbcTemplate): DesignDraftInventory = DesignDraftInventory(jdbc.jdbcOperations)
 
+    @Bean(destroyMethod = "close")
+    fun pagesContentStorePools(properties: PagesProperties): PagesContentStorePools =
+        PagesContentStorePools(
+            connectionLimit = properties.connectionLimit.toInt(),
+            defaultDeadlineMs = properties.deadlineMs,
+        )
+
+    @Bean
+    fun contentStoreCredentials(encryptor: ObjectProvider<CredentialEncryptor>): ContentStoreCredentials? =
+        encryptor.ifAvailable?.let { ContentStoreCredentialAdapter(it) }
+
     @Bean
     @DependsOnDatabaseInitialization
+    @Suppress("LongParameterList")
     fun designCompatibility(
         startup: PagesStartup,
         properties: PagesProperties,
         jdbc: NamedParameterJdbcTemplate,
         staged: PromotionStagedVersionRepository,
+        pools: PagesContentStorePools,
+        credentials: ObjectProvider<ContentStoreCredentials>,
+        metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
     ): DesignCompatibility {
         val supported = startup.verified()
         val admission =
             if (startup.enrolled) {
                 val pins = checkNotNull(properties.enrollment())
-                val authority = EnrolledStartup(pins.installation, pins.target, pins.file)
-                val continuity = authority.continuity(supported, jdbc.jdbcOperations)
-                val enrolled = DesignCompatibility(supported, continuity, authority.authority())
-                authority.verify(supported, jdbc.jdbcOperations) { enrolled.verifyRetained(jdbc.jdbcOperations, staged) }
+                val enrolledStartup = EnrolledStartup(pins.installation, pins.target, pins.file)
+                val continuity = enrolledStartup.continuity(supported, jdbc.jdbcOperations, pools.asMarkerProbe())
+                val witnessAuth = enrolledStartup.authority()
+                val reconPort = enrolledStartup.reconciliationPort(supported)
+                val evidence = enrolledStartup.recoveryEvidence(supported)
+                val creds = credentials.ifAvailable
+                val txMgr = metadataTransactionManager.ifAvailable
+                val stores =
+                    if (creds != null && txMgr != null) {
+                        SiteContentStoreService(
+                            continuity,
+                            witnessAuth,
+                            TransactionTemplate(txMgr),
+                            jdbc.jdbcOperations,
+                            creds,
+                            pools,
+                            enrolledStartup::verifiedRegistry,
+                        )
+                    } else {
+                        null
+                    }
+                val enrolled = DesignCompatibility(supported, continuity, witnessAuth, reconPort, evidence, stores)
+                enrolledStartup.verifyWithStores(
+                    supported,
+                    jdbc.jdbcOperations,
+                    stores?.let { pools.asMarkerProbe() },
+                    { stores?.verifyStartupBindings(supported) },
+                    { enrolled.verifyRetained(jdbc.jdbcOperations, staged) },
+                )
                 enrolled
             } else {
                 check(properties.enrollment() == null)

@@ -877,6 +877,7 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.pages.max-projected-bytes` | `1048576` | Combined projected JSON bytes before formatting. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES`. |
 | `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
 | `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
+| `datapipelines.pages.connection-limit` | `24` | Maximum sum of content-store pool maxima across active and draining generations on one server instance. Range 1 through 24 inclusive. Environment `DATAPIPELINES_PAGES_CONNECTION_LIMIT`. |
 | `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
 | `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
 | `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
@@ -1327,6 +1328,7 @@ datapipelines:
     max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
     max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
     deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+    connection-limit: ${DATAPIPELINES_PAGES_CONNECTION_LIMIT:24}
     installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
     witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
     enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
@@ -1556,7 +1558,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.15: logging format | `modules/app/src/main/kotlin/co/datapipelines/logging/ObservabilityLoggingFormatPostProcessor.kt` validates the format before logging starts and sets structured-logging properties | `modules/app/src/main/resources/logback-spring.xml` selects `modules/app/src/main/kotlin/co/datapipelines/logging/FormatSwitchingEncoder.kt`; JSON uses redaction/customization and disables the startup banner. |
 | §3.15: reserved tracing controls | `tracing.enabled` is declared in packaged YAML; `tracing.endpoint` has no packaged binding | No runtime consumer, OpenTelemetry SDK/exporter dependency or tracing bridge is present in the shipped source/dependency graph. These declarations do not enable telemetry export; [Observability §9.1](observability.md#91-configuration-keys) also records the deferred wiring. |
 | §3.37: `datapipelines.business.enabled` | `modules/auth/src/main/kotlin/co/datapipelines/auth/business/BusinessProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/app/src/main/kotlin/co/datapipelines/config/MetadataLoginGuard.kt` gates the isolated `business_auth` Flyway migration and disable/re-enable lifecycle; `BusinessMetadataConfiguration` (`modules/auth`) and `BusinessWebConfiguration` (`modules/web`) load Business beans only when enabled, and `DpAdminMain` refuses Business setup commands when disabled. |
-| §3.38: `datapipelines.pages` (all seven settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt` and `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt` |
+| §3.38: `datapipelines.pages` (all eleven settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt`, `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt`, and `modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesContentStorePools.kt` |
 
 ## 9. Keeping this reference current
 
@@ -1614,6 +1616,7 @@ The following launcher controls are read from the **invoking process environment
 | `DP_PAGES_INSTALLATION_ID` | omitted | Canonical installation UUID delivered only to the one-shot metadata reader. The launcher takes it from the verified protected profile. |
 | `DP_PAGES_RUNTIME_DIRECTORY` | omitted | Compose deployment directory outside restores, mounted read-only at the same absolute path for directory witness verification and its ordinary transition socket. Set only for enrolled directory custody. |
 | `DP_PAGES_RUNTIME_WITNESS` | omitted | Compose deployment directory mounted read-only at `/run/secrets/dp-pages/witness`. Project only the serving PostgreSQL login file under the target reference and its independent `root.crt`. Set only for enrolled primary custody. |
+| `DP_PAGES_STORE_JVM_TMPDIR` | omitted | Private temporary directory of the host's `dp-pages-store` and `dp-pages-permit-helper` commands, whose start scripts read it. It is not a Compose or chart input. `app.sh` refuses to start while it is set or declared in an env file, no Compose file may name it (`scripts/compose-env-audit.sh`), and the chart refuses it in `extraEnv`. |
 | `DP_PAGES_FLEET_CAPABILITIES_SHA256` | omitted | SHA-256 of the exact checked file bytes as 64 lowercase hexadecimal characters, stored independently of the mount. See §10.4. |
 | `APP_COMPOSE_PROJECT` | `dp` | Passed as Compose `-p`; scopes containers, network and volumes. A non-default project requires an explicitly supplied `APP_HOST_PORT`. |
 | `APP_HOST_PORT` | `8080` | Host publication of the fixed container port `8080`; accepts a port or address-and-port such as `127.0.0.1:8080`. Also determines the launcher's health URL and the base URL written when scaffolding new secrets. It does not change `server.port`. |

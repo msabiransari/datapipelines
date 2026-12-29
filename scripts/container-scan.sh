@@ -172,9 +172,37 @@ echo "== trivy $TRIVY_VERSION — config scan (Dockerfile, deploy/) =="
 # the comment claimed it could). The second scan only runs while the
 # first is clean (trivy_verdict exits on any non-zero), preserving the
 # pre-013 set -e semantics.
+PAGES_STORE_IGNORE_ARGS=()
+if [ -f "$ROOT/.trivyignore.pages-store" ]; then
+  PAGES_STORE_IGNORE_ARGS=(--ignorefile "$ROOT/.trivyignore.pages-store")
+fi
+
+if [ "${1:-}" = "--pages-store-image" ]; then
+  TARGET_IMAGE="${2:?--pages-store-image requires an image reference}"
+  echo "== trivy $TRIVY_VERSION — config scan (modules/pages-store/Dockerfile, .trivyignore.pages-store) =="
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$ROOT/modules/pages-store/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (modules/pages-store/Dockerfile)" "$scan_rc"
+  if ! docker info > /dev/null 2>&1; then
+    echo "container-scan: Docker daemon unavailable for --pages-store-image" >&2
+    exit 2
+  fi
+  echo "== trivy $TRIVY_VERSION — image scan ($TARGET_IMAGE, .trivyignore.pages-store) =="
+  scan_rc=0
+  "$BIN" image --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$TARGET_IMAGE" || scan_rc=$?
+  trivy_verdict "image scan ($TARGET_IMAGE)" "$scan_rc"
+  exit 0
+fi
+
 scan_rc=0
 "$BIN" config --exit-code 1 ${IGNORE_ARGS[@]+"${IGNORE_ARGS[@]}"} "$ROOT/Dockerfile" || scan_rc=$?
 trivy_verdict "config scan (Dockerfile)" "$scan_rc"
+
+if [ -f "$ROOT/modules/pages-store/Dockerfile" ]; then
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$ROOT/modules/pages-store/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (modules/pages-store/Dockerfile)" "$scan_rc"
+fi
 
 scan_rc=0
 "$BIN" config --exit-code 1 ${IGNORE_ARGS[@]+"${IGNORE_ARGS[@]}"} "$ROOT/deploy" || scan_rc=$?

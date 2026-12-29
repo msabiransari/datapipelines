@@ -30,10 +30,15 @@ class PagesCapabilities private constructor(
             DesignFormat.formats +
                 mapOf(
                     "site-metadata" to OperationalInventory.SCHEMA..OperationalInventory.SCHEMA,
-                    "witness-journal" to WitnessFrames.FORMAT..WitnessFrames.FORMAT,
+                    "witness-journal" to WitnessFrames.FORMAT..WitnessFrames.MAX_FORMAT,
+                    "content-store" to ContentStoreContract.SCHEMA..ContentStoreContract.SCHEMA,
                 )
         private val writersInBuild =
-            DesignFormat.formats + ("workspace-continuity" to WorkspaceJournal.WRITER..WorkspaceJournal.WRITER)
+            DesignFormat.formats +
+                mapOf(
+                    "workspace-continuity" to WorkspaceJournal.WRITER..WorkspaceJournal.WRITER,
+                    "content-session" to ContentStoreContract.WRITER..ContentStoreContract.WRITER,
+                )
         private val fields = setOf("catalogIds", "schemas", "writers")
         private val identifier = Regex("[a-z][a-z0-9-]*@[1-9][0-9]*")
         private val protocol = Regex("[a-z][a-z0-9_.-]*")

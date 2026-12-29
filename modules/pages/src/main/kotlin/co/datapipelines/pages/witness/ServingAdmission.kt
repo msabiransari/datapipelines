@@ -49,7 +49,10 @@ class ServingAdmission(
         val cursor =
             replay { entry ->
                 check(entry.head.identity == identity && entry.kind != WitnessKind.RETIRE)
-                if (entry.kind != WitnessKind.ENROLL && RecoveryFence.decode(entry) == null) {
+                if (entry.kind != WitnessKind.ENROLL &&
+                    RecoveryFence.decode(entry) == null &&
+                    RegisteredMigrationPin.decode(entry) == null
+                ) {
                     result.add(WorkspaceEvidence.decode(entry).scope)
                 }
             }
@@ -68,11 +71,13 @@ class ServingAdmission(
         }
 
     private fun inspect(fleet: PagesCapabilities): WitnessHead {
+        val journalRange = checkNotNull(fleet.schemas["witness-journal"])
         var genesis = false
         val tip =
             replay { item ->
                 check(item.head.identity == identity)
                 check(item.kind != WitnessKind.RETIRE)
+                check(item.format in journalRange)
                 if (item.kind == WitnessKind.ENROLL) {
                     check(!genesis)
                     verifySeed(item, fleet)

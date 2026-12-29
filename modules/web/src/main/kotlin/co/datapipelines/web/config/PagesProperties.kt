@@ -20,6 +20,7 @@ data class PagesProperties(
     val maxProjectedBytes: Long = LimitSetting.MAX_PROJECTED_BYTES.ceiling,
     val maxResponseBytes: Long = RenderRequest.MAX_RESPONSE_BYTES,
     val deadlineMs: Long = MAX_DEADLINE_MS,
+    val connectionLimit: Long = MAX_CONNECTION_LIMIT,
     val installationId: String? = null,
     val witnessTarget: String? = null,
     val enrollmentFile: String? = null,
@@ -49,9 +50,14 @@ data class PagesProperties(
 
     companion object {
         private const val MAX_DEADLINE_MS = 3000L
+        const val MAX_CONNECTION_LIMIT = 24L
         private val ceilings =
             LimitSetting.entries.associate { it.key to it.ceiling } +
-                mapOf("max-response-bytes" to RenderRequest.MAX_RESPONSE_BYTES, "deadline-ms" to MAX_DEADLINE_MS)
+                mapOf(
+                    "max-response-bytes" to RenderRequest.MAX_RESPONSE_BYTES,
+                    "deadline-ms" to MAX_DEADLINE_MS,
+                    "connection-limit" to MAX_CONNECTION_LIMIT,
+                )
 
         /** App validates the raw keys before migration, including values that cannot bind to Long. */
         fun violations(environment: Environment): List<String> =

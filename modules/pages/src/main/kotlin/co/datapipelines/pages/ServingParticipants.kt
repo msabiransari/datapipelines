@@ -19,6 +19,7 @@ data class ParticipantSnapshot(
  */
 class ServingParticipants(
     private val inventory: (Map<UUID, WorkspaceReservation>) -> ParticipantSnapshot,
+    private val content: (ContinuityScope, StoreParticipant) -> ContentMarker? = { _, _ -> null },
 ) {
     /**
      * Every witnessed member and every workspace with a metadata root must be in a state a starting peer admits
@@ -35,7 +36,9 @@ class ServingParticipants(
         val observed = inventory(witnessed.mapNotNull { (workspace, prefix) -> prefix.pending?.let { workspace to it } }.toMap())
         for (workspace in witnessed.keys + observed.markers.keys) {
             val prefix = witnessed[workspace] ?: admission.prefix(ContinuityScope(deployment.installation, workspace), expected)
-            check(classifyContinuity(prefix, observed.markers, observed.receipts[workspace].orEmpty()).starts)
+            val bound = prefix.markers?.metadata?.store
+            val remote = bound?.let { content(prefix.scope, it) }
+            check(classifyContinuity(prefix, observed.markers, observed.receipts[workspace].orEmpty(), remote).starts)
         }
     }
 

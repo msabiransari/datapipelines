@@ -357,7 +357,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
         ":modules:app", ":modules:web", ":modules:auth", ":modules:pipeline-contract", ":modules:dependency-contract",
         ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family",
         // #1347 — test-only `pages` and `locale`: the reservation parity, compiler contexts and production-authority boot.
-        ":modules:pages", ":modules:locale",
+        // #1350 — test-only `pages-store` distribution input (installDist artifact only, never compiled onto test classpath).
+        ":modules:pages", ":modules:locale", ":modules:pages-store",
     ),
     // #987 — test-only `js-rendered` (module-structure §5.12); #1291 Gate 2 — test-only `promotion-test-family`.
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered", ":modules:promotion-test-family"),
@@ -606,8 +607,7 @@ val composeEnvAudit = tasks.register<Exec>("composeEnvAudit") {
     val script = layout.projectDirectory.file("scripts/compose-env-audit.sh")
     inputs.file(script)
     inputs.file(layout.projectDirectory.file("modules/app/src/main/resources/application.yml"))
-    inputs.file(layout.projectDirectory.file("deploy/compose.yml"))
-    inputs.file(layout.projectDirectory.file("deploy/compose.local-build.yml"))
+    inputs.files(layout.projectDirectory.dir("deploy").asFileTree.matching { include("compose*.yml") })
     inputs.file(layout.projectDirectory.file("deploy/env/defaults.env"))
     inputs.file(layout.projectDirectory.file("deploy/secrets.env.example"))
     outputs.file(layout.buildDirectory.file("compose-env-audit.ok"))

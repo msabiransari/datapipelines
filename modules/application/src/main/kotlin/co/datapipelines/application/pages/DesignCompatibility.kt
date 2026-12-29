@@ -15,6 +15,7 @@ import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.WitnessReconciliationPort
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
@@ -26,6 +27,9 @@ class DesignCompatibility(
     private val fleet: PagesCapabilities,
     val continuity: WorkspaceContinuity? = null,
     val authority: WorkspaceAuthority? = null,
+    val reconciliationPort: WitnessReconciliationPort? = null,
+    val recoveryEvidence: RecoveryEvidence? = null,
+    val contentStores: SiteContentStoreService? = null,
 ) : DesignAdmission {
     /** Deployment history must independently establish stock eligibility before this local check. */
     fun verifyStock(jdbc: JdbcOperations) {

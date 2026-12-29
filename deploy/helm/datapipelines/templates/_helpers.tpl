@@ -95,6 +95,40 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- define "datapipelines.egressProxy.port" -}}3128{{- end -}}
 
 {{/*
+The enrolled WAL custodian (#1350, values.yaml `pagesWalCustodian`). Its own name
+and label set, for the reason the egress proxy has one: `app.kubernetes.io/name`
+is `<chart>-pages-wal-custodian`, so the app's selectorLabels (Service,
+management Service, PDB, Deployment, ServiceMonitor, NetworkPolicies) never
+select the custodian Pod — which serves no HTTP — and the custodian's never
+select an app Pod. helm-check.sh asserts the disjointness on the rendered chart.
+*/}}
+{{- define "datapipelines.pagesWalCustodian.selectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-pages-wal-custodian" (include "datapipelines.name" .) | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: pages-wal-custodian
+{{- end -}}
+
+{{- define "datapipelines.pagesWalCustodian.labels" -}}
+{{ include "datapipelines.pagesWalCustodian.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
+{{- define "datapipelines.pagesWalCustodian.image" -}}
+{{- $image := .Values.pagesWalCustodian.image -}}
+{{- $reference := printf "%s:%s" $image.repository $image.tag -}}
+{{- $digest := toString ($image.digest | default "") -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $digest) -}}
+{{- fail "pagesWalCustodian.image.digest must be a lower-case sha256: digest (deployment.md §7.4)" -}}
+{{- end -}}
+{{- $reference = printf "%s@%s" $reference $digest -}}
+{{- end -}}
+{{- $reference -}}
+{{- end -}}
+
+{{/*
 #863 — lake.egressProxy.replicaCount as a positive whole number of replicas,
 the ONE value the Deployment's `replicas` renders from. Validated whenever the
 proxy is enabled (the Deployment consumes it); with the proxy disabled nothing
@@ -233,3 +267,39 @@ key needs a restart of both deployments (deployment.md §6.4).
 {{- end -}}
 {{- toYaml $m -}}
 {{- end -}}
+
+{{/*
+The permit helper's drain-probe environment (#1350): the default primary, then one entry per further
+system identifier. A partly filled default would silently block every successor, so it fails the render.
+*/}}
+{{- define "datapipelines.pagesWalCustodian.drainProbe" -}}
+{{- $probe := .Values.pagesWalCustodian.drainProbe -}}
+{{- $entries := list -}}
+{{- if or $probe.host $probe.database $probe.secret -}}
+{{- if not (and $probe.host $probe.database $probe.secret) -}}
+{{- fail "pagesWalCustodian.drainProbe needs host, database and secret together (deployment.md §7.4)" -}}
+{{- end -}}
+{{- $entries = append $entries (dict "prefix" "DP_PAGES_DRAIN_PROBE_" "at" $probe) -}}
+{{- end -}}
+{{- range $id, $source := $probe.sources -}}
+{{- $entries = append $entries (dict "prefix" (printf "DP_PAGES_DRAIN_PROBE_%s_" $id) "at" $source) -}}
+{{- end -}}
+{{- range $entries }}
+- name: {{ .prefix }}HOST
+  value: {{ .at.host | quote }}
+- name: {{ .prefix }}PORT
+  value: {{ .at.port | quote }}
+- name: {{ .prefix }}DB
+  value: {{ .at.database | quote }}
+- name: {{ .prefix }}USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ .at.secret | quote }}
+      key: username
+- name: {{ .prefix }}PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .at.secret | quote }}
+      key: password
+{{- end }}
+{{- end }}

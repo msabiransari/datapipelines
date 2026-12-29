@@ -10,13 +10,22 @@ import java.sql.Connection
 /** Host exclusion has drained serving replicas. An unresolved participant keeps the durable closure. */
 internal class WorkspaceHold(
     private val authority: WorkspaceAuthority,
+    private val contentProbe: (ContinuityScope, java.util.UUID) -> co.datapipelines.pages.ContentMarker?,
     private val evidence: (ContinuityScope) -> WorkspaceObservation,
 ) {
+    constructor(
+        authority: WorkspaceAuthority,
+        evidence: (ContinuityScope) -> WorkspaceObservation,
+    ) : this(authority, { _, _ -> null }, evidence)
+
     fun apply(scope: ContinuityScope): String {
         val before = authority.observe(scope)
         if (before.state == WorkspacePrefix.State.UNUSED) requireSettled(evidence(scope).exists)
         val closed = authority.close(before)
-        requireSettled(closed.pending == null && evidence(scope).exact(closed))
+        val observed = evidence(scope)
+        val activeBinding = observed.marker?.store?.bindingId
+        val liveContent = if (activeBinding != null) contentProbe(scope, activeBinding) else null
+        requireSettled(closed.pending == null && observed.exact(closed, liveContent))
         val verified = authority.observe(scope)
         requireSettled(verified.state == WorkspacePrefix.State.HELD && verified.position == closed.position)
         return WitnessCoordinates
@@ -38,9 +47,19 @@ internal data class WorkspaceObservation(
     val operational: Boolean,
     val marker: co.datapipelines.pages.MetadataMarker?,
 ) {
-    fun exact(prefix: WorkspacePrefix): Boolean =
+    fun exact(
+        prefix: WorkspacePrefix,
+        liveContent: co.datapipelines.pages.ContentMarker? = null,
+    ): Boolean =
         if (marker?.firstUse == null) {
-            exists && prefix.joined == operational && prefix.markers?.metadata == marker && marker?.store == null
+            val metaOk = exists && prefix.joined == operational && prefix.markers?.metadata == marker
+            val contentOk =
+                if (marker?.store == null) {
+                    prefix.markers?.content == null
+                } else {
+                    liveContent != null && prefix.markers?.content == liveContent
+                }
+            metaOk && contentOk
         } else {
             exists && operational && recorded(marker, prefix)
         }

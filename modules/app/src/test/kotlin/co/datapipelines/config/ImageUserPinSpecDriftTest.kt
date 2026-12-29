@@ -56,6 +56,28 @@ class ImageUserPinSpecDriftTest {
         }
     }
 
+    @Test
+    fun `pages store operator image, Helm custodian template, and section 3_1A pin the same non-root UID and GID`() {
+        val opDockerfile = repoFile("modules/pages-store/Dockerfile").readLines().filterNot { it.trim().startsWith("#") }
+        val gid = single(opDockerfile, GROUPADD, "modules/pages-store/Dockerfile `groupadd`").toInt()
+        val uid = single(opDockerfile, USERADD, "modules/pages-store/Dockerfile `useradd`").toInt()
+        uid shouldBe gid
+
+        val custodian = repoFile("deploy/helm/datapipelines/templates/pages-wal-custodian.yaml").readLines()
+        for (key in listOf("runAsUser", "runAsGroup", "fsGroup")) {
+            single(custodian, Regex("""^\s*$key:\s*(\S+)\s*$"""), "pages-wal-custodian.yaml `$key:`") shouldBe uid.toString()
+        }
+        single(custodian, Regex("""^\s*runAsNonRoot:\s*(true)\s*$"""), "pages-wal-custodian.yaml `runAsNonRoot: true`")
+
+        val lines = repoFile("docs/deployment.md").readLines()
+        val start = lines.indexOfFirst { it.startsWith("### 3.1A Pages store operator image") }
+        check(start >= 0)
+        val next = lines.subList(start + 1, lines.size).indexOfFirst { it.startsWith("### ") }
+        val opBullet = lines.subList(start + 1, start + 1 + next).single { it.startsWith(USER_BULLET) }
+        opBullet shouldContain "UID $uid"
+        opBullet shouldContain "GID $gid"
+    }
+
     /** The one id both the `groupadd` and the `useradd` line give the `datapipelines` account. */
     private fun imageId(): Int {
         val gid = single(dockerfile, GROUPADD, "$DOCKERFILE `groupadd --system --gid <N> $ACCOUNT`").toInt()

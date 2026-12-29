@@ -70,7 +70,7 @@ internal class StoreRefusal(
     private val installation: UUID? = null,
 ) : IllegalStateException(failure.code) {
     init {
-        require((failure == StoreFailure.CONFLICT) == (installation != null))
+        require(installation == null || failure == StoreFailure.CONFLICT)
     }
 
     fun envelope(): String {

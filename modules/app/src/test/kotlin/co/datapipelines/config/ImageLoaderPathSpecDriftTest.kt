@@ -117,6 +117,19 @@ class ImageLoaderPathSpecDriftTest {
         }
     }
 
+    @Test
+    fun `pages store operator Dockerfile and overlays carry neither LOADER_PATH nor DP_PAGES_STORE_JVM_TMPDIR`() {
+        val opDockerfile = repoFile("modules/pages-store/Dockerfile").readLines().filterNot { it.trim().startsWith("#") }
+        opDockerfile.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
+        val opCompose = repoFile("deploy/compose.pages-store.yml").readLines().filterNot { it.trim().startsWith("#") }
+        opCompose.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
+        val opHelm =
+            repoFile(
+                "deploy/helm/datapipelines/templates/pages-wal-custodian.yaml",
+            ).readLines().filterNot { it.trim().startsWith("#") }
+        opHelm.filter { LOADER_PATH_TOKEN.containsMatchIn(it) || it.contains("DP_PAGES_STORE_JVM_TMPDIR") }.shouldBeEmpty()
+    }
+
     /** The doc's text above its change log, which quotes history and must not be pinned. */
     private fun beforeChangeLog(text: String): String {
         val end = text.indexOf(CHANGE_LOG_HEADING)

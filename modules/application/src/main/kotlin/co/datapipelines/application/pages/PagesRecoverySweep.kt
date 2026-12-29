@@ -4,6 +4,7 @@ import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.FirstUseIntent
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.WorkspaceJournal
+import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.pages.interruptedFirstUse
 import co.datapipelines.pages.witness.WorkspacePrefix
 import org.springframework.jdbc.core.ConnectionCallback
@@ -47,6 +48,7 @@ class PagesRecoverySweep(
     private val minimumAge: Duration,
     private val batch: Int = DEFAULT_BATCH,
     private val clock: () -> Long = System::nanoTime,
+    private val boundRecovery: ((WorkspaceReservation) -> Unit)? = null,
 ) {
     private val continuity: WorkspaceContinuity? = compatibility.continuity
     private val settlement = continuity?.let { WorkspaceSettlement(it, checkNotNull(compatibility.authority), transaction, jdbc) }
@@ -104,7 +106,14 @@ class PagesRecoverySweep(
         return when (prefix.state) {
             WorkspacePrefix.State.PENDING -> {
                 val pending = checkNotNull(reservation)
-                aged(workspace, Sight.Pending(pending.pendingHead), now) { coordinator.recover(pending) }
+                val recoverBound = boundRecovery
+                aged(workspace, Sight.Pending(pending.pendingHead), now) {
+                    if (recoverBound != null && (pending.target.content != null || pending.predecessor.markers.content != null)) {
+                        recoverBound(pending)
+                    } else {
+                        coordinator.recover(pending)
+                    }
+                }
             }
 
             WorkspacePrefix.State.UNUSED, WorkspacePrefix.State.READY -> {

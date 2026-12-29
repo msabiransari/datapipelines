@@ -1,5 +1,5 @@
 {
   "catalogIds": ["heading@1", "list@1", "main-plus-aside@1", "navigation@1", "passive-html@1", "single-column@1", "table@1", "text@1"],
-  "schemas": {"page": [1, 2], "shape": [1, 1], "site-metadata": [1, 1], "witness-journal": [1, 1]},
-  "writers": {"page": [1, 2], "shape": [1, 1], "workspace-continuity": [1, 1]}
+  "schemas": {"content-store": [1, 1], "page": [1, 2], "shape": [1, 1], "site-metadata": [1, 1], "witness-journal": [1, 2]},
+  "writers": {"content-session": [1, 1], "page": [1, 2], "shape": [1, 1], "workspace-continuity": [1, 1]}
 }

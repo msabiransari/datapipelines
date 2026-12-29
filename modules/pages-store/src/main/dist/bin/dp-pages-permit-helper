@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -eu
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+APP_HOME=$(cd -- "$SCRIPT_DIR/.." && pwd)
+JAVACMD=${JAVACMD:-java}
+CLASSPATH="$APP_HOME/lib/*"
+if [ -n "${DP_PAGES_STORE_JVM_TMPDIR:-}" ]; then
+    exec "$JAVACMD" "-Djava.io.tmpdir=$DP_PAGES_STORE_JVM_TMPDIR" -cp "$CLASSPATH" co.datapipelines.pages.store.PermitHelperMain "$@"
+fi
+exec "$JAVACMD" -cp "$CLASSPATH" co.datapipelines.pages.store.PermitHelperMain "$@"

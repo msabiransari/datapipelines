@@ -54,6 +54,13 @@
           "default": 3000,
           "description": "Milliseconds per private operation"
         },
+        "connectionLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "default": 24,
+          "description": "Maximum sum of content-store pool maxima across active and draining generations on one server instance"
+        },
         "installationId": {
           "type": ["null", "string"],
           "description": "Deployment UUID in canonical lowercase notation"
@@ -105,6 +112,98 @@
             "string"
           ],
           "minLength": 1
+        }
+      }
+    },
+    "pagesWalCustodian": {
+      "type": "object",
+      "properties": {
+        "uploadCycleSeconds": {
+          "type": [
+            "null",
+            "integer"
+          ],
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "Per-cycle upload deadline in whole seconds for the enrolled WAL custodian"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": ["null", "string"],
+              "description": "Optional sha256: digest pinning the custodian image",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            }
+          }
+        },
+        "spoolSize": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$",
+          "description": "Requested size of the persistent WAL spool claim"
+        },
+        "spoolStorageClass": {
+          "type": "string"
+        },
+        "trustStoreConfigMap": {
+          "type": "string",
+          "description": "ConfigMap whose key truststore.p12 replaces the image's certificate trust"
+        },
+        "drainProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string"
+            },
+            "secret": {
+              "type": "string",
+              "description": "Secret with the keys username and password of a pg_read_all_stats login"
+            },
+            "sources": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[1-9][0-9]{0,19}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "host",
+                  "port",
+                  "database",
+                  "secret"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "database": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "secret": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

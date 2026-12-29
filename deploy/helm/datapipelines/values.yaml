@@ -59,6 +59,7 @@ pages: {}
   # maxProjectedBytes: 1048576  # Combined projected JSON bytes before formatting
   # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
   # deadlineMs: 3000  # Milliseconds per private operation
+  # connectionLimit: 24  # Per-instance content-store pool maxima bound (1 through 24)
   # installationId: ""  # Deployment UUID in canonical lowercase notation
   # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
   # Operator-created immutable peer copy. Project enrollment.json and enrollment.json.admission together.
@@ -290,6 +291,42 @@ autoscaling:
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
+
+# Enrolled DP Pages WAL custodian and permit helper sidecar (#1350, deployment.md §7.4).
+# Omitted on stock deployments (`pages.admissionMode` absent or `stock`); required on `pages.admissionMode: enrolled`.
+pagesWalCustodian:
+  image:
+    repository: ghcr.io/datapipelines/datapipelines-pages-store
+    tag: 1.0.0
+    # Optional `sha256:<64 lower-case hex>`; when set the Pod is pinned to `<repository>:<tag>@<digest>`.
+    digest: ""
+    pullPolicy: IfNotPresent
+  uploadCycleSeconds: null
+  profileSecret: ""
+  replicationSecret: ""
+  archiveSecret: ""
+  permitControlSecret: ""
+  permitS3Endpoint: ""
+  permitS3Bucket: ""
+  permitS3Prefix: ""
+  # WAL that a primary has already released stays here until the archive returned its bytes, so the
+  # spool is a claim that outlives its Pod. An empty class means the cluster default.
+  spoolSize: 8Gi
+  spoolStorageClass: ""
+  # A ConfigMap whose key `truststore.p12` is a PKCS#12 file of public CA certificates, protected by Java's
+  # customary password `changeit`. It replaces the image's own trust in both containers. Set it when the
+  # archive or the permit store has a certificate from a private CA.
+  trustStoreConfigMap: ""
+  # A monitoring login (pg_read_all_stats) with which the permit helper proves on the primary that a
+  # predecessor's receiver sessions are gone. While it is empty no successor receiver is ever admitted.
+  # `secret` names a Secret with the keys `username` and `password`. `sources` holds the same four
+  # values for every further physical primary, keyed by its PostgreSQL system identifier.
+  drainProbe:
+    host: ""
+    port: 5432
+    database: ""
+    secret: ""
+    sources: {}
 
 # §8.3.1/§8.3.2 (#251, #277): the grace is the SUM of the shutdown sequence at its
 # configured maximum — the §8.3.2 `preStop: sleep 5` (baked into the Deployment

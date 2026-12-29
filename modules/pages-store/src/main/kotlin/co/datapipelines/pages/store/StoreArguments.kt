@@ -97,8 +97,8 @@ internal object StoreArguments {
 
     private fun evidence(values: Map<String, List<String>>): StoreAction.Evidence {
         require(values.keys.minus("--binding") == setOf("--workspace", "--manifest"))
+        // A repeated binding is well formed. The command itself refuses it as a contradiction of the witnessed history.
         val ids = values["--binding"].orEmpty().map(::uuid)
-        require(ids.distinct().size == ids.size)
         return StoreAction.Evidence(uuid(values.value("--workspace")), Path.of(values.value("--manifest")), ids)
     }
 

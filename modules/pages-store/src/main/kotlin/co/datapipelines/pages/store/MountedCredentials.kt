@@ -58,6 +58,20 @@ internal class MountedCredentials(
         }
     }
 
+    /** Read raw secret bytes (such as an Ed25519 signing key or S3 credential JSON) inside a zeroing callback. */
+    fun <T> withSecretBytes(
+        purpose: CredentialPurpose,
+        reference: String,
+        operation: (ByteArray) -> T,
+    ): T {
+        val bytes = read(purpose, reference)
+        try {
+            return operation(bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
     private fun read(
         purpose: CredentialPurpose,
         reference: String,

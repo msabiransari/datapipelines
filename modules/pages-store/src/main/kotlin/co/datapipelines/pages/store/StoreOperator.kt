@@ -2,14 +2,17 @@ package co.datapipelines.pages.store
 
 import co.datapipelines.pages.ContinuityScope
 import co.datapipelines.pages.witness.CustodyFile
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.LegacyRegistry
 import co.datapipelines.pages.witness.RegistryCodec
 import co.datapipelines.pages.witness.RegistryCustodian
 import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
+import co.datapipelines.pages.witness.WitnessLocation
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -35,31 +38,167 @@ internal class StoreOperator(
             require(action.installation == profile.installation)
             return retire()
         }
+        if (action is StoreAction.Migrate) legacyRegistry()?.let { return convertAndMigrate(it, args) }
         val record = existing()
-        if (action is StoreAction.Enroll) {
-            return enroll(record)
-        }
+        if (action is StoreAction.Enroll) return enroll(record)
         if (record == null) {
             checkVirgin()
             throw StoreRefusal(StoreFailure.REQUIRED)
         }
-        if (action is StoreAction.RestoreWitness) {
-            require(action.installation == profile.installation)
-            return reconstruct(record)
+        return performEnrolled(action, record, args)
+    }
+
+    private fun performEnrolled(
+        action: StoreAction,
+        record: EnrollmentRecord,
+        args: Array<String>,
+    ): String =
+        when (action) {
+            is StoreAction.RestoreWitness -> {
+                require(action.installation == profile.installation)
+                reconstruct(record)
+            }
+
+            is StoreAction.Hold -> {
+                verifyActive(record)
+                val hold =
+                    WorkspaceHold(
+                        backend.workspaces,
+                        { scope, bindingId -> probeBoundContentMarker(record, scope, bindingId) },
+                    ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
+                hold.apply(ContinuityScope(profile.installation, action.workspace))
+            }
+
+            is StoreAction.Successor -> {
+                if (action is StoreAction.Migrate && MigrationCustody(registry).recovers(action.binding)) {
+                    verifyRecoverable(record)
+                } else {
+                    verifyActive(record)
+                }
+                performSuccessor(record, args)
+            }
+
+            else -> {
+                verifyActive(record)
+                throw StoreRefusal(StoreFailure.UNAVAILABLE)
+            }
         }
-        verifyActive(record)
-        if (action is StoreAction.Hold) {
-            val hold =
-                WorkspaceHold(
-                    backend.workspaces,
-                ) { scope -> StockMetadata.read(profile, mounts) { WorkspaceObservation.inspect(it, scope) } }
-            return hold.apply(ContinuityScope(profile.installation, action.workspace))
+
+    private fun performSuccessor(
+        record: EnrollmentRecord,
+        args: Array<String>,
+    ): String {
+        val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
+        var output: String? = null
+        SuccessorDispatch(mounts) { cmd, logins ->
+            output =
+                when (cmd) {
+                    is StoreAction.Migrate -> {
+                        migrateCommand().execute(cmd, record, logins)
+                    }
+
+                    is StoreAction.Backup -> {
+                        BackupCommand(profile, mounts, backend, environment)
+                            .execute(cmd, record, logins)
+                    }
+
+                    is StoreAction.Evidence -> {
+                        RecoveryEvidenceCommand(profile, mounts, backend, environment)
+                            .execute(cmd, record)
+                    }
+                }
+        }.dispatch(args, profile, current)
+        return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun migrateCommand() = MigrateCommand(profile, authority, backend, environment, registry, publishPeers = ::publish)
+
+    /** A format-1 registry admits nothing but the custodian-approved conversion. Every other command stays held. */
+    private fun legacyRegistry(): LegacyRegistry? {
+        val expected = authority.registry ?: return null
+        if (Files.notExists(registry, NOFOLLOW_LINKS)) return null
+        return try {
+            RegistryReader.legacy(registry, expected)
+        } catch (_: Exception) {
+            throw StoreRefusal(StoreFailure.HOLD)
         }
-        if (action is StoreAction.Successor) {
-            val current = record.bindings.keys.filterTo(mutableSetOf()) { it.installationId == profile.installation }
-            SuccessorDispatch(mounts).dispatch(args, profile, current)
+    }
+
+    private fun convertAndMigrate(
+        legacy: LegacyRegistry,
+        args: Array<String>,
+    ): String {
+        requireHistory(legacy.installation == profile.installation && legacy.witness == profile.witness.location)
+        requireHistory(legacy.phase == EnrollmentPhase.ACTIVE && verifyLegacyDistribution())
+        var output: String? = null
+        SuccessorDispatch(mounts) { cmd, logins ->
+            output = migrateCommand().executeLegacy(cmd as StoreAction.Migrate, legacy, logins, mounts)
+        }.dispatch(args, profile, legacy.reservations.filterTo(mutableSetOf()) { it.installationId == profile.installation })
+        return output ?: throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    private fun verifyLegacyDistribution(): Boolean {
+        val expected = authority.registry ?: return false
+        val bytes = currentBytes()
+        return verifiedOrFalse {
+            backend.verifiedEnrollment(authority)
+            authority.peers.forEach { peer ->
+                requireHistory(Files.isRegularFile(peer, NOFOLLOW_LINKS) && !Files.isSameFile(registry, peer))
+                requireHistory(Files.newInputStream(peer, NOFOLLOW_LINKS).use { it.readNBytes(MAX_RECORD + 1) }.contentEquals(bytes))
+                verifyReceipt(peer, expected)
+            }
         }
-        throw StoreRefusal(StoreFailure.UNAVAILABLE)
+    }
+
+    /** An accepted selection change may have been published without reaching every peer. Recovery finishes that itself. */
+    private fun verifyRecoverable(record: EnrollmentRecord) {
+        requireHistory(authority.registry != null && record.phase == EnrollmentPhase.ACTIVE)
+        requireHistory(verifiedOrFalse { backend.verifiedEnrollment(authority) })
+    }
+
+    private fun probeBoundContentMarker(
+        record: EnrollmentRecord,
+        scope: ContinuityScope,
+        bindingId: java.util.UUID,
+    ): co.datapipelines.pages.ContentMarker? {
+        val tuple =
+            record.bindings.keys.singleOrNull {
+                it.installationId == profile.installation && it.workspaceId == scope.workspaceId && it.bindingId == bindingId
+            } ?: return null
+        val endpoint = profile.targets.values.singleOrNull { it.database == tuple.target.server } ?: return null
+        val readerRef = endpoint.readerRef ?: return null
+        return mounts.login(CredentialPurpose.READER, readerRef) { user, password ->
+            val ds =
+                org.postgresql.ds.PGSimpleDataSource().apply {
+                    serverNames = arrayOf(endpoint.database.host)
+                    portNumbers = intArrayOf(endpoint.database.port)
+                    databaseName = endpoint.database.database
+                    targetServerType = "primary"
+                    connectTimeout = PROBE_TIMEOUT_SECONDS
+                    socketTimeout = PROBE_TIMEOUT_SECONDS
+                }
+            val q = "\"" + endpoint.database.schema.replace("\"", "\"\"") + "\""
+            ds.getConnection(user, password).use { db ->
+                db.prepareStatement("SELECT committed_sequence, epoch FROM $q.workspace_marker_view").use { st ->
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) return@login null
+                        val gen =
+                            backend.workspaces
+                                .observe(scope)
+                                .markers
+                                ?.metadata
+                                ?.store
+                                ?.generation ?: 1L
+                        co.datapipelines.pages.ContentMarker(
+                            scope,
+                            co.datapipelines.pages.StoreParticipant(bindingId, gen),
+                            rs.getLong("committed_sequence"),
+                            rs.getLong("epoch"),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun retire(): String =
@@ -83,6 +222,7 @@ internal class StoreOperator(
             try {
                 authority.peers.forEach { RegistryReader.verified(it, pin) }
                 val prior = backend.verifiedEnrollment(authority, recovering = true)
+                backend.verifyCustodyIfPresent()
                 backend.reconstruction.rebuild(prior, authority.epoch, profile.operator)
             } catch (_: Exception) {
                 throw StoreRefusal(StoreFailure.HOLD)
@@ -106,13 +246,18 @@ internal class StoreOperator(
     }
 
     private fun verifyDistribution(expected: RegistryPin): Boolean =
-        try {
+        verifiedOrFalse {
             backend.verifiedEnrollment(authority)
             authority.peers.forEach {
                 requireHistory(Files.isRegularFile(it, NOFOLLOW_LINKS) && !Files.isSameFile(registry, it))
                 RegistryReader.verified(it, expected)
                 verifyReceipt(it, expected)
             }
+        }
+
+    private fun verifiedOrFalse(verify: () -> Unit): Boolean =
+        try {
+            verify()
             true
         } catch (_: IllegalStateException) {
             false
@@ -171,6 +316,10 @@ internal class StoreOperator(
                 },
                 ::publish,
             )
+        val location = profile.witness.location
+        if (location is WitnessLocation.Directory) {
+            DirectoryCustodyExtension(location.path, backend.identity).writeCutoverOnce(receipt)
+        }
         return WitnessCoordinates.encode(mapOf("installation_id" to receipt.identity.installation.toString())).decodeToString()
     }
 
@@ -211,5 +360,6 @@ internal class StoreOperator(
     private companion object {
         const val DERIVATION_SECONDS = 30L
         const val MAX_RECORD = 1_048_576
+        const val PROBE_TIMEOUT_SECONDS = 5
     }
 }

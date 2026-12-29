@@ -228,14 +228,15 @@ layer 9
 
 layer 9 — deployment operator, outside the server
 ┌──────────────┐
-│ pages-store  │  ← pages, application (write-settlement resources only)
+│ pages-store  │  ← pages, application (write-settlement resources only; test-only: classes)
 └──────────────┘
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
 │ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
 │                         │ │                     │         dependency-contract, log-capture, authorization,
-│                         │ │                     │         application, promotion-test-family, pages, locale;
+│                         │ │                     │         application, promotion-test-family, pages, locale,
+│                         │ │                     │         pages-store [distribution input only];
 │                         │ │                     │         browser-tests: + js-rendered, promotion-test-family)
 └─────────────────────────┘ └─────────────────────┘
 ```
@@ -277,7 +278,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `pages`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
 | `pages-store` | `pages`, `application` |
-| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale` |
+| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale`, `pages-store` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |
 
 Notes on the shape (explanatory, not additional rules):

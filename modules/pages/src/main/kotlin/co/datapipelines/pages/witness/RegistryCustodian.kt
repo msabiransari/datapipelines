@@ -38,6 +38,17 @@ object RegistryReader {
         check(record.generation == expected.generation && digestOf(bytes) == expected.digest)
         return record
     }
+
+    /** The pinned format-1 registry at [file], or null when it is already a current record. */
+    fun legacy(
+        file: Path,
+        expected: RegistryPin,
+    ): LegacyRegistry? {
+        val bytes = readRegistry(file)
+        val registry = RegistryCodec.legacy(bytes) ?: return null
+        check(registry.generation == expected.generation && digestOf(bytes) == expected.digest)
+        return registry
+    }
 }
 
 /** Operator-only atomic publication. The host must retain its installation-wide lock through peer verification. */
@@ -73,14 +84,27 @@ class RegistryCustodian(
         evidence: Map<BindingTuple, SettlementPackage>,
     ): RegistryPin {
         val original = readRegistry(file)
-        check(digestOf(original) == expected.digest)
-        val upgraded = RegistryCodec.upgrade(original, evidence)
-        check(upgraded.generation == Math.incrementExact(expected.generation))
+        val upgraded = converted(original, expected, evidence)
         val bytes = RegistryCodec.encode(upgraded)
         val next = RegistryReader.pin(upgraded)
         CustodyFile.publish(file, bytes) { check(readRegistry(file).contentEquals(original)) }
         RegistryReader.verified(file, next)
         return next
+    }
+
+    /** The successor [upgrade] would publish, for review before anything is replaced. */
+    fun prepareUpgrade(
+        expected: RegistryPin,
+        evidence: Map<BindingTuple, SettlementPackage>,
+    ): EnrollmentRecord = converted(readRegistry(file), expected, evidence)
+
+    private fun converted(
+        original: ByteArray,
+        expected: RegistryPin,
+        evidence: Map<BindingTuple, SettlementPackage>,
+    ): EnrollmentRecord {
+        check(digestOf(original) == expected.digest)
+        return RegistryCodec.upgrade(original, evidence).also { check(it.generation == Math.incrementExact(expected.generation)) }
     }
 
     private fun replace(

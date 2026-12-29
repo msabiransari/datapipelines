@@ -134,7 +134,7 @@ class ConfigurationReferenceSpecDriftTest {
             )
         val launchers =
             mapOf(
-                "app.sh" to shared + listOf("DP_PAGES_RUNTIME_DIRECTORY", "DP_PAGES_RUNTIME_WITNESS"),
+                "app.sh" to shared + listOf("DP_PAGES_RUNTIME_DIRECTORY", "DP_PAGES_RUNTIME_WITNESS", "DP_PAGES_STORE_JVM_TMPDIR"),
                 "deploy/compose.yml" to (shared + reader).sorted(),
                 "deploy/helm/datapipelines/templates/deployment.yaml" to shared,
             )

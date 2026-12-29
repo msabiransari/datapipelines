@@ -108,7 +108,7 @@ class SiteReconciliationPostgresTest {
             3L
         }
         peer.close(peer.observe(scope()))
-        reconciliation = SiteReconciliation(continuity, peer, transaction, jdbc, { decision }, evidence)
+        reconciliation = SiteReconciliation(continuity, peer, transaction, jdbc, { decision }, evidence, evidence.port())
     }
 
     @Test
@@ -355,6 +355,58 @@ class SiteReconciliationPostgresTest {
             consumptions++
             reports[evidenceId] = reports.getValue(evidenceId).copy(consumedBy = operation)
         }
+
+        fun port(): co.datapipelines.pages.witness.WitnessReconciliationPort =
+            object : co.datapipelines.pages.witness.WitnessReconciliationPort {
+                override fun findReport(evidenceId: UUID) = null
+
+                override fun pendingOperation(evidenceId: UUID) = pending[evidenceId]
+
+                override fun beginReconciliation(
+                    report: co.datapipelines.pages.witness.WitnessReportRecord,
+                    siteId: UUID,
+                    expectedRevision: Long,
+                    operationId: UUID,
+                ) = operationId
+
+                override fun recordStep(
+                    operationId: UUID,
+                    key: String,
+                    value: ByteArray,
+                ) = Unit
+
+                override fun consumeReport(
+                    evidenceId: UUID,
+                    operationId: UUID,
+                ) = consume(evidenceId, operationId)
+
+                override fun reconciledRelease(
+                    evidenceId: UUID,
+                    operationId: UUID,
+                    proposedPayload: ByteArray,
+                ): co.datapipelines.pages.witness.WitnessHead {
+                    check(reports[evidenceId]?.consumedBy == operationId)
+                    val tip = history.read().head
+                    return history.advance(tip, tip.fence, co.datapipelines.pages.witness.WitnessKind.RELEASE, proposedPayload)
+                }
+
+                override fun operationView(
+                    evidenceId: UUID?,
+                    operationId: UUID?,
+                ) = null
+
+                override fun liveOperation(workspaceId: UUID) = null
+
+                override fun lookupRegisteredMigrationPin(
+                    workspaceId: UUID,
+                    bindingId: UUID,
+                    bindingGeneration: Long,
+                ) = null
+
+                override fun readCutover() =
+                    co.datapipelines.pages.witness
+                        .CutoverPin(0L, history.read().head.digest)
+            }
     }
 
     private companion object {

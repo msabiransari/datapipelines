@@ -1,17 +1,28 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.ContentMarkerProbe
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.CutoverPin
 import co.datapipelines.pages.witness.DirectoryRuntime
+import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.LiveWorkspaceOperation
+import co.datapipelines.pages.witness.PostgresCustodyExtension
 import co.datapipelines.pages.witness.PostgresWitness
+import co.datapipelines.pages.witness.RegisteredMigrationPin
+import co.datapipelines.pages.witness.RegistryReader
 import co.datapipelines.pages.witness.ServingAdmission
 import co.datapipelines.pages.witness.ServingReceipt
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessEntry
 import co.datapipelines.pages.witness.WitnessHead
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pages.witness.WitnessOperationView
+import co.datapipelines.pages.witness.WitnessReconciliationPort
+import co.datapipelines.pages.witness.WitnessReportRecord
 import co.datapipelines.pages.witness.WitnessTarget
+import co.datapipelines.pages.witness.WitnessUnavailableException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
@@ -38,16 +49,35 @@ class EnrolledStartup(
         fleet: PagesCapabilities,
         metadata: JdbcOperations,
         verifyInventory: () -> Unit,
+    ): WitnessHead = verifyWithStores(fleet, metadata, contentProbe = null, verifyStores = {}, verifyInventory = verifyInventory)
+
+    /**
+     * Admits a starting peer over retained designs, active content-store physical probes, and continuity markers.
+     */
+    fun verifyWithStores(
+        fleet: PagesCapabilities,
+        metadata: JdbcOperations,
+        contentProbe: ContentMarkerProbe?,
+        verifyStores: () -> Unit,
+        verifyInventory: () -> Unit,
     ): WitnessHead {
         val admission = checkedAdmission()
         val participants =
-            ServingParticipants { pending ->
-                metadata.snapshot { db -> ServingParticipants.snapshot(db, installation, pending) }
-            }
+            ServingParticipants(
+                { pending -> metadata.snapshot { db -> ServingParticipants.snapshot(db, installation, pending) } },
+                { scope, participant -> contentProbe?.readMarker(scope, participant.bindingId) },
+            )
         return admission.verify(fleet) { record, head ->
             verifyInventory()
+            verifyStores()
             participants.verify(admission, record, head)
         }
+    }
+
+    /** Reads the admission-verified read-only registry copy (never opening the operator profile). */
+    fun verifiedRegistry(): EnrollmentRecord {
+        checkedAdmission()
+        return RegistryReader.verified(registry, boot.pin)
     }
 
     private val boot by lazy { ServingReceipt.read(registry, installation, target.location) }
@@ -55,6 +85,7 @@ class EnrolledStartup(
     fun continuity(
         fleet: PagesCapabilities,
         metadata: JdbcOperations,
+        contentProbe: ContentMarkerProbe? = null,
     ): WorkspaceContinuity =
         WorkspaceContinuity(
             installation,
@@ -70,6 +101,7 @@ class EnrolledStartup(
                     ),
                 )
             },
+            { scope, participant -> contentProbe?.readMarker(scope, participant.bindingId) },
         )
 
     /** Credential separation is physical on the host and role-enforced by the independent primary. */
@@ -87,7 +119,26 @@ class EnrolledStartup(
         }
     }
 
-    private fun checkedAdmission(): ServingAdmission {
+    /** E-9 & E-13: L1-guarded internal reconciliation port beside WorkspaceAuthority. */
+    fun reconciliationPort(fleet: PagesCapabilities): WitnessReconciliationPort =
+        AdmittedReconciliationPort(fleet, ::checkedAdmission, rawReconciliationPort())
+
+    /** E-13: L1-guarded RecoveryEvidence adapter backed by the enrolled witness. */
+    fun recoveryEvidence(fleet: PagesCapabilities): RecoveryEvidence = WitnessRecoveryEvidenceAdapter(reconciliationPort(fleet))
+
+    private fun rawReconciliationPort(): WitnessReconciliationPort =
+        when (val location = target.location) {
+            is WitnessLocation.Directory -> {
+                DirectoryRuntime(location, boot.identity).reconciliationPort()
+            }
+
+            is WitnessLocation.Postgres -> {
+                val db = runtimeConnection(location, checkNotNull(target.credentialRef), checkNotNull(boot.role))
+                PostgresCustodyExtension(db, boot.databasePin())
+            }
+        }
+
+    internal fun checkedAdmission(): ServingAdmission {
         val proof = ServingReceipt.read(registry, installation, target.location)
         check(proof.pin == boot.pin && proof.identity == boot.identity && proof.epoch == boot.epoch)
         check(proof.admission == boot.admission && proof.role == boot.role && proof.primary == boot.primary)

@@ -45,6 +45,15 @@ class DirectoryRuntime(
         }
         return digest
     }
+
+    /** Create a runtime reconciliation port talking to the upgraded P4 host writer over ordinary.sock. */
+    fun reconciliationPort(): WitnessReconciliationPort = DirectoryRuntimeCustodyPort(location, identity)
+
+    /** Nonmutating probe verifying P4 writer protocol version and custody-v1 readiness. */
+    fun probeWriterProtocol(): Int {
+        val reply = exchangeExtRpc(location.path, mapOf("op" to "probe"))
+        return (reply["version"] as? Long)?.toInt() ?: throw WitnessUnavailableException("Missing writer version")
+    }
 }
 
 /** Only the host witness service runs this listener. Enrollment, fencing and retirement stay behind operator custody. */
@@ -54,6 +63,7 @@ class DirectoryTransitionWriter(
     private val servingUser: String,
 ) : AutoCloseable {
     private val store = DirectoryWitness(location.path, identity)
+    private val custody = DirectoryCustodyExtension(location.path, identity)
     private val socket = address(location.path)
     private val server = listen()
 
@@ -83,20 +93,24 @@ class DirectoryTransitionWriter(
             runCatching {
                 bounded(client) {
                     val principal = client.getOption(ExtendedSocketOptions.SO_PEERCRED)
-                    require(principal.user().name == servingUser)
-                    val length = client.receive(Int.SIZE_BYTES).int
-                    require(length in 1..WitnessFrames.MAX_FRAME)
-                    val frame = client.receive(length).array()
-                    require(client.read(ByteBuffer.allocate(1)) == -1)
-                    val next = append(frame)
-                    client.send(ByteBuffer.wrap(next.digest.toByteArray(Charsets.US_ASCII)))
+                    val firstInt = client.receive(Int.SIZE_BYTES).int
+                    if (firstInt == EXT_MAGIC) {
+                        serveExtRpc(client, principal.user().name)
+                    } else {
+                        require(principal.user().name == servingUser)
+                        require(firstInt in 1..WitnessFrames.MAX_FRAME)
+                        val frame = client.receive(firstInt).array()
+                        require(client.read(ByteBuffer.allocate(1)) == -1)
+                        val next = append(frame)
+                        client.send(ByteBuffer.wrap(next.digest.toByteArray(Charsets.US_ASCII)))
+                    }
                 }
             }.onFailure { if (it is Error) throw it }.isSuccess
         }
 
     private fun append(frame: ByteArray): WitnessHead {
         val entry = WitnessFrames.decode(frame, identity)
-        require(entry.kind in ORDINARY)
+        require(entry.format == WitnessFrames.FORMAT && entry.kind in ORDINARY)
         val scope = WorkspaceEvidence.decode(entry).scope
         val before = store.read()
         entry.requireEarlier(before)
@@ -112,9 +126,95 @@ class DirectoryTransitionWriter(
         return store.advance(before.head, entry.head.fence, entry.kind, entry.payload).also { check(it == entry.head) }
     }
 
+    private fun serveExtRpc(
+        client: SocketChannel,
+        caller: String,
+    ) {
+        val ownerName = Files.getOwner(location.path, NOFOLLOW_LINKS).name
+        require(caller == servingUser || caller == ownerName)
+        val len = client.receive(Int.SIZE_BYTES).int
+        require(len in 1..WitnessFrames.MAX_FRAME)
+        val body = client.receive(len).array()
+        require(client.read(ByteBuffer.allocate(1)) == -1)
+        val req = WitnessCoordinates.document(body)
+        val op = requireNotNull(req["op"] as? String)
+        val response =
+            try {
+                if (op != "probe") require(caller == servingUser)
+                custody.verifyServingPermissions(servingUser)
+                dispatchExtRpc(op, req)
+            } catch (refused: WitnessRefusedException) {
+                mapOf("status" to "refused", "message" to (refused.message ?: "refused"))
+            } catch (unavail: WitnessUnavailableException) {
+                mapOf("status" to "unavailable", "message" to (unavail.message ?: "unavailable"))
+            } catch (_: Exception) {
+                mapOf("status" to "unavailable", "message" to "error")
+            }
+        val replyBytes = WitnessCoordinates.encode(response)
+        client.send(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(replyBytes.size).flip())
+        client.send(ByteBuffer.wrap(replyBytes))
+    }
+
+    private fun dispatchExtRpc(
+        op: String,
+        req: Map<String, Any?>,
+    ): Map<String, Any?> = DirectoryExtRpcDispatch.handle(custody, op, req)
+
     override fun close() {
         server.close()
-        Files.delete(socket.path)
+        Files.deleteIfExists(socket.path)
+    }
+}
+
+private const val EXT_MAGIC = -0x44504532
+
+@Suppress("TooGenericExceptionCaught") // Socket/channel/decode failures all surface as L5 UNAVAILABLE.
+internal fun exchangeExtRpc(
+    dir: Path,
+    request: Map<String, Any?>,
+): Map<String, Any?> {
+    val payload = WitnessCoordinates.encode(request)
+    val replyBytes =
+        try {
+            sendExtFrame(dir, payload)
+        } catch (failure: Exception) {
+            throw WitnessUnavailableException("Directory witness RPC failed", failure)
+        }
+    return decodeExtReply(replyBytes)
+}
+
+private fun sendExtFrame(
+    dir: Path,
+    payload: ByteArray,
+): ByteArray {
+    var result = ByteArray(0)
+    SocketChannel.open(UNIX).use { channel ->
+        bounded(channel) {
+            channel.connect(address(dir))
+            channel.send(
+                ByteBuffer
+                    .allocate(Int.SIZE_BYTES * 2)
+                    .putInt(EXT_MAGIC)
+                    .putInt(payload.size)
+                    .flip(),
+            )
+            channel.send(ByteBuffer.wrap(payload))
+            channel.shutdownOutput()
+            val replyLen = channel.receive(Int.SIZE_BYTES).int
+            require(replyLen in 1..WitnessFrames.MAX_FRAME)
+            result = channel.receive(replyLen).array()
+            require(channel.read(ByteBuffer.allocate(1)) == -1)
+        }
+    }
+    return result
+}
+
+private fun decodeExtReply(replyBytes: ByteArray): Map<String, Any?> {
+    val reply = WitnessCoordinates.document(replyBytes)
+    return when (reply["status"]) {
+        "ok" -> reply
+        "refused" -> throw WitnessRefusedException(reply["message"] as? String ?: "refused")
+        else -> throw WitnessUnavailableException(reply["message"] as? String ?: "unavailable")
     }
 }
 
