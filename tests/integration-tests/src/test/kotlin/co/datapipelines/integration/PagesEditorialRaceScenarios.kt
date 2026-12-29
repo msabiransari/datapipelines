@@ -640,6 +640,16 @@ internal object PagesEditorialRaceScenarios {
     }
 }
 
+internal data class EditorialRowCounts(val records: Int, val revisions: Int, val createReceipts: Int)
+
+internal fun editorialRowCounts(store: ProvisionedContentStore): EditorialRowCounts {
+    fun count(table: String): Int {
+        val relation = ContentStoreContract.qualified(store.schema, table)
+        return checkNotNull(EditorialMetaDb.adminJdbc.queryForObject("SELECT count(*) FROM $relation", Int::class.java))
+    }
+    return EditorialRowCounts(count("content_records"), count("content_record_revisions"), count("content_create_requests"))
+}
+
 /** Observe both contenders after preflight and capture the actual reservations acquired under the single-head protocol. */
 internal class EditorialRaceReservations(
     onPinned: () -> Unit = {},

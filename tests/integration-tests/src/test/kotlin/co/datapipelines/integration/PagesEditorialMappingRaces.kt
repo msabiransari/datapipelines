@@ -85,6 +85,7 @@ internal object PagesEditorialMappingRaces {
                 RecordCommand.Create("slug-race", faqV1, mapOf("question" to "SR2", "answer" to "SR2"), "k-sr2"),
             )
         val drafts = listOf(r1, r2).associate { it.id to peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", it.id) }
+        val rowsBeforePublish = editorialRowCounts(store)
         val beforeSlug = checkNotNull(c.prefix().markers).metadata.committedSequence
         val race = EditorialRaceReservations()
         val op1 = UUID.randomUUID()
@@ -156,12 +157,15 @@ internal object PagesEditorialMappingRaces {
             }
             verifySettledOperation(c, peerB, store, race.reservations.getValue(winOp), OperationOutcome.COMMITTED)
             verifySettledOperation(c, peerB, store, race.reservations.getValue(loseOp), OperationOutcome.CANCELLED)
-            peerB.editorial
-                .getOperator(author, c.workspaceId, siteId, "faq", winId)
-                .published
-                .shouldNotBeNull()
-                .slug shouldBe "slug-race"
+            val winner = peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", winId)
+            val priorWinner = drafts.getValue(winId)
+            winner.published.shouldNotBeNull().slug shouldBe "slug-race"
+            winner.createdAt shouldBe priorWinner.createdAt
+            winner.createdBy shouldBe priorWinner.createdBy
+            (winner.updatedAt > priorWinner.updatedAt) shouldBe true
+            winner.updatedBy shouldBe author.userId.toString()
             peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", loseId) shouldBe drafts.getValue(loseId)
+            editorialRowCounts(store) shouldBe rowsBeforePublish
         } finally {
             pool.shutdownNow()
         }
@@ -178,6 +182,7 @@ internal object PagesEditorialMappingRaces {
         faqV1: RecordShapePin,
         incompat: RecordShapePin,
     ) {
+        val rowsBeforeCreate = editorialRowCounts(store)
         val initial = checkNotNull(c.prefix().markers).metadata.committedSequence
         val reservations = mutableListOf<WorkspaceReservation>()
         val capture =
@@ -208,6 +213,12 @@ internal object PagesEditorialMappingRaces {
         verifySettledOperation(c, peerB, store, reservations[1], OperationOutcome.CANCELLED)
         peerB.editorial.getOperator(author, c.workspaceId, siteId, "faq", rec.id) shouldBe persisted
         peerB.editorial.listOperator(author, c.workspaceId, siteId, "faq").items shouldHaveSize 1
+
+        editorialRowCounts(store) shouldBe EditorialRowCounts(
+            rowsBeforeCreate.records + 1,
+            rowsBeforeCreate.revisions + 1,
+            rowsBeforeCreate.createReceipts + 1,
+        )
 
         val prePinOp = UUID.randomUUID()
         val stalePinCmd = RecordCommand.Create("stale", incompat, mapOf("question" to "Q", "required_extra" to "X"), "k-sp")

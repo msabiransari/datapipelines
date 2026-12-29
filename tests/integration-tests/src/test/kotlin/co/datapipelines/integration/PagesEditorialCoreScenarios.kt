@@ -742,6 +742,7 @@ internal object PagesEditorialCoreScenarios {
             }
         val op1 = UUID.randomUUID()
         val op2 = UUID.randomUUID()
+        val beforeRows = editorialRowCounts(store)
         val beforeSequence = checkNotNull(c.prefix().markers).metadata.committedSequence
         val pool = Executors.newFixedThreadPool(2)
         try {
@@ -790,10 +791,8 @@ internal object PagesEditorialCoreScenarios {
             val (winner, loser) = if (replaced) op1 to op2 else op2 to op1
             verifySettledOperation(c, peerB, store, race.reservations.getValue(winner), OperationOutcome.COMMITTED)
             verifySettledOperation(c, peerB, store, race.reservations.getValue(loser), OperationOutcome.CANCELLED)
-            peerB.editorial
-                .listOperator(author, c.workspaceId, siteId, "faq")
-                .items
-                .count { it.id == recordId } shouldBe 1
+            val newRevisions = if (replaced) 1 else 0
+            editorialRowCounts(store) shouldBe beforeRows.copy(revisions = beforeRows.revisions + newRevisions)
             persisted.editRevision shouldBe 2L
             persisted.working.revision shouldBe if (replaced) 2L else 1L
             persisted.working.slug shouldBe if (replaced) "free-race-slug-v2" else "free-race-slug"
@@ -823,6 +822,7 @@ internal object PagesEditorialCoreScenarios {
         faqPin: RecordShapePin,
     ) {
         // Concurrent same-key Create race: 1 record, 1 create receipt, both callers get same {id, editRevision=1}.
+        val beforeRows = editorialRowCounts(store)
         val pool = Executors.newFixedThreadPool(2)
         try {
             val start = CountDownLatch(1)
@@ -873,6 +873,11 @@ internal object PagesEditorialCoreScenarios {
                 Int::class.java,
                 rA.id,
             ) shouldBe 1
+            editorialRowCounts(store) shouldBe EditorialRowCounts(
+                beforeRows.records + 1,
+                beforeRows.revisions + 1,
+                beforeRows.createReceipts + 1,
+            )
             val ordered = race.reservations.values.sortedBy { it.target.metadata.committedSequence }
             checkNotNull(c.prefix().markers).metadata.committedSequence shouldBe beforeSequence + ordered.size
             ordered
