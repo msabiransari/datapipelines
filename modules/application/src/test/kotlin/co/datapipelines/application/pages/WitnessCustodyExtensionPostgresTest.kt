@@ -189,16 +189,19 @@ class WitnessCustodyExtensionPostgresTest {
             fx.custodyWriter.recordReport(reportRequest(h1.deployment, UUID.randomUUID(), ws1, h1, manifestDigest = "c".repeat(64)))
         }
 
-        // Test 4a: incomplete reconstruction barrier (complete=false) refuses R1 until complete=true (Plant 4b).
+        // Test 4a: incomplete reconstruction barrier (complete=false) refuses R1 on a fresh settled-held ws3 until complete=true (Plant 4b).
+        val ws3 = UUID.randomUUID()
+        val scope3 = ContinuityScope(fx.identity.installation, ws3)
+        val h3 = fx.custodyAuthority.close(fx.custodyAuthority.join(fx.custodyAuthority.observe(scope3)))
         val j2 = fx.runtimeAuthority.join(fx.runtimeAuthority.observe(scope2))
         val m2 = checkNotNull(j2.markers).metadata
         fx.runtimeAuthority.reserve(j2, UUID.randomUUID(), ParticipantMarkers(m2.copy(committedSequence = 1, epoch = 1), null))
         var checkedIncomplete = false
         val reconHead =
             fx.reconstruction.rebuild(fx.custodyAuthority.observe(scope1).deployment, 2L, "operator") {
-                val hIncomplete = fx.custodyAuthority.observe(scope1)
+                val hIncomplete = fx.custodyAuthority.observe(scope3)
                 shouldThrow<WitnessRefusedException> {
-                    fx.custodyWriter.recordReport(reportRequest(hIncomplete.deployment, UUID.randomUUID(), ws1, hIncomplete))
+                    fx.custodyWriter.recordReport(reportRequest(hIncomplete.deployment, UUID.randomUUID(), ws3, h3))
                 }
                 checkedIncomplete = true
             }
@@ -481,6 +484,7 @@ class WitnessCustodyExtensionPostgresTest {
         val missingAttr = copyDir(capReleased, tempDir.resolve("cap-missing-attr"))
         Files.delete(missingAttr.resolve("custody-v1/pending/$eid.json"))
         Files.delete(missingAttr.resolve("custody-v1/consumed/$eid.json"))
+        Files.walk(missingAttr.resolve("custody-v1/steps")).sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
         rehashCaptureExtension(missingAttr)
         shouldThrow<IllegalStateException> { DirectoryCustodyClosure.verifyCapture(missingAttr, fx.identity) }
 
