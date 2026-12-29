@@ -1570,7 +1570,11 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 
 **Capacity reservations.** Every operator command and the WAL custodian charge their connections before they open one.
 - Provision one reservation per physical PostgreSQL primary: `dp-pages-permit-helper provision-reservation --system-identifier <id> --generation <n> --usable-connections <n> --usable-wal-senders <n> --runtime-allowance <n> --cli-allowance <n> --allowed-aliases <host:port>[,<host:port>...]`. List every `host:port` in lower case under which a profile reaches that primary. A name that no reservation lists is refused.
-- The control state is a protected directory (`DP_PAGES_PERMIT_CONTROL_DIR`) or an S3 prefix (`DP_PAGES_PERMIT_S3_ENDPOINT`, `_BUCKET`, `_PREFIX`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`). Set the same location for the operator commands and the helper. The S3 credential needs `ListBucket` on the bucket besides reading and writing objects; without it a command cannot see earlier charges and refuses.
+- The control state is a protected directory (`DP_PAGES_PERMIT_CONTROL_DIR`) or an S3 prefix (`DP_PAGES_PERMIT_S3_ENDPOINT`, `_BUCKET`, `_PREFIX`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`). Only dp-pages-permit-helper opens this store. Give migrate and backup only DP_PAGES_PERMIT_SOCKET for grants. Keep the directory and S3 writer credentials private to the helper.
+  Run `serve-receiver --socket <absolute-path> --allowed-user <operator>` with a private socket directory. The helper checks the
+  peer identity on every connection. Configure a drain probe for each primary to retain the charge until the last tagged session
+  exits. A WAL slot poll uses one temporary CLI connection while the sender runs. With both CLI slots occupied the custodian
+  continues archiving and defers the poll once attached. Reserve the independent drain allowance for session checks.
 - A command that was killed keeps its charge, because nothing proved that its sessions ended. Confirm on the primary that `pg_stat_activity` has no session with the `application_name` `dp-pages-cli-<operation-id>`. Then read the charge with `dp-pages-permit-helper read-reservation --system-identifier <id>` and return it with `dp-pages-permit-helper release --system-identifier <id> --grant-id <uuid>`.
 
 **WAL custodian.** It holds one physical replication slot per primary, receives WAL into a spool and deletes a segment only after the archive returned the same bytes. Start it before the first `backup`: a base without archived WAL behind it cannot be continued.
@@ -1584,14 +1588,17 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 
 **Backup.** `DP_PAGES_STORE_JOB_TIMEOUT_SECONDS=<seconds> dp-pages-store backup --workspace <uuid> --manifest <file>` takes a physical base of every primary the workspace uses. Add `--previous <file>` to continue an earlier manifest with archived WAL alone.
 - The signed manifest pins every object by version and digest. Store it with the backups. If the command's reply was lost or the command was interrupted, repeat it unchanged: it returns a completed capture, or finishes the interrupted one while the workspace has not changed since.
-- Take a new base after a workspace attaches a content store. A continuation covers only participants that its previous manifest covers.
+- A continuation takes a verified physical base for each newly attached participant, including one detached in the interval.
+  Participants present in the previous manifest continue from their signed end LSN. On a shared source, reserve one streamed base
+  before contact and capture the joining base before sealing the continuing WAL. Restore each source from its earliest base and
+  replay subsequent WAL. Publication requires the same witness head and participant proofs after all captures finish.
 - If the workspace did change after an interruption, the repeat answers `page.recovery_hold`. Take a fresh base under another `--manifest` path. A second continuation of the same previous manifest under another path is refused.
 - The metadata operator login and each content target's `reader_secret_ref` read markers and receipts. Each `replication_secret_ref` names a login with `REPLICATION`, `pg_monitor`, `EXECUTE` on `pg_catalog.pg_switch_wal()` and the right to connect to its database.
 - `pg_basebackup` and `pg_receivewal` inherit `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY` and `PGCHANNELBINDING` from their caller. Set `PGSSLMODE=verify-full` and `PGSSLROOTCERT` for primaries that serve TLS. The SQL sessions of the operator commands and of the drain probe do not read these variables: keep them on a network you trust.
 
 **Restore and recovery evidence.**
 1. Place the hold: `dp-pages-store hold --workspace <uuid>` ([above](#before-placing-a-pages-recovery-hold)).
-2. For each primary in the first manifest of the chain, unpack `base.tar`, check it with `pg_verifybackup -n` and the archived `backup_manifest`, and recover with a `restore_command` that reads the archived WAL up to the last manifest's `end_lsn`. Verify every object against the digest in the manifest.
+2. For each primary anywhere in the chain, locate the first manifest carrying its base and unpack `base.tar`, check it with `pg_verifybackup -n` and the archived `backup_manifest`, and recover with a `restore_command` that reads the archived WAL up to the last manifest's `end_lsn`. Verify every object against the digest in the manifest.
 3. Point the metadata and content targets of the profile at the restored primaries, and keep the old ones fenced.
 4. Run `DP_PAGES_STORE_JOB_TIMEOUT_SECONDS=<seconds> dp-pages-store recovery-evidence --workspace <uuid> --manifest <last file>`. `--binding <uuid>` may be repeated to name the expected bindings; the set must then be exact. The command verifies the manifest chain against the witness and compares the restored markers, receipts, pins and records with the signed state. Any difference is `page.recovery_hold` and records nothing.
 5. Release the workspace through authenticated site reconciliation with the evidence id that the command printed.

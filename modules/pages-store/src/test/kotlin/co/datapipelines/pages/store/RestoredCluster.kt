@@ -25,7 +25,8 @@ internal class RestoredCluster(
 
     init {
         val objects = chain.flatMap { link -> link.participants.filter { it.systemIdentifier == systemIdentifier }.flatMap { it.objects } }
-        val wanted = objects.distinct().filter { it.key.endsWith("/${CapturedBase.TAR}") || it.key.startsWith("wal/") }
+        val base = objects.first { it.key.endsWith("/${CapturedBase.TAR}") }
+        val wanted = listOf(base) + objects.distinct().filter { it.key.startsWith("wal/") }
         val deadline = OperationDeadline(READ_LIMIT)
         Files.createDirectories(directory.resolve("wal"))
         wanted.forEach { reference ->

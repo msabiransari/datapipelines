@@ -50,7 +50,7 @@ internal class ManifestChain private constructor(
                 manifests.addFirst(trust.verify(bytes, workspace).also { requirePublished(it, archive, deadline) })
             }
             val links = link(manifests, ledger)
-            links.forEachIndexed { index, link -> ArchivedLink(link, links.getOrNull(index - 1), archive, deadline).verify() }
+            links.forEachIndexed { index, link -> ArchivedLink(link, links.take(index), archive, deadline).verify() }
             return ManifestChain(links)
         }
 
@@ -90,7 +90,7 @@ internal class ManifestChain private constructor(
 /** Checks one link's objects against the archive: exact bytes, exact versions, and exactly the WAL its positions claim. */
 private class ArchivedLink(
     private val link: ManifestLink,
-    private val previous: ManifestLink?,
+    private val ancestors: List<ManifestLink>,
     private val archive: ArchiveStore,
     private val deadline: OperationDeadline,
 ) {
@@ -103,7 +103,13 @@ private class ArchivedLink(
             requireHistory(states.size == 1)
             val physical = part.objects - states.toSet()
             part.objects.forEach(::readBack)
-            if (previous == null) base(part, physical) else continuation(part, physical, previous.participant(span))
+            val prior = ancestors.lastOrNull()?.participant(span)
+            if (prior == null) {
+                requireHistory(ancestors.isEmpty() || (span.binding != null && ancestors.none { it.participant(span) != null }))
+                base(part, physical)
+            } else {
+                continuation(part, physical, prior)
+            }
         }
 
     private fun readBack(reference: ManifestObjectRef): StoredArchiveObject =

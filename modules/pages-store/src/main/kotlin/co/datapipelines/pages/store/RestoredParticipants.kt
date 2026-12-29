@@ -39,7 +39,8 @@ internal class RestoredParticipants(
                 requireHistory(reader.systemIdentifier() == signed.systemIdentifier)
                 val expected = ParticipantSpan(span.store, held, span.settled)
                 requireHistory(ParticipantProof.stands(reader, expected))
-                chain.links.forEach { link -> receipts(reader, link, span, last = link === chain.terminal) }
+                val first = chain.links.first { it.participant(span) != null }
+                chain.links.forEach { link -> receipts(reader, link, span, last = link === chain.terminal, first = link === first) }
                 val state = signed.objects.single { it.key.endsWith(span.stateObject) }
                 requireHistory(SignedManifest.sha256Hex(reader.state()) == state.sha256)
             }
@@ -51,9 +52,10 @@ internal class RestoredParticipants(
         link: ManifestLink,
         span: ParticipantSpan,
         last: Boolean,
+        first: Boolean,
     ) {
-        val covered = link.spans.single { it.role == span.role && it.binding == span.binding }
-        val actual = reader.receipts(covered.settled, link.after, if (last) null else link.through)
+        val covered = link.spans.singleOrNull { it.role == span.role && it.binding == span.binding } ?: return
+        val actual = reader.receipts(covered.settled, if (first) 0L else link.after, if (last) null else link.through)
         requireHistory(actual == checkNotNull(link.participant(covered)).receipts)
     }
 

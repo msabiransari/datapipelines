@@ -20,6 +20,7 @@ internal class RecoveryRig(
     val rig = PagesStoreRig(backend, root)
     val workspace = WitnessedWorkspace(rig)
     val archive: ArchiveStore
+    val localCapture = backend == MatrixWitnessBackend.DIRECTORY && kind == RecoveryArchive.DIRECTORY
     val custodian: CustodianProcess
     private val tools = ContainerTools(rig.fx.root)
     private val bucket = "recovery-${rig.fx.installation}"
@@ -64,11 +65,11 @@ internal class RecoveryRig(
     }
 
     /** The receiver of the metadata primary, as one more start of the custodian would build it. */
-    fun receiver(): WalReceiver {
+    fun receiver(barrier: () -> Unit = {}): WalReceiver {
         val metadata = profile.metadata
         val reference = checkNotNull(metadata.replication)
         val login = MountedCredentials(rig.fx.secretsDir).login(CredentialPurpose.REPLICATION, reference, ::DatabaseLogin)
-        return WalReceiver(PhysicalSource(rig.metadataSource, metadata.database, login), custodian.slot, UUID.randomUUID(), custodian.spool)
+        return WalReceiver(PhysicalSource(rig.metadataSource, metadata.database, login), custodian.slot, UUID.randomUUID(), custodian.spool, Path.of(rig.fx.environment.getValue("DP_PAGES_PERMIT_SOCKET")), barrier)
     }
 
     fun bind() {
@@ -84,6 +85,26 @@ internal class RecoveryRig(
             .resolve("$name.jws")
 
     fun payload(name: String): BackupManifestPayload = ManifestTrust(profile).open(manifest(name), rig.workspace).payload
+
+    fun raceCapture(name: String, previous: String?, edit: () -> Unit) {
+        val mounts = MountedCredentials(rig.fx.secretsDir)
+        val authority = EnrollmentAuthority.verified(mounts.operator(profile.operator), profile)
+        val backend = DeploymentWitness.connect(profile, authority.pins, mounts)
+        val command = BackupCommand(profile, mounts, backend, rig.fx.environment, edit)
+        val args = listOf("backup", "--workspace", rig.workspace.toString(), "--manifest", manifest(name).toString())
+        val chain = previous?.let { listOf("--previous", manifest(it).toString()) }.orEmpty()
+        val record = rig.record
+        val refusal = org.junit.jupiter.api.assertThrows<StoreRefusal> {
+            SuccessorDispatch(mounts) { action, logins ->
+                command.execute(action as StoreAction.Backup, record, logins)
+            }.dispatch((args + chain).toTypedArray(), profile, record.bindings.keys.toSet())
+        }
+        check(refusal.envelope() == """{"code":"page.recovery_hold"}""") { refusal.envelope() }
+        check(Files.notExists(manifest(name)))
+        val deadline = OperationDeadline(java.time.Duration.ofSeconds(10))
+        val digest = previous?.let { ManifestTrust(profile).open(manifest(it), rig.workspace).jwsSha256 }
+        check(archive.published(rig.workspace, manifest(name).toString(), digest, deadline) == null)
+    }
 
     fun backup(
         name: String,
@@ -109,9 +130,7 @@ internal class RecoveryRig(
         custodian.stop()
         val chain = names.map(::payload)
         val sources =
-            chain
-                .first()
-                .participants
+            chain.flatMap { it.participants }
                 .map { it.systemIdentifier }
                 .toSet()
         listOf(rig.metadataSource to rig.metadataEndpoint, rig.contentSource to rig.contentEndpoint).forEach { (source, endpoint) ->

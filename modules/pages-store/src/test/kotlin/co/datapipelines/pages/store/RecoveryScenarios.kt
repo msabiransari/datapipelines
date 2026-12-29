@@ -19,10 +19,11 @@ internal class RecoveryScenarios(
     fun boundHistory() {
         recovery.enroll()
         workspace.open()
+        succeed(recovery.backup("metadata"))
         recovery.bind()
         workspace.publish()
-        val base = succeed(recovery.backup("base"))
-        succeed(recovery.backup("base")) shouldBe base
+        val base = succeed(recovery.backup("base", previous = "metadata"))
+        succeed(recovery.backup("base", previous = "metadata")) shouldBe base
         workspace.publish()
         succeed(recovery.backup("written", previous = "base"))
         succeed(recovery.backup("quiet", previous = "written"))
@@ -31,9 +32,11 @@ internal class RecoveryScenarios(
         val source = recovery.rows()
         source.getValue("content_record_revisions").size shouldBe 2
         succeed(recovery.hold())
-        recovery.restore("base", "written", "quiet")
+        recovery.restore("metadata", "base", "written", "quiet")
         recovery.rows() shouldBe source
 
+        revisionOnly("quiet", 2, 1)
+        revisionOnly("quiet", 2, 3)
         refusesEveryOtherStory()
         val omitted = succeed(recovery.evidence("quiet"))
         recovery.reports() shouldBe 1
@@ -47,8 +50,10 @@ internal class RecoveryScenarios(
         recovery.enroll()
         workspace.open()
         recovery.bind()
+        if (recovery.localCapture) recovery.raceCapture("stale-base", null, workspace::publish)
         workspace.publish()
         succeed(recovery.backup("base"))
+        if (recovery.localCapture) recovery.raceCapture("stale-continuation", "base", workspace::publish)
         workspace.detach()
         succeed(recovery.backup("detached", previous = "base"))
         val source = recovery.rows(bound = false)
@@ -76,13 +81,25 @@ internal class RecoveryScenarios(
         recovery.restore("base")
         recovery.rows(bound = false) shouldBe source
 
+        revisionOnly("base", 1, 2)
         refused(recovery.evidence("base", listOf(rig.binding)))
         succeed(recovery.evidence("base"))
         recovery.reports() shouldBe 1
     }
 
+    private fun revisionOnly(name: String, expected: Int, changed: Int) {
+        val sql = "UPDATE public.sites SET revision = %d WHERE id = '${workspace.design.site}' AND revision = %d"
+        update(recovery::metadata, sql.format(changed, expected))
+        refused(recovery.evidence(name))
+        recovery.reports() shouldBe 0
+        update(recovery::metadata, sql.format(expected, changed))
+    }
+
     private fun requireCoverage() {
         val (base, written, quiet) = listOf("base", "written", "quiet").map(recovery::payload)
+        val initial = recovery.payload("metadata").participants.single()
+        base.participants.single { it.role == "metadata" }.startLsn shouldBe initial.endLsn
+        base.participants.single { it.role == "content" }.objects.any { it.key.endsWith("/${CapturedBase.TAR}") } shouldBe true
         base.participants.map { it.role } shouldBe listOf("content", "metadata")
         listOf(base, written).flatMap { it.participants }.forEach { part ->
             Lsn.parse(part.endLsn) shouldBeGreaterThan Lsn.parse(part.startLsn)
