@@ -469,7 +469,7 @@ class EditorialRecordService(
         deadlineNanos: Long,
     ): MutationPrep {
         val prep =
-            localBounded(deadlineNanos) { db ->
+            settlement.localBounded(deadlineNanos) { db ->
                 val site =
                     meta.readSite(db, actor.workspaceId, actor.siteId)
                         ?: throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
