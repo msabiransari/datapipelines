@@ -1456,12 +1456,14 @@ class EditorialApplicationPostgresTest {
                 ),
         )
         try {
-            shouldThrow<DatapipelinesException> {
+            val failure = shouldThrow<DatapipelinesException> {
                 delayedPublish(draft.id) {
                     env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
                 }
-            }.code shouldBe
-                EditorialSessionAuthority.AUTH_MFA_REQUIRED
+            }
+            io.kotest.assertions.withClue(failure.stackTraceToString()) {
+                failure.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
+            }
         } finally {
             env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", author.userId)
         }
