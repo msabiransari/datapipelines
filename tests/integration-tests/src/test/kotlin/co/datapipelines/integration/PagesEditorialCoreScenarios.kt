@@ -779,7 +779,9 @@ internal object PagesEditorialCoreScenarios {
                 }
             start.countDown()
             val results = listOf(f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS))
-            results.count { it.isSuccess } shouldBe 1
+            io.kotest.assertions.withClue(results.mapNotNull { it.exceptionOrNull()?.stackTraceToString() }) {
+                results.count { it.isSuccess } shouldBe 1
+            }
             val failure = results.single { it.isFailure }.exceptionOrNull() as DatapipelinesException
             failure.code shouldBe PagesErrorCodes.CONTENT_CONFLICT
             failure.message.orEmpty() shouldContain "expected_revision"

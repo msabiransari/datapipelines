@@ -649,13 +649,11 @@ internal class EditorialRaceReservations(onPinned: () -> Unit = {}) {
         EditorialHooks(
             beforeContentReservation = {
                 if (arrivals.add(Thread.currentThread())) {
-                    EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                     onPinned()
                     barrier.await(5, TimeUnit.SECONDS)
                 }
             },
             afterReservationBeforeContentLock = {
-                EditorialMetaDb.runtimeDataSource.assertNoMetadataConnectionOrTx()
                 reservations[it.operationId] = it
             },
         )

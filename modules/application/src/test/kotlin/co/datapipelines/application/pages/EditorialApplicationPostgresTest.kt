@@ -505,7 +505,7 @@ class EditorialApplicationPostgresTest {
     private fun mappingSiteState(env: EnrolledPeerRig, siteId: UUID): List<String?> =
         listOf(
             "SELECT revision::text FROM sites WHERE id = ?",
-            "SELECT jsonb_agg(to_jsonb(m) ORDER BY m.record_type)::text FROM site_editor_shapes m WHERE m.site_id = ?",
+            "SELECT jsonb_agg(to_jsonb(m) ORDER BY m.editor_type)::text FROM site_editor_shapes m WHERE m.site_id = ?",
             "SELECT jsonb_agg(to_jsonb(g) ORDER BY g.grant_id)::text FROM site_exposure_grants g WHERE g.site_id = ?",
         ).map { env.owner.queryForObject(it, String::class.java, siteId) }
 
