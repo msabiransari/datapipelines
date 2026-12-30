@@ -24,6 +24,7 @@ import co.datapipelines.pages.witness.DirectoryWitness
 import co.datapipelines.pages.witness.EnrollmentPhase
 import co.datapipelines.pages.witness.EnrollmentRecord
 import co.datapipelines.pages.witness.RegistryCustodian
+import co.datapipelines.pages.witness.RegistryPin
 import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
@@ -116,9 +117,9 @@ internal object PagesHostDispatchBudgetSeeding {
         installationId: UUID,
         witnessId: UUID,
         location: WitnessLocation.Directory,
-        virgin: EnrollmentRecord,
-        active: EnrollmentRecord,
-        withStore: EnrollmentRecord,
+        virgin: RegistryPin,
+        active: RegistryPin,
+        withStore: RegistryPin,
     ) {
         val attempt =
             mapOf(

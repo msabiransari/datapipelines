@@ -6,21 +6,15 @@ import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PreviewSnapshot
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.UUID
 
 /**
- * Real PostgreSQL + real content-store + real [PagesDeliveryService] shared budget, lookahead,
- * fragment isolation, and monotonic deadline cancellation tests (`1353-r4.1`).
+ * Shared projected-byte budget, lookahead, fragment isolation, and monotonic deadline cancellation
+ * assertions for [PagesDeliveryServicePostgresTest] (`1353-r4.1`).
  */
-class PagesDeliveryBudgetPostgresTest {
-    @TempDir
-    lateinit var root: Path
-
-    @Test
-    fun `two record bindings share cumulative projected-byte budget including lookahead, optional overflow, and fragment isolation`() {
+internal object PagesDeliveryBudgetAssertions {
+    fun verifyTwoRecordBudgetAndFragmentIsolation(root: Path) {
         PagesDeliveryBudgetRig(root.resolve("r41-two-rec")).use { rig ->
             rig.seedPublishedRecord("alpha", "a-1", "AlphaOneValue123456")
             rig.seedPublishedRecord("beta", "b-1", "BetaOneValue1234567")
@@ -36,8 +30,7 @@ class PagesDeliveryBudgetPostgresTest {
         }
     }
 
-    @Test
-    fun `mixed pipeline and record bindings share cumulative projected-byte budget in both orders`() {
+    fun verifyMixedPipelineAndRecordBudget(root: Path) {
         PagesDeliveryBudgetRig(root.resolve("r41-mixed")).use { rig ->
             rig.seedPublishedRecord("gamma", "g-1", "RecordGammaValue123")
             val recBytes = rig.canonicalRowBytes("RecordGammaValue123")
@@ -54,8 +47,7 @@ class PagesDeliveryBudgetPostgresTest {
         }
     }
 
-    @Test
-    fun `first-read deadline expiry cancels active Postgres query and prevents subsequent binding starts with 503 and clean recovery`() {
+    fun verifyDeadlineCancellationAndRecovery(root: Path) {
         PagesDeliveryBudgetRig(root.resolve("r41-deadline")).use { rig ->
             rig.seedPublishedRecord("slowrec", "s-1", "SlowRecordTitle")
             rig.pipelineRowsByBinding["a_pipe"] = listOf(mapOf("title" to PagesValue.Text("PipeOkTitle")))

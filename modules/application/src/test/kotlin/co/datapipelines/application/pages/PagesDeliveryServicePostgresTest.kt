@@ -715,6 +715,21 @@ class PagesDeliveryServicePostgresTest {
         out["articles"] shouldBe co.datapipelines.pages.BindingValues.Unavailable
     }
 
+    @Test
+    fun `two record bindings share cumulative projected-byte budget including lookahead, optional overflow, and fragment isolation`() {
+        PagesDeliveryBudgetAssertions.verifyTwoRecordBudgetAndFragmentIsolation(root)
+    }
+
+    @Test
+    fun `mixed pipeline and record bindings share cumulative projected-byte budget in both orders`() {
+        PagesDeliveryBudgetAssertions.verifyMixedPipelineAndRecordBudget(root)
+    }
+
+    @Test
+    fun `first-read deadline expiry cancels active Postgres query and prevents subsequent binding starts with 503 and clean recovery`() {
+        PagesDeliveryBudgetAssertions.verifyDeadlineCancellationAndRecovery(root)
+    }
+
     private fun sampleRecordBinding(shapeName: String): co.datapipelines.pages.RecordBindingDescriptor =
         co.datapipelines.pages.RecordBindingDescriptor(
             id = "articles",
