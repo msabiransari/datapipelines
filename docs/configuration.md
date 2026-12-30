@@ -878,6 +878,17 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
 | `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
 | `datapipelines.pages.connection-limit` | `24` | Maximum sum of content-store pool maxima across active and draining generations on one server instance. Range 1 through 24 inclusive. Environment `DATAPIPELINES_PAGES_CONNECTION_LIMIT`. |
+| `datapipelines.pages.max-source-bytes` | `2097152` | Raw source JSON bytes per binding read before projection. Range 1 through 2097152 inclusive. Environment `DATAPIPELINES_PAGES_MAX_SOURCE_BYTES`. |
+| `datapipelines.pages.parallel-bindings` | `2` | Maximum concurrent source bindings executed for one live page read. Range 1 through 2 inclusive. Environment `DATAPIPELINES_PAGES_PARALLEL_BINDINGS`. |
+| `datapipelines.pages.client-reads-per-minute` | `60` | Fixed-window per-client customer read cap per minute. Range 1 through 60 inclusive. Environment `DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE`. |
+| `datapipelines.pages.site-reads-per-minute` | `600` | Fixed-window per-site customer read cap per minute. Range 1 through 600 inclusive. Environment `DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE`. |
+| `datapipelines.pages.site-concurrency` | `8` | Shared Redis concurrent live-read lease cap per site. Range 1 through 8 inclusive. Environment `DATAPIPELINES_PAGES_SITE_CONCURRENCY`. |
+| `datapipelines.pages.installation-concurrency` | `32` | Shared Redis concurrent live-read lease cap across the installation. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY`. |
+| `datapipelines.pages.sitemap-max-urls` | `10000` | Maximum URL entries emitted in one `sitemap.xml` response. Range 1 through 10000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_URLS`. |
+| `datapipelines.pages.sitemap-max-bytes` | `1048576` | Maximum UTF-8 bytes emitted in one `sitemap.xml` response. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES`. |
+| `datapipelines.pages.sitemap-deadline-ms` | `3000` | Monotonic deadline in milliseconds for one `sitemap.xml` generation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS`. |
+| `datapipelines.pages.preview-origin` | empty | Dedicated normalized external origin for live preview isolation (`https://...`, or loopback `http://` in development). Environment `DATAPIPELINES_PAGES_PREVIEW_ORIGIN`. |
+| `datapipelines.pages.ingress-listeners` | empty | Semicolon-separated ingress listener declarations (`name\|role\|bind\|port[\|peer1,peer2]`) for mixed routing. Environment `DATAPIPELINES_PAGES_INGRESS_LISTENERS`. |
 | `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
 | `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
 | `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
@@ -1329,6 +1340,17 @@ datapipelines:
     max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
     deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
     connection-limit: ${DATAPIPELINES_PAGES_CONNECTION_LIMIT:24}
+    max-source-bytes: ${DATAPIPELINES_PAGES_MAX_SOURCE_BYTES:2097152}
+    parallel-bindings: ${DATAPIPELINES_PAGES_PARALLEL_BINDINGS:2}
+    client-reads-per-minute: ${DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE:60}
+    site-reads-per-minute: ${DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE:600}
+    site-concurrency: ${DATAPIPELINES_PAGES_SITE_CONCURRENCY:8}
+    installation-concurrency: ${DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY:32}
+    sitemap-max-urls: ${DATAPIPELINES_PAGES_SITEMAP_MAX_URLS:10000}
+    sitemap-max-bytes: ${DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES:1048576}
+    sitemap-deadline-ms: ${DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS:3000}
+    preview-origin: ${DATAPIPELINES_PAGES_PREVIEW_ORIGIN:}
+    ingress-listeners: ${DATAPIPELINES_PAGES_INGRESS_LISTENERS:}
     installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
     witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
     enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
@@ -1558,7 +1580,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.15: logging format | `modules/app/src/main/kotlin/co/datapipelines/logging/ObservabilityLoggingFormatPostProcessor.kt` validates the format before logging starts and sets structured-logging properties | `modules/app/src/main/resources/logback-spring.xml` selects `modules/app/src/main/kotlin/co/datapipelines/logging/FormatSwitchingEncoder.kt`; JSON uses redaction/customization and disables the startup banner. |
 | §3.15: reserved tracing controls | `tracing.enabled` is declared in packaged YAML; `tracing.endpoint` has no packaged binding | No runtime consumer, OpenTelemetry SDK/exporter dependency or tracing bridge is present in the shipped source/dependency graph. These declarations do not enable telemetry export; [Observability §9.1](observability.md#91-configuration-keys) also records the deferred wiring. |
 | §3.37: `datapipelines.business.enabled` | `modules/auth/src/main/kotlin/co/datapipelines/auth/business/BusinessProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/app/src/main/kotlin/co/datapipelines/config/MetadataLoginGuard.kt` gates the isolated `business_auth` Flyway migration and disable/re-enable lifecycle; `BusinessMetadataConfiguration` (`modules/auth`) and `BusinessWebConfiguration` (`modules/web`) load Business beans only when enabled, and `DpAdminMain` refuses Business setup commands when disabled. |
-| §3.38: `datapipelines.pages` (all eleven settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt`, `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt`, and `modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesContentStorePools.kt` |
+| §3.38: `datapipelines.pages` (all twenty-two settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt`, `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt`, `modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesContentStorePools.kt`, and `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesHostDispatchConfiguration.kt` |
 
 ## 9. Keeping this reference current
 

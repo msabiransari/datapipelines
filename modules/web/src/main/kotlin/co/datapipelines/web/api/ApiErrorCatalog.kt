@@ -864,6 +864,8 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Page.REQUIREMENT_MISSING to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.INCOMPATIBLE to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.RECOVERY_HOLD to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.BUSY to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Page.BINDING_INVALID to HttpStatus.INTERNAL_SERVER_ERROR,
         PipelineErrorCodes.Page.UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
         PipelineErrorCodes.Page.RELEASE_BUSY to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,

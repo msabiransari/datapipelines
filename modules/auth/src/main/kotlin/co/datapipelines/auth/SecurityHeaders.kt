@@ -167,6 +167,7 @@ object SecurityHeaders {
     private const val UUID_PART = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     private val samplePath = Regex("/pages-admin/$UUID_PART/pages/$UUID_PART/sample")
     private const val SAMPLE_WRITER = "co.datapipelines.auth.sampleWriter"
+    private const val LIVE_PREVIEW_FORM_ORIGIN = "co.datapipelines.auth.livePreviewFormOrigin"
 
     fun markSample(
         request: HttpServletRequest,
@@ -176,6 +177,24 @@ object SecurityHeaders {
             request.setAttribute(SAMPLE_WRITER, writer)
         }
     }
+
+    /**
+     * Marks a verified mixed-mode live-preview form request with the configured preview origin so
+     * [cspWriters] widens `form-action` to `'self' <previewOrigin>` on that response alone (#1353).
+     * Auth validates only origin syntax; Web decides mixed enrollment and route eligibility.
+     */
+    fun markLivePreviewForm(
+        request: HttpServletRequest,
+        previewOrigin: String,
+    ) {
+        if (previewOrigin.startsWith("https://") || previewOrigin.startsWith("http://")) {
+            if (previewOrigin.none { it.isWhitespace() || it == ';' || it == ',' }) {
+                request.setAttribute(LIVE_PREVIEW_FORM_ORIGIN, previewOrigin)
+            }
+        }
+    }
+
+    fun livePreviewFormOrigin(request: HttpServletRequest): String? = request.getAttribute(LIVE_PREVIEW_FORM_ORIGIN) as? String
 
     fun isSample(request: HttpServletRequest): Boolean = request.getAttribute(SAMPLE_WRITER) is SampleStatusWriter
 
@@ -214,9 +233,17 @@ object SecurityHeaders {
 
     /** The CSP header writer, in the order [SecurityConfig] registers them. */
     fun cspWriters(): List<HeaderWriter> {
-        val shellPolicy = RequestMatcher { !isUnpolicedRoute(it) && !isSample(it) }
+        val shellPolicy = RequestMatcher { !isUnpolicedRoute(it) && !isSample(it) && livePreviewFormOrigin(it) == null }
+        val liveFormPolicy = RequestMatcher { !isUnpolicedRoute(it) && !isSample(it) && livePreviewFormOrigin(it) != null }
+        val liveFormWriter =
+            HeaderWriter { request, response ->
+                val origin = livePreviewFormOrigin(request) ?: return@HeaderWriter
+                val widened = CSP_POLICY.replace("form-action 'self'", "form-action 'self' $origin")
+                response.setHeader(CSP_HEADER, widened)
+            }
         return listOf(
             DelegatingRequestMatcherHeaderWriter(shellPolicy, StaticHeadersWriter(CSP_HEADER, CSP_POLICY)),
+            DelegatingRequestMatcherHeaderWriter(liveFormPolicy, liveFormWriter),
         )
     }
 }

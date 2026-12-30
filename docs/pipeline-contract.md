@@ -2046,6 +2046,8 @@ A workspace administrator's temporary capture of a published mutation's declared
 | `page.requirement_missing` | 409 | A displayed value requires a missing local setting. |
 | `page.incompatible` | 409 | The stored body or its exact pins are incompatible. |
 | `page.recovery_hold` | 409 | Recovery verification has put the deployment on hold. |
+| `page.busy` | 429 | Rate limit, concurrency lease, or source pool capacity is exhausted; caller may retry after `Retry-After: 1`. |
+| `page.binding_invalid` | 500 | A page binding produced invalid source or projected data that cannot be safely rendered. |
 | `page.unavailable` | 503 | A required provider or metadata check is unavailable. |
 | `page.release.busy` | 409 | The workspace writer exhausted its lock wait. |
 | `page.release.metadata_unavailable` | 503 | The release metadata could not be checked. |

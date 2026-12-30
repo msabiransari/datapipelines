@@ -513,9 +513,10 @@ class ApiErrorCatalogSpecDriftTest {
          * 560 → 561 with #1291: §13.13 gains `pipeline.promotion.receipt_conflict` (409).
          *
          * 562 → 585 with #1348: two writer and selection refusals plus 21 private design codes.
+         * 585 → 587 with #1353: §13.28 gains `page.busy` (429) and `page.binding_invalid` (500).
          * 561 → 562 with #820: §13.25 gains `lake.definition.unapplied_release` (HTTP `—`, NEVER_RETURNED_LIVE).
          */
-        const val SECTION_13_ROW_COUNT = 585
+        const val SECTION_13_ROW_COUNT = 587
 
         /**
          * §12's distinct validation codes.

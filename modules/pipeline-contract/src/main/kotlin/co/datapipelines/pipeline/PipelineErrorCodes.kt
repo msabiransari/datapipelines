@@ -1432,6 +1432,8 @@ object PipelineErrorCodes {
         const val REQUIREMENT_MISSING = "page.requirement_missing"
         const val INCOMPATIBLE = "page.incompatible"
         const val RECOVERY_HOLD = "page.recovery_hold"
+        const val BUSY = "page.busy"
+        const val BINDING_INVALID = "page.binding_invalid"
         const val UNAVAILABLE = "page.unavailable"
         const val RELEASE_BUSY = "page.release.busy"
         const val RELEASE_METADATA_UNAVAILABLE = "page.release.metadata_unavailable"

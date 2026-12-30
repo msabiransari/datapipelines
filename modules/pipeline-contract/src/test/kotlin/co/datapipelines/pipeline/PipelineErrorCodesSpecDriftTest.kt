@@ -197,6 +197,8 @@ class PipelineErrorCodesSpecDriftTest {
                 PipelineErrorCodes.Page.REQUIREMENT_MISSING,
                 PipelineErrorCodes.Page.INCOMPATIBLE,
                 PipelineErrorCodes.Page.RECOVERY_HOLD,
+                PipelineErrorCodes.Page.BUSY,
+                PipelineErrorCodes.Page.BINDING_INVALID,
                 PipelineErrorCodes.Page.UNAVAILABLE,
                 PipelineErrorCodes.Shape.INVALID_DESIGN,
                 PipelineErrorCodes.Shape.AUTHORING_DISABLED,
