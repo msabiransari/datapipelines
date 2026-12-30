@@ -347,25 +347,7 @@ class NodeRunner(
         // BEFORE render/source dispatch (design §4.1): a PIPELINE node carries neither a
         // template nor a source, so it never enters the SQL paths below.
         if (node.type == NodeType.PIPELINE) {
-            val unrecorded = ctx.unrecorded
-            if (unrecorded != null) {
-                val runner =
-                    unrecorded.subPipelineRunner ?: unrecordedSubPipelineRunner
-                        ?: throw UnrecordedExecutionException.BindingDefect(
-                            PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
-                            "Unrecorded pipeline composition is not wired in this runtime.",
-                        )
-                return runner.run(node, ctx)
-            }
-            // 149: the child execution is the parent node's operation; the composition runner
-            // reports the child id and the parent's own output write onto this tracker.
-            ctx.operations.begin(node.id, OperationKind.CHILD, NodeOperations.destinationOf(node.output)).enter(OperationPhase.EXECUTING)
-            return subPipelineRunner?.run(node, ctx)
-                ?: throw DatapipelinesException(
-                    code = PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
-                    message = "Pipeline composition is not wired in this runtime.",
-                    details = mapOf("node" to node.id),
-                )
+            return runPipelineNode(node, ctx)
         }
         // Same reason, one step earlier in the same dispatch: a CALCULATOR node has no template
         // and no source either. It evaluates a pure catalog function and writes ONE typed value
@@ -835,83 +817,119 @@ class NodeRunner(
                 "Unrecorded Pages execution refuses write or datasource-output node '${node.id}'",
             )
         }
-        val expectedIncarnation =
-            unrecorded.approvedSources[name]
-                ?: throw UnrecordedExecutionException.AuthorityLost(co.datapipelines.datasources.AuthorityLossReason.STALE_OR_MISSING_SOURCE)
-        val leased =
-            when (
-                val outcome =
-                    datasourceRegistry.acquireCertifiedConnection(
-                        name = name,
-                        workspaceId = ctx.workspaceId,
-                        expectedIncarnationId = expectedIncarnation,
-                        deadlineNanos = unrecorded.deadlineNanos,
-                        admitted = unrecorded.admitted,
-                        cancelled = unrecorded.cancelled,
-                        nanoClock = unrecorded.nanoClock,
-                    )
-            ) {
-                is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased -> outcome
-                is co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityLost -> {
-                    throw UnrecordedExecutionException.AuthorityLost(outcome.reason)
-                }
-
-                co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityUnavailable -> {
-                    throw UnrecordedExecutionException.AuthorityUnavailable()
-                }
-
-                co.datapipelines.datasources.CertifiedLeaseOutcome.AdmissionLost -> {
-                    throw UnrecordedExecutionException.AdmissionRefused()
-                }
-
-                co.datapipelines.datasources.CertifiedLeaseOutcome.DeadlineExpired -> {
-                    throw UnrecordedExecutionException.DeadlineExpired()
-                }
-
-                co.datapipelines.datasources.CertifiedLeaseOutcome.Cancelled -> {
-                    throw UnrecordedExecutionException.Cancelled()
-                }
-
-                is co.datapipelines.datasources.CertifiedLeaseOutcome.BindingLocalTemporary -> {
-                    throw UnrecordedExecutionException.BindingLocalTemporary(outcome.cause)
-                }
-            }
+        val leased = acquireUnrecordedLease(name, ctx, unrecorded)
         val remainingNanos = unrecorded.remainingNanos()
         if (remainingNanos <= 0L) {
             runCatching { leased.connection.close() }
             throw UnrecordedExecutionException.DeadlineExpired()
         }
-        val ceilingSeconds = ((remainingNanos + 999_999_999L) / 1_000_000_000L).coerceAtLeast(1L).toInt()
+        val ceilingSeconds =
+            ((remainingNanos + NANOS_CEILING_OFFSET) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
         val resolvedTimeout = ResolvedQueryTimeout(ceilingSeconds, QueryTimeoutSource.NODE)
-        var discardOnExit = false
+        return executeOnUnrecordedLease(node, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout)
+    }
+
+    private suspend fun runPipelineNode(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+    ): NodeResult {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            val runner =
+                unrecorded.subPipelineRunner ?: unrecordedSubPipelineRunner
+                    ?: throw UnrecordedExecutionException.BindingDefect(
+                        PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
+                        "Unrecorded pipeline composition is not wired in this runtime.",
+                    )
+            return runner.run(node, ctx)
+        }
+        ctx.operations.begin(node.id, OperationKind.CHILD, NodeOperations.destinationOf(node.output)).enter(OperationPhase.EXECUTING)
+        return subPipelineRunner?.run(node, ctx)
+            ?: throw DatapipelinesException(
+                code = PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
+                message = "Pipeline composition is not wired in this runtime.",
+                details = mapOf("node" to node.id),
+            )
+    }
+
+    private fun acquireUnrecordedLease(
+        name: String,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+    ): co.datapipelines.datasources.CertifiedLeaseOutcome.Leased {
+        val expectedIncarnation =
+            unrecorded.approvedSources[name]
+                ?: throw UnrecordedExecutionException.AuthorityLost(
+                    co.datapipelines.datasources.AuthorityLossReason.STALE_OR_MISSING_SOURCE,
+                )
+        val outcome =
+            datasourceRegistry.acquireCertifiedConnection(
+                name = name,
+                workspaceId = ctx.workspaceId,
+                expectedIncarnationId = expectedIncarnation,
+                deadlineNanos = unrecorded.deadlineNanos,
+                admitted = unrecorded.admitted,
+                cancelled = unrecorded.cancelled,
+                nanoClock = unrecorded.nanoClock,
+            )
+        if (outcome is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased) return outcome
+        throw mapUnrecordedLeaseRefusal(outcome)
+    }
+
+    private fun mapUnrecordedLeaseRefusal(
+        outcome: co.datapipelines.datasources.CertifiedLeaseOutcome,
+    ): UnrecordedExecutionException =
+        when (outcome) {
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityLost -> {
+                UnrecordedExecutionException.AuthorityLost(outcome.reason)
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityUnavailable -> {
+                UnrecordedExecutionException.AuthorityUnavailable()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.AdmissionLost -> {
+                UnrecordedExecutionException.AdmissionRefused()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.DeadlineExpired -> {
+                UnrecordedExecutionException.DeadlineExpired()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.Cancelled -> {
+                UnrecordedExecutionException.Cancelled()
+            }
+
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.BindingLocalTemporary -> {
+                UnrecordedExecutionException.BindingLocalTemporary(outcome.cause)
+            }
+
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased -> {
+                UnrecordedExecutionException.Cancelled()
+            }
+        }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught", "ThrowsCount")
+    private suspend fun executeOnUnrecordedLease(
+        node: ExecutableNode,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+    ): NodeResult {
+        var discarded = false
         return try {
             leased.connection.use { conn ->
-                try {
-                    co.datapipelines.datasources.ReadOnlyConnectionMode.within(
-                        connection = conn,
-                        dialect = leased.datasource.dialect,
-                        discard = { leased.pool.discard(it) },
-                        active = true,
-                        onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
-                        onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
-                    ) { datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect) }
-                } catch (e: Throwable) {
-                    if (e is CancellationException ||
-                        e is UnrecordedExecutionException.DeadlineExpired ||
-                        e is UnrecordedExecutionException.Cancelled ||
-                        unrecorded.isExpired() ||
-                        unrecorded.cancelled()
-                    ) {
-                        discardOnExit = true
-                        leased.pool.discard(conn)
-                    }
-                    throw e
+                runUnrecordedWithDiscard(node, conn, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout) {
+                    discarded = true
                 }
             }
         } catch (e: UnrecordedExecutionException) {
             throw e
         } catch (e: CancellationException) {
-            if (!discardOnExit) runCatching { leased.pool.discard(leased.connection) }
+            if (!discarded) runCatching { leased.pool.discard(leased.connection) }
             throw e
         } catch (e: Exception) {
             if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
@@ -919,6 +937,60 @@ class NodeRunner(
             throw e
         }
     }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught")
+    private suspend fun runUnrecordedWithDiscard(
+        node: ExecutableNode,
+        conn: Connection,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+        markDiscarded: () -> Unit,
+    ): NodeResult =
+        try {
+            runUnrecordedReadOnlyQuery(node, conn, bound, ctx, startedAt, leased, resolvedTimeout)
+        } catch (e: Throwable) {
+            if (shouldDiscardConnection(e, unrecorded)) {
+                markDiscarded()
+                leased.pool.discard(conn)
+            }
+            throw e
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun runUnrecordedReadOnlyQuery(
+        node: ExecutableNode,
+        conn: Connection,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+    ): NodeResult =
+        co.datapipelines.datasources.ReadOnlyConnectionMode.within(
+            connection = conn,
+            dialect = leased.datasource.dialect,
+            discard = { leased.pool.discard(it) },
+            active = true,
+            onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+            onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+        ) { datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect) }
+
+    private fun shouldDiscardConnection(
+        e: Throwable,
+        unrecorded: UnrecordedNodeContext,
+    ): Boolean =
+        when (e) {
+            is CancellationException,
+            is UnrecordedExecutionException.DeadlineExpired,
+            is UnrecordedExecutionException.Cancelled,
+            -> true
+
+            else -> unrecorded.isExpired() || unrecorded.cancelled()
+        }
 
     /**
      * The resolved-datasource leg (057): from resolution on, the failure record can name the
@@ -1443,6 +1515,8 @@ class NodeRunner(
     private companion object {
         const val BYTES_PER_KB = 1024L
         const val KB_PER_MB = 1024L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+        const val NANOS_CEILING_OFFSET = 999_999_999L
 
         val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(NodeRunner::class.java)
     }

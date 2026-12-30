@@ -159,22 +159,9 @@ class PipelineExecutor(
      * Redis cancellation flags, and refuses writeback and managed lake append effects.
      */
     suspend fun executeUnrecorded(request: UnrecordedExecuteRequest): UnrecordedExecutionResult {
-        if (request.cancelled()) throw UnrecordedExecutionException.Cancelled()
-        if (request.deadlineNanos - request.nanoClock() <= 0L) throw UnrecordedExecutionException.DeadlineExpired()
-        if (!request.admitted()) throw UnrecordedExecutionException.AdmissionRefused()
         val startedNanos = request.nanoClock()
         val startedAt = Instant.now()
         val ephemeralId = UUID.randomUUID()
-        val plan = ExecutablePipeline.from(request.pipeline)
-        val context =
-            RunContext.create(
-                config.orgContext,
-                request.pipeline,
-                request.parameters,
-                ephemeralId,
-                startedAt,
-                calculatorKinds,
-            )
         val localRegistry = InMemoryCancellationRegistry()
         val handle = localRegistry.register(ephemeralId)
         val unrecordedCtx =
@@ -190,6 +177,10 @@ class PipelineExecutor(
                 maxSourceBytes = request.maxSourceBytes,
                 nanoClock = request.nanoClock,
             )
+        unrecordedCtx.requireActive()
+        val plan = ExecutablePipeline.from(request.pipeline)
+        val context =
+            RunContext.create(config.orgContext, request.pipeline, request.parameters, ephemeralId, startedAt, calculatorKinds)
         var staging: Staging? = null
         return try {
             val openedStaging =
@@ -198,37 +189,7 @@ class PipelineExecutor(
                         .create(ephemeralId, request.pipeline.settings.tempdb.engine)
                         .also { staging = it }
                 }
-            val budgetMb =
-                request.pipeline.settings.tempdb.maxMemoryMb
-                    ?.toLong()
-                    ?.coerceAtMost(config.stagingMaxMemoryMb)
-                    ?: config.stagingMaxMemoryMb
-            val nodeCtx =
-                NodeExecutionContext(
-                    executionId = ephemeralId,
-                    staging = openedStaging,
-                    handle = handle,
-                    values = context,
-                    warnings = WarningSink(),
-                    resultTtlSeconds = 0L,
-                    renderBudgetChars = config.renderOutputBudgetChars(budgetMb),
-                    stagingMaxMemoryMb = budgetMb,
-                    tempdbDialect = request.pipeline.settings.tempdb.engine.dialect,
-                    pipelineQueryTimeoutSeconds = request.pipeline.settings.queryTimeoutSeconds,
-                    userId = UNRECORDED_NIL_USER,
-                    rootExecutionId = ephemeralId,
-                    compositionDepth = request.compositionDepth,
-                    directSink = request.directSink,
-                    correlationId = request.correlationId,
-                    workspaceId = request.workspaceId,
-                    readOnly = true,
-                    pipelineAdmission = request.pipelineAdmission,
-                    boundedDiagnostics = true,
-                    privateNodeValues = true,
-                    templatePins = request.templatePins,
-                    requirePinnedBodyHash = request.requirePinnedBodyHash,
-                    unrecorded = unrecordedCtx,
-                )
+            val nodeCtx = buildUnrecordedNodeContext(request, ephemeralId, openedStaging, handle, context, unrecordedCtx)
             val results = runUnrecordedNodes(plan.dag, nodeCtx, handle, unrecordedCtx)
             val rowsDelivered = plan.callerNodeId?.let { results[it]?.rowsOut } ?: 0L
             val elapsedMs = ((request.nanoClock() - startedNanos) / UNRECORDED_NANOS_PER_MS).coerceAtLeast(0L)
@@ -243,6 +204,47 @@ class PipelineExecutor(
             localRegistry.deregister(ephemeralId)
             staging?.let { opened -> withContext(dispatcher.context + NonCancellable) { opened.close() } }
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildUnrecordedNodeContext(
+        request: UnrecordedExecuteRequest,
+        ephemeralId: UUID,
+        openedStaging: Staging,
+        handle: CancellationHandle,
+        context: RunContext,
+        unrecordedCtx: UnrecordedNodeContext,
+    ): NodeExecutionContext {
+        val budgetMb =
+            request.pipeline.settings.tempdb.maxMemoryMb
+                ?.toLong()
+                ?.coerceAtMost(config.stagingMaxMemoryMb)
+                ?: config.stagingMaxMemoryMb
+        return NodeExecutionContext(
+            executionId = ephemeralId,
+            staging = openedStaging,
+            handle = handle,
+            values = context,
+            warnings = WarningSink(),
+            resultTtlSeconds = 0L,
+            renderBudgetChars = config.renderOutputBudgetChars(budgetMb),
+            stagingMaxMemoryMb = budgetMb,
+            tempdbDialect = request.pipeline.settings.tempdb.engine.dialect,
+            pipelineQueryTimeoutSeconds = request.pipeline.settings.queryTimeoutSeconds,
+            userId = UNRECORDED_NIL_USER,
+            rootExecutionId = ephemeralId,
+            compositionDepth = request.compositionDepth,
+            directSink = request.directSink,
+            correlationId = request.correlationId,
+            workspaceId = request.workspaceId,
+            readOnly = true,
+            pipelineAdmission = request.pipelineAdmission,
+            boundedDiagnostics = true,
+            privateNodeValues = true,
+            templatePins = request.templatePins,
+            requirePinnedBodyHash = request.requirePinnedBodyHash,
+            unrecorded = unrecordedCtx,
+        )
     }
 
     private suspend fun runUnrecordedNodes(
@@ -303,11 +305,7 @@ class PipelineExecutor(
         }
     }
 
-    private fun checkUnrecordedPreconditions(unrecorded: UnrecordedNodeContext) {
-        if (unrecorded.cancelled()) throw UnrecordedExecutionException.Cancelled()
-        if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
-        if (!unrecorded.admitted()) throw UnrecordedExecutionException.AdmissionRefused()
-    }
+    private fun checkUnrecordedPreconditions(unrecorded: UnrecordedNodeContext) = unrecorded.requireActive()
 
     private fun unrecordedCancellationOutcome(
         unrecorded: UnrecordedNodeContext,

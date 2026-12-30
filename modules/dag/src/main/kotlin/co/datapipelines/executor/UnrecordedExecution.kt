@@ -91,6 +91,17 @@ class UnrecordedNodeContext(
 
     fun isExpired(): Boolean = remainingNanos() <= 0L
 
+    fun requireActive() {
+        val failure =
+            when {
+                cancelled() -> UnrecordedExecutionException.Cancelled()
+                isExpired() -> UnrecordedExecutionException.DeadlineExpired()
+                !admitted() -> UnrecordedExecutionException.AdmissionRefused()
+                else -> null
+            }
+        if (failure != null) throw failure
+    }
+
     override fun toString(): String = "UnrecordedNodeContext(purpose=$purpose)"
 }
 
@@ -287,7 +298,9 @@ internal object UnrecordedScriptRunner {
                             physicalWorker?.invoke().use { engine.evaluate(script, inputObject, evalLimits) }
                         }
                     resultFuture.complete(value)
-                } catch (t: Throwable) {
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") t: Throwable,
+                ) {
                     resultFuture.completeExceptionally(t)
                 }
             }
@@ -302,7 +315,7 @@ internal object UnrecordedScriptRunner {
         )
     }
 
-    @Suppress("LongParameterList", "ReturnCount", "CyclomaticComplexMethod")
+    @Suppress("LongParameterList", "ReturnCount", "CyclomaticComplexMethod", "ThrowsCount", "SwallowedException")
     private fun awaitEvaluation(
         unrecorded: UnrecordedNodeContext,
         resultFuture: CompletableFuture<Any?>,
@@ -331,7 +344,9 @@ internal object UnrecordedScriptRunner {
                 continue
             } catch (e: ExecutionException) {
                 throw classifyFailure(e.cause, unrecorded, beforeWaitNanos, requestBoundActive, waitMillis)
-            } catch (_: InterruptedException) {
+            } catch (
+                @Suppress("SwallowedException") e: InterruptedException,
+            ) {
                 Thread.currentThread().interrupt()
                 submitter.cancel(true)
                 throw UnrecordedExecutionException.Cancelled()
@@ -339,11 +354,7 @@ internal object UnrecordedScriptRunner {
         }
     }
 
-    private fun checkPreconditions(unrecorded: UnrecordedNodeContext) {
-        if (unrecorded.cancelled()) throw UnrecordedExecutionException.Cancelled()
-        if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
-        if (!unrecorded.admitted()) throw UnrecordedExecutionException.AdmissionRefused()
-    }
+    private fun checkPreconditions(unrecorded: UnrecordedNodeContext) = unrecorded.requireActive()
 
     @Suppress("ReturnCount")
     private fun classifyFailure(
@@ -358,9 +369,10 @@ internal object UnrecordedScriptRunner {
             val afterNanos = unrecorded.nanoClock()
             val remainingAfter = unrecorded.deadlineNanos - afterNanos
             val elapsedNanos = afterNanos - beforeWaitNanos
+            val waitFloorNanos = waitMillis * NANOS_PER_MILLI
             val expiredOnRequestWait =
                 remainingAfter <= 0L ||
-                    (requestBoundActive && remainingAfter < NANOS_PER_MILLI && (elapsedNanos >= waitMillis * NANOS_PER_MILLI || waitMillis == 0L))
+                    (requestBoundActive && remainingAfter < NANOS_PER_MILLI && (elapsedNanos >= waitFloorNanos || waitMillis == 0L))
             if (expiredOnRequestWait) {
                 return UnrecordedExecutionException.DeadlineExpired()
             }

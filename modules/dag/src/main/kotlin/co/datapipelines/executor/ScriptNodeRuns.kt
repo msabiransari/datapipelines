@@ -954,37 +954,31 @@ internal class ScriptRun(
     // ---------------------------------------------------------------- evaluate + gate
 
     /** One pooled evaluation — the engine never runs on a `dag-executor` thread (record §4.3). */
-    private fun evaluate(inputObject: Map<String, Any?>): Any? {
-        val unrecorded = ctx.unrecorded
-        if (unrecorded != null) {
-            return try {
-                UnrecordedScriptRunner.evaluate(
-                    unrecorded = unrecorded,
-                    pool = support.pool,
-                    baseLimits = limits,
-                    label = node.template.key,
-                    physicalWorker = ctx.physicalWorker,
-                    engine = engine,
-                    script = script,
-                    inputObject = inputObject,
-                )
-            } catch (e: UnrecordedExecutionException) {
-                throw e
-            } catch (
-                @Suppress("TooGenericExceptionCaught") e: Exception,
-            ) {
-                throw ScriptFailures.decorate(e, node)
-            }
-        }
-        return try {
-            support.pool.run(limits, node.template.key) {
-                ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
-            }
+    private fun evaluate(inputObject: Map<String, Any?>): Any? =
+        try {
+            runPooledEvaluation(inputObject)
+        } catch (e: UnrecordedExecutionException) {
+            throw e
         } catch (
             @Suppress("TooGenericExceptionCaught") e: Exception,
         ) {
             throw ScriptFailures.decorate(e, node)
         }
+
+    private fun runPooledEvaluation(inputObject: Map<String, Any?>): Any? {
+        val unrecorded = ctx.unrecorded ?: return support.pool.run(limits, node.template.key) {
+            ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
+        }
+        return UnrecordedScriptRunner.evaluate(
+            unrecorded = unrecorded,
+            pool = support.pool,
+            baseLimits = limits,
+            label = node.template.key,
+            physicalWorker = ctx.physicalWorker,
+            engine = engine,
+            script = script,
+            inputObject = inputObject,
+        )
     }
 
     /**

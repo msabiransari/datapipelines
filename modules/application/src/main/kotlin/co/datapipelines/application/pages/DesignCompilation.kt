@@ -15,8 +15,10 @@ import co.datapipelines.pages.DesignReferences
 import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.ObjectReference
+import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PipelineResolution
+import co.datapipelines.pages.ProbeRefusal
 import co.datapipelines.pages.ReadOutcome
 import co.datapipelines.pages.ReadRequest
 import co.datapipelines.pages.ReleaseProbe
@@ -47,7 +49,28 @@ class DesignCompilation(
     fun probe(
         address: DesignAddress,
         compiled: CompileResult.Compiled,
-    ) = ReleaseProbe(reader, projectedBytes = limits.maxProjectedBytes).check(address.workspaceId.toString(), compiled)
+        inputs: Map<String, String>? = null,
+        approvedSources: Map<String, UUID> = emptyMap(),
+    ): ProbeRefusal? {
+        val approved = approvedSources.entries.map { (k, v) -> "$k=$v" }
+        return try {
+            ReleaseProbe(
+                reader = reader,
+                projectedBytes = limits.maxProjectedBytes,
+                presentation = presentation,
+                approvedSources = { approved },
+            ).check(address.workspaceId.toString(), compiled, inputs)
+        } catch (e: PagesStreamFailureException) {
+            val code =
+                when {
+                    e.wholeReadFailure is PagesWholeReadFailure.SourceCapacityExhausted -> PagesErrorCodes.PAGE_BUSY
+                    e.outcome is ReadOutcome.ProjectedBytesExceeded -> PagesErrorCodes.PAGE_LIMIT_EXCEEDED
+                    e.outcome is ReadOutcome.Permanent -> PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+                    else -> PagesErrorCodes.PAGE_UNAVAILABLE
+                }
+            ProbeRefusal(code, null)
+        }
+    }
 
     fun compile(
         db: Connection,
