@@ -26,11 +26,25 @@ class ReleaseProbe(
     private val sourceBytes: Long = DEFAULT_SOURCE_BYTES,
     private val projectedBytes: Long = LimitSetting.MAX_PROJECTED_BYTES.ceiling,
     private val deadlineMs: Long = DEFAULT_DEADLINE_MS,
+    private val presentation: PagesPresentation? = null,
+    private val approvedSources: (String) -> List<String> = { emptyList() },
+    private val staticColumns: (String) -> List<ColumnFact>? = { null },
+    private val beforeSlice: (String, Long) -> String? = { _, _ -> null },
+    private val requiredInputsSatisfied: (String, Map<String, PagesValue?>) -> Boolean = { _, _ -> true },
 ) {
     fun check(
         workspaceId: String,
         compiled: CompileResult.Compiled,
         inputs: Map<String, String>? = null,
+    ): ProbeRefusal? = checkWithDeadline(workspaceId, compiled, inputs, deadlineNanos = null, externalCancellation = ReadCancellation.NEVER)
+
+    @Suppress("ReturnCount")
+    fun checkWithDeadline(
+        workspaceId: String,
+        compiled: CompileResult.Compiled,
+        inputs: Map<String, String>? = null,
+        deadlineNanos: Long? = null,
+        externalCancellation: ReadCancellation = ReadCancellation.NEVER,
     ): ProbeRefusal? {
         val page = compiled.design.page
         val pipelines =
@@ -46,15 +60,35 @@ class ReleaseProbe(
         }
         val valid = if (path == null) inputs == null else accepts(page, path, inputs)
         if (!valid) return ProbeRefusal(PagesErrorCodes.PAGE_INVALID_REQUEST, null)
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs)
-        val scope = ProbeScope(workspaceId, compiled.pins, deadline, sourceBytes, projectedBytes)
+        val descriptorById =
+            PagesSourceDescriptors
+                .from(compiled)
+                ?.pipelineBindings
+                ?.associateBy { it.id }
+                .orEmpty()
+        val effectiveDeadline = deadlineNanos ?: (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs))
+        val scope = ProbeScope(workspaceId, compiled.pins, effectiveDeadline, sourceBytes, projectedBytes, externalCancellation)
         for (binding in pipelines) {
             val values = binding.inputs.mapValues { (_, key) -> page.parameters.getValue(key).default }
             val binds = values.toMutableMap()
             for ((name, key) in binding.inputs) {
                 if (key == path) binds[name] = PagesValue.Text(requireNotNull(inputs?.get(key)))
             }
-            val refusal = BindingProbe(reader, scope, binding, binds).check()
+            if (!requiredInputsSatisfied(binding.id, binds)) {
+                return ProbeRefusal(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, binding.id)
+            }
+            val refusal =
+                BindingProbe(
+                    reader = reader,
+                    scope = scope,
+                    binding = binding,
+                    inputs = binds,
+                    approvedSources = approvedSources(binding.id),
+                    staticColumns = staticColumns(binding.id),
+                    presentation = presentation,
+                    descriptor = descriptorById[binding.id],
+                    beforeSlice = beforeSlice,
+                ).check()
             if (refusal != null) return ProbeRefusal(refusal, binding.id)
         }
         return null
@@ -78,16 +112,26 @@ private class ProbeScope(
     val deadline: Long,
     val sourceBytes: Long,
     var remaining: Long,
+    private val externalCancellation: ReadCancellation = ReadCancellation.NEVER,
 ) {
-    val cancelled = ReadCancellation { Thread.currentThread().isInterrupted || System.nanoTime() - deadline >= 0 }
+    val cancelled =
+        ReadCancellation {
+            externalCancellation.cancelled() || Thread.currentThread().isInterrupted || System.nanoTime() - deadline >= 0
+        }
 }
 
 /** A scope owns one deadline and a single projected-byte balance across both reads of every binding. */
+@Suppress("LongParameterList")
 private class BindingProbe(
     private val reader: SourceReader,
     private val scope: ProbeScope,
     private val binding: BindingModel.Pipeline,
     private val inputs: Map<String, PagesValue?>,
+    private val approvedSources: List<String> = emptyList(),
+    private val staticColumns: List<ColumnFact>? = null,
+    private val presentation: PagesPresentation? = null,
+    private val descriptor: PipelineBindingDescriptor? = null,
+    private val beforeSlice: (String, Long) -> String? = { _, _ -> null },
 ) {
     private val paging = requireNotNull(binding.paging)
     private val fields = binding.shape.publicFields.associateBy { it.id }
@@ -124,7 +168,7 @@ private class BindingProbe(
                     binding.pipelinePin,
                     binding.shapePin,
                 ) + scope.pins.filter { it != binding.pipelinePin && it != binding.shapePin },
-            approvedSources = emptyList(),
+            approvedSources = approvedSources,
             binds = binds,
             projection = binding.fields,
             order = paging.order,
@@ -142,6 +186,7 @@ private class BindingProbe(
         tuples: MutableList<List<PagesValue>>,
     ): String? {
         if (scope.cancelled.cancelled()) return PagesErrorCodes.PAGE_UNAVAILABLE
+        beforeSlice(binding.id, offset)?.let { return it }
         return when (val result = reader.read(request(offset))) {
             is ReadOutcome.Rows -> result.rows.use { inspect(result.schema, it, tuples) }
             is ReadOutcome.Permanent -> PagesErrorCodes.PAGE_REQUIREMENT_MISSING
@@ -155,6 +200,16 @@ private class BindingProbe(
         rows: ProjectedRows,
         tuples: MutableList<List<PagesValue>>,
     ): String? {
+        if (presentation != null && descriptor != null) {
+            val checked =
+                PagesSourceDescriptors.validateDisplayedDescriptors(
+                    binding = descriptor,
+                    actualSchema = schema,
+                    presentation = presentation,
+                    allowUnconfiguredLocalCurrency = true,
+                )
+            if (checked !is DescriptorValidationResult.Valid) return PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+        }
         if (!acceptSchema(schema)) return PagesErrorCodes.PAGE_REQUIREMENT_MISSING
         return consume(rows, tuples)
     }
@@ -163,6 +218,15 @@ private class BindingProbe(
         val facts = schema.groupBy { it.name }
         val order = paging.order.map { facts[it]?.singleOrNull()?.type }
         if (order.any { it?.comparable != true } || (types != null && types != order)) return false
+        if (staticColumns != null) {
+            val staticByName = staticColumns.groupBy { it.name }
+            val staticMatches =
+                paging.order.indices.all { idx ->
+                    val staticType = staticByName[paging.order[idx]]?.singleOrNull()?.type
+                    staticType == null || staticType == order[idx]
+                }
+            if (!staticMatches) return false
+        }
         types = order.filterNotNull()
         return fields.all { (id, field) -> facts[binding.fields[id]]?.singleOrNull()?.type == field.type }
     }

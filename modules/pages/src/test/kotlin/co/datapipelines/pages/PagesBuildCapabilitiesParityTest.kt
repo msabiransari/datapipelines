@@ -170,7 +170,8 @@ class PagesBuildCapabilitiesParityTest {
             "overstated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 3]")),
             "omitted metadata schema" to json.replace(""", "site-metadata": [1, 1]""", ""),
             "omitted source-certifications schema" to json.replace(""", "source-certifications": [1, 1]""", ""),
-            "overstated source-certifications schema" to json.replace(""""source-certifications": [1, 1]""", """"source-certifications": [1, 2]"""),
+            "overstated source-certifications schema" to
+                json.replace(""""source-certifications": [1, 1]""", """"source-certifications": [1, 2]"""),
             "omitted content schema" to json.replace(""""content-store": [1, 1], """, ""),
             "invented witness schema" to json.replace("witness-journal", "unknown-journal"),
             "overstated witness schema" to json.replace(""""witness-journal": [1, 2]""", """"witness-journal": [1, 3]"""),
