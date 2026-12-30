@@ -521,4 +521,137 @@ class CertifiedDatasourceCoordinatorTest {
             Files.setPosixFilePermissions(dbFile, PosixFilePermissions.fromString("rw-r--r--"))
         }
     }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `checkCertifiedSourcesWithDeadline covers PG statement_timeout, callback fallback, interrupt, and defaults`() {
+        val tracker = CertificationEventTracker()
+        val poolManager = ConnectionPoolManager()
+
+        // 1. PostgreSQL metadata connection path: SET LOCAL statement_timeout, autoCommit save/restore, readLiveCertificationRows
+        val pgRs = mockk<java.sql.ResultSet>(relaxed = true)
+        every { pgRs.next() } returnsMany listOf(true, false)
+        every { pgRs.getString("name") } returns "ro_pg"
+        every { pgRs.getObject("incarnation_id", UUID::class.java) } returns inc1
+        every { pgRs.getLong("generation") } returns 1L
+        every { pgRs.getBoolean("is_certified") } returns true
+        val pgPs = mockk<PreparedStatement>(relaxed = true)
+        every { pgPs.executeQuery() } returns pgRs
+        val pgSt = mockk<java.sql.Statement>(relaxed = true)
+        val pgMeta = mockk<java.sql.DatabaseMetaData> { every { databaseProductName } returns "PostgreSQL" }
+        val pgConn = mockk<Connection>(relaxed = true)
+        every { pgConn.metaData } returns pgMeta
+        every { pgConn.autoCommit } returns true
+        every { pgConn.createStatement() } returns pgSt
+        every { pgConn.prepareStatement(any()) } returns pgPs
+        every { pgConn.createArrayOf("text", any()) } returns mockk(relaxed = true)
+        val pgDs = mockk<javax.sql.DataSource> { every { connection } returns pgConn }
+        val pgQueries =
+            DatasourceCertificationQueries(
+                NamedParameterJdbcTemplate(JdbcTemplate(pgDs)),
+                RowMapper { _, _ -> sampleRow() },
+                "d.name",
+            )
+        val pgCoord =
+            CertifiedDatasourceLeaseCoordinator(
+                queries = pgQueries,
+                poolManager = poolManager,
+                certificationEvents = tracker,
+                buildPool = { fakePool(it.incarnationId, it.generation) },
+                onPoolRebuild = {},
+            )
+        val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+        val pgRes =
+            pgCoord.checkCertifiedSourcesWithDeadline(
+                workspaceId = wsId,
+                sources = listOf(s1),
+                deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2),
+                nanoClock = System::nanoTime,
+            ) as ScopedCertificationBatchResult.Resolved
+        pgRes.statuses[s1] shouldBe ScopedCertificationStatus.CERTIFIED
+
+        // 2. Non-JdbcTemplate JdbcOperations ConnectionCallback fallback path
+        val cbOps = mockk<org.springframework.jdbc.core.JdbcOperations>()
+        every { cbOps.execute(any<org.springframework.jdbc.core.ConnectionCallback<List<LiveCertificationRow>?>>()) } answers {
+            val cb = firstArg<org.springframework.jdbc.core.ConnectionCallback<List<LiveCertificationRow>?>>()
+            every { pgRs.next() } returnsMany listOf(true, false)
+            cb.doInConnection(pgConn)
+        }
+        val cbQueries =
+            DatasourceCertificationQueries(
+                NamedParameterJdbcTemplate(cbOps),
+                RowMapper { _, _ -> sampleRow() },
+                "d.name",
+            )
+        val cbCoord =
+            CertifiedDatasourceLeaseCoordinator(
+                queries = cbQueries,
+                poolManager = poolManager,
+                certificationEvents = tracker,
+                buildPool = { fakePool(it.incarnationId, it.generation) },
+                onPoolRebuild = {},
+            )
+        val cbRes =
+            cbCoord.checkCertifiedSourcesWithDeadline(
+                workspaceId = wsId,
+                sources = listOf(s1),
+                deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2),
+                nanoClock = System::nanoTime,
+            ) as ScopedCertificationBatchResult.Resolved
+        cbRes.statuses[s1] shouldBe ScopedCertificationStatus.CERTIFIED
+
+        // 3. Interrupted caller in awaitBoundedBatch returns RegisterUnavailable cleanly
+        val blockLatch = CountDownLatch(1)
+        val intDs =
+            mockk<javax.sql.DataSource> {
+                every { connection } answers {
+                    blockLatch.await(2, TimeUnit.SECONDS)
+                    pgConn
+                }
+            }
+        val intQueries =
+            DatasourceCertificationQueries(
+                NamedParameterJdbcTemplate(JdbcTemplate(intDs)),
+                RowMapper { _, _ -> sampleRow() },
+                "d.name",
+            )
+        val intCoord =
+            CertifiedDatasourceLeaseCoordinator(
+                queries = intQueries,
+                poolManager = poolManager,
+                certificationEvents = tracker,
+                buildPool = { fakePool(it.incarnationId, it.generation) },
+                onPoolRebuild = {},
+            )
+        Thread.currentThread().interrupt()
+        val intRes =
+            try {
+                intCoord.checkCertifiedSourcesWithDeadline(
+                    workspaceId = wsId,
+                    sources = listOf(s1),
+                    deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2),
+                    nanoClock = System::nanoTime,
+                )
+            } finally {
+                Thread.interrupted()
+                blockLatch.countDown()
+            }
+        intRes shouldBe ScopedCertificationBatchResult.RegisterUnavailable
+
+        // 4. DatasourceRegistry default checkCertifiedSources overloads (empty, expired, positive deadline)
+        val minimalRegistry = mockk<DatasourceRegistry>(relaxed = true)
+        every { minimalRegistry.checkCertifiedSources(any(), any(), any<Int>()) } answers { callOriginal() }
+        every { minimalRegistry.checkCertifiedSources(any(), any(), isNull()) } answers { callOriginal() }
+        every { minimalRegistry.checkCertifiedSources(any(), any(), any<Long>(), any()) } answers { callOriginal() }
+        minimalRegistry.checkCertifiedSources(wsId, emptyList(), null) shouldBe
+            ScopedCertificationBatchResult.Resolved(emptyMap())
+        minimalRegistry.checkCertifiedSources(wsId, emptyList(), System.nanoTime() + 1_000_000L) shouldBe
+            ScopedCertificationBatchResult.Resolved(emptyMap())
+        minimalRegistry.checkCertifiedSources(wsId, listOf(s1), System.nanoTime() - 1L) shouldBe
+            ScopedCertificationBatchResult.RegisterUnavailable
+        minimalRegistry.checkCertifiedSources(wsId, listOf(s1), System.nanoTime() + 500_000_000L) shouldBe
+            ScopedCertificationBatchResult.RegisterUnavailable
+
+        poolManager.close()
+    }
 }

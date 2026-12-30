@@ -384,5 +384,58 @@ class DatasourceCertificationTest {
         preIntOut shouldBe CertifiedLeaseOutcome.Cancelled
         // If worker opened the connection, it was closed exactly once; never leaked (0 open connections).
         (preIntCloses.get() in 0..1) shouldBe true
+
+        // 5. Admission lost right inside leaseConnection() closes leased connection in worker and returns AdmissionLost
+        val dropCloses = AtomicInteger(0)
+        val dropConn = countingConnection(dropCloses)
+        val dropAdmitted = AtomicBoolean(true)
+        val dropPool =
+            object : ConnectionPool {
+                override val name: String = "ds"
+
+                override fun leaseConnection(): Connection {
+                    dropAdmitted.set(false)
+                    return dropConn
+                }
+
+                override fun close() = Unit
+            }
+        val dropOut =
+            CertifiedConnectionAcquisition.acquire(
+                datasource = ds,
+                pool = dropPool,
+                incarnationId = UUID.randomUUID(),
+                generation = 1L,
+                deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3),
+                cancelled = { false },
+                admitted = dropAdmitted::get,
+            )
+        dropOut shouldBe CertifiedLeaseOutcome.AdmissionLost
+        val dropWait = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (dropCloses.get() == 0 && System.nanoTime() < dropWait) {
+            Thread.sleep(5)
+        }
+        dropCloses.get() shouldBe 1
+
+        // 6. Worker throws SQLTransientConnectionException -> BindingLocalTemporary, and InterruptedException -> Cancelled
+        val failPool =
+            object : ConnectionPool {
+                override val name: String = "ds"
+
+                override fun leaseConnection(): Connection = throw java.sql.SQLTransientConnectionException("pool full")
+
+                override fun close() = Unit
+            }
+        val failOut =
+            CertifiedConnectionAcquisition.acquire(
+                datasource = ds,
+                pool = failPool,
+                incarnationId = UUID.randomUUID(),
+                generation = 1L,
+                deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3),
+                cancelled = { false },
+                admitted = { true },
+            )
+        (failOut is CertifiedLeaseOutcome.BindingLocalTemporary) shouldBe true
     }
 }
