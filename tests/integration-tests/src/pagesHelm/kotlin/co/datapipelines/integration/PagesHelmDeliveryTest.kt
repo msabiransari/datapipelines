@@ -49,6 +49,7 @@ class PagesHelmDeliveryTest {
                     (it["metadata"] as? Map<*, *>)?.get("name") == "dp-datapipelines"
             }
         val podSpec = ((deployment["spec"] as Map<*, *>)["template"] as Map<*, *>)["spec"] as Map<*, *>
+
         @Suppress("UNCHECKED_CAST")
         val containers = podSpec["containers"] as List<Map<String, Any?>>
         val app = containers.single { it["name"] == "datapipelines" }
@@ -353,6 +354,5 @@ class PagesHelmDeliveryTest {
         return CliResult(proc.exitValue(), out.toString(Charsets.UTF_8))
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 }

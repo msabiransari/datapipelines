@@ -21,6 +21,5 @@ object Pages {
     fun sampleRenderer(): SavedSampleRenderer = PagesSampleRenderer()
 
     /** Returns a defensive copy of the packaged Pages stylesheet matching [sha256Hex], or null if unknown. */
-    fun packagedStylesheet(sha256Hex: String): ByteArray? =
-        PagesStylesheets.all.firstOrNull { it.sha256Hex == sha256Hex }?.bytes
+    fun packagedStylesheet(sha256Hex: String): ByteArray? = PagesStylesheets.all.firstOrNull { it.sha256Hex == sha256Hex }?.bytes
 }

@@ -99,7 +99,7 @@ class PagesDeliveryBrowserTest {
     }
 
     @Test
-    fun `customer HTTPS host verifies htmx-config head order, runtime bytes, pager both-ends focus, zero storage-CSP errors, and B513 CSS control`() {
+    fun `customer HTTPS host verifies htmx config head order, runtime, pager focus, hygiene, and B513 CSS`() {
         val origin = "https://site.localhost:$httpsPort"
         verifyHostDelivery(
             origin = origin,
@@ -111,7 +111,7 @@ class PagesDeliveryBrowserTest {
     }
 
     @Test
-    fun `authorized live-preview HTTPS host after exchange verifies htmx-config head order, runtime bytes, pager both-ends focus, zero storage-CSP errors, and B513 CSS control`() {
+    fun `preview HTTPS host after exchange verifies htmx config, runtime, pager focus, hygiene, and B513 CSS`() {
         val origin = "https://preview.localhost:$httpsPort"
         verifyHostDelivery(
             origin = origin,
@@ -132,118 +132,153 @@ class PagesDeliveryBrowserTest {
         newHttpsContext().use { ctx ->
             val page = ctx.newPage()
             val consoleErrors = CopyOnWriteArrayList<String>()
-            val cspViolations = CopyOnWriteArrayList<String>()
             val seenCss = CopyOnWriteArrayList<Pair<String, ByteArray>>()
             val seenJs = CopyOnWriteArrayList<Pair<String, ByteArray>>()
-
-            page.onConsoleMessage { msg ->
-                if (msg.type() == "error") consoleErrors += msg.text()
-            }
-            page.onResponse { resp ->
-                if (resp.url().endsWith(expectedCssPath) && resp.status() == 200) {
-                    resp.headers()["content-type"].orEmpty() shouldContain "text/css"
-                    seenCss += resp.url() to resp.body()
-                }
-                if (resp.url().endsWith(expectedRuntimePath) && resp.status() == 200) {
-                    seenJs += resp.url() to resp.body()
-                }
-            }
-
-            if (requiresExchange) {
-                val exchange =
-                    ctx.request().post(
-                        "$origin/preview/exchange",
-                        com.microsoft.playwright.options.RequestOptions
-                            .create()
-                            .setHeader("Content-Type", "application/x-www-form-urlencoded")
-                            .setData("handoff=$validHandoff"),
-                    )
-                exchange.status() shouldBe 200
-            }
-
-            page.addInitScript(
-                """(function() {
-                    window.__dpCspViolations = [];
-                    document.addEventListener('securitypolicyviolation', function(e) {
-                        window.__dpCspViolations.push(e.violatedDirective + ':' + e.blockedURI);
-                    });
-                })();""",
-            )
+            attachDeliveryListeners(page, expectedCssPath, expectedRuntimePath, consoleErrors, seenCss, seenJs)
+            if (requiresExchange) performPreviewExchange(ctx, origin) shouldBe 200
+            installCspCollector(page)
             page.navigate("$origin$entryPath")
             page.waitForLoadState()
-
-            // 1. Head order, zero initial autofocus, exact 6 htmx-config settings, runtime bytes & digest.
-            page.locator("[autofocus]").count() shouldBe 0
-            page.locator("""meta[name="htmx-config"]""").count() shouldBe 1
-            page.locator("script").count() shouldBe 1
-            val metaBeforeScript =
-                page.evaluate(
-                    """() => {
-                        const meta = document.querySelector('meta[name="htmx-config"]');
-                        const script = document.querySelector('script');
-                        return !!(meta && script && (meta.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING));
-                    }""",
-                )
-            metaBeforeScript shouldBe true
-
-            val htmxConfig =
-                page.evaluate(
-                    """() => JSON.parse(document.querySelector('meta[name="htmx-config"]').getAttribute('content'))""",
-                ) as Map<*, *>
-            htmxConfig["includeIndicatorStyles"] shouldBe false
-            htmxConfig["allowEval"] shouldBe false
-            htmxConfig["allowScriptTags"] shouldBe false
-            htmxConfig["historyEnabled"] shouldBe false
-            (htmxConfig["historyCacheSize"] as Number).toInt() shouldBe 0
-            htmxConfig["attributesToSettle"] shouldBe listOf("class", "width", "height")
-
-            seenJs.size shouldBe 1
-            seenJs.single().first shouldBe "$origin$expectedRuntimePath"
-            sha256Hex(seenJs.single().second) shouldBe runtimeSha
-            seenJs.single().second.contentEquals(runtimeBytes) shouldBe true
-
-            // 2. B 513 external CSS positive control: own-origin 200 text/css, exact digest, computed themed style.
-            seenCss.size shouldBe 1
-            seenCss.single().first shouldBe "$origin$expectedCssPath"
-            sha256Hex(seenCss.single().second) shouldBe sheetSha
-            val computedColor =
-                page.evaluate("() => getComputedStyle(document.querySelector('.dp-page-shell')).backgroundColor") as String
-            computedColor shouldBe EXPECTED_BG_RGB
-
-            // 3. Follow pager to last page (Next disappears) and back to first page (Prev disappears); verify focus.
-            page.click("a[data-pager='next']")
-            page.waitForFunction(
-                "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
-                    "document.activeElement.getAttribute('data-page') === '2'",
-            )
-            assertSwapFocusAndHygiene(page, "2")
-
-            page.click("a[data-pager='prev']")
-            page.waitForFunction(
-                "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
-                    "document.activeElement.getAttribute('data-page') === '1'",
-            )
-            assertSwapFocusAndHygiene(page, "1")
-
-            @Suppress("UNCHECKED_CAST")
-            val pageCsp = page.evaluate("() => window.__dpCspViolations") as List<String>
-            cspViolations.addAll(pageCsp)
-            consoleErrors.shouldBeEmpty()
-            cspViolations.shouldBeEmpty()
+            assertHeadOrderAndRuntime(page, origin, expectedRuntimePath, seenJs)
+            assertCssPositiveControl(page, origin, expectedCssPath, seenCss)
+            assertPagerBothEnds(page)
+            assertZeroConsoleAndCspErrors(page, consoleErrors)
         }
+        assertBlockedStylesheetNegativeControl(origin, entryPath, expectedCssPath, requiresExchange)
+    }
 
-        // 4. B 513 negative control: block the linked stylesheet on the same host and assert computed style check fails.
+    private fun attachDeliveryListeners(
+        page: com.microsoft.playwright.Page,
+        expectedCssPath: String,
+        expectedRuntimePath: String,
+        consoleErrors: MutableList<String>,
+        seenCss: MutableList<Pair<String, ByteArray>>,
+        seenJs: MutableList<Pair<String, ByteArray>>,
+    ) {
+        page.onConsoleMessage { msg ->
+            if (msg.type() == "error") consoleErrors += msg.text()
+        }
+        page.onResponse { resp ->
+            if (resp.url().endsWith(expectedCssPath) && resp.status() == 200) {
+                resp.headers()["content-type"].orEmpty() shouldContain "text/css"
+                seenCss += resp.url() to resp.body()
+            }
+            if (resp.url().endsWith(expectedRuntimePath) && resp.status() == 200) {
+                seenJs += resp.url() to resp.body()
+            }
+        }
+    }
+
+    private fun performPreviewExchange(
+        ctx: BrowserContext,
+        origin: String,
+    ): Int =
+        ctx
+            .request()
+            .post(
+                "$origin/preview/exchange",
+                com.microsoft.playwright.options.RequestOptions
+                    .create()
+                    .setHeader("Content-Type", "application/x-www-form-urlencoded")
+                    .setData("handoff=$validHandoff"),
+            ).status()
+
+    private fun installCspCollector(page: com.microsoft.playwright.Page) {
+        page.addInitScript(
+            """(function() {
+                window.__dpCspViolations = [];
+                document.addEventListener('securitypolicyviolation', function(e) {
+                    window.__dpCspViolations.push(e.violatedDirective + ':' + e.blockedURI);
+                });
+            })();""",
+        )
+    }
+
+    private fun assertHeadOrderAndRuntime(
+        page: com.microsoft.playwright.Page,
+        origin: String,
+        expectedRuntimePath: String,
+        seenJs: List<Pair<String, ByteArray>>,
+    ) {
+        page.locator("[autofocus]").count() shouldBe 0
+        page.locator("""meta[name="htmx-config"]""").count() shouldBe 1
+        page.locator("script").count() shouldBe 1
+        val metaBeforeScript =
+            page.evaluate(
+                """() => {
+                    const meta = document.querySelector('meta[name="htmx-config"]');
+                    const script = document.querySelector('script');
+                    return !!(meta && script && (meta.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING));
+                }""",
+            )
+        metaBeforeScript shouldBe true
+
+        val htmxConfig =
+            page.evaluate(
+                """() => JSON.parse(document.querySelector('meta[name="htmx-config"]').getAttribute('content'))""",
+            ) as Map<*, *>
+        htmxConfig["includeIndicatorStyles"] shouldBe false
+        htmxConfig["allowEval"] shouldBe false
+        htmxConfig["allowScriptTags"] shouldBe false
+        htmxConfig["historyEnabled"] shouldBe false
+        (htmxConfig["historyCacheSize"] as Number).toInt() shouldBe 0
+        htmxConfig["attributesToSettle"] shouldBe listOf("class", "width", "height")
+
+        seenJs.size shouldBe 1
+        seenJs.single().first shouldBe "$origin$expectedRuntimePath"
+        sha256Hex(seenJs.single().second) shouldBe runtimeSha
+        seenJs.single().second.contentEquals(runtimeBytes) shouldBe true
+    }
+
+    private fun assertCssPositiveControl(
+        page: com.microsoft.playwright.Page,
+        origin: String,
+        expectedCssPath: String,
+        seenCss: List<Pair<String, ByteArray>>,
+    ) {
+        seenCss.size shouldBe 1
+        seenCss.single().first shouldBe "$origin$expectedCssPath"
+        sha256Hex(seenCss.single().second) shouldBe sheetSha
+        val computedColor =
+            page.evaluate("() => getComputedStyle(document.querySelector('.dp-page-shell')).backgroundColor") as String
+        computedColor shouldBe EXPECTED_BG_RGB
+    }
+
+    private fun assertPagerBothEnds(page: com.microsoft.playwright.Page) {
+        page.click("a[data-pager='next']")
+        page.waitForFunction(
+            "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
+                "document.activeElement.getAttribute('data-page') === '2'",
+        )
+        assertSwapFocusAndHygiene(page, "2")
+
+        page.click("a[data-pager='prev']")
+        page.waitForFunction(
+            "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
+                "document.activeElement.getAttribute('data-page') === '1'",
+        )
+        assertSwapFocusAndHygiene(page, "1")
+    }
+
+    private fun assertZeroConsoleAndCspErrors(
+        page: com.microsoft.playwright.Page,
+        consoleErrors: List<String>,
+    ) {
+        @Suppress("UNCHECKED_CAST")
+        val pageCsp = page.evaluate("() => window.__dpCspViolations") as List<String>
+        consoleErrors.shouldBeEmpty()
+        pageCsp.shouldBeEmpty()
+    }
+
+    private fun assertBlockedStylesheetNegativeControl(
+        origin: String,
+        entryPath: String,
+        expectedCssPath: String,
+        requiresExchange: Boolean,
+    ) {
         newHttpsContext().use { blockedCtx ->
             val page = blockedCtx.newPage()
-            if (requiresExchange) {
-                blockedCtx.request().post(
-                    "$origin/preview/exchange",
-                    com.microsoft.playwright.options.RequestOptions
-                        .create()
-                        .setHeader("Content-Type", "application/x-www-form-urlencoded")
-                        .setData("handoff=$validHandoff"),
-                )
-            }
+            if (requiresExchange) performPreviewExchange(blockedCtx, origin)
             blockedCtx.route("**$expectedCssPath") { route: Route -> route.abort() }
             page.navigate("$origin$entryPath")
             page.waitForLoadState()
@@ -313,57 +348,74 @@ class PagesDeliveryBrowserTest {
         val path = exchange.requestURI.rawPath.orEmpty()
         val query = exchange.requestURI.rawQuery.orEmpty()
         val isPreview = host == "preview.localhost"
-        val csp =
-            if (isPreview) {
-                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-                    "frame-ancestors https://platform.localhost:$httpsPort; base-uri 'self'; form-action 'self'; object-src 'none'"
-            } else {
-                PagesMixedHandlers.CUSTOMER_CSP
-            }
-
+        val csp = cspForHost(isPreview)
         if (isPreview && path == "/preview/exchange" && exchange.requestMethod == "POST") {
-            val body = exchange.requestBody.readAllBytes().toString(Charsets.UTF_8)
-            if (body != "handoff=$validHandoff") {
-                respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview)
-                return
-            }
-            exchange.responseHeaders.add(
-                "Set-Cookie",
-                "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie; Path=/preview; Max-Age=300; HttpOnly; Secure; SameSite=None; Partitioned",
-            )
-            exchange.responseHeaders.add("Location", previewScope)
-            respond(exchange, 303, "text/plain; charset=utf-8", ByteArray(0), csp, isPreview)
+            handlePreviewExchange(exchange, csp)
             return
         }
+        if (isPreview && !hasValidPreviewCookie(exchange)) {
+            respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview = true)
+            return
+        }
+        serveAuthorizedPath(exchange, path, query, csp, isPreview)
+    }
 
+    private fun cspForHost(isPreview: Boolean): String =
         if (isPreview) {
-            val cookies = exchange.requestHeaders.getFirst("Cookie").orEmpty()
-            if (!cookies.contains("${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie")) {
-                respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview)
-                return
-            }
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+                "frame-ancestors https://platform.localhost:$httpsPort; base-uri 'self'; " +
+                "form-action 'self'; object-src 'none'"
+        } else {
+            PagesMixedHandlers.CUSTOMER_CSP
         }
 
+    private fun hasValidPreviewCookie(exchange: HttpExchange): Boolean =
+        exchange.requestHeaders
+            .getFirst("Cookie")
+            .orEmpty()
+            .contains("${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie")
+
+    private fun handlePreviewExchange(
+        exchange: HttpExchange,
+        csp: String,
+    ) {
+        val body = exchange.requestBody.readAllBytes().toString(Charsets.UTF_8)
+        if (body != "handoff=$validHandoff") {
+            respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview = true)
+            return
+        }
+        val cookieAttrs = "Path=/preview; Max-Age=300; HttpOnly; Secure; SameSite=None; Partitioned"
+        exchange.responseHeaders.add("Set-Cookie", "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie; $cookieAttrs")
+        exchange.responseHeaders.add("Location", previewScope)
+        respond(exchange, 303, "text/plain; charset=utf-8", ByteArray(0), csp, isPreview = true)
+    }
+
+    private fun serveAuthorizedPath(
+        exchange: HttpExchange,
+        path: String,
+        query: String,
+        csp: String,
+        isPreview: Boolean,
+    ) {
+        val cssUrl = if (isPreview) "$previewScope/assets/$sheetSha.css" else "/_pages/css/$sheetSha.css"
+        val jsUrl = if (isPreview) "$previewScope/assets/$runtimeSha.js" else "/_pages/runtime/$runtimeSha.js"
+        val fragBase = if (isPreview) "$previewScope/fragment/results/fp1" else "/_pages/fragment/$pageId/1/results/fp1"
         when {
-            path == "/_pages/runtime/$runtimeSha.js" || path == "$previewScope/assets/$runtimeSha.js" -> {
+            path == jsUrl -> {
                 respond(exchange, 200, "application/javascript; charset=utf-8", runtimeBytes, csp, isPreview)
             }
 
-            path == "/_pages/css/$sheetSha.css" || path == "$previewScope/assets/$sheetSha.css" -> {
+            path == cssUrl -> {
                 respond(exchange, 200, "text/css; charset=utf-8", sheetBytes, csp, isPreview)
             }
 
             path == "/directory" || path == previewScope -> {
-                val cssUrl = if (isPreview) "$previewScope/assets/$sheetSha.css" else "/_pages/css/$sheetSha.css"
-                val jsUrl = if (isPreview) "$previewScope/assets/$runtimeSha.js" else "/_pages/runtime/$runtimeSha.js"
-                val fragBase = if (isPreview) "$previewScope/fragment/results/fp1" else "/_pages/fragment/$pageId/1/results/fp1"
                 val html = renderFullDocument(cssUrl, jsUrl, fragBase)
                 respond(exchange, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), csp, isPreview)
             }
 
             path.contains("/fragment/") -> {
                 val pageNum = if (query.contains("p=2")) 2 else 1
-                val fragBase = if (isPreview) "$previewScope/fragment/results/fp1" else "/_pages/fragment/$pageId/1/results/fp1"
                 val frag = renderPagerFragment(pageNum, fragBase, isSwap = true)
                 respond(exchange, 200, "text/html; charset=utf-8", frag.toByteArray(Charsets.UTF_8), csp, isPreview)
             }
@@ -404,14 +456,17 @@ class PagesDeliveryBrowserTest {
         cssUrl: String,
         jsUrl: String,
         fragBase: String,
-    ): String =
-        """<!DOCTYPE html>
+    ): String {
+        val htmxConfigJson =
+            """{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,""" +
+                """"historyEnabled":false,"historyCacheSize":0,"attributesToSettle":["class","width","height"]}"""
+        return """<!DOCTYPE html>
 <html lang="en-US" dir="ltr">
 <head>
   <meta charset="utf-8">
   <title>Directory</title>
   <link rel="stylesheet" href="$cssUrl">
-  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"historyCacheSize":0,"attributesToSettle":["class","width","height"]}'>
+  <meta name="htmx-config" content='$htmxConfigJson'>
   <script src="$jsUrl" defer></script>
 </head>
 <body class="dp-page-shell">
@@ -420,6 +475,7 @@ class PagesDeliveryBrowserTest {
   </main>
 </body>
 </html>"""
+    }
 
     private fun renderPagerFragment(
         pageNum: Int,
@@ -429,9 +485,11 @@ class PagesDeliveryBrowserTest {
         val autofocusAttr = if (isSwap) " autofocus" else ""
         val navLink =
             if (pageNum == 1) {
-                """<a data-pager="next" href="$fragBase?p=2" hx-get="$fragBase?p=2" hx-target="#results-region" hx-swap="outerHTML">Next</a>"""
+                val target = "$fragBase?p=2"
+                """<a data-pager="next" href="$target" hx-get="$target" hx-target="#results-region" hx-swap="outerHTML">Next</a>"""
             } else {
-                """<a data-pager="prev" href="$fragBase?p=1" hx-get="$fragBase?p=1" hx-target="#results-region" hx-swap="outerHTML">Previous</a>"""
+                val target = "$fragBase?p=1"
+                """<a data-pager="prev" href="$target" hx-get="$target" hx-target="#results-region" hx-swap="outerHTML">Previous</a>"""
             }
         return """<section id="results-region">
   <h2 id="results-heading" tabindex="-1" data-page="$pageNum"$autofocusAttr>Results Page $pageNum</h2>
@@ -487,8 +545,7 @@ class PagesDeliveryBrowserTest {
         return ctx
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     companion object {
         private const val PACKAGED_CSS = ".dp-page-shell { background-color: rgb(18, 52, 86); color: rgb(240, 244, 248); }\n"

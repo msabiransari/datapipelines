@@ -17,13 +17,11 @@ import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.OriginVerificationPort
 import co.datapipelines.pages.OriginVerificationProof
 import co.datapipelines.pages.OriginVerificationResult
-import co.datapipelines.pages.PagesIngressConfig
-import co.datapipelines.web.config.IngressOriginVerificationPort
-import java.time.Instant
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesBuildDigest
 import co.datapipelines.pages.PagesChannel
 import co.datapipelines.pages.PagesIngressCodec
+import co.datapipelines.pages.PagesIngressConfig
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PreviewHandoffPort
@@ -31,7 +29,7 @@ import co.datapipelines.pages.PreviewMintResult
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.StaticSelection
 import co.datapipelines.pages.StaticSizeKey
-import co.datapipelines.pages.StaticSizes
+import co.datapipelines.web.config.IngressOriginVerificationPort
 import co.datapipelines.web.config.PagesRateLimitOutcome
 import co.datapipelines.web.config.RedisPagesExecutionAdmission
 import co.datapipelines.web.ui.PagesHtmxRuntime
@@ -61,13 +59,11 @@ import org.testcontainers.containers.BindMode
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
-import java.io.ByteArrayOutputStream
-import java.net.Socket
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.sql.Connection
+import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -75,7 +71,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.ZipFile
 import javax.sql.DataSource
 
 /**
@@ -131,148 +126,29 @@ class PagesHostDispatchIntegrationTest {
 
     @BeforeAll
     fun seedMixedSiteFixture() {
-        val pageDesign =
-            """
-            {"name":"About","site":"community","route":"/about","title":"About us",
-             "metadata":{"description":"Who we are","index":true},"layout":"single-column@1",
-             "theme":{"preset":"light"},"access_policy":"public-directory",
-             "slots":{"main":[
-               {"id":"intro","component":"heading@1","props":{"text":"Welcome Mixed Delivery"}},
-               {"id":"body","component":"text@1","props":{"text":"Live delivery marker alpha-1353"}},
-               {"id":"nav","component":"navigation@1","props":{"links":[{"label":"Home","path":"/about"}]}}]},
-             "parameters":{},"bindings":{}}
-            """.trimIndent()
-        seededPageId = UUID.randomUUID()
-        val compiled =
-            dataSource.connection.use { conn ->
-                designCompilation.compile(
-                    conn,
-                    co.datapipelines.pages.DesignAddress(WORKSPACE_ID, co.datapipelines.pages.DesignKind.PAGE, seededPageId),
-                    co.datapipelines.pages.DesignOperation.VALIDATE,
-                    co.datapipelines.pages.BodyOrigin.SUBMITTED,
-                    pageDesign.toByteArray(Charsets.UTF_8),
-                ) as co.datapipelines.pages.CompileResult.Compiled
-            }
-        val canonicalText = compiled.design.canonical.toString(Charsets.UTF_8)
-        seededBodyHash = compiled.design.digest
-        seededLogoBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03)
-        seededLogoHash = sha256Hex(seededLogoBytes)
-        val actorId = UUID.randomUUID()
-
-        jdbc.update(
-            """
-            INSERT INTO workspaces (id, name, display_name, is_personal, is_deleted, deactivated_at)
-            VALUES (?, ?, 'Pages Mixed WS', false, false, NULL) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            WORKSPACE_ID,
-            "pages-mixed-ws",
-        )
-        jdbc.update(
-            """
-            INSERT INTO pages (id, workspace_id, name, current_version, revision, next_version)
-            VALUES (?, ?, 'About', NULL, 1, 2) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            seededPageId,
-            WORKSPACE_ID,
-        )
-        jdbc.update(
-            """
-            INSERT INTO page_versions (
-                workspace_id, object_id, version, status, schema_format,
-                body_json, body_hash, pins_json, requirements_json,
-                created_by, created_at, released_at, released_by
+        val seeded =
+            PagesHostDispatchTestSupport.seedMixedSiteFixture(
+                dataSource = dataSource,
+                jdbc = jdbc,
+                designCompilation = designCompilation,
+                workspaceId = WORKSPACE_ID,
+                siteId = SITE_ID,
+                customerHost = CUSTOMER_HOST,
             )
-            VALUES (?, ?, 1, 'RELEASED', 1, ?::jsonb, ?, '[]'::jsonb, '[]'::jsonb, ?, now(), now(), ?)
-            ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            WORKSPACE_ID,
-            seededPageId,
-            canonicalText,
-            seededBodyHash,
-            actorId,
-            actorId,
-        )
-        jdbc.update("UPDATE pages SET current_version = 1 WHERE id = ?", seededPageId)
-        jdbc.update(
-            """
-            INSERT INTO sites (id, workspace_id, name, enabled, revision, policies_json, branding_json)
-            VALUES (?, ?, 'community', true, 1, '{}'::jsonb, '{}'::jsonb) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            SITE_ID,
-            WORKSPACE_ID,
-        )
-        jdbc.update(
-            "INSERT INTO site_origins (workspace_id, site_id, authority) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-            WORKSPACE_ID,
-            SITE_ID,
-            CUSTOMER_HOST,
-        )
-        jdbc.update(
-            """
-            INSERT INTO site_routes (workspace_id, site_id, page_id, exposed_version, route, skeleton, active)
-            VALUES (?, ?, ?, 1, '/about', '/about', true) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            WORKSPACE_ID,
-            SITE_ID,
-            seededPageId,
-        )
-        jdbc.update(
-            """
-            INSERT INTO site_assets (site_id, asset_hash, media_type, bytes, byte_count)
-            VALUES (?, ?, 'image/png', ?, ?) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            SITE_ID,
-            seededLogoHash,
-            seededLogoBytes,
-            seededLogoBytes.size.toLong(),
-        )
-        jdbc.update(
-            """
-            INSERT INTO site_release_assets (site_id, asset_hash, page_id, exposed_version, branding_revision)
-            VALUES (?, ?, ?, 1, NULL) ON CONFLICT DO NOTHING
-            """.trimIndent(),
-            SITE_ID,
-            seededLogoHash,
-            seededPageId,
-        )
+        seededPageId = seeded.pageId
+        seededBodyHash = seeded.bodyHash
+        seededLogoHash = seeded.logoHash
+        seededLogoBytes = seeded.logoBytes
     }
 
     @Test
     fun `bootJar omits operator classes and packages build-digest outside both input JARs`() {
         val bootJar = Path.of(requireNotNull(System.getProperty("dp.bootJar.path")))
         Files.isRegularFile(bootJar) shouldBe true
-        var digestText: String? = null
-        val leakedOperatorEntries = mutableListOf<String>()
-        var nestedLeakCount = 0
-        ZipFile(bootJar.toFile()).use { boot ->
-            for (entry in boot.entries().asSequence()) {
-                if (entry.name.contains("co/datapipelines/pages/operator/")) {
-                    leakedOperatorEntries += entry.name
-                }
-                if (entry.name == "BOOT-INF/classes/co/datapipelines/pages/build-digest.txt") {
-                    digestText = boot.getInputStream(entry).readAllBytes().toString(Charsets.UTF_8).trim()
-                }
-                if (entry.name.startsWith("BOOT-INF/lib/pages-") || entry.name.startsWith("BOOT-INF/lib/components-")) {
-                    val tmp = Files.createTempFile("nested-check-", ".jar")
-                    try {
-                        Files.write(tmp, boot.getInputStream(entry).readAllBytes())
-                        ZipFile(tmp.toFile()).use { nested ->
-                            if (nested.getEntry("co/datapipelines/pages/build-digest.txt") != null) {
-                                nestedLeakCount++
-                            }
-                            if (nested.entries().asSequence().any { it.name.contains("co/datapipelines/pages/operator/") }) {
-                                leakedOperatorEntries += "${entry.name}:operator"
-                            }
-                        }
-                    } finally {
-                        Files.deleteIfExists(tmp)
-                    }
-                }
-            }
-        }
-        leakedOperatorEntries shouldBe emptyList()
-        nestedLeakCount shouldBe 0
-        val digest = requireNotNull(digestText)
+        val inspection = PagesHostDispatchTestSupport.inspectBootJar(bootJar)
+        inspection.leakedOperatorEntries shouldBe emptyList()
+        inspection.nestedLeakCount shouldBe 0
+        val digest = requireNotNull(inspection.digestText)
         Regex("^[0-9a-f]{64}$").matches(digest) shouldBe true
         PagesBuildDigest.loadFromClasspathOrNull() shouldNotBe null
     }
@@ -376,96 +252,98 @@ class PagesHostDispatchIntegrationTest {
     }
 
     @Test
-    fun `preview exchange enforces 4096-4097 declared and chunked caps, JSON depth 100-101, form errors, single-use race, cookie attributes, and revocation`() {
+    fun `preview exchange enforces 4096-4097 caps, JSON depth 100-101, form errors, race, cookies, and revocation`() {
         TestAuthorityConfig.admitted.set(true)
         val scopePath = "/preview/$seededPageId/$seededBodyHash"
-        val now = System.currentTimeMillis() / 1000L
-
-        fun mintFresh(ttlSeconds: Long = 240L): String {
-            val snap =
-                PreviewSnapshot(
-                    handoffId = UUID.randomUUID(),
-                    installationId = INSTALLATION_ID,
-                    workspaceId = WORKSPACE_ID,
-                    siteId = SITE_ID,
-                    pageId = seededPageId,
-                    pageVersion = 1,
-                    bodyHash = seededBodyHash,
-                    actorId = UUID.randomUUID(),
-                    sessionId = "sess-1353",
-                    channel = PagesChannel.UI,
-                    query = emptyMap(),
-                    positions = emptyMap(),
-                    detail = null,
-                    createdAtEpochSeconds = now,
-                    expiresAtEpochSeconds = now + ttlSeconds,
-                    recoveryGeneration = 1L,
-                )
-            val res = handoffPort.mint(snap, ttlSeconds) as PreviewMintResult.Minted
-            return res.token
-        }
-
-        fun assertPreviewRefusalHeaders(resp: RawHttpResponse) {
-            resp.header("x-frame-options") shouldBe null
-            resp.header("content-security-policy").orEmpty() shouldContain "frame-ancestors https://$PLATFORM_HOST"
-            resp.header("referrer-policy") shouldBe "no-referrer"
-            resp.header("x-content-type-options") shouldBe "nosniff"
-            resp.header("x-robots-tag") shouldBe "noindex, nofollow"
-            resp.header("cache-control") shouldBe "private, no-store"
-            resp.header("set-cookie") shouldBe null
-        }
-
-        // 1. Declared 4097-byte form body & chunked 4097-byte form body -> 413 pre-parse, preview headers, 0 consumes.
-        val h1 = mintFresh()
-        val overForm = "handoff=" + "a".repeat(4089)
-        overForm.toByteArray(Charsets.UTF_8).size shouldBe 4097
-        val r413Declared = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", overForm)
-        r413Declared.status shouldBe 413
-        assertPreviewRefusalHeaders(r413Declared)
-
-        val r413Chunked = rawHttpChunked("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", overForm)
-        r413Chunked.status shouldBe 413
-        assertPreviewRefusalHeaders(r413Chunked)
-
-        // 2. JSON exact 4096 bytes succeeds; 4097 bytes (declared & chunked) -> 413.
-        val hJson = mintFresh()
+        val h1 = mintFreshPreviewHandoff()
+        val hJson = mintFreshPreviewHandoff()
         val baseJson = """{"handoff":"$hJson"}"""
         val exactJson4096 = baseJson + " ".repeat(4096 - baseJson.length)
-        exactJson4096.toByteArray(Charsets.UTF_8).size shouldBe 4096
-        val overJson4097 = "$exactJson4096 "
-        val rJson413 = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", overJson4097)
-        rJson413.status shouldBe 413
-        assertPreviewRefusalHeaders(rJson413)
-        val rJson413Chunked = rawHttpChunked("POST", "/preview/exchange", PREVIEW_HOST, "application/json", overJson4097)
-        rJson413Chunked.status shouldBe 413
-        assertPreviewRefusalHeaders(rJson413Chunked)
 
-        // 3. In-cap JSON: truncated -> 400 malformed_json; depth 101 -> 400 malformed_json; depth 100 non-string -> 400 invalid_schema.
+        assertPreviewSizeAndSchemaRefusals(hJson, exactJson4096)
+        val cookiePair = assertPreviewExchangeSuccessAndRace(scopePath, baseJson, exactJson4096)
+        assertPreviewAuthorizedAndRevoked(scopePath, cookiePair)
+        rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$h1").status shouldBe 303
+    }
+
+    private fun mintFreshPreviewHandoff(ttlSeconds: Long = 240L): String {
+        val now = System.currentTimeMillis() / 1000L
+        val snap =
+            PreviewSnapshot(
+                handoffId = UUID.randomUUID(),
+                installationId = INSTALLATION_ID,
+                workspaceId = WORKSPACE_ID,
+                siteId = SITE_ID,
+                pageId = seededPageId,
+                pageVersion = 1,
+                bodyHash = seededBodyHash,
+                actorId = UUID.randomUUID(),
+                sessionId = "sess-1353",
+                channel = PagesChannel.UI,
+                query = emptyMap(),
+                positions = emptyMap(),
+                detail = null,
+                createdAtEpochSeconds = now,
+                expiresAtEpochSeconds = now + ttlSeconds,
+                recoveryGeneration = 1L,
+            )
+        return (handoffPort.mint(snap, ttlSeconds) as PreviewMintResult.Minted).token
+    }
+
+    private fun assertPreviewRefusalHeaders(resp: RawHttpResponse) {
+        resp.header("x-frame-options") shouldBe null
+        resp.header("content-security-policy").orEmpty() shouldContain "frame-ancestors https://$PLATFORM_HOST"
+        resp.header("referrer-policy") shouldBe "no-referrer"
+        resp.header("x-content-type-options") shouldBe "nosniff"
+        resp.header("x-robots-tag") shouldBe "noindex, nofollow"
+        resp.header("cache-control") shouldBe "private, no-store"
+        resp.header("set-cookie") shouldBe null
+    }
+
+    private fun assertPreviewSizeAndSchemaRefusals(
+        hJson: String,
+        exactJson4096: String,
+    ) {
+        val overForm = "handoff=" + "a".repeat(4089)
+        overForm.toByteArray(Charsets.UTF_8).size shouldBe 4097
+        for (resp in listOf(
+            rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", overForm),
+            rawHttpChunked("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", overForm),
+            rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", "$exactJson4096 "),
+            rawHttpChunked("POST", "/preview/exchange", PREVIEW_HOST, "application/json", "$exactJson4096 "),
+        )) {
+            resp.status shouldBe 413
+            assertPreviewRefusalHeaders(resp)
+        }
         val trunc = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", """{"handoff":"$hJson"""")
         trunc.status shouldBe 400
         trunc.body shouldContain "malformed_json"
         assertPreviewRefusalHeaders(trunc)
 
-        val depth101 = """{"handoff":${"[".repeat(100)}1${"]".repeat(100)}}"""
-        val rDepth101 = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", depth101)
-        rDepth101.status shouldBe 400
-        rDepth101.body shouldContain "malformed_json"
-        assertPreviewRefusalHeaders(rDepth101)
+        val d101Payload = """{"handoff":${"[".repeat(100)}1${"]".repeat(100)}}"""
+        val depth101 = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", d101Payload)
+        depth101.status shouldBe 400
+        depth101.body shouldContain "malformed_json"
+        assertPreviewRefusalHeaders(depth101)
 
-        val depth100 = """{"handoff":${"[".repeat(99)}1${"]".repeat(99)}}"""
-        val rDepth100 = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", depth100)
-        rDepth100.status shouldBe 400
-        rDepth100.body shouldContain "invalid_schema"
-        assertPreviewRefusalHeaders(rDepth100)
+        val d100Payload = """{"handoff":${"[".repeat(99)}1${"]".repeat(99)}}"""
+        val depth100 = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", d100Payload)
+        depth100.status shouldBe 400
+        depth100.body shouldContain "invalid_schema"
+        assertPreviewRefusalHeaders(depth100)
 
-        // 4. Form schema failures (missing, duplicate, extra, bad percent-encoding) -> 400 with 0 consumes.
         for (badForm in listOf("", "handoff=$hJson&handoff=$hJson", "handoff=$hJson&extra=1", "handoff=%ZZ")) {
             val bad = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", badForm)
             bad.status shouldBe 400
             assertPreviewRefusalHeaders(bad)
         }
+    }
 
-        // 5. Original valid JSON handoff at exact 4096 bytes succeeds after all refusals!
+    private fun assertPreviewExchangeSuccessAndRace(
+        scopePath: String,
+        baseJson: String,
+        exactJson4096: String,
+    ): String {
         val okJson = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", exactJson4096)
         okJson.status shouldBe 303
         okJson.header("location") shouldBe scopePath
@@ -478,35 +356,43 @@ class PagesHostDispatchIntegrationTest {
         setCookie shouldContain "Partitioned"
         setCookie shouldNotContain "Domain="
 
-        // Replay of consumed handoff -> opaque 404.
         val replay = rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", baseJson)
         replay.status shouldBe 404
         assertPreviewRefusalHeaders(replay)
 
-        // Concurrent race of form & JSON exchange on same handoff -> exactly 1 cookie issued across both!
-        val raceToken = mintFresh()
+        val raceToken = mintFreshPreviewHandoff()
         val pool = Executors.newFixedThreadPool(2)
         try {
-            val futures =
-                pool.invokeAll(
-                    listOf(
-                        Callable {
-                            rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$raceToken")
-                        },
-                        Callable {
-                            rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", """{"handoff":"$raceToken"}""")
-                        },
-                    ),
-                )
-            val results = futures.map { it.get() }
+            val results =
+                pool
+                    .invokeAll(
+                        listOf(
+                            Callable {
+                                rawHttp(
+                                    "POST",
+                                    "/preview/exchange",
+                                    PREVIEW_HOST,
+                                    "application/x-www-form-urlencoded",
+                                    "handoff=$raceToken",
+                                )
+                            },
+                            Callable {
+                                rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/json", """{"handoff":"$raceToken"}""")
+                            },
+                        ),
+                    ).map { it.get() }
             results.count { it.status == 303 && it.header("set-cookie") != null } shouldBe 1
             results.count { it.status == 404 && it.header("set-cookie") == null } shouldBe 1
         } finally {
             pool.shutdownNow()
         }
+        return setCookie.substringBefore(';')
+    }
 
-        // 6. Authorized preview GETs (full page + scoped assets) + mutated/unissued cookie 404 + post-exchange revocation 404.
-        val cookiePair = setCookie.substringBefore(';')
+    private fun assertPreviewAuthorizedAndRevoked(
+        scopePath: String,
+        cookiePair: String,
+    ) {
         val previewPage = rawHttp("GET", scopePath, PREVIEW_HOST, extraHeaders = mapOf("Cookie" to cookiePair))
         previewPage.status shouldBe 200
         previewPage.body shouldContain "Welcome Mixed Delivery"
@@ -514,27 +400,34 @@ class PagesHostDispatchIntegrationTest {
         previewPage.header("cache-control") shouldBe "private, no-store"
         previewPage.header("x-frame-options") shouldBe null
 
-        val previewLogo = rawHttp("GET", "$scopePath/assets/$seededLogoHash.png", PREVIEW_HOST, extraHeaders = mapOf("Cookie" to cookiePair))
+        val previewLogo =
+            rawHttp("GET", "$scopePath/assets/$seededLogoHash.png", PREVIEW_HOST, extraHeaders = mapOf("Cookie" to cookiePair))
         previewLogo.status shouldBe 200
         previewLogo.header("cache-control") shouldBe "private, no-store"
 
-        // Mutated cookie & unissued cookie -> opaque 404.
         val mutatedCookie = cookiePair.dropLast(1) + if (cookiePair.last() == 'a') 'b' else 'a'
         rawHttp("GET", scopePath, PREVIEW_HOST, extraHeaders = mapOf("Cookie" to mutatedCookie)).status shouldBe 404
-        rawHttp("GET", scopePath, PREVIEW_HOST, extraHeaders = mapOf("Cookie" to "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=unissued-token")).status shouldBe 404
+        rawHttp(
+            "GET",
+            scopePath,
+            PREVIEW_HOST,
+            extraHeaders = mapOf("Cookie" to "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=unissued-token"),
+        ).status shouldBe 404
 
-        // Post-exchange authority withdrawal -> opaque 404 on full page & asset with zero private bytes.
         TestAuthorityConfig.admitted.set(false)
         try {
             val revokedPage = rawHttp("GET", scopePath, PREVIEW_HOST, extraHeaders = mapOf("Cookie" to cookiePair))
             revokedPage.status shouldBe 404
             revokedPage.body shouldNotContain "Welcome Mixed Delivery"
-            rawHttp("GET", "$scopePath/assets/$seededLogoHash.png", PREVIEW_HOST, extraHeaders = mapOf("Cookie" to cookiePair)).status shouldBe 404
+            rawHttp(
+                "GET",
+                "$scopePath/assets/$seededLogoHash.png",
+                PREVIEW_HOST,
+                extraHeaders = mapOf("Cookie" to cookiePair),
+            ).status shouldBe 404
         } finally {
             TestAuthorityConfig.admitted.set(true)
         }
-        // Clean up unused h1 token by consuming it once.
-        rawHttp("POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$h1").status shouldBe 303
     }
 
     @Test
@@ -611,80 +504,15 @@ class PagesHostDispatchIntegrationTest {
 
     @Test
     fun `origin verification, currency fingerprint invalidation, and canonical static-size 3-key lifecycle hold`() {
-        // B 531: absent, stale-digest, and wrong-authority proofs refuse; fresh matching proof verifies.
-        originPort.invalidateSite(SITE_ID)
-        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true
-        originPort.recordProof(
-            OriginVerificationProof(
-                WORKSPACE_ID,
-                SITE_ID,
-                NormalizedOrigin.parse("https://$CUSTOMER_HOST"),
-                "0".repeat(64),
-                Instant.now(),
-            ),
-        )
-        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true
-        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf("unverified.invalid")) is OriginVerificationResult.Unverified) shouldBe true
-        originPort.recordProof(
-            OriginVerificationProof(
-                WORKSPACE_ID,
-                SITE_ID,
-                NormalizedOrigin.parse("https://$CUSTOMER_HOST"),
-                ingressConfig.digest,
-                Instant.now(),
-            ),
-        )
-        originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) shouldBe OriginVerificationResult.Verified
-
-        // 1353:330: fragment fingerprint changes deterministically on domestic currency change or build digest change.
+        assertOriginProofStates()
         val fpA = PagesPresentationFingerprint("a".repeat(64))
         val fpB = PagesPresentationFingerprint("b".repeat(64))
         val usd = fpA.fingerprint(PagesPresentations.productionDefault("USD"))
-        val aed = fpA.fingerprint(PagesPresentations.productionDefault("AED"))
-        val none = fpA.fingerprint(PagesPresentations.productionDefault(null))
-        val buildChanged = fpB.fingerprint(PagesPresentations.productionDefault("USD"))
-        usd shouldNotBe aed
-        usd shouldNotBe none
-        usd shouldNotBe buildChanged
+        usd shouldNotBe fpA.fingerprint(PagesPresentations.productionDefault("AED"))
+        usd shouldNotBe fpA.fingerprint(PagesPresentations.productionDefault(null))
+        usd shouldNotBe fpB.fingerprint(PagesPresentations.productionDefault("USD"))
 
-        // B 529: retiring, current, and staged static-size keys survive before drain; post-drain cleanup reclaims only retiring.
-        val kRetiring = StaticSizeKey(SITE_ID, seededPageId, 1, "1".repeat(64))
-        val kCurrent = StaticSizeKey(SITE_ID, seededPageId, 1, "2".repeat(64))
-        val kStaged = StaticSizeKey(SITE_ID, seededPageId, 1, "3".repeat(64))
-        dataSource.connection.use { conn ->
-            conn.autoCommit = false
-            try {
-                for ((k, sz) in listOf(kRetiring to 1024L, kCurrent to 2048L, kStaged to 4096L)) {
-                    conn
-                        .prepareStatement(
-                            """
-                            INSERT INTO site_static_sizes (site_id, page_id, exposed_version, input_digest, byte_count, overflow)
-                            VALUES (?, ?, ?, ?, ?, false) ON CONFLICT DO NOTHING
-                            """.trimIndent(),
-                        ).use { st ->
-                            st.setObject(1, k.siteId)
-                            st.setObject(2, k.pageId)
-                            st.setInt(3, k.version)
-                            st.setString(4, k.digest)
-                            st.setLong(5, sz)
-                            st.executeUpdate()
-                        }
-                }
-                val sizes = StaticSizes(conn)
-                sizes.lookup(listOf(kRetiring, kCurrent, kStaged)).size shouldBe 3
-                val reclaimed = sizes.reclaimObsolete(SITE_ID, setOf(kCurrent, kStaged))
-                reclaimed shouldBeGreaterThanOrEqual 1
-                val after = sizes.lookup(listOf(kRetiring, kCurrent, kStaged))
-                after.containsKey(kRetiring) shouldBe false
-                after.containsKey(kCurrent) shouldBe true
-                after.containsKey(kStaged) shouldBe true
-                conn.commit()
-            } catch (e: Exception) {
-                conn.rollback()
-                throw e
-            }
-        }
-        // Keep deliveryService and CanonicalSizeRefreshService exercised.
+        PagesHostDispatchTestSupport.verifyStaticSizeLifecycle(dataSource, SITE_ID, seededPageId)
         deliveryService.currentFingerprint.length shouldBe 64
         val noopAdmission =
             object : MeasurementAdmission {
@@ -710,14 +538,25 @@ class PagesHostDispatchIntegrationTest {
         refresh.tick().attempted shouldBe 0
     }
 
-    private data class RawHttpResponse(
-        val status: Int,
-        val headers: Map<String, List<String>>,
-        val rawBody: ByteArray,
-    ) {
-        val body: String get() = rawBody.toString(Charsets.UTF_8)
-
-        fun header(name: String): String? = headers[name.lowercase()]?.firstOrNull()
+    private fun assertOriginProofStates() {
+        originPort.invalidateSite(SITE_ID)
+        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true
+        originPort.recordProof(
+            OriginVerificationProof(WORKSPACE_ID, SITE_ID, NormalizedOrigin.parse("https://$CUSTOMER_HOST"), "0".repeat(64), Instant.now()),
+        )
+        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true
+        (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf("unverified.invalid")) is OriginVerificationResult.Unverified) shouldBe
+            true
+        originPort.recordProof(
+            OriginVerificationProof(
+                WORKSPACE_ID,
+                SITE_ID,
+                NormalizedOrigin.parse("https://$CUSTOMER_HOST"),
+                ingressConfig.digest,
+                Instant.now(),
+            ),
+        )
+        originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) shouldBe OriginVerificationResult.Verified
     }
 
     private fun rawHttp(
@@ -727,20 +566,7 @@ class PagesHostDispatchIntegrationTest {
         contentType: String? = null,
         body: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): RawHttpResponse {
-        val bodyBytes = body?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
-        val req =
-            buildString {
-                append("$method $target HTTP/1.1\r\n")
-                append("Host: $host\r\n")
-                append("Connection: close\r\n")
-                if (contentType != null) append("Content-Type: $contentType\r\n")
-                if (body != null) append("Content-Length: ${bodyBytes.size}\r\n")
-                extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
-                append("\r\n")
-            }
-        return sendRaw(req.toByteArray(Charsets.ISO_8859_1) + bodyBytes)
-    }
+    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttp(port, method, target, host, contentType, body, extraHeaders)
 
     private fun rawHttpChunked(
         method: String,
@@ -748,81 +574,7 @@ class PagesHostDispatchIntegrationTest {
         host: String,
         contentType: String,
         body: String,
-    ): RawHttpResponse {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val head =
-            buildString {
-                append("$method $target HTTP/1.1\r\n")
-                append("Host: $host\r\n")
-                append("Connection: close\r\n")
-                append("Content-Type: $contentType\r\n")
-                append("Transfer-Encoding: chunked\r\n")
-                append("\r\n")
-            }.toByteArray(Charsets.ISO_8859_1)
-        val chunked =
-            ByteArrayOutputStream().apply {
-                write(head)
-                val sizeHex = Integer.toHexString(bytes.size)
-                write("$sizeHex\r\n".toByteArray(Charsets.ISO_8859_1))
-                write(bytes)
-                write("\r\n0\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-            }
-        return sendRaw(chunked.toByteArray())
-    }
-
-    private fun sendRaw(wire: ByteArray): RawHttpResponse {
-        Socket("127.0.0.1", port).use { sock ->
-            sock.soTimeout = 10_000
-            sock.getOutputStream().write(wire)
-            sock.getOutputStream().flush()
-            val all = sock.getInputStream().readAllBytes()
-            val sep = findHeaderSeparator(all)
-            val headText = String(all, 0, sep, StandardCharsets.ISO_8859_1)
-            val rawBody = all.copyOfRange(sep + 4, all.size)
-            val lines = headText.split("\r\n")
-            val status = lines.first().split(' ')[1].toInt()
-            val headers = linkedMapOf<String, MutableList<String>>()
-            for (line in lines.drop(1)) {
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val k = line.substring(0, colon).trim().lowercase()
-                    val v = line.substring(colon + 1).trim()
-                    headers.computeIfAbsent(k) { mutableListOf() }.add(v)
-                }
-            }
-            val decoded =
-                if (headers["transfer-encoding"]?.any { it.contains("chunked", ignoreCase = true) } == true) {
-                    decodeChunked(rawBody)
-                } else {
-                    rawBody
-                }
-            return RawHttpResponse(status, headers, decoded)
-        }
-    }
-
-    private fun findHeaderSeparator(bytes: ByteArray): Int {
-        for (i in 0..bytes.size - 4) {
-            if (bytes[i] == 13.toByte() && bytes[i + 1] == 10.toByte() && bytes[i + 2] == 13.toByte() && bytes[i + 3] == 10.toByte()) {
-                return i
-            }
-        }
-        error("Malformed HTTP response without CRLFCRLF")
-    }
-
-    private fun decodeChunked(bytes: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        var pos = 0
-        while (pos < bytes.size) {
-            var end = pos
-            while (end + 1 < bytes.size && !(bytes[end] == 13.toByte() && bytes[end + 1] == 10.toByte())) end++
-            val len = String(bytes, pos, end - pos, StandardCharsets.ISO_8859_1).trim().toInt(16)
-            pos = end + 2
-            if (len == 0) break
-            out.write(bytes, pos, len)
-            pos += len + 2
-        }
-        return out.toByteArray()
-    }
+    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttpChunked(port, method, target, host, contentType, body)
 
     @TestConfiguration
     class TestAuthorityConfig {
@@ -950,8 +702,7 @@ class PagesHostDispatchIntegrationTest {
             }
         }
 
-        private fun sha256Hex(bytes: ByteArray): String =
-            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
         @JvmStatic
         @DynamicPropertySource
