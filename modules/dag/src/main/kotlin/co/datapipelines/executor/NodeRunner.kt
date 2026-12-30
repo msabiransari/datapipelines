@@ -604,12 +604,17 @@ class NodeRunner(
         val op = ctx.operations.observerFor(node.id)
         op.phase(OperationPhase.CONNECTING)
         return ctx.staging.withConnection { connection ->
+            ctx.unrecorded?.requireActive()
             BoundStatements.statementFor(connection, bound).use { statement ->
+                ctx.unrecorded?.requireActive()
                 statement.queryTimeout = resolved.seconds
                 ctx.handle.withStatement(node.id, statement) {
                     op.phase(OperationPhase.EXECUTING)
                     withQueryTimeoutSource(resolved) {
-                        ctx.handle.whileExecuting(node.id, statement) { BoundStatements.query(statement, bound) }
+                        ctx.handle.whileExecuting(node.id, statement) {
+                            ctx.unrecorded?.requireActive()
+                            BoundStatements.query(statement, bound)
+                        }
                     }.use { rs -> block(rs) }
                 }
             }
@@ -667,25 +672,23 @@ class NodeRunner(
                 val op = ctx.operations.observerFor(node.id)
                 op.phase(OperationPhase.WAITING_OUTPUT)
                 ctx.staging.withConnection { connection ->
+                    ctx.unrecorded?.requireActive()
                     BoundStatements.statementFor(connection, fullBound).use { statement ->
+                        ctx.unrecorded?.requireActive()
                         statement.queryTimeout = resolved.seconds
                         ctx.handle.withStatement(node.id, statement) {
                             op.phase(OperationPhase.EXECUTING)
                             withQueryTimeoutSource(resolved) {
-                                ctx.handle.whileExecuting(node.id, statement) { BoundStatements.update(statement, fullBound) }
+                                ctx.handle.whileExecuting(node.id, statement) {
+                                    ctx.unrecorded?.requireActive()
+                                    BoundStatements.update(statement, fullBound)
+                                }
                             }
                             op.phase(OperationPhase.FINALIZING)
                             // The row count runs on its OWN statement: H2 (and other drivers)
                             // refuse Statement-level `executeQuery(String)` on a prepared
                             // statement, so the count cannot ride the one that executed the CTAS.
-                            connection.createStatement().use { countStatement ->
-                                countStatement.queryTimeout = resolved.seconds
-                                ctx.handle.withStatement(node.id, countStatement) {
-                                    withQueryTimeoutSource(resolved) {
-                                        ctx.handle.whileExecuting(node.id, countStatement) { countRows(countStatement, table) }
-                                    }
-                                }
-                            }
+                            countTempdbTable(connection, node, ctx, resolved, table)
                         }
                     }
                 }
@@ -702,6 +705,28 @@ class NodeRunner(
         // half-populated counter reads as a real number.
         metrics.rowsStaged(rows)
         return NodeResult.of(node.id, rows, startedAt)
+    }
+
+    private suspend fun countTempdbTable(
+        connection: Connection,
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        resolved: ResolvedQueryTimeout,
+        quotedTable: String,
+    ): Long {
+        ctx.unrecorded?.requireActive()
+        return connection.createStatement().use { countStatement ->
+            ctx.unrecorded?.requireActive()
+            countStatement.queryTimeout = resolved.seconds
+            ctx.handle.withStatement(node.id, countStatement) {
+                withQueryTimeoutSource(resolved) {
+                    ctx.handle.whileExecuting(node.id, countStatement) {
+                        ctx.unrecorded?.requireActive()
+                        countRows(countStatement, quotedTable)
+                    }
+                }
+            }
+        }
     }
 
     /** `SELECT COUNT(*)` over a table this class just created — exactly one row; no row is a failure, never a count of 0. */
@@ -727,12 +752,17 @@ class NodeRunner(
         val affected =
             phase(ctx, NodePhase.EXECUTE, node.id) {
                 ctx.staging.withConnection { connection ->
+                    ctx.unrecorded?.requireActive()
                     BoundStatements.statementFor(connection, bound).use { statement ->
+                        ctx.unrecorded?.requireActive()
                         statement.queryTimeout = resolved.seconds
                         ctx.handle.withStatement(node.id, statement) {
                             op.phase(OperationPhase.EXECUTING)
                             withQueryTimeoutSource(resolved) {
-                                ctx.handle.whileExecuting(node.id, statement) { BoundStatements.executeDdl(statement, bound) }
+                                ctx.handle.whileExecuting(node.id, statement) {
+                                    ctx.unrecorded?.requireActive()
+                                    BoundStatements.executeDdl(statement, bound)
+                                }
                             }
                         }
                     }
@@ -928,16 +958,20 @@ class NodeRunner(
         resolvedTimeout: ResolvedQueryTimeout,
     ): NodeResult {
         var discarded = false
+        val discardOnce: (Connection) -> Unit = { conn ->
+            if (!discarded) {
+                discarded = true
+                leased.pool.discard(conn)
+            }
+        }
         return try {
             leased.connection.use { conn ->
-                runUnrecordedWithDiscard(node, conn, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout) {
-                    discarded = true
-                }
+                runUnrecordedWithDiscard(node, conn, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout, discardOnce)
             }
         } catch (e: UnrecordedExecutionException) {
             throw e
         } catch (e: CancellationException) {
-            if (!discarded) runCatching { leased.pool.discard(leased.connection) }
+            runCatching { discardOnce(leased.connection) }
             throw e
         } catch (e: Exception) {
             if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
@@ -957,15 +991,14 @@ class NodeRunner(
         startedAt: Instant,
         leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
         resolvedTimeout: ResolvedQueryTimeout,
-        markDiscarded: () -> Unit,
+        discardOnce: (Connection) -> Unit,
     ): NodeResult =
         try {
             unrecorded.requireActive()
-            runUnrecordedReadOnlyQuery(node, conn, bound, ctx, startedAt, leased, resolvedTimeout)
+            runUnrecordedReadOnlyQuery(node, conn, bound, ctx, startedAt, leased, resolvedTimeout, discardOnce)
         } catch (e: Throwable) {
             if (shouldDiscardConnection(e, unrecorded)) {
-                markDiscarded()
-                leased.pool.discard(conn)
+                discardOnce(conn)
             }
             throw e
         }
@@ -979,11 +1012,12 @@ class NodeRunner(
         startedAt: Instant,
         leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
         resolvedTimeout: ResolvedQueryTimeout,
+        discardOnce: (Connection) -> Unit,
     ): NodeResult =
         co.datapipelines.datasources.ReadOnlyConnectionMode.within(
             connection = conn,
             dialect = leased.datasource.dialect,
-            discard = { leased.pool.discard(it) },
+            discard = discardOnce,
             active = true,
             onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
             onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
@@ -1270,8 +1304,10 @@ class NodeRunner(
         startedAt: Instant,
         resolved: ResolvedQueryTimeout,
         dialect: Dialect,
-    ): NodeResult =
-        BoundStatements.statementFor(conn, bound).use { statement ->
+    ): NodeResult {
+        ctx.unrecorded?.requireActive()
+        return BoundStatements.statementFor(conn, bound).use { statement ->
+            ctx.unrecorded?.requireActive()
             statement.queryTimeout = resolved.seconds
             SourceStreaming.fetchSizeFor(dialect, config.sourceFetchSize)?.let { statement.fetchSize = it }
             ctx.handle.withStatement(node.id, statement) {
@@ -1279,13 +1315,17 @@ class NodeRunner(
                 val rs =
                     phase(ctx, NodePhase.EXECUTE, node.id) {
                         withQueryTimeoutSource(resolved) {
-                            ctx.handle.whileExecuting(node.id, statement) { BoundStatements.query(statement, bound) }
+                            ctx.handle.whileExecuting(node.id, statement) {
+                                ctx.unrecorded?.requireActive()
+                                BoundStatements.query(statement, bound)
+                            }
                         }
                     }
                 // Every branch consumes the cursor INSIDE this `use` — no live ResultSet escapes.
                 dispatchOutput(node, rs, ctx, startedAt, dialect)
             }
         }
+    }
 
     private suspend fun dispatchOutput(
         node: ExecutableNode,

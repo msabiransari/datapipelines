@@ -1060,12 +1060,15 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                                 val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
                                 res shouldBe ScopedPagesCertificationResult.Unavailable
                                 (elapsedMs < 600L) shouldBe true
+                                // Actual query dispatch failed on lock timeout -> 1 unreadable event emitted!
+                                logCapture.messages().count { it.contains("event=datasource.certification_unreadable") } shouldBe
+                                    (unrBefore + 1)
                             } finally {
                                 runCatching { locker.rollback() }
                             }
                         }
 
-                    // (d) Sibling recovers cleanly on a fresh deadline!
+                    // (d) Sibling recovers cleanly on a fresh deadline and rearms unreadable for the next caller!
                     val recovered =
                         inst.lookupService.checkPagesByMap(
                             rig.workspaceId,

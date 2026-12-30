@@ -376,6 +376,47 @@ internal object PagesSourceProbeAndScriptScenarios {
                 rig.certify(rig.datasourceFact(dsFact.name), "p6-primary-staff-cert-reissued")
             }
 
+            //     (v) Held metadata certification register at final writer-lock check (DesignCompilation.verifyBindingCertifications)
+            //         under handle.deadlineNanos -> 503 page.unavailable on time with completely unchanged DB state (#1352-r2.4)!
+            val lockDsFact = rig.datasourceFact(dsFact.name)
+            val lockApproved = mapOf(lockDsFact.name to lockDsFact.incarnationId)
+            var certLockConn: java.sql.Connection? = null
+            try {
+                val tLockStart = System.nanoTime()
+                val afterSliceMetaTimeoutEx =
+                    shouldThrow<DatapipelinesException> {
+                        okReleaseSvc.release(
+                            workspaceId = rig.workspaceId,
+                            pageId = pageAddr.id,
+                            expected = ExpectedDesign(1, savedDigest, savedHead.revision),
+                            actor = rig.adminId,
+                            approvedSources = lockApproved,
+                            beforeTransitionCommit = {
+                                val locker =
+                                    java.sql.DriverManager.getConnection(
+                                        SharedE2e.postgres.jdbcUrl,
+                                        SharedE2e.postgres.username,
+                                        SharedE2e.postgres.password,
+                                    )
+                                locker.autoCommit = false
+                                locker.createStatement().use { st ->
+                                    st.execute("LOCK TABLE public.pages_source_certifications IN ACCESS EXCLUSIVE MODE")
+                                }
+                                certLockConn = locker
+                                // Leave ~200ms of the original 3000ms probe handle budget so verifyBindingCertifications times out cleanly.
+                                clockOffsetNanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(2_750L))
+                            },
+                        )
+                    }
+                afterSliceMetaTimeoutEx.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+                (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tLockStart) < 1_500L) shouldBe true
+                rig.readPageState(pageAddr) shouldBe savedBefore
+            } finally {
+                clockOffsetNanos.set(0L)
+                runCatching { certLockConn?.rollback() }
+                runCatching { certLockConn?.close() }
+            }
+
             // 2g. Persisted positive control through actual PageReleaseService.release:
             //     1 admission acquisition, exact original handle.deadlineNanos observed across all 4 slices -> RELEASED version = 1!
             val currentDsFact = rig.datasourceFact(dsFact.name)

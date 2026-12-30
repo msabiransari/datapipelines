@@ -1,5 +1,7 @@
 package co.datapipelines.datasources
 
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ConnectionPoolManager
@@ -12,6 +14,7 @@ import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.JdbcTemplate
@@ -31,6 +34,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import ch.qos.logback.classic.Logger as LogbackLogger
 import java.sql.Array as SqlArray
 
 class CertifiedDatasourceCoordinatorTest {
@@ -654,4 +658,385 @@ class CertifiedDatasourceCoordinatorTest {
 
         poolManager.close()
     }
+
+    @Test
+    fun `checkCertifiedSourcesWithDeadline runs blocking Statement cancel off-caller on deadline and interrupt`() {
+        verifyOffCallerCancelBarrier(wsId, inc1, sampleRow()) { q -> fakePool(q.incarnationId, q.generation) }
+    }
+
+    @Test
+    fun `checkCertifiedSourcesWithDeadline guards preparation expiry and failures before executeQuery`() {
+        verifyPrepExpiryFailureAndRecovery(wsId, inc1, sampleRow()) { q -> fakePool(q.incarnationId, q.generation) }
+    }
+}
+
+private fun awaitLatchIgnoringInterrupt(
+    latch: CountDownLatch,
+    seconds: Long = 5L,
+) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+    while (System.nanoTime() < end) {
+        try {
+            if (latch.await(end - System.nanoTime(), TimeUnit.NANOSECONDS)) return
+        } catch (_: InterruptedException) {
+            // Models a blocking JDBC driver call that only unblocks on cancel or completion.
+        }
+    }
+}
+
+private fun awaitAtomicCount(
+    counter: AtomicInteger,
+    expected: Int,
+) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+    while (counter.get() < expected && System.nanoTime() < end) {
+        Thread.sleep(5)
+    }
+    counter.get() shouldBe expected
+}
+
+private fun newDeadlineCoordinator(
+    ds: javax.sql.DataSource,
+    tracker: CertificationEventTracker,
+    poolManager: ConnectionPoolManager,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+): CertifiedDatasourceLeaseCoordinator =
+    CertifiedDatasourceLeaseCoordinator(
+        queries =
+            DatasourceCertificationQueries(
+                NamedParameterJdbcTemplate(JdbcTemplate(ds)),
+                RowMapper { _, _ -> row },
+                "d.name",
+            ),
+        poolManager = poolManager,
+        certificationEvents = tracker,
+        buildPool = buildPool,
+        onPoolRebuild = {},
+    )
+
+private fun verifyOffCallerCancelBarrier(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+) {
+    val logger = LoggerFactory.getLogger(CertificationEventTracker::class.java) as LogbackLogger
+    val appender = ListAppender<ILoggingEvent>().apply { start() }
+    logger.addAppender(appender)
+    val poolManager = ConnectionPoolManager()
+    val safetyPool =
+        java.util.concurrent.Executors
+            .newSingleThreadScheduledExecutor()
+    try {
+        for (triggerByInterrupt in listOf(false, true)) {
+            runSingleOffCallerCancelCase(wsId, inc1, row, buildPool, poolManager, safetyPool, appender, triggerByInterrupt)
+        }
+    } finally {
+        safetyPool.shutdownNow()
+        logger.detachAppender(appender)
+        poolManager.close()
+    }
+}
+
+@Suppress("LongParameterList", "LongMethod")
+private fun runSingleOffCallerCancelCase(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+    poolManager: ConnectionPoolManager,
+    safetyPool: java.util.concurrent.ScheduledExecutorService,
+    appender: ListAppender<ILoggingEvent>,
+    triggerByInterrupt: Boolean,
+) {
+    val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+    val tracker = CertificationEventTracker()
+    val execEntered = CountDownLatch(1)
+    val execRelease = CountDownLatch(1)
+    val cancelEntered = CountDownLatch(1)
+    val releaseCancel = CountDownLatch(1)
+    val cancelCount = AtomicInteger(0)
+    val psCloseCount = AtomicInteger(0)
+    val arrayFreeCount = AtomicInteger(0)
+    val connCloseCount = AtomicInteger(0)
+    val heldArray = mockk<SqlArray>(relaxed = true)
+    every { heldArray.free() } answers { arrayFreeCount.incrementAndGet() }
+    val heldPs = mockk<PreparedStatement>(relaxed = true)
+    every { heldPs.executeQuery() } answers {
+        execEntered.countDown()
+        awaitLatchIgnoringInterrupt(execRelease)
+        throw SQLException("canceling statement due to user request")
+    }
+    every { heldPs.cancel() } answers {
+        cancelCount.incrementAndGet()
+        cancelEntered.countDown()
+        releaseCancel.await(5, TimeUnit.SECONDS)
+        execRelease.countDown()
+    }
+    every { heldPs.close() } answers { psCloseCount.incrementAndGet() }
+    val heldConn = mockk<Connection>(relaxed = true)
+    every { heldConn.metaData } returns null
+    every { heldConn.prepareStatement(any()) } returns heldPs
+    every { heldConn.createArrayOf("text", any()) } returns heldArray
+    every { heldConn.close() } answers { connCloseCount.incrementAndGet() }
+    val heldCoord = newDeadlineCoordinator(mockk { every { connection } returns heldConn }, tracker, poolManager, row, buildPool)
+
+    val callerThread = Thread.currentThread()
+    val interrupter =
+        if (triggerByInterrupt) {
+            safetyPool.schedule(
+                { if (execEntered.await(2, TimeUnit.SECONDS)) callerThread.interrupt() },
+                10L,
+                TimeUnit.MILLISECONDS,
+            )
+        } else {
+            null
+        }
+    val safetyRelease = safetyPool.schedule({ releaseCancel.countDown() }, 750L, TimeUnit.MILLISECONDS)
+    val unrBefore = appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") }
+    val t0 = System.nanoTime()
+    val budgetMs = if (triggerByInterrupt) 2_000L else 120L
+    val res =
+        try {
+            heldCoord.checkCertifiedSourcesWithDeadline(
+                workspaceId = wsId,
+                sources = listOf(s1),
+                deadlineNanos = t0 + TimeUnit.MILLISECONDS.toNanos(budgetMs),
+                nanoClock = System::nanoTime,
+            )
+        } finally {
+            if (triggerByInterrupt) Thread.interrupted() shouldBe true
+        }
+    res shouldBe ScopedCertificationBatchResult.RegisterUnavailable
+    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0) shouldBeLessThan 450L
+    cancelEntered.await(2, TimeUnit.SECONDS) shouldBe true
+    (releaseCancel.count == 1L) shouldBe true
+    safetyRelease.cancel(false)
+    interrupter?.cancel(false)
+    releaseCancel.countDown()
+    awaitAtomicCount(connCloseCount, 1)
+    psCloseCount.get() shouldBe 1
+    arrayFreeCount.get() shouldBe 1
+    cancelCount.get() shouldBe 1
+    appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") } shouldBe (unrBefore + 1)
+}
+
+private fun verifyPrepExpiryFailureAndRecovery(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+) {
+    val logger = LoggerFactory.getLogger(CertificationEventTracker::class.java) as LogbackLogger
+    val appender = ListAppender<ILoggingEvent>().apply { start() }
+    logger.addAppender(appender)
+    val poolManager = ConnectionPoolManager()
+    val tracker = CertificationEventTracker()
+    tracker.recordMissing("ro_pg", inc1, 1L)
+    val unrCount = { appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") } }
+    try {
+        val unrBefore = unrCount()
+        verifyHeldPrepareStatementExpiry(wsId, inc1, row, buildPool, poolManager, tracker, unrBefore, unrCount)
+        verifyHeldArrayCreationExpiry(wsId, inc1, row, buildPool, poolManager, tracker, unrBefore, unrCount)
+        verifyPrepAndArrayFailures(wsId, inc1, row, buildPool, poolManager, tracker, unrBefore, unrCount)
+        verifyExecuteQueryFailureAndRearm(wsId, inc1, row, buildPool, poolManager, tracker, unrBefore, unrCount)
+    } finally {
+        logger.detachAppender(appender)
+        poolManager.close()
+    }
+}
+
+@Suppress("LongParameterList")
+private fun verifyHeldPrepareStatementExpiry(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+    poolManager: ConnectionPoolManager,
+    tracker: CertificationEventTracker,
+    unrBefore: Int,
+    unrCount: () -> Int,
+) {
+    val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+    val prepEntered = CountDownLatch(1)
+    val releasePrep = CountDownLatch(1)
+    val prepExecCount = AtomicInteger(0)
+    val prepPsClose = AtomicInteger(0)
+    val prepConnClose = AtomicInteger(0)
+    val prepPs = mockk<PreparedStatement>(relaxed = true)
+    every { prepPs.executeQuery() } answers {
+        prepExecCount.incrementAndGet()
+        mockk(relaxed = true)
+    }
+    every { prepPs.close() } answers { prepPsClose.incrementAndGet() }
+    val prepConn = mockk<Connection>(relaxed = true)
+    every { prepConn.metaData } returns null
+    every { prepConn.prepareStatement(any()) } answers {
+        prepEntered.countDown()
+        awaitLatchIgnoringInterrupt(releasePrep)
+        prepPs
+    }
+    every { prepConn.createArrayOf("text", any()) } returns mockk(relaxed = true)
+    every { prepConn.close() } answers { prepConnClose.incrementAndGet() }
+    val coord = newDeadlineCoordinator(mockk { every { connection } returns prepConn }, tracker, poolManager, row, buildPool)
+    val t1 = System.nanoTime()
+    coord.checkCertifiedSourcesWithDeadline(wsId, listOf(s1), t1 + TimeUnit.MILLISECONDS.toNanos(120), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t1) shouldBeLessThan 450L
+    prepEntered.await(2, TimeUnit.SECONDS) shouldBe true
+    releasePrep.countDown()
+    awaitAtomicCount(prepConnClose, 1)
+    prepExecCount.get() shouldBe 0
+    prepPsClose.get() shouldBe 1
+    unrCount() shouldBe unrBefore
+    tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+}
+
+@Suppress("LongParameterList")
+private fun verifyHeldArrayCreationExpiry(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+    poolManager: ConnectionPoolManager,
+    tracker: CertificationEventTracker,
+    unrBefore: Int,
+    unrCount: () -> Int,
+) {
+    val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+    val arrEntered = CountDownLatch(1)
+    val releaseArr = CountDownLatch(1)
+    val arrExecCount = AtomicInteger(0)
+    val arrPsClose = AtomicInteger(0)
+    val arrFreeCount = AtomicInteger(0)
+    val arrConnClose = AtomicInteger(0)
+    val heldArr = mockk<SqlArray>(relaxed = true)
+    every { heldArr.free() } answers { arrFreeCount.incrementAndGet() }
+    val arrPs = mockk<PreparedStatement>(relaxed = true)
+    every { arrPs.executeQuery() } answers {
+        arrExecCount.incrementAndGet()
+        mockk(relaxed = true)
+    }
+    every { arrPs.close() } answers { arrPsClose.incrementAndGet() }
+    val arrConn = mockk<Connection>(relaxed = true)
+    every { arrConn.metaData } returns null
+    every { arrConn.prepareStatement(any()) } returns arrPs
+    every { arrConn.createArrayOf("text", any()) } answers {
+        arrEntered.countDown()
+        awaitLatchIgnoringInterrupt(releaseArr)
+        heldArr
+    }
+    every { arrConn.close() } answers { arrConnClose.incrementAndGet() }
+    val coord = newDeadlineCoordinator(mockk { every { connection } returns arrConn }, tracker, poolManager, row, buildPool)
+    val t2 = System.nanoTime()
+    coord.checkCertifiedSourcesWithDeadline(wsId, listOf(s1), t2 + TimeUnit.MILLISECONDS.toNanos(120), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t2) shouldBeLessThan 450L
+    arrEntered.await(2, TimeUnit.SECONDS) shouldBe true
+    releaseArr.countDown()
+    awaitAtomicCount(arrConnClose, 1)
+    arrExecCount.get() shouldBe 0
+    arrFreeCount.get() shouldBe 1
+    arrPsClose.get() shouldBe 1
+    unrCount() shouldBe unrBefore
+    tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+}
+
+@Suppress("LongParameterList")
+private fun verifyPrepAndArrayFailures(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+    poolManager: ConnectionPoolManager,
+    tracker: CertificationEventTracker,
+    unrBefore: Int,
+    unrCount: () -> Int,
+) {
+    val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+    val deadline = { System.nanoTime() + TimeUnit.SECONDS.toNanos(2) }
+    val failPrepConnClose = AtomicInteger(0)
+    val failPrepConn = mockk<Connection>(relaxed = true)
+    every { failPrepConn.metaData } returns null
+    every { failPrepConn.prepareStatement(any()) } throws SQLException("prepareStatement failed")
+    every { failPrepConn.close() } answers { failPrepConnClose.incrementAndGet() }
+    newDeadlineCoordinator(mockk { every { connection } returns failPrepConn }, tracker, poolManager, row, buildPool)
+        .checkCertifiedSourcesWithDeadline(wsId, listOf(s1), deadline(), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    failPrepConnClose.get() shouldBe 1
+    unrCount() shouldBe unrBefore
+    tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+
+    val failArrExec = AtomicInteger(0)
+    val failArrPsClose = AtomicInteger(0)
+    val failArrConnClose = AtomicInteger(0)
+    val failArrPs = mockk<PreparedStatement>(relaxed = true)
+    every { failArrPs.executeQuery() } answers {
+        failArrExec.incrementAndGet()
+        mockk(relaxed = true)
+    }
+    every { failArrPs.close() } answers { failArrPsClose.incrementAndGet() }
+    val failArrConn = mockk<Connection>(relaxed = true)
+    every { failArrConn.metaData } returns null
+    every { failArrConn.prepareStatement(any()) } returns failArrPs
+    every { failArrConn.createArrayOf("text", any()) } throws SQLException("createArrayOf failed")
+    every { failArrConn.close() } answers { failArrConnClose.incrementAndGet() }
+    newDeadlineCoordinator(mockk { every { connection } returns failArrConn }, tracker, poolManager, row, buildPool)
+        .checkCertifiedSourcesWithDeadline(wsId, listOf(s1), deadline(), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    failArrExec.get() shouldBe 0
+    failArrPsClose.get() shouldBe 1
+    failArrConnClose.get() shouldBe 1
+    unrCount() shouldBe unrBefore
+    tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+}
+
+@Suppress("LongParameterList")
+private fun verifyExecuteQueryFailureAndRearm(
+    wsId: UUID,
+    inc1: UUID,
+    row: DatasourceRow,
+    buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
+    poolManager: ConnectionPoolManager,
+    tracker: CertificationEventTracker,
+    unrBefore: Int,
+    unrCount: () -> Int,
+) {
+    val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+    val deadline = { System.nanoTime() + TimeUnit.SECONDS.toNanos(2) }
+    val execShouldFail = AtomicBoolean(true)
+    val recRs = mockk<ResultSet>(relaxed = true)
+    every { recRs.getString("name") } returns "ro_pg"
+    every { recRs.getObject("incarnation_id", UUID::class.java) } returns inc1
+    every { recRs.getLong("generation") } returns 1L
+    every { recRs.getBoolean("is_certified") } returns true
+    val recPs = mockk<PreparedStatement>(relaxed = true)
+    every { recPs.executeQuery() } answers {
+        if (execShouldFail.get()) throw SQLException("permission denied for table pages_source_certifications", "42501")
+        every { recRs.next() } returnsMany listOf(true, false)
+        recRs
+    }
+    val recConn = mockk<Connection>(relaxed = true)
+    every { recConn.metaData } returns null
+    every { recConn.prepareStatement(any()) } returns recPs
+    every { recConn.createArrayOf("text", any()) } returns mockk(relaxed = true)
+    val recCoord = newDeadlineCoordinator(mockk { every { connection } returns recConn }, tracker, poolManager, row, buildPool)
+
+    recCoord.checkCertifiedSourcesWithDeadline(wsId, listOf(s1), deadline(), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    unrCount() shouldBe (unrBefore + 1)
+    tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+
+    execShouldFail.set(false)
+    val recovered =
+        recCoord
+            .checkCertifiedSourcesWithDeadline(wsId, listOf(s1), deadline(), System::nanoTime)
+            .shouldBeInstanceOf<ScopedCertificationBatchResult.Resolved>()
+    recovered.statuses[s1] shouldBe ScopedCertificationStatus.CERTIFIED
+
+    execShouldFail.set(true)
+    recCoord.checkCertifiedSourcesWithDeadline(wsId, listOf(s1), deadline(), System::nanoTime) shouldBe
+        ScopedCertificationBatchResult.RegisterUnavailable
+    unrCount() shouldBe (unrBefore + 2)
 }
