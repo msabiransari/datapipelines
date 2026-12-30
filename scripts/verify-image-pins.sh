@@ -131,7 +131,13 @@ digest_pins="$(grep -rhoE '"[a-z0-9.-]+(\.[a-z]{2,})?(:[0-9]+)?(/[a-z0-9._/-]+)?
         | tr -d '"' \
         | sort -u)"
 
-pins="$(printf '%s\n%s\n' "$tag_pins" "$digest_pins" | grep . | sort -u)"
+# #1353 — Caddy Host-allowlisting TLS fixture Dockerfile manifest digest pins under deploy/pages/caddy/.
+caddy_pins="$(grep -rhoE '^FROM[[:space:]]+[a-z0-9._/:-]+@sha256:[a-f0-9]{64}' \
+          deploy/pages/caddy 2>/dev/null \
+        | awk '{print $2}' \
+        | sort -u)"
+
+pins="$(printf '%s\n%s\n%s\n' "$tag_pins" "$digest_pins" "$caddy_pins" | grep . | sort -u)"
 
 count=$(printf '%s\n' "$pins" | grep -c . || true)
 if [ "$count" -eq 0 ]; then

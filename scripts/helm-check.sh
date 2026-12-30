@@ -936,6 +936,102 @@ else
   verdict "(pages) custodian image digest" 1 "pinned: '$pinned'; malformed digest exit=$rc"
 fi
 
+# (pages #1353) delivery budgets schema, mixed-routing refusals, and enrolled mixed-ingress render + kubeconform.
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.siteConcurrency=9 >"$WORK/pages-sc-invalid.out" 2>"$WORK/pages-sc-invalid.err" ||
+   ! grep -Fq 'siteConcurrency' "$WORK/pages-sc-invalid.err" || [ -s "$WORK/pages-sc-invalid.out" ]; then
+  verdict "(pages) delivery budgets schema" 1 "siteConcurrency=9 must fail schema validation"
+else
+  verdict "(pages) delivery budgets schema" 0 "siteConcurrency > 8 rejected by values.schema.json"
+fi
+cat >"$WORK/pages-mixed-stock.values.yaml" <<'VALUES'
+pagesIngress:
+  mixedRouting: true
+  authorities:
+    - "platform.example.test"
+  configJson: '{"version":1}'
+VALUES
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+    -f "$WORK/pages-mixed-stock.values.yaml" \
+    >"$WORK/pages-mixed-stock.out" 2>"$WORK/pages-mixed-stock.err" ||
+   ! grep -Fq 'pagesIngress.mixedRouting requires pages.admissionMode=enrolled' "$WORK/pages-mixed-stock.err" ||
+   [ -s "$WORK/pages-mixed-stock.out" ]; then
+  verdict "(pages) mixed ingress requires enrolled" 1 "mixedRouting without admissionMode=enrolled must fail render"
+else
+  verdict "(pages) mixed ingress requires enrolled" 0 "mixedRouting refused when admissionMode is not enrolled"
+fi
+cat >"$WORK/pages-mixed.values.yaml" <<'VALUES'
+pages:
+  admissionMode: enrolled
+  connectionLimit: 16
+  maxSourceBytes: 1048576
+  parallelBindings: 2
+  clientReadsPerMinute: 45
+  siteReadsPerMinute: 300
+  siteConcurrency: 6
+  installationConcurrency: 24
+  sitemapMaxUrls: 5000
+  sitemapMaxBytes: 524288
+  sitemapDeadlineMs: 2500
+  previewOrigin: "https://preview.example.test"
+  ingressListeners: "probe|127.0.0.1|8080|127.0.0.1/32;external|0.0.0.0|8080|10.0.0.0/8"
+  previewHandoffSecret: "pages-preview-handoff"
+  previewRecoveryConfigMap: "pages-preview-recovery"
+pagesIngress:
+  mixedRouting: true
+  generation: 1
+  authorities:
+    - "platform.example.test"
+    - "preview.example.test"
+    - "site.example.test"
+  digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  configJson: '{"version":1,"generation":1,"mixed_routing":true,"authorities":["platform.example.test","preview.example.test","site.example.test"]}'
+pagesWalCustodian:
+  uploadCycleSeconds: 60
+  profileSecret: pages-profile
+  replicationSecret: pages-repl
+  archiveSecret: pages-archive
+  permitControlSecret: pages-permit
+  permitS3Endpoint: https://s3.example.invalid
+  permitS3Bucket: pages-control
+VALUES
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" -f "$WORK/pages-mixed.values.yaml" >"$WORK/pages-mixed.out"
+pages_mixed_report=$(python3 - "$WORK/pages-mixed.out" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+cm, = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "dp-datapipelines-pages-ingress"]
+if cm["metadata"]["annotations"].get("datapipelines.co/pages-mixed-routing") != "true":
+    sys.exit("missing mixed-routing annotation on ConfigMap")
+if "pages-ingress.json" not in cm.get("data", {}):
+    sys.exit("missing pages-ingress.json key in ConfigMap")
+dep, = [d for d in docs if d["kind"] == "Deployment" and
+        any(c["name"] == "datapipelines" for c in d["spec"]["template"]["spec"]["containers"])]
+app, = [c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"] == "datapipelines"]
+env = {e["name"]: e for e in app["env"]}
+for k, v in [
+    ("DP_PAGES_INGRESS_FILE", "/run/pages-ingress/pages-ingress.json"),
+    ("DP_PAGES_HANDOFF_PASSWORD_FILE", "/run/secrets/dp-pages/preview-handoff/password"),
+    ("DP_PAGES_PREVIEW_RECOVERY_FILE", "/run/pages-preview-recovery/preview-recovery.json"),
+    ("DATAPIPELINES_PAGES_SITE_CONCURRENCY", "6"),
+    ("DATAPIPELINES_PAGES_PREVIEW_ORIGIN", "https://preview.example.test"),
+]:
+    if env.get(k, {}).get("value") != v:
+        sys.exit(f"env mismatch for {k}: {env.get(k)}")
+if env.get("DP_PAGES_POD_IP", {}).get("valueFrom", {}).get("fieldRef", {}).get("fieldPath") != "status.podIP":
+    sys.exit("missing Downward API status.podIP for DP_PAGES_POD_IP")
+mounts = {m["name"]: m for m in app["volumeMounts"]}
+ingress_mount = mounts.get("pages-ingress")
+if not ingress_mount or ingress_mount.get("mountPath") != "/run/pages-ingress" or not ingress_mount.get("readOnly") or "subPath" in ingress_mount:
+    sys.exit(f"pages-ingress must be a readOnly directory mount without subPath: {ingress_mount}")
+print("ok")
+PY
+) || pages_mixed_report="FAIL"
+if [[ $pages_mixed_report == ok ]]; then
+  verdict "(pages) mixed ingress render" 0 "release ConfigMap, directory mount (no subPath), Downward status.podIP, handoff/recovery mounts, and delivery budgets rendered"
+else
+  verdict "(pages) mixed ingress render" 1 "mixed ingress render check failed: $pages_mixed_report"
+fi
+kc_validate "(pages) mixed ingress" "$WORK/pages-mixed.out"
+
 # (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
 # overridden repository and tag. A chart copy whose reader template alone names another image is
 # identified as a mismatch; the untouched chart passes.
@@ -2537,6 +2633,34 @@ lake:
       enabled: true
       topologyKey: ""
 VALUES
+
+if [ -n "${HELM_CHECK_RENDERER_JAR:-}" ]; then
+  pages_helm_gradle="${HELM_CHECK_GRADLE:-./gradlew}"
+  pages_helm_start=$SECONDS
+  pages_helm_rc=0
+  "$pages_helm_gradle" :tests:integration-tests:pagesHelmTest --rerun "-Pdp.pages.helmRender=$WORK/pages-mixed.out" || pages_helm_rc=$?
+  pages_helm_elapsed=$((SECONDS - pages_helm_start))
+  pages_helm_xml_dir="$ROOT/tests/integration-tests/build/test-results/pagesHelmTest"
+  pages_helm_counts=$(python3 - "$pages_helm_xml_dir" <<'PY'
+import glob, sys, xml.etree.ElementTree as ET
+files = sorted(glob.glob(f"{sys.argv[1]}/TEST-*.xml"))
+tests = failures = errors = skipped = 0
+for f in files:
+    r = ET.parse(f).getroot()
+    tests += int(r.attrib.get("tests", 0))
+    failures += int(r.attrib.get("failures", 0))
+    errors += int(r.attrib.get("errors", 0))
+    skipped += int(r.attrib.get("skipped", 0))
+print(f"files={len(files)} tests={tests} failures={failures} errors={errors} skipped={skipped}")
+PY
+)
+  echo "helm-check: pagesHelmTest elapsed=${pages_helm_elapsed}s exit=${pages_helm_rc} (${pages_helm_counts})"
+  if [ "$pages_helm_rc" -eq 0 ] && [[ $pages_helm_counts != *"files=0"* ]] && [[ $pages_helm_counts == *"failures=0 errors=0"* ]]; then
+    verdict "(pages) pagesHelmTest packaged renderer leg" 0 "elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
+  else
+    verdict "(pages) pagesHelmTest packaged renderer leg" 1 "exit=${pages_helm_rc} elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
+  fi
+fi
 
 if [ "$fails" -eq 0 ]; then
   echo "helm-check: PASS — all cases green (helm ${HELM_VERSION}, chart ${CHART_DIR#"$ROOT"/})"

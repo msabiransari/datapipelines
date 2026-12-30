@@ -1,0 +1,18 @@
+# DP Pages Redis 7 named-user ACL overlay (#1353).
+# Loads hash-only ACLs (pages-handoff, pages-recovery) alongside the default user password via stdin config.
+services:
+  redis:
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_REDIS_ACL_FILE:?provide the prepared pages-users.acl path}
+        target: /run/pages-redis/pages-users.acl
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server - --maxmemory 512mb --maxmemory-policy noeviction --aclfile /run/pages-redis/pages-users.acl <<EOF
+        requirepass $$REDISCLI_AUTH
+        EOF

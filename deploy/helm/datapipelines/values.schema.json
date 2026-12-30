@@ -61,6 +61,87 @@
           "default": 24,
           "description": "Maximum sum of content-store pool maxima across active and draining generations on one server instance"
         },
+        "maxSourceBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152,
+          "default": 2097152,
+          "description": "Combined source payload ceiling in bytes per page read"
+        },
+        "parallelBindings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "default": 2,
+          "description": "Maximum parallel source bindings per page read"
+        },
+        "clientReadsPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 60,
+          "description": "Visitor reads per minute per client"
+        },
+        "siteReadsPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600,
+          "default": 600,
+          "description": "Visitor reads per minute per site"
+        },
+        "siteConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 8,
+          "description": "Concurrent active page reads per site"
+        },
+        "installationConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 32,
+          "description": "Concurrent active page reads across the installation"
+        },
+        "sitemapMaxUrls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 10000,
+          "description": "Maximum indexable URLs per sitemap"
+        },
+        "sitemapMaxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Maximum UTF-8 bytes per sitemap"
+        },
+        "sitemapDeadlineMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3000,
+          "default": 3000,
+          "description": "Monotonic millisecond deadline for sitemap generation"
+        },
+        "previewOrigin": {
+          "type": ["null", "string"],
+          "description": "Isolated HTTPS preview origin"
+        },
+        "ingressListeners": {
+          "type": ["null", "string"],
+          "description": "Validated ingress listener mapping"
+        },
+        "previewHandoffSecret": {
+          "type": ["null", "string"],
+          "description": "Secret carrying the Redis pages-handoff password key",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
+        "previewRecoveryConfigMap": {
+          "type": ["null", "string"],
+          "description": "ConfigMap carrying preview-recovery.json",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
         "installationId": {
           "type": ["null", "string"],
           "description": "Deployment UUID in canonical lowercase notation"
@@ -112,6 +193,40 @@
             "string"
           ],
           "minLength": 1
+        }
+      }
+    },
+    "pagesIngress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mixedRouting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Sticky first-use mixed-routing marker updated by prepare-mixed"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic ingress configuration generation"
+        },
+        "authorities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Normalized external Host authorities allowed by edge and listener"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Canonical SHA-256 digest of pages-ingress.json"
+        },
+        "configJson": {
+          "type": "string",
+          "minLength": 2,
+          "description": "Canonical JSON payload rendered to /run/pages-ingress/pages-ingress.json"
         }
       }
     },

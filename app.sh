@@ -191,6 +191,18 @@ if [[ $COMPOSE_PROJECT != dp && -z ${APP_HOST_PORT:-} ]]; then
     export APP_COMPOSE_PROJECT=$COMPOSE_PROJECT APP_HOST_PORT=<free port>"
 fi
 APP_HOST_PORT="${APP_HOST_PORT:-8080}"
+PAGES_REHEARSAL="${APP_PAGES_REHEARSAL:-0}"
+if [[ $PAGES_REHEARSAL == 1 ]]; then
+  if [[ $APP_HOST_PORT != *:* ]]; then
+    APP_HOST_PORT="127.0.0.1:${APP_HOST_PORT}"
+  else
+    _reh_host="${APP_HOST_PORT%:*}"
+    case "$_reh_host" in
+      127.0.0.1|localhost|"[::1]") ;;
+      *) die "APP_PAGES_REHEARSAL=1 requires loopback-only APP_HOST_PORT (got $APP_HOST_PORT)" ;;
+    esac
+  fi
+fi
 export APP_HOST_PORT
 # APP_HOST_PORT is Compose's published-port form: a bare port (`8080`) or a bind
 # address with a port (`127.0.0.1:8080`, the edge deployment's loopback-only form —
@@ -246,6 +258,15 @@ assemble_compose() {
     elif [[ -n $login && -z $directory ]]; then
       COMPOSE+=(-f deploy/compose.pages-postgres.yml)
     fi
+  fi
+  if [[ $PAGES_REHEARSAL == 1 ]]; then
+    COMPOSE+=(-f deploy/compose.pages-rehearsal.yml)
+  fi
+  if [[ -n ${DP_PAGES_INGRESS_DIR:-} ]]; then
+    COMPOSE+=(-f deploy/compose.pages-mixed.yml)
+  fi
+  if [[ -n ${DP_PAGES_REDIS_ACL_FILE:-} ]]; then
+    COMPOSE+=(-f deploy/pages/compose.pages-redis-acl.yml)
   fi
   ((DEMO_NYC)) && COMPOSE+=(--profile demo-nyc)
   ((DEMO_TRADE)) && COMPOSE+=(--profile demo-trade)
@@ -468,7 +489,7 @@ build() {
   # The image's /info reports when THIS jar was built: the build stamps a time only when told
   # to (#292 — the default Instant.now() kept every Gradle invocation re-running the app's
   # downstream tests), so the release build is where it is supplied.
-  local gradle_args=(-Pdatapipelines.buildTime="$(date -u +%Y-%m-%dT%H:%M:%SZ)" :modules:app:bootJar)
+  local gradle_args=(-Pdatapipelines.buildTime="$(date -u +%Y-%m-%dT%H:%M:%SZ)" :modules:app:bootJar :modules:pages:installPrepareMixedDist)
   # -Pmysql adds MySQL Connector/J (GPL + FOSS exception; datasources.md §10.2),
   # which the default build deliberately omits. Either demo family's MySQL
   # datasources (weather / Comtrade) fail registration without it with
@@ -724,10 +745,259 @@ validate_pages_inputs() {
     [[ $path == /* && -f $path && -r $path && $digest =~ ^[0-9a-f]{64}$ ]] ||
       die "DP_PAGES_FLEET_CAPABILITIES_FILE and DP_PAGES_FLEET_CAPABILITIES_SHA256 require a readable absolute path and independent digest"
   fi
+  if [[ -n ${DP_PAGES_INGRESS_DIR:-} ]]; then
+    [[ $DP_PAGES_INGRESS_DIR == /* && -d $DP_PAGES_INGRESS_DIR && ! -L $DP_PAGES_INGRESS_DIR ]] ||
+      die "DP_PAGES_INGRESS_DIR requires an absolute non-symlink directory"
+    [[ -n ${DP_PAGES_HANDOFF_SECRET_DIR:-} && $DP_PAGES_HANDOFF_SECRET_DIR == /* && -d $DP_PAGES_HANDOFF_SECRET_DIR && ! -L $DP_PAGES_HANDOFF_SECRET_DIR ]] ||
+      die "DP_PAGES_HANDOFF_SECRET_DIR requires an absolute non-symlink directory when DP_PAGES_INGRESS_DIR is set"
+  fi
+  if [[ -n ${DP_PAGES_REDIS_ACL_FILE:-} ]]; then
+    [[ $DP_PAGES_REDIS_ACL_FILE == /* && -f $DP_PAGES_REDIS_ACL_FILE && -r $DP_PAGES_REDIS_ACL_FILE ]] ||
+      die "DP_PAGES_REDIS_ACL_FILE requires a readable absolute file"
+  fi
+}
+
+pages_operator_dist_root() {
+  printf '%s/.local/state/datapipelines/pages/compose/%s/operator-dist' "$HOME" "$COMPOSE_PROJECT"
+}
+
+pages_rebuild_command() {
+  local cmd="./app.sh --start"
+  [[ $DP_ENV != local ]] && cmd+=" --env $DP_ENV"
+  [[ $DP_POSTURE != development || $DP_ENV != local ]] && cmd+=" --posture $DP_POSTURE"
+  [[ -n $DEMO_FAMILIES ]] && cmd+=" --demo $DEMO_FAMILIES"
+  printf '%s' "$cmd"
+}
+
+pages_verify_dist_entry() { # <dir> <image_id_hex>
+  local dir="$1" expected_id="$2"
+  [[ -d $dir && ! -L $dir && -f $dir/manifest.json ]] || return 1
+  python3 - "$dir" "$expected_id" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+expected_id = sys.argv[2]
+manifest_path = root / "manifest.json"
+if manifest_path.is_symlink() or not manifest_path.is_file():
+    sys.exit(1)
+try:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+if manifest.get("image_id") != expected_id:
+    sys.exit(1)
+files = manifest.get("files")
+if not isinstance(files, dict) or not files:
+    sys.exit(1)
+seen = set()
+for cur, dirs, names in os.walk(root, followlinks=False):
+    cur_p = Path(cur)
+    for d in dirs:
+        if (cur_p / d).is_symlink():
+            sys.exit(1)
+    for n in names:
+        p = cur_p / n
+        if p.is_symlink():
+            sys.exit(1)
+        rel = p.relative_to(root).as_posix()
+        if rel == "manifest.json":
+            continue
+        seen.add(rel)
+if seen != set(files.keys()):
+    sys.exit(1)
+for rel, digest in files.items():
+    p = root / rel
+    if not p.is_file():
+        sys.exit(1)
+    actual = hashlib.sha256(p.read_bytes()).hexdigest()
+    if actual != digest:
+        sys.exit(1)
+PY
+}
+
+pages_publish_operator_dist() { # <image_id_hex>
+  local image_id="$1"
+  local src="modules/pages/build/install/prepare-mixed"
+  [[ -d $src ]] || die "operator distribution missing at $src after build"
+  local root final staging backup
+  root=$(pages_operator_dist_root)
+  (umask 077 && mkdir -p -- "$root")
+  chmod 0700 "$root"
+  final="$root/$image_id"
+  if pages_verify_dist_entry "$final" "$image_id" 2>/dev/null; then
+    return 0
+  fi
+  staging="$root/.staging.$$.$RANDOM"
+  (umask 077 && mkdir -p -- "$staging")
+  cp -R "$src"/. "$staging/"
+  python3 - "$staging" "$image_id" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+image_id = sys.argv[2]
+files = {}
+for cur, dirs, names in os.walk(root, followlinks=False):
+    dirs.sort()
+    for n in sorted(names):
+        p = Path(cur) / n
+        if p.is_file() and not p.is_symlink():
+            rel = p.relative_to(root).as_posix()
+            if rel != "manifest.json":
+                files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+manifest = {"version": 1, "image_id": image_id, "files": files}
+(root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+PY
+  if ! pages_verify_dist_entry "$staging" "$image_id"; then
+    rm -rf -- "$staging"
+    die "staged operator distribution failed verification for $image_id"
+  fi
+  if [[ -e $final || -L $final ]]; then
+    backup="$root/.staging.old.$$.$RANDOM"
+    mv -- "$final" "$backup"
+    if mv -- "$staging" "$final"; then
+      rm -rf -- "$backup"
+    else
+      mv -- "$backup" "$final" 2>/dev/null || true
+      rm -rf -- "$staging"
+      die "failed to atomically replace operator distribution for $image_id"
+    fi
+  else
+    mv -- "$staging" "$final"
+  fi
+}
+
+pages_reclaim_operator_dist() {
+  local root
+  root=$(pages_operator_dist_root)
+  [[ -d $root && ! -L $root ]] || return 0
+  [[ $(stat -c '%u' -- "$root") == "$EUID" ]] || return 0
+  local start_s=$SECONDS
+  # Remove abandoned staging directories confined to this project's operator-dist.
+  local entry name
+  for entry in "$root"/.staging.*; do
+    [[ -e $entry || -L $entry ]] || continue
+    if [[ -L $entry ]]; then rm -f -- "$entry"; else rm -rf -- "$entry"; fi
+  done
+  ((SECONDS - start_s >= 30)) && return 0
+  local inv_out inv_rc=0
+  inv_out=$(timeout --kill-after=2s 10 docker image ls -a --no-trunc --format '{{.ID}}' 2>/dev/null) || inv_rc=$?
+  ((inv_rc == 0)) || return 0
+  ((SECONDS - start_s >= 30)) && return 0
+  # Only reclaim when every line is a complete sha256:<64 hex> digest.
+  local present_ids=() line hex
+  while IFS= read -r line; do
+    [[ -z $line ]] && continue
+    if [[ $line =~ ^sha256:([0-9a-f]{64})$ ]]; then
+      present_ids+=("${BASH_REMATCH[1]}")
+    else
+      return 0
+    fi
+  done <<<"$inv_out"
+  for entry in "$root"/*; do
+    ((SECONDS - start_s >= 30)) && break
+    [[ -d $entry && ! -L $entry ]] || continue
+    name="${entry##*/}"
+    [[ $name =~ ^[0-9a-f]{64}$ ]] || continue
+    local keep=0 pid
+    for pid in "${present_ids[@]:-}"; do
+      if [[ $pid == "$name" ]]; then keep=1; break; fi
+    done
+    if ((!keep)); then
+      rm -rf -- "$entry"
+    fi
+  done
+}
+
+pages_resolve_image_id() {
+  local out rc=0
+  out=$(timeout --kill-after=2s 10 docker image inspect "$IMAGE_TAG" --format '{{.Id}}' 2>/dev/null) || rc=$?
+  if ((rc == 124 || rc == 137)); then
+    die "Pages admission timed out reading image inspect for $IMAGE_TAG (10s limit)"
+  fi
+  if ((rc != 0)); then
+    die "image $IMAGE_TAG not found — run --start without --no-build first"
+  fi
+  out=$(printf '%s' "$out" | tr -d '[:space:]')
+  if [[ $out =~ ^sha256:([0-9a-f]{64})$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    die "image $IMAGE_TAG resolved to unexpected immutable ID '$out'"
+  fi
+}
+
+pages_verify_fleet_proposal() { # <image_id_hex> <dist_dir>
+  local image_id="$1" dist_dir="$2"
+  local scratch_dir cid="" cp_rc=0 vf_rc=0
+  scratch_dir=$(umask 077 && mktemp -d)
+  cleanup_proposal() {
+    if [[ -n ${cid:-} ]]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi
+    rm -rf -- "${scratch_dir:-}"
+  }
+  cid=$(timeout --kill-after=2s 10 docker create --network none "sha256:${image_id}" 2>/dev/null) || {
+    local cr_rc=$?
+    cleanup_proposal
+    if ((cr_rc == 124 || cr_rc == 137)); then
+      die "Pages admission timed out creating scratch container for sha256:${image_id} (10s limit)"
+    fi
+    die "Pages admission could not create scratch container for sha256:${image_id}"
+  }
+  cid=$(printf '%s' "$cid" | tr -d '[:space:]')
+  timeout --kill-after=2s 60 docker cp "${cid}:/app/datapipelines.jar" "$scratch_dir/datapipelines.jar" >/dev/null 2>&1 || cp_rc=$?
+  docker rm -f "$cid" >/dev/null 2>&1 || true
+  cid=""
+  if ((cp_rc == 124 || cp_rc == 137)); then
+    cleanup_proposal
+    die "Pages admission timed out reading archive copy for sha256:${image_id} (60s limit)"
+  fi
+  if ((cp_rc != 0)); then
+    cleanup_proposal
+    die "Pages admission could not copy /app/datapipelines.jar from sha256:${image_id}"
+  fi
+  local mode fleet_file fleet_sha
+  mode="${DP_PAGES_ADMISSION_MODE-$(from_files DP_PAGES_ADMISSION_MODE)}"
+  fleet_file="${DP_PAGES_FLEET_CAPABILITIES_FILE-$(from_files DP_PAGES_FLEET_CAPABILITIES_FILE)}"
+  fleet_sha="${DP_PAGES_FLEET_CAPABILITIES_SHA256-$(from_files DP_PAGES_FLEET_CAPABILITIES_SHA256)}"
+  local -a docker_args=(run --rm --network none
+    -v "$dist_dir:/opt/prepare-mixed:ro"
+    -v "$scratch_dir/datapipelines.jar:/work/datapipelines.jar:ro")
+  local -a vf_args=(--verify-fleet --archive /work/datapipelines.jar)
+  if [[ -n $mode ]]; then vf_args+=(--admission-mode "$mode"); fi
+  if [[ -n $fleet_file ]]; then
+    docker_args+=(-v "$fleet_file:/work/fleet.json:ro")
+    vf_args+=(--fleet-file /work/fleet.json --fleet-sha256 "$fleet_sha")
+  fi
+  docker "${docker_args[@]}" "$BUILDER_IMAGE" \
+    java -cp "/opt/prepare-mixed/lib/*" co.datapipelines.pages.operator.PrepareMixedMain "${vf_args[@]}" \
+    >/dev/null 2>&1 || vf_rc=$?
+  cleanup_proposal
+  if ((vf_rc != 0)); then
+    die "Pages fleet admission refused proposed image sha256:${image_id} (prepare-mixed --verify-fleet exited $vf_rc)"
+  fi
+}
+
+pages_verify_fleet_staged() { # <image_id_hex>
+  local expected_id="sha256:$1"
+  local cid actual_id rc=0
+  cid=$("${COMPOSE[@]}" ps -q datapipelines 2>/dev/null | head -1 | tr -d '[:space:]')
+  [[ -n $cid ]] || return 0
+  actual_id=$(timeout --kill-after=2s 10 docker inspect "$cid" --format '{{.Image}}' 2>/dev/null | tr -d '[:space:]') || rc=$?
+  if ((rc == 124 || rc == 137)); then
+    die "Pages admission timed out inspecting staged container $cid (10s limit)"
+  fi
+  if ((rc != 0)) || [[ -n $actual_id && $actual_id != "$expected_id" ]]; then
+    die "Pages staged fleet verification failed: container $cid image '$actual_id' != '$expected_id'"
+  fi
 }
 
 start() {
   validate_pages_inputs
+  # Acquire exclusive host custody before reading deployment intent or staging containers (#1353).
+  if [[ -f deploy/pages/custody.sh ]]; then
+    # shellcheck source=deploy/pages/custody.sh
+    source deploy/pages/custody.sh
+  fi
   local do_build=1
   [[ ${1:-} == --no-build ]] && do_build=0
   # Whether this start is also a first setup — asked BEFORE the scaffold runs, because
@@ -740,16 +1010,26 @@ start() {
   scaffold_secrets_env
   assemble_compose # the file may have just been created; the list must carry it
   require_database_logins
+  pages_reclaim_operator_dist
+  local resolved_id="" dist_dir=""
   if ((do_build)); then
     build
+    resolved_id=$(pages_resolve_image_id)
+    pages_publish_operator_dist "$resolved_id"
+    dist_dir="$(pages_operator_dist_root)/$resolved_id"
   else
-    docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 \
-      || die "image $IMAGE_TAG not found — run --start without --no-build first"
+    resolved_id=$(pages_resolve_image_id)
+    dist_dir="$(pages_operator_dist_root)/$resolved_id"
+    if ! pages_verify_dist_entry "$dist_dir" "$resolved_id"; then
+      die "verified operator distribution for $IMAGE_TAG ($resolved_id) is absent or mismatched — rebuild with:
+    APP_COMPOSE_PROJECT=$COMPOSE_PROJECT APP_HOST_PORT=$APP_HOST_PORT $(pages_rebuild_command)"
+    fi
     if ((DEMO_NYC || DEMO_TRADE)); then
       echo "==> NOTE: --no-build reuses $IMAGE_TAG as built. If it was built without"
       echo "    -Pmysql, the demo's MySQL datasources fail registration at startup."
     fi
   fi
+  pages_verify_fleet_proposal "$resolved_id" "$dist_dir"
   echo "==> starting env=$DP_ENV posture=$DP_POSTURE demo=${DEMO_FAMILIES:-(none)} project=$COMPOSE_PROJECT port=$APP_HOST_PORT"
   echo "==> (app healthcheck probes /ready; first boot runs migrations and seeds the admin)"
   if $seeds_now; then
@@ -758,6 +1038,7 @@ start() {
     echo "    address yourself, stop here and use ./app.sh --scaffold next time."
   fi
   "${COMPOSE[@]}" up -d --wait || true
+  pages_verify_fleet_staged "$resolved_id"
   wait_until_healthy
   echo "==> UP — ${APP_URL}"
   print_login
@@ -835,6 +1116,9 @@ clean() {
     -f deploy/compose.yml -f deploy/compose.local-build.yml
     --env-file "$DEFAULTS_ENV")
   [[ -f $SECRETS_ENV ]] && all+=(--env-file "$SECRETS_ENV")
+  if [[ $PAGES_REHEARSAL == 1 ]]; then all+=(-f deploy/compose.pages-rehearsal.yml); fi
+  if [[ -n ${DP_PAGES_INGRESS_DIR:-} ]]; then all+=(-f deploy/compose.pages-mixed.yml); fi
+  if [[ -n ${DP_PAGES_REDIS_ACL_FILE:-} ]]; then all+=(-f deploy/pages/compose.pages-redis-acl.yml); fi
   all+=(--profile demo-nyc --profile demo-trade --profile demo-lake)
   "${all[@]}" down
   if docker volume inspect "$volume" >/dev/null 2>&1; then

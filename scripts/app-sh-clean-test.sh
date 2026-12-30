@@ -102,4 +102,15 @@ $out"
 grep -q "^volume rm" "$ARGV_LOG" && fail "no rm may be issued for an absent volume:
 $(cat "$ARGV_LOG")"
 
-echo "app-sh-clean-test: OK (refuses without --yes; deletes exactly ${PROJECT}-postgres-data; never down -v)"
+# 4. APP_PAGES_REHEARSAL=1 propagates deploy/compose.pages-rehearsal.yml into --clean and stays project-scoped.
+make_stub_docker absent
+: >"$ARGV_LOG"
+out=$(cd "$tmp" && PATH="$tmp/bin:$PATH" APP_COMPOSE_PROJECT="$PROJECT" APP_HOST_PORT=18977 \
+  APP_PAGES_REHEARSAL=1 bash app.sh --clean --yes 2>&1 </dev/null) \
+  || fail "--clean --yes with APP_PAGES_REHEARSAL=1 must exit 0, got:
+$out"
+grep -q "deploy/compose.pages-rehearsal.yml" "$ARGV_LOG" \
+  || fail "APP_PAGES_REHEARSAL=1 must propagate compose.pages-rehearsal.yml into --clean, recorded:
+$(cat "$ARGV_LOG")"
+
+echo "app-sh-clean-test: OK (refuses without --yes; deletes exactly ${PROJECT}-postgres-data; never down -v; propagates rehearsal overlay)"
