@@ -145,6 +145,9 @@ class DefaultDatasourceRegistry(
     /** #818 — the managed datasource's read rules over [managedLake]. */
     private val managedReads = ManagedLakeReads(managedLake)
 
+    /** #1352 — per-instance deduplicated log state for certification_missing and certification_unreadable. */
+    private val certificationEvents = CertificationEventTracker()
+
     /**
      * Decrypts inside the pool-build factory only (§7.4). `computeIfAbsent` runs this at most
      * once per datasource, so the credential is decrypted once per pool build, not per lease —
@@ -767,6 +770,173 @@ class DefaultDatasourceRegistry(
 
     override fun poolFor(datasource: Datasource): ConnectionPool = poolManager.poolFor(datasource)
 
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
+    override fun resolveCertifiedPool(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        metadataTimeoutSeconds: Int?,
+    ): CertifiedPoolOutcome = resolveCertifiedPoolInternal(name, workspaceId, expectedIncarnationId, metadataTimeoutSeconds) { true }
+
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
+    private fun resolveCertifiedPoolInternal(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        metadataTimeoutSeconds: Int?,
+        beforeColdBuild: () -> Boolean,
+    ): CertifiedPoolOutcome {
+        val qualified =
+            try {
+                repository.findCertifiedVisibleByIncarnation(name, workspaceId, expectedIncarnationId, metadataTimeoutSeconds)
+            } catch (e: RuntimeException) {
+                log.debug("Certified source lookup failed for '{}': {}", sanitizeLogicalName(name), e.javaClass.simpleName)
+                certificationEvents.recordUnreadable(name)
+                return CertifiedPoolOutcome.AuthorityUnavailable
+            }
+        if (qualified == null) {
+            certificationEvents.recordReadable()
+            return CertifiedPoolOutcome.AuthorityLost(AuthorityLossReason.STALE_OR_MISSING_SOURCE)
+        }
+        if (!qualified.certified) {
+            certificationEvents.recordMissing(name, qualified.incarnationId, qualified.generation)
+            return CertifiedPoolOutcome.AuthorityLost(AuthorityLossReason.CERTIFICATION_MISSING)
+        }
+        certificationEvents.recordCertified(qualified.incarnationId, qualified.generation)
+        val built =
+            poolManager.poolForIdentity(name, qualified.incarnationId, qualified.generation) {
+                if (!beforeColdBuild()) throw AdmissionLostBeforeBuild()
+                buildPoolFromQualifiedRow(qualified)
+            }
+        if (built.retiredSuperseded) {
+            audit(DatasourceAuditEvents.POOL_REBUILD, name, DatasourceAuditEvent.SYSTEM_ACTOR)
+        }
+        return CertifiedPoolOutcome.Admitted(qualified.row.toDatasource(), built.pool, qualified.incarnationId, qualified.generation)
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    override fun acquireCertifiedConnection(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long,
+    ): CertifiedLeaseOutcome {
+        repeat(MAX_RETIREMENT_RETRIES) {
+            if (cancelled()) return CertifiedLeaseOutcome.Cancelled
+            val remainingNanos = deadlineNanos - nanoClock()
+            if (remainingNanos <= 0L) return CertifiedLeaseOutcome.DeadlineExpired
+            if (!admitted()) return CertifiedLeaseOutcome.AdmissionLost
+            val timeoutSec = ceilSeconds(remainingNanos)
+            val resolved =
+                try {
+                    when (
+                        val outcome =
+                            resolveCertifiedPoolInternal(name, workspaceId, expectedIncarnationId, timeoutSec) {
+                                !cancelled() && deadlineNanos - nanoClock() > 0L && admitted()
+                            }
+                    ) {
+                        is CertifiedPoolOutcome.Admitted -> outcome
+                        is CertifiedPoolOutcome.AuthorityLost -> return CertifiedLeaseOutcome.AuthorityLost(outcome.reason)
+                        CertifiedPoolOutcome.AuthorityUnavailable -> return CertifiedLeaseOutcome.AuthorityUnavailable
+                    }
+                } catch (_: AdmissionLostBeforeBuild) {
+                    return when {
+                        cancelled() -> CertifiedLeaseOutcome.Cancelled
+                        deadlineNanos - nanoClock() <= 0L -> CertifiedLeaseOutcome.DeadlineExpired
+                        else -> CertifiedLeaseOutcome.AdmissionLost
+                    }
+                }
+            if (cancelled()) return CertifiedLeaseOutcome.Cancelled
+            if (deadlineNanos - nanoClock() <= 0L) return CertifiedLeaseOutcome.DeadlineExpired
+            if (!admitted()) return CertifiedLeaseOutcome.AdmissionLost
+            if (resolved.pool.isRetired) return@repeat
+            val leased =
+                CertifiedConnectionAcquisition.acquire(
+                    datasource = resolved.datasource,
+                    pool = resolved.pool,
+                    incarnationId = resolved.incarnationId,
+                    generation = resolved.generation,
+                    deadlineNanos = deadlineNanos,
+                    cancelled = cancelled,
+                    nanoClock = nanoClock,
+                )
+            if (leased is CertifiedLeaseOutcome.BindingLocalTemporary &&
+                (resolved.pool.isRetired || CertifiedConnectionAcquisition.isClosedPoolError(leased.cause))
+            ) {
+                return@repeat
+            }
+            return leased
+        }
+        return CertifiedLeaseOutcome.DeadlineExpired
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    override fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        timeoutSeconds: Int?,
+    ): ScopedCertificationBatchResult {
+        val distinct = sources.distinct()
+        if (distinct.isEmpty()) return ScopedCertificationBatchResult.Resolved(emptyMap())
+        val liveRows =
+            try {
+                repository.findLiveCertificationsVisible(workspaceId, distinct.map { it.name }, timeoutSeconds)
+            } catch (e: RuntimeException) {
+                log.debug("Scoped certification batch lookup failed: {}", e.javaClass.simpleName)
+                val label = distinct.minByOrNull { it.name }?.name ?: "register"
+                certificationEvents.recordUnreadable(label)
+                return ScopedCertificationBatchResult.RegisterUnavailable
+            }
+        certificationEvents.recordReadable()
+        val byName = liveRows.associateBy { it.name }
+        val result = linkedMapOf<ExpectedDatasourceIncarnation, ScopedCertificationStatus>()
+        for (expected in distinct) {
+            val row = byName[expected.name]
+            result[expected] =
+                when {
+                    row == null || row.incarnationId != expected.incarnationId -> {
+                        ScopedCertificationStatus.SOURCE_STALE
+                    }
+
+                    row.certified -> {
+                        certificationEvents.recordCertified(row.incarnationId, row.generation)
+                        ScopedCertificationStatus.CERTIFIED
+                    }
+
+                    else -> {
+                        certificationEvents.recordMissing(expected.name, row.incarnationId, row.generation)
+                        ScopedCertificationStatus.CERTIFICATION_MISSING
+                    }
+                }
+        }
+        return ScopedCertificationBatchResult.Resolved(result)
+    }
+
+    private fun buildPoolFromQualifiedRow(qualified: QualifiedDatasourceRow): ConnectionPool {
+        val row = qualified.row
+        metadataTargets.requireAllowed(row.toDatasource())
+        audit(DatasourceAuditEvents.POOL_BUILD, row.name, DatasourceAuditEvent.SYSTEM_ACTOR)
+        val withCredential = row.toDatasource(decryptOrNull(row))
+        val builtViews = lakeViewInit(row, withCredential)
+        return ConnectionPoolManager.buildHikariPool(
+            withCredential,
+            duckdbExtensionDirectory = duckdbExtensionDirectory,
+            duckdbMemoryLimit = duckdbMemoryLimit,
+            lakeViews = builtViews.viewInit,
+            fileRoots = fileRoots,
+            onRestrictedAuthFailure = { retirePool(row.name, PoolRetirementCause.RESTRICTED_AUTH_FAILURE) },
+            projectionRepairBaseline = builtViews.baseline,
+            builtRowVersion = row.updatedAt,
+            builtIncarnationId = qualified.incarnationId,
+            builtGeneration = qualified.generation,
+        )
+    }
+
+    private fun ceilSeconds(nanos: Long): Int = ((nanos + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
+
     /**
      * The §8.1 probe — and, since 061/T84, the write that makes its outcome VISIBLE without
      * an execution (§8.1B): the result is recorded on the row before it is returned, so the
@@ -1083,9 +1253,13 @@ class DefaultDatasourceRegistry(
             .lastOrNull { !it.message.isNullOrBlank() }
             ?.message
 
+    private class AdmissionLostBeforeBuild : RuntimeException("admission lost before cold pool build", null, false, false)
+
     private companion object {
         const val PROBE_CONNECTION_TIMEOUT_MS = 10_000L
         const val NANOS_PER_MILLI = 1_000_000L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+        const val MAX_RETIREMENT_RETRIES = 4
 
         /** #818 — the bound on a catalog failure's text in the freshness tick's WARN. */
         const val MAX_LOGGED_CAUSE_CHARS = 500

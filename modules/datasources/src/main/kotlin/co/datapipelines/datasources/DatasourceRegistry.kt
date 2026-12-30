@@ -320,6 +320,46 @@ interface DatasourceRegistry {
 
     /** #818 — the catalog snapshot [name]'s live managed generation was built from, or null. */
     fun liveManagedGeneration(name: String): ManagedLakeGeneration? = null
+
+    /**
+     * #1352 (P6 A3) — single-statement certified-source resolution for an approved `(name, expectedIncarnationId)`
+     * pair in [workspaceId]. Releases the metadata connection before any customer pool build, acquisition, or query,
+     * and binds cached pool handles to exact `(incarnation_id, generation)` identity.
+     */
+    fun resolveCertifiedPool(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        metadataTimeoutSeconds: Int? = null,
+    ): CertifiedPoolOutcome = CertifiedPoolOutcome.AuthorityUnavailable
+
+    /**
+     * #1352 (P6 A3) — acquires a bounded customer connection for an approved `(name, expectedIncarnationId)` pair
+     * under [deadlineNanos], rechecking [admitted] before any cold pool build or customer acquisition and restarting
+     * admission within [deadlineNanos] if the matched pool retires before acquisition.
+     */
+    @Suppress("LongParameterList")
+    fun acquireCertifiedConnection(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long = System::nanoTime,
+    ): CertifiedLeaseOutcome = CertifiedLeaseOutcome.AuthorityUnavailable
+
+    /**
+     * #1352 (P6 A3) — scoped metadata-only batch certification lookup for P7 sitemap selection and P8 site status.
+     * Skips the register when [sources] is empty; shares per-instance `datasource.certification_{missing,unreadable}`
+     * deduplication state with lease admissions.
+     */
+    fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        timeoutSeconds: Int? = null,
+    ): ScopedCertificationBatchResult =
+        if (sources.isEmpty()) ScopedCertificationBatchResult.Resolved(emptyMap()) else ScopedCertificationBatchResult.RegisterUnavailable
 }
 
 /**
