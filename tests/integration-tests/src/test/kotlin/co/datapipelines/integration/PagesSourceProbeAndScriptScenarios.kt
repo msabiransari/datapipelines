@@ -121,10 +121,10 @@ internal object PagesSourceProbeAndScriptScenarios {
             dispatches.get() shouldBe 0
 
             // 2. (#1352-r2.2) Actual PageReleaseService.release / DesignCommands.release path:
-            //    - Upfront all-binding required input validation (binding 2 invalid -> 409 naming binding 2, 0 admissions, 0 dispatches!)
-            //    - Single command admission lifetime + original deadlineNanos across all 4 slices (2 bindings x 2 slices, nested + optional)
-            //    - Refusals on withheld (503), confirmed-full (429), admission loss mid-slice (503), deadline expiry mid-slice (503),
-            //      and after final slice at beforeTransitionCommit (admission loss 503, deadline expiry 503, cert withdrawal 409, grant revoke 409)
+            //    - Upfront all-binding required input validation (binding 2 invalid -> 409 naming binding 2, 0 acqs, 0 dispatches!)
+            //    - Single command admission lifetime + original deadlineNanos across all 4 slices (2 bindings x 2 slices)
+            //    - Refusals on withheld (503), confirmed-full (429), admission loss/deadline mid-slice (503),
+            //      and post-slice at beforeTransitionCommit (admission 503, deadline 503, cert withdrawal 409, grant revoke 409)
             //    - Exact unchanged draft hash / revision / current_version on DB readback for every refusal!
             val acqCount = AtomicInteger(0)
             val admCurrent = AtomicBoolean(true)
@@ -152,7 +152,9 @@ internal object PagesSourceProbeAndScriptScenarios {
                     nanoClock = sharedClock,
                 )
             val okCommands = rig.customDesignCommands(okComp)
-            val okReleaseSvc = co.datapipelines.application.pages.PageReleaseService(okCommands)
+            val okReleaseSvc =
+                co.datapipelines.application.pages
+                    .PageReleaseService(okCommands)
             val okCoord = PagesReadCoordinator(okReader, sharedAdmission, nanoClock = sharedClock)
             val approvedMap = mapOf(dsFact.name to dsFact.incarnationId)
 
@@ -212,7 +214,9 @@ internal object PagesSourceProbeAndScriptScenarios {
             val savedBefore = rig.readPageState(pageAddr)
 
             // 2b. Withheld admission on real PageReleaseService.release -> 503, 0 dispatches, unchanged DB state!
-            val stockReleaseSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(rig.designCompilation))
+            val stockReleaseSvc =
+                co.datapipelines.application.pages
+                    .PageReleaseService(rig.customDesignCommands(rig.designCompilation))
             val withheldReleaseEx =
                 shouldThrow<DatapipelinesException> {
                     stockReleaseSvc.release(
@@ -229,7 +233,9 @@ internal object PagesSourceProbeAndScriptScenarios {
             // 2c. Confirmed-full admission on real PageReleaseService.release -> 429 page.busy Retry-After: 1, 0 dispatches!
             dispatches.set(0)
             val fullComp = DesignCompilation(Pages.compiler(), rig.pipelineRepository, fullReader, DesignLimits(), pres)
-            val fullRelSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(fullComp))
+            val fullRelSvc =
+                co.datapipelines.application.pages
+                    .PageReleaseService(rig.customDesignCommands(fullComp))
             val fullRelEx =
                 shouldThrow<DatapipelinesException> {
                     fullRelSvc.release(
@@ -869,7 +875,9 @@ internal object PagesSourceProbeAndScriptScenarios {
         rig.createAndReleaseScriptTemplate(
             id = pagedJsTpl,
             type = "javascript",
-            body = """return [{ staff_id: 1 + Number(input.inputs.start_row || 0), display_name: "js-paged-" + String(input.inputs.fetch_rows || 0), job_title: "Engineer" }];""",
+            body =
+                "return [{ staff_id: 1 + Number(input.inputs.start_row || 0), " +
+                    "display_name: \"js-paged-\" + String(input.inputs.fetch_rows || 0), job_title: \"Engineer\" }];",
             contract =
                 mapOf(
                     "mode" to "table",
@@ -984,10 +992,20 @@ internal object PagesSourceProbeAndScriptScenarios {
                     nameSuffix = "CtrlSubMs",
                 )
             val longCompiled = rig.compileWith(longBody, DesignOperation.RELEASE, reader = clockHarness.reader) as CompileResult.Compiled
-            val longComp = DesignCompilation(Pages.compiler(), rig.pipelineRepository, clockHarness.reader, DesignLimits(), pres, nanoClock = { clockVal.get() })
+            val longComp =
+                DesignCompilation(
+                    Pages.compiler(),
+                    rig.pipelineRepository,
+                    clockHarness.reader,
+                    DesignLimits(),
+                    pres,
+                    nanoClock = { clockVal.get() },
+                )
             val (longAddr, longHead, longDigest) = rig.savePageDraft(longBody, compilation = longComp)
             val longBefore = rig.readPageState(longAddr)
-            val longRelSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(longComp))
+            val longRelSvc =
+                co.datapipelines.application.pages
+                    .PageReleaseService(rig.customDesignCommands(longComp))
 
             val entered = CountDownLatch(1)
             val releaseSlot = CountDownLatch(1)
@@ -1068,7 +1086,9 @@ internal object PagesSourceProbeAndScriptScenarios {
             val shortComp = DesignCompilation(Pages.compiler(), rig.pipelineRepository, capHarness.reader, DesignLimits(), pres)
             val (shortAddr, shortHead, shortDigest) = rig.savePageDraft(shortBody, compilation = shortComp)
             val shortBefore = rig.readPageState(shortAddr)
-            val shortRelSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(shortComp))
+            val shortRelSvc =
+                co.datapipelines.application.pages
+                    .PageReleaseService(rig.customDesignCommands(shortComp))
 
             val entered = CountDownLatch(1)
             val releaseSlot = CountDownLatch(1)
@@ -1199,7 +1219,9 @@ internal object PagesSourceProbeAndScriptScenarios {
         val approvedProxyOnly = mapOf(proxyDs.name to proxyDs.incarnationId)
 
         val relComp = DesignCompilation(Pages.compiler(), rig.pipelineRepository, liveReader, DesignLimits(), pres)
-        val relSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(relComp))
+        val relSvc =
+            co.datapipelines.application.pages
+                .PageReleaseService(rig.customDesignCommands(relComp))
 
         // Warm pool first via live read!
         coord

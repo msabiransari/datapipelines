@@ -55,7 +55,7 @@ import javax.sql.DataSource
  * `SharedLocalAuthE2eBase` Spring Boot context, real PostgreSQL metadata & customer databases,
  * real SQLite files, real GraalJS/JSONata script pools, and real pipeline/template/design writers.
  */
-@Suppress("TooManyFunctions")
+@Suppress("LargeClass", "LongMethod", "TooManyFunctions")
 internal class PagesSourceTestRig(
     val context: ApplicationContext,
     val port: Int,
@@ -641,8 +641,12 @@ internal class PagesSourceTestRig(
 
     class ScriptTimelineObserver {
         val engineStarts: AtomicInteger = AtomicInteger(0)
-        val lastEngineStartNanos: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
-        val lastWorkerEndNanos: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+        val lastEngineStartNanos: java.util.concurrent.atomic.AtomicLong =
+            java.util.concurrent.atomic
+                .AtomicLong(0L)
+        val lastWorkerEndNanos: java.util.concurrent.atomic.AtomicLong =
+            java.util.concurrent.atomic
+                .AtomicLong(0L)
 
         fun reset() {
             engineStarts.set(0)
@@ -748,7 +752,11 @@ internal class PagesSourceTestRig(
         }
 
         fun shutdown() {
-            runCatching { registry.javaClass.methods.firstOrNull { it.name == "shutdown" }?.invoke(registry) }
+            runCatching {
+                registry.javaClass.methods
+                    .firstOrNull { it.name == "shutdown" }
+                    ?.invoke(registry)
+            }
         }
     }
 
@@ -863,7 +871,9 @@ internal class PagesSourceTestRig(
         val dsRegField = springFactory.javaClass.getDeclaredField("datasourceRegistry").apply { isAccessible = true }
         val baseRegistry = dsRegField.get(springFactory)
         val encField = baseRegistry.javaClass.getDeclaredField("encryptor").apply { isAccessible = true }
-        val namedJdbc = org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(metadataDataSource)
+        val namedJdbc =
+            org.springframework.jdbc.core.namedparam
+                .NamedParameterJdbcTemplate(metadataDataSource)
         val repoKClass = Class.forName("co.datapipelines.datasources.DatasourceRepository").kotlin
         val repoCtor = repoKClass.constructors.maxBy { it.parameters.size }
         val dsRepo = repoCtor.callBy(mapOf(repoCtor.parameters.first { it.name == "jdbc" } to namedJdbc))
@@ -948,7 +958,11 @@ internal class PagesSourceTestRig(
         val lookupCtor = PagesCertificationLookupService::class.java.constructors.first { it.parameterCount == 2 }
         val lookup = lookupCtor.newInstance(wrappedReg, System::nanoTime) as PagesCertificationLookupService
         return IsolatedReplica(rawReg, reader, coordinator, lookup, acquireAttempts) {
-            runCatching { rawReg.javaClass.methods.firstOrNull { it.name == "shutdown" }?.invoke(rawReg) }
+            runCatching {
+                rawReg.javaClass.methods
+                    .firstOrNull { it.name == "shutdown" }
+                    ?.invoke(rawReg)
+            }
         }
     }
 

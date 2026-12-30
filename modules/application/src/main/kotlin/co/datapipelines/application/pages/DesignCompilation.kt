@@ -147,16 +147,16 @@ class DesignCompilation(
         val inheritedHandle = preAcquiredAdmission ?: activeCtx?.admission
         val handle = inheritedHandle ?: acquireProbeHandle(coord, address.workspaceId, probeReqTemplate.site)
         val session = ActiveReleaseProbeSession(handle, ownsHandle = inheritedHandle == null, approvedSources = effectiveApproved)
+        var handedOff = false
         try {
             val outcome = coord.probeSelection(probeReqTemplate.copy(preAcquiredAdmission = handle))
             if (outcome is PagesProbeResult.Refused) {
-                session.close()
                 throwProbeRefusal(outcome)
             }
+            handedOff = true
             return session
-        } catch (t: Throwable) {
-            session.close()
-            throw t
+        } finally {
+            if (!handedOff) session.close()
         }
     }
 
@@ -172,7 +172,12 @@ class DesignCompilation(
     ) {
         val handle = session.handle ?: return
         checkDeadlineAndAdmission(handle)
-        val pageable = PagesSourceDescriptors.from(compiled)?.pipelineBindings.orEmpty().filter { it.paging != null }
+        val pageable =
+            PagesSourceDescriptors
+                .from(compiled)
+                ?.pipelineBindings
+                .orEmpty()
+                .filter { it.paging != null }
         if (pageable.isEmpty()) return
         val bindingSources = resolveLiveBindingSources(address.workspaceId, pageable, session.approvedSources)
         verifyBindingCertifications(address.workspaceId, bindingSources, handle.deadlineNanos)
@@ -253,13 +258,25 @@ class DesignCompilation(
         val deadlineNanos = nanoClock() + TimeUnit.MILLISECONDS.toNanos(PagesReadLimits.DEFAULT_DEADLINE_MS)
         val scope = PagesAdmissionScope(workspaceId, site, PagesAdmissionPurpose.PROBE, deadlineNanos)
         return when (val acq = coord.admission.acquire(scope)) {
-            is PagesAdmissionAcquireResult.Admitted -> acq.handle
-            PagesAdmissionAcquireResult.ConfirmedFull -> throwProbeRefusal(
-                PagesProbeResult.Refused(429, PagesErrorCodes.PAGE_BUSY, retryAfterSeconds = 1),
-            )
-            PagesAdmissionAcquireResult.Refused -> throwProbeRefusal(
-                PagesProbeResult.Refused(503, PagesErrorCodes.PAGE_UNAVAILABLE, wholeReadFailure = PagesWholeReadFailure.AdmissionRefused),
-            )
+            is PagesAdmissionAcquireResult.Admitted -> {
+                acq.handle
+            }
+
+            PagesAdmissionAcquireResult.ConfirmedFull -> {
+                throwProbeRefusal(
+                    PagesProbeResult.Refused(HTTP_TOO_MANY_REQUESTS, PagesErrorCodes.PAGE_BUSY, retryAfterSeconds = 1),
+                )
+            }
+
+            PagesAdmissionAcquireResult.Refused -> {
+                throwProbeRefusal(
+                    PagesProbeResult.Refused(
+                        HTTP_SERVICE_UNAVAILABLE,
+                        PagesErrorCodes.PAGE_UNAVAILABLE,
+                        wholeReadFailure = PagesWholeReadFailure.AdmissionRefused,
+                    ),
+                )
+            }
         }
     }
 
@@ -333,3 +350,6 @@ private class WorkspaceDesignResolver(
         reference: ObjectReference,
     ): PipelineResolution = staged?.pipeline(workspaceId, reference) ?: PipelineResolution.NotFound
 }
+
+private const val HTTP_TOO_MANY_REQUESTS = 429
+private const val HTTP_SERVICE_UNAVAILABLE = 503

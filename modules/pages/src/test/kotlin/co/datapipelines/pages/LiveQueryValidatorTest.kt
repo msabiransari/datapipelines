@@ -221,6 +221,7 @@ class LiveQueryValidatorTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `ReleaseProbe validates all pageable bindings required inputs upfront before dispatching binding 1`() {
         val pageJson =
             """

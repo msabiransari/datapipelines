@@ -144,7 +144,16 @@ internal class DatasourceCertificationQueries(
             val dataSource = (jdbc.jdbcOperations as? JdbcTemplate)?.dataSource
             val rows =
                 if (dataSource != null) {
-                    executeWithDirectDataSource(dataSource, workspaceId, distinctNames, deadlineNanos, nanoClock, state, activeStmt, attempted)
+                    executeWithDirectDataSource(
+                        dataSource,
+                        workspaceId,
+                        distinctNames,
+                        deadlineNanos,
+                        nanoClock,
+                        state,
+                        activeStmt,
+                        attempted,
+                    )
                 } else {
                     jdbc.jdbcOperations.execute(
                         ConnectionCallback { conn ->
@@ -294,30 +303,41 @@ internal class DatasourceCertificationQueries(
             activeStmt?.set(ps)
             try {
                 if (timeoutSeconds != null && timeoutSeconds > 0) ps.queryTimeout = timeoutSeconds
-                val array = conn.createArrayOf("text", distinctNames.toTypedArray())
-                try {
-                    ps.setArray(PARAM_NAME, array)
-                    ps.setObject(PARAM_WORKSPACE, workspaceId)
-                    ps.executeQuery().use { rs ->
-                        val rows = mutableListOf<LiveCertificationRow>()
-                        while (rs.next()) {
-                            rows +=
-                                LiveCertificationRow(
-                                    name = rs.getString("name"),
-                                    incarnationId = rs.getObject("incarnation_id", UUID::class.java),
-                                    generation = rs.getLong("generation"),
-                                    certified = rs.getBoolean("is_certified"),
-                                )
-                        }
-                        rows
-                    }
-                } finally {
-                    runCatching { array.free() }
-                }
+                executeLiveCertificationQuery(conn, ps, workspaceId, distinctNames)
             } finally {
                 activeStmt?.set(null)
             }
         }
+    }
+
+    private fun executeLiveCertificationQuery(
+        conn: Connection,
+        ps: PreparedStatement,
+        workspaceId: UUID,
+        distinctNames: List<String>,
+    ): List<LiveCertificationRow> {
+        val array = conn.createArrayOf("text", distinctNames.toTypedArray())
+        try {
+            ps.setArray(PARAM_NAME, array)
+            ps.setObject(PARAM_WORKSPACE, workspaceId)
+            return ps.executeQuery().use { readLiveCertificationRows(it) }
+        } finally {
+            runCatching { array.free() }
+        }
+    }
+
+    private fun readLiveCertificationRows(rs: java.sql.ResultSet): List<LiveCertificationRow> {
+        val rows = mutableListOf<LiveCertificationRow>()
+        while (rs.next()) {
+            rows +=
+                LiveCertificationRow(
+                    name = rs.getString("name"),
+                    incarnationId = rs.getObject("incarnation_id", UUID::class.java),
+                    generation = rs.getLong("generation"),
+                    certified = rs.getBoolean("is_certified"),
+                )
+        }
+        return rows
     }
 
     private sealed interface MetaCheckoutState {

@@ -77,6 +77,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+@Suppress("LargeClass")
 class PagesSourceCoordinatorUnitTest {
     private val workspaceId = UUID.randomUUID()
     private val digest = "a".repeat(64)
@@ -577,7 +578,9 @@ class PagesSourceCoordinatorUnitTest {
                                 if (!rows.hasNext()) return null
                                 val r = rows.next()
                                 val pub = r.filterKeys { it in request.projection }
-                                val bytes = co.datapipelines.pages.PagesSourceDescriptors.canonicalProjectedRowBytes(pub)
+                                val bytes =
+                                    co.datapipelines.pages.PagesSourceDescriptors
+                                        .canonicalProjectedRowBytes(pub)
                                 if (!activeCtx.chargeProjectedBytes(bytes, bId)) {
                                     throw PagesStreamFailureException(
                                         ReadOutcome.ProjectedBytesExceeded("overflow"),
@@ -859,7 +862,7 @@ class PagesSourceCoordinatorUnitTest {
 
     @Test
     @Suppress("LongMethod")
-    fun `PagesReadCoordinator covers detail cardinality, unpaged maxRows, stream failures, presentation faults, parallel reads, fragment, static, and probe refusals`() {
+    fun `PagesReadCoordinator covers detail, unpaged, stream faults, parallel, fragment, static, and probes`() {
         val permAdm =
             PagesExecutionAdmission { scope ->
                 PagesAdmissionAcquireResult.Admitted(
@@ -899,13 +902,16 @@ class PagesSourceCoordinatorUnitTest {
                 if (staticOnly) {
                     """[{"id":"h1","component":"heading@1","props":{"text":"Hello"}}]"""
                 } else {
-                    """[{"id":"t1","component":"table@1","binding":"people","props":{"caption":"A","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]"""
+                    """[{"id":"t1","component":"table@1","binding":"people",""" +
+                        """"props":{"caption":"A","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]"""
                 }
             val bindingsJson =
                 if (staticOnly) {
                     "{}"
                 } else {
-                    """{"people":{"pipeline":"people/staff@1","shape":"StaffSummary@1/public","cardinality":"$cardinality","required":$required,"inputs":{},"fields":{"name":"display_name","title":"job_title"}$pagingJson}}"""
+                    """{"people":{"pipeline":"people/staff@1","shape":"StaffSummary@1/public",""" +
+                        """"cardinality":"$cardinality","required":$required,"inputs":{},""" +
+                        """"fields":{"name":"display_name","title":"job_title"}$pagingJson}}"""
                 }
             val pageJson =
                 """
@@ -1024,7 +1030,7 @@ class PagesSourceCoordinatorUnitTest {
             ) as PagesCoordinatorReadResult.Success
         assertTrue(staticRes.bindings.isEmpty())
 
-        // 2. Detail (cardinality = one): 0 rows -> 404 required / OptionalUnavailable optional; 1 row -> ok; 2 rows -> 500 required / OptionalUnavailable optional
+        // 2. Detail (cardinality = one): 0 rows -> 404 req / OptionalUnavailable opt; 1 -> ok; 2 -> 500 req / opt
         val detailReq = compileSingle(cardinality = "one", required = true)
         val detailOpt = compileSingle(cardinality = "one", required = false)
         val d0Req =
@@ -1223,7 +1229,10 @@ class PagesSourceCoordinatorUnitTest {
         assertEquals(2, probeOk.slicesExecuted)
 
         val probeFull =
-            PagesReadCoordinator(rowsReader(emptyList()), PagesExecutionAdmission { PagesAdmissionAcquireResult.ConfirmedFull }).probeSelection(
+            PagesReadCoordinator(
+                rowsReader(emptyList()),
+                PagesExecutionAdmission { PagesAdmissionAcquireResult.ConfirmedFull },
+            ).probeSelection(
                 PagesSelectionProbeRequest(workspaceId, "community", pagedReq, pres, emptyMap()),
             ) as PagesProbeResult.Refused
         assertEquals(429, probeFull.status)

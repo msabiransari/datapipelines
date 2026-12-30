@@ -359,6 +359,7 @@ class UnrecordedPipelineRunnerTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `NodeRunner closes leased connection with zero SQL statements when admission is lost right after acquisition`() =
         runTest {
             val inc = UUID.randomUUID()

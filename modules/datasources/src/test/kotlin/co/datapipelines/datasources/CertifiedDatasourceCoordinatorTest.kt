@@ -322,6 +322,7 @@ class CertifiedDatasourceCoordinatorTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `checkCertifiedSourcesWithDeadline bounds held metadata checkout and statement without mutating tracker when unobserved`() {
         val checkoutEntered = CountDownLatch(1)
         val allowCheckoutReturn = CountDownLatch(1)
@@ -407,7 +408,17 @@ class CertifiedDatasourceCoordinatorTest {
         every { mockConn.prepareStatement(any()) } returns mockPs
         every { mockConn.createArrayOf("text", any()) } returns mockk(relaxed = true)
         val stmtDs = mockk<javax.sql.DataSource> { every { connection } returns mockConn }
-        val stmtQueries = DatasourceCertificationQueries(NamedParameterJdbcTemplate(JdbcTemplate(stmtDs)), RowMapper { _, _ -> sampleRow() }, "d.name")
+        val stmtQueries =
+            DatasourceCertificationQueries(
+                NamedParameterJdbcTemplate(JdbcTemplate(stmtDs)),
+                RowMapper {
+                    _,
+                    _,
+                    ->
+                    sampleRow()
+                },
+                "d.name",
+            )
         val stmtCoord =
             CertifiedDatasourceLeaseCoordinator(
                 queries = stmtQueries,
@@ -431,6 +442,7 @@ class CertifiedDatasourceCoordinatorTest {
     }
 
     @Test
+    @Suppress("NestedBlockDepth")
     fun `SqliteDialectAdapter mirrors open_mode=1, URL open_mode, explicit_readonly, and POSIX 0444 files with HikariCP`(
         @TempDir tempDir: Path,
     ) {

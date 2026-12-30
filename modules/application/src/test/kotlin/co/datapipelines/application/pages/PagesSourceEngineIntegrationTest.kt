@@ -57,7 +57,6 @@ import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.mockk.mockk
-import kotlin.reflect.jvm.kotlinFunction
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -84,6 +83,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.reflect.jvm.kotlinFunction
 
 /**
  * Direct `:modules:application` + `:modules:datasources` PostgreSQL integration tests for P6 (#1352):
@@ -95,7 +95,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Scoped A3 `PagesCertificationLookupService` against real migrated `public.pages_source_certifications` (zero execution admission).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@Suppress("LongMethod")
+@Suppress("LargeClass", "LongMethod")
 class PagesSourceEngineIntegrationTest {
     private val ds = SharedPostgres.dataSource()
     private val jdbc = JdbcTemplate(ds)
@@ -484,7 +484,7 @@ class PagesSourceEngineIntegrationTest {
     }
 
     @Test
-    fun `real PagesSourceReader, PagesGraphAdmission, PageReleaseService release lifecycle, revoked visibility, and deadline-bounded lookup`() {
+    fun `real PagesSourceReader, PagesGraphAdmission, PageReleaseService lifecycle, visibility, and lookup`() {
         val dsName = "p6_e2e_pg_${UUID.randomUUID().toString().replace("-", "").take(6)}"
         registry.save(
             Datasource(
@@ -638,6 +638,7 @@ class PagesSourceEngineIntegrationTest {
                 .first { it.name == "pipelineExecutor" && !it.name.contains("default") }
                 .kotlinFunction!!
         lateinit var subRunner: UnrecordedPipelineRunner
+
         fun execFor(ws: UUID): PipelineExecutor =
             factoryFn.callBy(
                 mapOf(
@@ -661,7 +662,9 @@ class PagesSourceEngineIntegrationTest {
         // Smoke-check factory wiring immediately before running reader/probe:
         assertNotEquals(null, execFor(workspaceId))
 
-        val admissionsCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val admissionsCount =
+            java.util.concurrent.atomic
+                .AtomicInteger(0)
         val admission =
             PagesExecutionAdmission { scope ->
                 admissionsCount.incrementAndGet()
@@ -828,11 +831,17 @@ class PagesSourceEngineIntegrationTest {
                             approvedSources = approved,
                             beforeTransitionCommit = {
                                 beforeCommitted.set(true)
-                                ownerJdbc.update("DELETE FROM public.pages_source_certifications WHERE incarnation_id = ?", dsFacts.incarnationId)
+                                ownerJdbc.update(
+                                    "DELETE FROM public.pages_source_certifications WHERE incarnation_id = ?",
+                                    dsFacts.incarnationId,
+                                )
                             },
                         )
                     }
-                assertTrue(beforeCommitted.get(), "beforeTransitionCommit did not run; probe threw ${wdEx.code} ${wdEx.message} ${wdEx.details}")
+                assertTrue(
+                    beforeCommitted.get(),
+                    "beforeTransitionCommit did not run; probe threw ${wdEx.code} ${wdEx.message} ${wdEx.details}",
+                )
                 assertEquals(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, wdEx.code)
                 assertEquals("people", wdEx.details["binding_id"])
             } finally {

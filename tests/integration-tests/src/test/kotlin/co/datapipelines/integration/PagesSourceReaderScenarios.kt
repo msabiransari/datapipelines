@@ -62,7 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 3. B 511 / 514 / 522 / 539 live reads, probe slices, shared-binding dedup, static/fragment, live filter.
  * 4. B 526 / 527 multibyte byte budgets, unpaged `effectiveMaxRows` overflow, `parallelBindings` 1 vs 2 & queued expiry.
  */
-@Suppress("LargeClass", "LongMethod", "TooManyFunctions")
+@Suppress("LargeClass", "LongMethod", "TooManyFunctions", "CyclomaticComplexMethod")
 internal object PagesSourceReaderScenarios {
     fun runStockBootDescribeAndOutages(
         rig: PagesSourceTestRig,
@@ -749,7 +749,6 @@ internal object PagesSourceReaderScenarios {
         val stagingVal = rig.context.getBean(co.datapipelines.web.pipelines.PromotionStagingValidation::class.java)
         val endpointRegistry = rig.context.getBean(co.datapipelines.application.endpoints.EndpointRegistry::class.java)
         val endpointKeyRepo = rig.context.getBean(co.datapipelines.application.endpoints.EndpointKeyBindingRepository::class.java)
-        val pipelineService = rig.context.getBean(co.datapipelines.pipeline.PipelineService::class.java)
         val promRegistry = rig.context.getBean(co.datapipelines.dependencies.PromotableFamilyRegistry::class.java)
         val dashService = rig.context.getBean(Class.forName("co.datapipelines.visualization.DashboardService"))
 
@@ -858,7 +857,8 @@ internal object PagesSourceReaderScenarios {
             pinValidator.check(
                 rig.workspaceId,
                 parsedPath,
-                co.datapipelines.application.endpoints.EndpointVersionBody(okName, 1, 60, "ok"),
+                co.datapipelines.application.endpoints
+                    .EndpointVersionBody(okName, 1, 60, "ok"),
                 EndpointPinValidator.Admission.RELEASED_ONLY,
             )
         }
@@ -867,7 +867,8 @@ internal object PagesSourceReaderScenarios {
                 pinValidator.check(
                     rig.workspaceId,
                     parsedPath,
-                    co.datapipelines.application.endpoints.EndpointVersionBody(dmlPipe.name, 1, 60, "dml"),
+                    co.datapipelines.application.endpoints
+                        .EndpointVersionBody(dmlPipe.name, 1, 60, "dml"),
                     EndpointPinValidator.Admission.RELEASED_ONLY,
                 )
             }
@@ -877,7 +878,13 @@ internal object PagesSourceReaderScenarios {
         fun readOnlyFact(name: String): Boolean {
             val artCls = Class.forName("co.datapipelines.visualization.ArtifactRef")
             val ref = artCls.getConstructor(String::class.java, Int::class.javaPrimitiveType).newInstance(name, 1)
-            val fact = releaseFactsReader.javaClass.getMethod("releaseOf", UUID::class.java, artCls).invoke(releaseFactsReader, rig.workspaceId, ref)!!
+            val fact =
+                releaseFactsReader.javaClass
+                    .getMethod(
+                        "releaseOf",
+                        UUID::class.java,
+                        artCls,
+                    ).invoke(releaseFactsReader, rig.workspaceId, ref)!!
             return fact.javaClass.getMethod("getReadOnly").invoke(fact) as Boolean
         }
         readOnlyFact(wrapperPipe.name) shouldBe true
@@ -939,7 +946,12 @@ internal object PagesSourceReaderScenarios {
             val v1Resp = rig.session().get("/api/v1/endpoints/$epId/versions/1").thenReturn()
             v1Resp.statusCode() shouldBe 200
             val bodyHash = v1Resp.jsonPath().getString("data.body_hash")
-            val relResp = rig.session().header("If-Match", bodyHash).post("/api/v1/endpoints/$epId/release").thenReturn()
+            val relResp =
+                rig
+                    .session()
+                    .header("If-Match", bodyHash)
+                    .post("/api/v1/endpoints/$epId/release")
+                    .thenReturn()
             relResp.statusCode() shouldBe 200
             if (overrideToDmlAfterPublish) {
                 rig.jdbc.update(
@@ -996,7 +1008,10 @@ internal object PagesSourceReaderScenarios {
         val enabledProps = origProps.copy(mutationsEnabled = true)
         val mutCtor = co.datapipelines.web.endpoints.PublishedMutationService::class.java.constructors.first { it.parameterCount == 15 }
         val mutField = { name: String ->
-            mutationBean.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(mutationBean)
+            mutationBean.javaClass
+                .getDeclaredField(name)
+                .apply { isAccessible = true }
+                .get(mutationBean)
         }
         val enabledMutService =
             mutCtor.newInstance(
@@ -1041,9 +1056,17 @@ internal object PagesSourceReaderScenarios {
             val v1MutResp = rig.session().get("/api/v1/endpoints/$epId/versions/1").thenReturn()
             v1MutResp.statusCode() shouldBe 200
             val bHash = v1MutResp.jsonPath().getString("data.body_hash")
-            rig.session().header("If-Match", bHash).post("/api/v1/endpoints/$epId/release").thenReturn().statusCode() shouldBe 200
+            rig
+                .session()
+                .header("If-Match", bHash)
+                .post("/api/v1/endpoints/$epId/release")
+                .thenReturn()
+                .statusCode() shouldBe 200
             endpointRegistry.reload()
-            val parsedMut = co.datapipelines.application.endpoints.EndpointPath.parse(mutPath).getOrThrow()
+            val parsedMut =
+                co.datapipelines.application.endpoints.EndpointPath
+                    .parse(mutPath)
+                    .getOrThrow()
             val nowInst = java.time.Instant.now()
             val epObj =
                 co.datapipelines.application.endpoints.PublishedEndpoint(
@@ -1070,7 +1093,9 @@ internal object PagesSourceReaderScenarios {
                     bodyHash = pipe.bodyHash,
                     status = PipelineVersionStatus.RELEASED,
                 )
-            val pin = co.datapipelines.web.endpoints.MutationPin(1, 30, pipe.id, execPipe)
+            val pin =
+                co.datapipelines.web.endpoints
+                    .MutationPin(1, 30, pipe.id, execPipe)
             val pins =
                 object : co.datapipelines.web.endpoints.MutationPins {
                     override fun current(endpoint: co.datapipelines.application.endpoints.PublishedEndpoint) = pin
@@ -1140,7 +1165,8 @@ internal object PagesSourceReaderScenarios {
         val acquireInstMethod = execSlots.javaClass.methods.first { it.name == "acquireInstanceOnly" }
         val sinkCls = Class.forName("co.datapipelines.executor.DirectResultSink")
         val noopSink =
-            java.lang.reflect.Proxy.newProxyInstance(sinkCls.classLoader, arrayOf(sinkCls)) { _, _, _ -> null }
+            java.lang.reflect.Proxy
+                .newProxyInstance(sinkCls.classLoader, arrayOf(sinkCls)) { _, _, _ -> null }
 
         fun invokeDashboardStarter(pipe: PagesSourceTestRig.ReleasedPipelineInfo): Pair<String, Long> {
             val bodyJson = rig.pipelineRepository.findVersionBody(rig.workspaceId, pipe.id, 1)!!
@@ -1153,9 +1179,10 @@ internal object PagesSourceReaderScenarios {
                 }
             val suspendBlock: suspend (Any?) -> Any? = {
                 val slotLease =
-                    kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
-                        acquireInstMethod.invoke(execSlots, 1, java.time.Duration.ZERO, cont)
-                    }?.let { it.javaClass.getMethod("next").invoke(it) }
+                    kotlin.coroutines.intrinsics
+                        .suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
+                            acquireInstMethod.invoke(execSlots, 1, java.time.Duration.ZERO, cont)
+                        }?.let { it.javaClass.getMethod("next").invoke(it) }
                 val launchCtor = co.datapipelines.application.dashboards.SourceLaunch::class.constructors.maxBy { it.parameters.size }
                 val launchObj =
                     launchCtor.callBy(
@@ -1206,7 +1233,10 @@ internal object PagesSourceReaderScenarios {
                     ),
                 )
             val layoutCls = Class.forName("co.datapipelines.visualization.DashboardLayout")
-            val layoutObj = layoutCls.kotlin.constructors.maxBy { it.parameters.size }.callBy(emptyMap())
+            val layoutObj =
+                layoutCls.kotlin.constructors
+                    .maxBy { it.parameters.size }
+                    .callBy(emptyMap())
             val bodyCtor = dashBodyCls.kotlin.constructors.maxBy { it.parameters.size }
             val bodyObj =
                 bodyCtor.callBy(
@@ -1222,7 +1252,8 @@ internal object PagesSourceReaderScenarios {
                 exportCtor.callBy(
                     mapOf(
                         exportCtor.parameters.first { it.name == "id" } to UUID.randomUUID(),
-                        exportCtor.parameters.first { it.name == "name" } to "p6/compat-dash-${PagesSourceTestRig.COUNTER.incrementAndGet()}",
+                        exportCtor.parameters.first { it.name == "name" } to
+                            "p6/compat-dash-${PagesSourceTestRig.COUNTER.incrementAndGet()}",
                         exportCtor.parameters.first { it.name == "version" } to 1,
                         exportCtor.parameters.first { it.name == "bodyHash" } to null,
                         exportCtor.parameters.first { it.name == "releasedAt" } to null,
@@ -1664,7 +1695,9 @@ internal object PagesSourceReaderScenarios {
             )
         val pres = PagesPresentations.productionDefault("USD")
         val approved = mapOf(revDs.name to revDs.incarnationId, healthyDs.name to healthyDs.incarnationId)
-        val revokeAtBarrier = java.util.concurrent.atomic.AtomicBoolean(false)
+        val revokeAtBarrier =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
         rig
             .isolatedReplica(
                 onBeforeCertifiedAcquire = { dsName ->
@@ -1709,10 +1742,20 @@ internal object PagesSourceReaderScenarios {
                         route = "/rev-nest-req-${PagesSourceTestRig.COUNTER.incrementAndGet()}",
                         nameSuffix = "RevNestReq",
                     )
-                val rootOptCompiled = rig.compileWith(rootOptBody, DesignOperation.RELEASE, reader = replica.reader) as CompileResult.Compiled
+                val rootOptCompiled =
+                    rig.compileWith(
+                        rootOptBody,
+                        DesignOperation.RELEASE,
+                        reader = replica.reader,
+                    ) as CompileResult.Compiled
                 val nestedOptCompiled =
                     rig.compileWith(nestedOptBody, DesignOperation.RELEASE, reader = replica.reader) as CompileResult.Compiled
-                val rootReqCompiled = rig.compileWith(rootReqBody, DesignOperation.RELEASE, reader = replica.reader) as CompileResult.Compiled
+                val rootReqCompiled =
+                    rig.compileWith(
+                        rootReqBody,
+                        DesignOperation.RELEASE,
+                        reader = replica.reader,
+                    ) as CompileResult.Compiled
                 val nestedReqCompiled =
                     rig.compileWith(nestedReqBody, DesignOperation.RELEASE, reader = replica.reader) as CompileResult.Compiled
 
@@ -1728,7 +1771,9 @@ internal object PagesSourceReaderScenarios {
                     DesignCompilation(Pages.compiler(), rig.pipelineRepository, replica.reader, DesignLimits(), pres)
                 val (draftAddr, draftHead, draftDigest) = rig.savePageDraft(nestedOptBody, compilation = compForRelease)
                 val beforeDraftState = rig.readPageState(draftAddr)
-                val relSvc = co.datapipelines.application.pages.PageReleaseService(rig.customDesignCommands(compForRelease))
+                val relSvc =
+                    co.datapipelines.application.pages
+                        .PageReleaseService(rig.customDesignCommands(compForRelease))
 
                 try {
                     // (a) Revoke workspace grant BEFORE graph resolution!
@@ -1770,11 +1815,14 @@ internal object PagesSourceReaderScenarios {
                         refused.opaque shouldBe true
                         val lost = refused.wholeReadFailure.shouldBeInstanceOf<PagesWholeReadFailure.AuthorityLost>()
                         lost.bindingId shouldBe "people"
-                        lost.javaClass.getMethod("getReason").invoke(lost).toString() shouldBe "STALE_OR_MISSING_SOURCE"
+                        lost.javaClass
+                            .getMethod("getReason")
+                            .invoke(lost)
+                            .toString() shouldBe "STALE_OR_MISSING_SOURCE"
                         replica.customerAcquireAttempts.get() shouldBe 0
                     }
 
-                    // Selection probe directly on coordinator -> 409 page.requirement_missing naming binding_id, AuthorityLost, 0 acquisitions!
+                    // Selection probe on coordinator -> 409 page.requirement_missing naming binding_id, AuthorityLost, 0 acqs!
                     replica.customerAcquireAttempts.set(0)
                     val directProbe =
                         replica.coordinator.probeSelection(
@@ -1790,10 +1838,13 @@ internal object PagesSourceReaderScenarios {
                     directProbe.code shouldBe PagesErrorCodes.PAGE_REQUIREMENT_MISSING
                     directProbe.bindingId shouldBe "people"
                     val probeLost = directProbe.wholeReadFailure.shouldBeInstanceOf<PagesWholeReadFailure.AuthorityLost>()
-                    probeLost.javaClass.getMethod("getReason").invoke(probeLost).toString() shouldBe "STALE_OR_MISSING_SOURCE"
+                    probeLost.javaClass
+                        .getMethod("getReason")
+                        .invoke(probeLost)
+                        .toString() shouldBe "STALE_OR_MISSING_SOURCE"
                     replica.customerAcquireAttempts.get() shouldBe 0
 
-                    // Release command on stored draft when visibility is already revoked -> 409 (fail-closed before probe), 0 acquisitions, unchanged DB!
+                    // Release command on stored draft with visibility revoked -> 409 (fail-closed before probe), 0 acqs, unchanged DB!
                     val probeEx =
                         shouldThrow<DatapipelinesException> {
                             relSvc.release(
@@ -1804,7 +1855,8 @@ internal object PagesSourceReaderScenarios {
                                 approvedSources = approved,
                             )
                         }
-                    (probeEx.code == PagesErrorCodes.PAGE_INCOMPATIBLE || probeEx.code == PagesErrorCodes.PAGE_REQUIREMENT_MISSING) shouldBe true
+                    (probeEx.code == PagesErrorCodes.PAGE_INCOMPATIBLE || probeEx.code == PagesErrorCodes.PAGE_REQUIREMENT_MISSING) shouldBe
+                        true
                     replica.customerAcquireAttempts.get() shouldBe 0
                     rig.readPageState(draftAddr) shouldBe beforeDraftState
 
@@ -1830,7 +1882,11 @@ internal object PagesSourceReaderScenarios {
                                     purpose = ReadPurpose.SITE_READ,
                                     compiled = compiled,
                                     presentation = pres,
-                                    approvedSources = mapOf(refreshed.name to refreshed.incarnationId, healthyDs.name to healthyDs.incarnationId),
+                                    approvedSources =
+                                        mapOf(
+                                            refreshed.name to refreshed.incarnationId,
+                                            healthyDs.name to healthyDs.incarnationId,
+                                        ),
                                     limits = PagesReadLimits(parallelBindings = 1),
                                 ),
                             ) as PagesCoordinatorReadResult.Refused
@@ -1838,7 +1894,10 @@ internal object PagesSourceReaderScenarios {
                         barrierRefused.opaque shouldBe true
                         val bLost = barrierRefused.wholeReadFailure.shouldBeInstanceOf<PagesWholeReadFailure.AuthorityLost>()
                         bLost.bindingId shouldBe "people"
-                        bLost.javaClass.getMethod("getReason").invoke(bLost).toString() shouldBe "STALE_OR_MISSING_SOURCE"
+                        bLost.javaClass
+                            .getMethod("getReason")
+                            .invoke(bLost)
+                            .toString() shouldBe "STALE_OR_MISSING_SOURCE"
                         replica.customerAcquireAttempts.get() shouldBe 0
                     }
                 } finally {

@@ -429,8 +429,27 @@ class PagesSourceReaderUnitTest {
         assertTrue(projEx1.wholeReadFailure is PagesWholeReadFailure.ProjectedBytesExceeded)
         projOverflowStandalone.rows.close()
 
-        val handle = (permissiveAdmission().acquire(PagesAdmissionScope(workspaceId, "s", PagesAdmissionPurpose.PROBE, System.nanoTime() + 5_000_000_000L)) as PagesAdmissionAcquireResult.Admitted).handle
-        val ctx = PagesReadContext(workspaceId, "s", ReadPurpose.PROBE, handle, maxProjectedBytes = 1L, approvedSources = mapOf("staff_ro" to dsIncarnation))
+        val handle =
+            (
+                permissiveAdmission().acquire(
+                    PagesAdmissionScope(
+                        workspaceId,
+                        "s",
+                        PagesAdmissionPurpose.PROBE,
+                        System.nanoTime() + 5_000_000_000L,
+                    ),
+                ) as PagesAdmissionAcquireResult.Admitted
+            ).handle
+        val ctx =
+            PagesReadContext(
+                workspaceId,
+                "s",
+                ReadPurpose.PROBE,
+                handle,
+                maxProjectedBytes = 1L,
+                approvedSources =
+                    mapOf("staff_ro" to dsIncarnation),
+            )
         PagesActiveReadContext.withContext(ctx, "b1") {
             PagesActiveReadContext.setBindingId("b2")
             assertEquals("b2", PagesActiveReadContext.currentBindingId())
@@ -450,7 +469,7 @@ class PagesSourceReaderUnitTest {
     }
 
     @Test
-    fun `PagesSourceReader handles all pre-start refusals, resolveForRead outcomes, mid-stream cancellation, deadline, and all mapFailure exceptions`() {
+    fun `PagesSourceReader handles pre-start refusals, resolveForRead, cancellation, deadline, and mapFailure`() {
         val graph = sampleGraph()
         val ga = mockk<PagesGraphAdmission>()
         every { ga.resolveForRead(workspaceId, any(), any()) } returns GraphAdmissionResult.Admitted(graph)
@@ -497,7 +516,8 @@ class PagesSourceReaderUnitTest {
 
                 override fun close() = Unit
             }
-        val lostCtx = PagesReadContext(workspaceId, "s", ReadPurpose.SITE_READ, lostHandle, maxProjectedBytes = 1000L, nanoClock = { now.get() })
+        val lostCtx =
+            PagesReadContext(workspaceId, "s", ReadPurpose.SITE_READ, lostHandle, maxProjectedBytes = 1000L, nanoClock = { now.get() })
         assertFalse(lostCtx.isAdmitted())
         assertTrue(lostCtx.toString().contains("PagesReadContext"))
         PagesActiveReadContext.withContext(lostCtx, "b") {
@@ -507,13 +527,17 @@ class PagesSourceReaderUnitTest {
         }
 
         // 5. Invalid workspace UUID & missing pipeline pin
-        val badWs = reader.read(baseReadRequest(workspace = "not-a-uuid", deadlineNanos = now.get() + 5_000_000_000L)) as ReadOutcome.Temporary
+        val badWs =
+            reader.read(
+                baseReadRequest(workspace = "not-a-uuid", deadlineNanos = now.get() + 5_000_000_000L),
+            ) as ReadOutcome.Temporary
         assertEquals(TemporaryReason.AUTHORITY_UNAVAILABLE, badWs.reason)
         val noPin = reader.read(baseReadRequest(pins = emptyList(), deadlineNanos = now.get() + 5_000_000_000L)) as ReadOutcome.Permanent
         assertEquals(PermanentReason.BINDING_DEFECT, noPin.reason)
 
         // 6. GraphAdmissionResult: Rejected, AuthorityLost, ProviderUnavailable
-        every { ga.resolveForRead(workspaceId, any(), any()) } returns GraphAdmissionResult.Rejected(DescribeRejection.UNRESOLVED_PIN, "bad")
+        every { ga.resolveForRead(workspaceId, any(), any()) } returns
+            GraphAdmissionResult.Rejected(DescribeRejection.UNRESOLVED_PIN, "bad")
         assertEquals(
             PermanentReason.BINDING_DEFECT,
             (reader.read(baseReadRequest(deadlineNanos = now.get() + 5_000_000_000L)) as ReadOutcome.Permanent).reason,
@@ -540,13 +564,19 @@ class PagesSourceReaderUnitTest {
         val cases =
             listOf<Pair<Throwable, (ReadOutcome) -> Boolean>>(
                 UnrecordedExecutionException.CapacityExhausted(RuntimeException("pool")) to { it is ReadOutcome.Temporary },
-                UnrecordedExecutionException.AdmissionRefused() to { it is ReadOutcome.Temporary && it.reason == TemporaryReason.AUTHORITY_UNAVAILABLE },
+                UnrecordedExecutionException.AdmissionRefused() to
+                    { it is ReadOutcome.Temporary && it.reason == TemporaryReason.AUTHORITY_UNAVAILABLE },
                 UnrecordedExecutionException.DeadlineExpired() to { it is ReadOutcome.Temporary },
-                UnrecordedExecutionException.AuthorityLost(AuthorityLossReason.CERTIFICATION_MISSING) to { it is ReadOutcome.Permanent && it.reason == PermanentReason.AUTHORITY_LOST },
-                UnrecordedExecutionException.AuthorityUnavailable() to { it is ReadOutcome.Temporary && it.reason == TemporaryReason.AUTHORITY_UNAVAILABLE },
-                UnrecordedExecutionException.SourceBytesExceeded() to { it is ReadOutcome.Permanent && it.reason == PermanentReason.BINDING_DEFECT },
-                UnrecordedExecutionException.BindingLocalTemporary(RuntimeException("tmp")) to { it is ReadOutcome.Temporary && it.reason == TemporaryReason.BINDING_LOCAL },
-                UnrecordedExecutionException.BindingDefect("c", "m") to { it is ReadOutcome.Permanent && it.reason == PermanentReason.BINDING_DEFECT },
+                UnrecordedExecutionException.AuthorityLost(AuthorityLossReason.CERTIFICATION_MISSING) to
+                    { it is ReadOutcome.Permanent && it.reason == PermanentReason.AUTHORITY_LOST },
+                UnrecordedExecutionException.AuthorityUnavailable() to
+                    { it is ReadOutcome.Temporary && it.reason == TemporaryReason.AUTHORITY_UNAVAILABLE },
+                UnrecordedExecutionException.SourceBytesExceeded() to
+                    { it is ReadOutcome.Permanent && it.reason == PermanentReason.BINDING_DEFECT },
+                UnrecordedExecutionException.BindingLocalTemporary(RuntimeException("tmp")) to
+                    { it is ReadOutcome.Temporary && it.reason == TemporaryReason.BINDING_LOCAL },
+                UnrecordedExecutionException.BindingDefect("c", "m") to
+                    { it is ReadOutcome.Permanent && it.reason == PermanentReason.BINDING_DEFECT },
                 UnrecordedExecutionException.Cancelled() to { it is ReadOutcome.Temporary },
                 CancellationException("cancel") to { it is ReadOutcome.Temporary },
                 RuntimeException("wrapped", UnrecordedExecutionException.DeadlineExpired()) to { it is ReadOutcome.Temporary },
@@ -668,7 +698,10 @@ class PagesSourceReaderUnitTest {
                 mapOf(expPair to ScopedCertificationStatus.CERTIFIED),
             )
         val resolved =
-            lookup.checkPagesByMap(workspaceId, mapOf("p1" to mapOf("staff_ro" to dsIncarnation))) as ScopedPagesCertificationResult.Resolved
+            lookup.checkPagesByMap(
+                workspaceId,
+                mapOf("p1" to mapOf("staff_ro" to dsIncarnation)),
+            ) as ScopedPagesCertificationResult.Resolved
         assertTrue(resolved.pages.getValue("p1").eligible)
         assertTrue(resolved.pages.getValue("p1").sourceCurrent)
         assertFalse(resolved.pages.getValue("p1").certificationRequired)
@@ -826,8 +859,12 @@ class PagesSourceReaderUnitTest {
         // verifyGrant match & mismatch
         val shapePin = DesignPin("shape", "S", 1, true, bodyHash)
         val grant = PagesGrantExpectation("site1", "public", pin, shapePin, mapOf("a" to "b"), null, emptySet())
-        assertTrue(ga.verifyGrant(workspaceId, grant, "site1", "public", shapePin, mapOf("a" to "b"), null) is GraphAdmissionResult.Admitted)
-        assertTrue(ga.verifyGrant(workspaceId, grant, "site2", "public", shapePin, mapOf("a" to "b"), null) is GraphAdmissionResult.Rejected)
+        assertTrue(
+            ga.verifyGrant(workspaceId, grant, "site1", "public", shapePin, mapOf("a" to "b"), null) is GraphAdmissionResult.Admitted,
+        )
+        assertTrue(
+            ga.verifyGrant(workspaceId, grant, "site2", "public", shapePin, mapOf("a" to "b"), null) is GraphAdmissionResult.Rejected,
+        )
         val wrongSourcesGrant = grant.copy(approvedSources = setOf(expPair))
         assertTrue(
             ga.verifyGrant(workspaceId, wrongSourcesGrant, "site1", "public", shapePin, mapOf("a" to "b"), null)

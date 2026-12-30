@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * P6 (#1352) custody, passwordless SQLite, log deduplication, widening drain, restore/promotion cutover,
  * and scoped A3 lookup integration scenarios (Tests 8–11).
  */
-@Suppress("LargeClass", "LongMethod", "TooManyFunctions")
+@Suppress("LargeClass", "LongMethod", "TooManyFunctions", "CyclomaticComplexMethod", "NestedBlockDepth", "ThrowsCount")
 internal object PagesSourceCustodyAndCutoverScenarios {
     fun runRestrictedCustodianAndEvidenceRules() {
         val suffix =
@@ -411,7 +411,12 @@ internal object PagesSourceCustodyAndCutoverScenarios {
         val fileHarness = rig.isolatedFileRootHarness(tempDir)
         try {
             val openModeFact =
-                fileHarness.registerSqlite(openModeName, "jdbc:sqlite:${openModeFile.toAbsolutePath()}", true, """{"jdbc":{"open_mode":"1"}}""")
+                fileHarness.registerSqlite(
+                    openModeName,
+                    "jdbc:sqlite:${openModeFile.toAbsolutePath()}",
+                    true,
+                    """{"jdbc":{"open_mode":"1"}}""",
+                )
             val posixFact = fileHarness.registerSqlite(posixName, "jdbc:sqlite:${posixFile.toAbsolutePath()}", true, "{}")
             val rwFact = fileHarness.registerSqlite(rwName, "jdbc:sqlite:${rwFile.toAbsolutePath()}", true, "{}")
 
@@ -433,7 +438,11 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             }
 
             val sqTpl = "p6_sq_ro_tpl_${PagesSourceTestRig.COUNTER.incrementAndGet()}"
-            rig.createAndReleaseSqlTemplate(sqTpl, "SELECT staff_id, display_name, job_title FROM staff ORDER BY staff_id", dialect = "SQLITE")
+            rig.createAndReleaseSqlTemplate(
+                sqTpl,
+                "SELECT staff_id, display_name, job_title FROM staff ORDER BY staff_id",
+                dialect = "SQLITE",
+            )
 
             fun makeRootAndNested(dsName: String): Pair<PagesSourceTestRig.ReleasedPipelineInfo, PagesSourceTestRig.ReleasedPipelineInfo> {
                 val root =
@@ -580,7 +589,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                             "name" to "t1",
                             "input" to mapOf("inputs" to mapOf("tag" to "ok")),
                             "expect" to
-                                mapOf("output" to listOf(mapOf("staff_id" to 1, "display_name" to "PureScript", "job_title" to "Engineer"))),
+                                mapOf(
+                                    "output" to listOf(mapOf("staff_id" to 1, "display_name" to "PureScript", "job_title" to "Engineer")),
+                                ),
                         ),
                     ),
             )
@@ -967,7 +978,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             scratchDs.close()
             DriverManager.getConnection(adminUrl, user, pass).use { c ->
                 c.createStatement().use { st ->
-                    st.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$scratchDb' AND pid <> pg_backend_pid()")
+                    st.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$scratchDb' AND pid <> pg_backend_pid()",
+                    )
                     st.execute("""DROP DATABASE IF EXISTS "$scratchDb"""")
                 }
             }
@@ -1331,6 +1344,7 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             for (p in listOf(poolA, poolB)) {
                 migrateScratchDb(p, user)
             }
+
             fun dbOid(p: javax.sql.DataSource): Long =
                 p.connection.use { c ->
                     c.createStatement().use { st ->
@@ -1352,7 +1366,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             val encryptor = rig.context.getBean(Class.forName("co.datapipelines.datasources.crypto.CredentialEncryptor"))
             val encMethod = encryptor.javaClass.methods.first { it.name == "encrypt" && it.parameterCount == 2 }
             for (p in listOf(poolA, poolB)) {
-                val jt = org.springframework.jdbc.core.JdbcTemplate(p)
+                val jt =
+                    org.springframework.jdbc.core
+                        .JdbcTemplate(p)
                 jt.update(
                     "INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, 'Cutover WS')",
                     rig.workspaceId,
@@ -1391,7 +1407,8 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                     )
                     // Seed withdrawn pair present in backup / promotion copy before reconciliation!
                     jt.update(
-                        "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) VALUES (?, 1, 'pre-restore-backup')",
+                        "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) " +
+                            "VALUES (?, 1, 'pre-restore-backup')",
                         inc,
                     )
                 }
@@ -1417,7 +1434,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             // (ii) Failover/promotion to Target B (manual target selection, auto-retarget disabled):
             //      Target B starts excluded (primary lost, Target B NOT cleared yet): BOTH running peer reconnect AND
             //      restarting peer are excluded (0 acquisitions) until custodian reconciles Target B and operator clears it!
-            val targetBCleared = java.util.concurrent.atomic.AtomicBoolean(false)
+            val targetBCleared =
+                java.util.concurrent.atomic
+                    .AtomicBoolean(false)
             val manualRoutingDs =
                 java.lang.reflect.Proxy.newProxyInstance(
                     javax.sql.DataSource::class.java.classLoader,
@@ -1448,15 +1467,18 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             }
 
             // Under exclusion, custodian reconciles Target B against external change record: clear withdrawn, reissue current!
-            val jtB = org.springframework.jdbc.core.JdbcTemplate(poolB)
+            val jtB =
+                org.springframework.jdbc.core
+                    .JdbcTemplate(poolB)
             jtB.update("DELETE FROM public.pages_source_certifications")
             jtB.update(
-                "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) VALUES (?, 1, 'target-b-reissued')",
+                "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) " +
+                    "VALUES (?, 1, 'target-b-reissued')",
                 incCurrent,
             )
             // Operator clears Target B routing -> withdrawn refuses (0 acquisitions), current succeeds on BOTH peers!
             targetBCleared.set(true)
-            for (peerIdx in 1..2) {
+            repeat(2) {
                 rig.isolatedReplica(metadataDataSource = manualRoutingDs).use { peer ->
                     dbOid(manualRoutingDs) shouldBe oidB
                     val res =
@@ -1473,9 +1495,13 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             // (iii) Silent-retarget negative control: withdraw on BOTH Target A & Target B (verified empty register),
             //       keep valid execution admission, silently retarget endpoint from Target A to Target B (distinct OID),
             //       verify BOTH reconnect and restarting peer return missing/AuthorityLost with 0 acquisitions!
-            org.springframework.jdbc.core.JdbcTemplate(poolA).update("DELETE FROM public.pages_source_certifications")
+            org.springframework.jdbc.core
+                .JdbcTemplate(poolA)
+                .update("DELETE FROM public.pages_source_certifications")
             jtB.update("DELETE FROM public.pages_source_certifications")
-            val activeTarget = java.util.concurrent.atomic.AtomicReference<javax.sql.DataSource>(poolA)
+            val activeTarget =
+                java.util.concurrent.atomic
+                    .AtomicReference<javax.sql.DataSource>(poolA)
             val silentSwitchDs =
                 java.lang.reflect.Proxy.newProxyInstance(
                     javax.sql.DataSource::class.java.classLoader,
@@ -1516,7 +1542,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
             DriverManager.getConnection(adminUrl, user, pass).use { c ->
                 c.createStatement().use { st ->
                     for (db in listOf(dbA, dbB)) {
-                        st.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()")
+                        st.execute(
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()",
+                        )
                         st.execute("""DROP DATABASE IF EXISTS "$db"""")
                     }
                 }
@@ -1589,7 +1617,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                 reader = rig.stockReader,
             ) as CompileResult.Compiled
 
-        val replaceOnNextAcquire = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val replaceOnNextAcquire =
+            java.util.concurrent.atomic
+                .AtomicReference<String?>(null)
         val replacedFacts = java.util.concurrent.ConcurrentHashMap<String, PagesSourceTestRig.DatasourceFact>()
         rig
             .isolatedReplica(
@@ -1634,7 +1664,10 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                             ),
                         ) as PagesCoordinatorReadResult.Refused
                     val lost = refused.wholeReadFailure.shouldBeInstanceOf<PagesWholeReadFailure.AuthorityLost>()
-                    lost.javaClass.getMethod("getReason").invoke(lost).toString() shouldBe "STALE_OR_MISSING_SOURCE"
+                    lost.javaClass
+                        .getMethod("getReason")
+                        .invoke(lost)
+                        .toString() shouldBe "STALE_OR_MISSING_SOURCE"
                     replica.customerAcquireAttempts.get() shouldBe 0
 
                     // Renew approval + certify replacement -> reads marker cleanly!
@@ -1665,7 +1698,9 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                 if (method.name == "getConnection") {
                     val realConn = method.invoke(rig.dataSource, *(args ?: emptyArray())) as java.sql.Connection
                     activeMeta.incrementAndGet()
-                    val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val closed =
+                        java.util.concurrent.atomic
+                            .AtomicBoolean(false)
                     java.lang.reflect.Proxy.newProxyInstance(
                         java.sql.Connection::class.java.classLoader,
                         arrayOf(java.sql.Connection::class.java),

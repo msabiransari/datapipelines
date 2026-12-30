@@ -376,10 +376,12 @@ interface DatasourceRegistry {
         if (sources.isEmpty()) return ScopedCertificationBatchResult.Resolved(emptyMap())
         val remaining = deadlineNanos - nanoClock()
         if (remaining <= 0L) return ScopedCertificationBatchResult.RegisterUnavailable
-        val secs = ((remaining + 999_999_999L) / 1_000_000_000L).coerceAtLeast(1L).toInt()
+        val secs = ((remaining + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
         return checkCertifiedSources(workspaceId, sources, secs)
     }
 }
+
+private const val NANOS_PER_SECOND = 1_000_000_000L
 
 /**
  * One pipeline node's reference to a datasource — the delete guard's evidence (061/T79,

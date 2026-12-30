@@ -201,6 +201,7 @@ class DatasourceCertificationTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `CertifiedConnectionAcquisition enforces admitted before and during lease and settles late close on interrupted caller`() {
         val ds =
             Datasource(
