@@ -7,6 +7,7 @@ import co.datapipelines.pages.DesignPin
 import co.datapipelines.pages.PageSummary
 import co.datapipelines.pages.PagesField
 import co.datapipelines.pages.PagesValue
+import co.datapipelines.pages.PipelineParameter
 import co.datapipelines.pages.ShapeSummary
 import co.datapipelines.styles.Theme
 
@@ -132,6 +133,7 @@ internal sealed interface BindingModel {
         val pipelinePin: DesignPin,
         val fields: Map<String, String>,
         val inputs: Map<String, String>,
+        val pipelineParameters: List<PipelineParameter> = emptyList(),
     ) : BindingModel
 }
 

@@ -1,7 +1,7 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.application.lens.PromoterLens
-import co.datapipelines.application.pages.ClosedDesignReader
 import co.datapipelines.application.pages.ContentStoreCredentialAdapter
 import co.datapipelines.application.pages.DesignBrowser
 import co.datapipelines.application.pages.DesignCommands
@@ -14,9 +14,15 @@ import co.datapipelines.application.pages.EditorialRecordService
 import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.PagesCertificationLookupService
 import co.datapipelines.application.pages.PagesContentStorePools
+import co.datapipelines.application.pages.PagesExecutionAdmission
+import co.datapipelines.application.pages.PagesGraphAdmission
+import co.datapipelines.application.pages.PagesReadCoordinator
+import co.datapipelines.application.pages.PagesSourceReader
 import co.datapipelines.application.pages.PagesWriterAdapter
 import co.datapipelines.application.pages.PagesWriterInventory
+import co.datapipelines.application.pages.RefusingPagesExecutionAdmission
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.pages.SiteCommands
@@ -30,7 +36,19 @@ import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.WorkspaceLifecycleFence
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.datasources.DatasourceGrantFence
+import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.DatasourceRepository
 import co.datapipelines.datasources.crypto.CredentialEncryptor
+import co.datapipelines.executor.CancellationFlags
+import co.datapipelines.executor.CancellationRegistry
+import co.datapipelines.executor.ExecutionSlots
+import co.datapipelines.executor.ExecutorConfig
+import co.datapipelines.executor.ExecutorDispatcher
+import co.datapipelines.executor.ExecutorMetrics
+import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.ScriptSupport
+import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
@@ -39,12 +57,18 @@ import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PolicyPort
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.pages.RecordService
+import co.datapipelines.pages.SourceReader
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelinePageReferences
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.pipeline.TemplateDryRenderer
+import co.datapipelines.staging.StagingFactory
+import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.WorkspaceTemplateEngines
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -57,19 +81,114 @@ import org.springframework.transaction.support.TransactionTemplate
 
 /** The pre-migration inventory is provisional. No private Pages consumer can bypass this bean on normal boot. */
 @Configuration(proxyBeanMethods = false)
+@Suppress("TooManyFunctions")
 class PagesAdmissionConfiguration {
     @Bean
+    @ConditionalOnMissingBean(PagesExecutionAdmission::class)
+    fun pagesExecutionAdmission(): PagesExecutionAdmission = RefusingPagesExecutionAdmission
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun pagesGraphAdmission(
+        pipelines: PipelineRepository,
+        templates: TemplateRepository,
+        datasources: DatasourceRepository,
+        dryRenderer: TemplateDryRenderer,
+        readOnlyRule: ReadOnlyPipelineRule,
+        executorConfig: ExecutorConfig,
+        guard: AuthoringGuard,
+    ): PagesGraphAdmission =
+        PagesGraphAdmission(
+            pipelines = pipelines,
+            templates = templates,
+            datasources = datasources,
+            dryRenderer = dryRenderer,
+            readOnlyRule = readOnlyRule,
+            maxCompositionDepth = executorConfig.maxCompositionDepth,
+            allowDraftForAuthoring = { guard.developmentPosture },
+        )
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun pagesUnrecordedExecutorFactory(
+        pipelines: PipelineRepository,
+        templateEngines: WorkspaceTemplateEngines,
+        datasourceRegistry: DatasourceRegistry,
+        stagingFactory: StagingFactory,
+        writebackRunner: WritebackRunner,
+        resultStore: ResultStore,
+        cancellationRegistry: CancellationRegistry,
+        cancellationFlags: CancellationFlags,
+        executionSlots: ExecutionSlots,
+        dispatcher: ExecutorDispatcher,
+        config: ExecutorConfig,
+        resultUrls: ResultUrlFactory,
+        metrics: ExecutorMetrics,
+        scriptSupport: ScriptSupport,
+    ): PagesUnrecordedExecutorFactory =
+        PagesUnrecordedExecutorFactory(
+            pipelines = pipelines,
+            templateEngines = templateEngines,
+            datasourceRegistry = datasourceRegistry,
+            stagingFactory = stagingFactory,
+            writebackRunner = writebackRunner,
+            resultStore = resultStore,
+            cancellationRegistry = cancellationRegistry,
+            cancellationFlags = cancellationFlags,
+            executionSlots = executionSlots,
+            dispatcher = dispatcher,
+            config = config,
+            resultUrls = resultUrls,
+            metrics = metrics,
+            scriptSupport = scriptSupport,
+        )
+
+    @Bean
+    fun pagesSourceReader(
+        graphAdmission: PagesGraphAdmission,
+        unrecordedExecutors: PagesUnrecordedExecutorFactory,
+        admission: PagesExecutionAdmission,
+        datasourceRegistry: DatasourceRegistry,
+    ): SourceReader =
+        PagesSourceReader(
+            graphAdmission = graphAdmission,
+            executorFactory = unrecordedExecutors::executorFor,
+            subPipelineRunner = unrecordedExecutors.subPipelineRunner,
+            admission = admission,
+            datasourceRegistry = datasourceRegistry,
+        )
+
+    @Bean
+    fun pagesReadCoordinator(
+        sourceReader: SourceReader,
+        admission: PagesExecutionAdmission,
+        graphAdmission: PagesGraphAdmission,
+    ): PagesReadCoordinator = PagesReadCoordinator(sourceReader, admission, graphAdmission = graphAdmission)
+
+    @Bean
+    fun pagesCertificationLookupService(datasourceRegistry: DatasourceRegistry): PagesCertificationLookupService =
+        PagesCertificationLookupService(datasourceRegistry)
+
+    @Bean
+    @Suppress("LongParameterList")
     fun designCompilation(
         pipelines: PipelineRepository,
+        sourceReader: SourceReader,
         properties: PagesProperties,
         org: OrgContext,
+        coordinator: PagesReadCoordinator,
+        graphAdmission: PagesGraphAdmission,
+        datasourceRegistry: DatasourceRegistry,
     ): DesignCompilation =
         DesignCompilation(
-            Pages.compiler(),
-            pipelines,
-            ClosedDesignReader(),
-            properties.designLimits(),
-            PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String),
+            compiler = Pages.compiler(),
+            pipelines = pipelines,
+            reader = sourceReader,
+            limits = properties.designLimits(),
+            presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String),
+            coordinator = coordinator,
+            graphAdmission = graphAdmission,
+            datasourceRegistry = datasourceRegistry,
         )
 
     @Bean

@@ -107,6 +107,15 @@ interface ConnectionPool : AutoCloseable {
      */
     val builtRowVersion: Instant? get() = null
 
+    /** #1352 — `datasources.incarnation_id` of the exact row used to build this pool, or null when unrecorded. */
+    val builtIncarnationId: UUID? get() = null
+
+    /** #1352 — `datasources.generation` of the exact row used to build this pool, or null when unrecorded. */
+    val builtGeneration: Long? get() = null
+
+    /** #1352 — true once this pool has been soft-evicted/retired from the live map. */
+    val isRetired: Boolean get() = false
+
     /**
      * #840 — the Hikari `connectionTimeout` this pool runs with: the bound of its shutdown's first wait (Hikari sets the
      * login timeout from it), so the first term of this pool's own close deadline ([PoolCloser.deadlineFor]). A pool
@@ -192,14 +201,38 @@ class HikariConnectionPool(
     private val onRestrictedAuthFailure: (() -> Unit)? = null,
     override val projectionRepairBaseline: ProjectionRepairBaseline? = null,
     builtRowVersion: Instant? = null,
+    builtIncarnationId: UUID? = null,
+    builtGeneration: Long? = null,
 ) : ConnectionPool {
     @Volatile
     private var recordedRowVersion: Instant? = builtRowVersion
 
+    @Volatile
+    private var recordedIncarnationId: UUID? = builtIncarnationId
+
+    @Volatile
+    private var recordedGeneration: Long? = builtGeneration
+
+    private val retiredFlag = AtomicBoolean(false)
+
     override val builtRowVersion: Instant? get() = recordedRowVersion
+
+    override val builtIncarnationId: UUID? get() = recordedIncarnationId
+
+    override val builtGeneration: Long? get() = recordedGeneration
+
+    override val isRetired: Boolean get() = retiredFlag.get() || dataSource.isClosed
 
     internal fun bindRowVersion(version: Instant?) {
         recordedRowVersion = version
+    }
+
+    internal fun bindIdentity(
+        incarnationId: UUID?,
+        generation: Long?,
+    ) {
+        recordedIncarnationId = incarnationId
+        recordedGeneration = generation
     }
 
     /** Whether the underlying pool has been shut down — the observable half of retirement (§5.2). */
@@ -282,6 +315,7 @@ class HikariConnectionPool(
      * re-reads it (and `fillPool`) on every tick.
      */
     override fun softEvict() {
+        retiredFlag.set(true)
         if (dataSource.isClosed) return
         dataSource.minimumIdle = 0
         dataSource.hikariPoolMXBean.softEvictConnections()
@@ -577,9 +611,15 @@ class ConnectionPoolManager(
 
     /** Pin after view construction, before computeIfAbsent publishes the pool. */
     @Suppress("TooGenericExceptionCaught")
-    private fun buildProtected(datasource: Datasource): LivePool {
+    private fun buildProtected(datasource: Datasource): LivePool = buildProtectedWith(datasource.name) { poolFactory(datasource) }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun buildProtectedWith(
+        datasourceName: String,
+        factory: () -> ConnectionPool,
+    ): LivePool {
         val builtAt = clock()
-        val pool = poolFactory(datasource)
+        val pool = factory()
         val managed = pool.managedGeneration ?: return LivePool(builtAt, pool)
         if (pins === ManagedGenerationPins.NONE) return LivePool(builtAt, pool)
         val id = UUID.fromString(requireNotNull(pool.generation) { "managed generation requires an owner id" })
@@ -589,14 +629,14 @@ class ConnectionPoolManager(
             check(
                 pins.pin(
                     id,
-                    datasource.name,
+                    datasourceName,
                     managed.locations
                         .mapNotNull { (name, location) ->
                             location?.let { name.substringAfter('.') to it }
                         }.toMap(),
                     builtAt,
                     { pool.holdsPhysicalHandles },
-                    { if (published.get()) retireGeneration(datasource.name, protectedPool, PoolRetirementCause.LOST_READER_LEASE) },
+                    { if (published.get()) retireGeneration(datasourceName, protectedPool, PoolRetirementCause.LOST_READER_LEASE) },
                 ),
             ) { "reader pin was refused" }
         } catch (failure: Exception) {
@@ -631,6 +671,80 @@ class ConnectionPoolManager(
         published.set(true)
         return LivePool(builtAt, protectedPool)
     }
+
+    /**
+     * #1352 (P6 A3, #1022) — resolves or builds a pool handle whose captured `(builtIncarnationId, builtGeneration)`
+     * matches the exact verified pair. A cached handle with a different or missing identity is retired through
+     * cause-aware retirement before building from the already-loaded qualified row.
+     */
+    internal fun poolForIdentity(
+        name: String,
+        expectedIncarnationId: UUID,
+        expectedGeneration: Long,
+        factory: () -> ConnectionPool,
+    ): CertifiedPoolBuildResult {
+        val settlement = Settlement()
+        var retiredSuperseded = false
+        while (true) {
+            val step = stepPoolForIdentity(name, expectedIncarnationId, expectedGeneration, settlement, factory)
+            if (step.retiredSuperseded) retiredSuperseded = true
+            if (step.ready != null) return CertifiedPoolBuildResult(step.ready, retiredSuperseded)
+        }
+    }
+
+    private fun stepPoolForIdentity(
+        name: String,
+        expectedIncarnationId: UUID,
+        expectedGeneration: Long,
+        settlement: Settlement,
+        factory: () -> ConnectionPool,
+    ): IdentityStepResult {
+        val existing = pools[name]
+        if (existing != null && !matchesIdentity(existing.pool, expectedIncarnationId, expectedGeneration)) {
+            return IdentityStepResult(retiredSuperseded = retireMismatched(name, existing))
+        }
+        val live =
+            try {
+                pools.computeIfAbsent(name) {
+                    if (!admitBuild(name, settlement)) throw SettleFirst()
+                    buildProtectedWith(name, factory)
+                }
+            } catch (_: SettleFirst) {
+                settleIdleRetired(name, settlement)
+                return IdentityStepResult()
+            }
+        return when {
+            !matchesIdentity(live.pool, expectedIncarnationId, expectedGeneration) -> {
+                IdentityStepResult(retiredSuperseded = retireMismatched(name, live))
+            }
+
+            else -> {
+                val age = expiredAge(live)
+                if (age == null) {
+                    IdentityStepResult(ready = live.pool)
+                } else {
+                    retireExpired(name, live, age, TRIGGER_LEASE)
+                    IdentityStepResult()
+                }
+            }
+        }
+    }
+
+    private fun matchesIdentity(
+        pool: ConnectionPool,
+        expectedIncarnationId: UUID,
+        expectedGeneration: Long,
+    ): Boolean = pool.builtIncarnationId == expectedIncarnationId && pool.builtGeneration == expectedGeneration
+
+    private fun retireMismatched(
+        name: String,
+        target: LivePool,
+    ): Boolean = takeOut(name, PoolRetirementCause.REGISTRY_RECONCILE) { it === target } != null
+
+    private data class IdentityStepResult(
+        val ready: ConnectionPool? = null,
+        val retiredSuperseded: Boolean = false,
+    )
 
     /**
      * The pool for [datasource], created atomically on first call and cached thereafter, except that a
@@ -1132,6 +1246,12 @@ class ConnectionPoolManager(
         val rowVersion: Instant?,
     )
 
+    /** Result of resolving or building an identity-verified pool handle (#1352). */
+    internal data class CertifiedPoolBuildResult(
+        val pool: ConnectionPool,
+        val retiredSuperseded: Boolean,
+    )
+
     /**
      * A pool queued for draining, with the instant after which it is closed regardless of active connections and
      * the [ceiling] used to stamp it (#824: the managed one for a managed generation).
@@ -1206,6 +1326,7 @@ class ConnectionPoolManager(
          * `extension_directory` and emits bare `LOAD`s, never an `INSTALL`, and SETs
          * `memory_limit` to the deployment's number when a datasource declares none of its own.
          */
+        @Suppress("LongParameterList")
         fun buildHikariPool(
             datasource: Datasource,
             additionalConnectionInit: List<String> = emptyList(),
@@ -1216,6 +1337,8 @@ class ConnectionPoolManager(
             onRestrictedAuthFailure: (() -> Unit)? = null,
             projectionRepairBaseline: ProjectionRepairBaseline? = null,
             builtRowVersion: Instant? = null,
+            builtIncarnationId: UUID? = null,
+            builtGeneration: Long? = null,
         ): ConnectionPool {
             val adapter = DialectAdapters.forDialect(datasource.dialect, duckdbExtensionDirectory, duckdbMemoryLimit)
             val config = adapter.buildHikariConfig(datasource)
@@ -1230,7 +1353,15 @@ class ConnectionPoolManager(
                         .joinToString("; ")
             }
             if (datasource.dialect != Dialect.LAKE) {
-                return buildNonLakePool(datasource, config, fileRoots, onRestrictedAuthFailure, builtRowVersion)
+                return buildNonLakePool(
+                    datasource,
+                    config,
+                    fileRoots,
+                    onRestrictedAuthFailure,
+                    builtRowVersion,
+                    builtIncarnationId,
+                    builtGeneration,
+                )
             }
             if (additionalConnectionInit.isNotEmpty()) {
                 // The legacy strict composition for a lake — the views ride in the init SQL and
@@ -1241,6 +1372,8 @@ class ConnectionPoolManager(
                     HikariDataSource(config),
                     dialect = datasource.dialect,
                     builtRowVersion = builtRowVersion,
+                    builtIncarnationId = builtIncarnationId,
+                    builtGeneration = builtGeneration,
                 )
             }
             val owner = openLakeInstance(config, adapter, datasource, lakeViews)
@@ -1264,15 +1397,20 @@ class ConnectionPoolManager(
                 managedGeneration = lakeViews?.managed,
                 projectionRepairBaseline = projectionRepairBaseline,
                 builtRowVersion = builtRowVersion,
+                builtIncarnationId = builtIncarnationId,
+                builtGeneration = builtGeneration,
             )
         }
 
+        @Suppress("LongParameterList")
         private fun buildNonLakePool(
             datasource: Datasource,
             config: HikariConfig,
             fileRoots: DatasourceFileRoots?,
             onRestrictedAuthFailure: (() -> Unit)?,
             builtRowVersion: Instant?,
+            builtIncarnationId: UUID?,
+            builtGeneration: Long?,
         ): ConnectionPool {
             val form = JdbcUrlForm.classify(datasource.dialect, datasource.jdbcUrl)
             require(form !is JdbcUrlForm.Form.Unknown) {
@@ -1291,6 +1429,7 @@ class ConnectionPoolManager(
             if (datasource.dialect == Dialect.H2 && form.isInProcess) {
                 return H2InProcessPool.build(datasource, config, onRestrictedAuthFailure).apply {
                     bindRowVersion(builtRowVersion)
+                    bindIdentity(builtIncarnationId, builtGeneration)
                 }
             }
             return HikariConnectionPool(
@@ -1298,6 +1437,8 @@ class ConnectionPoolManager(
                 HikariDataSource(config),
                 dialect = datasource.dialect,
                 builtRowVersion = builtRowVersion,
+                builtIncarnationId = builtIncarnationId,
+                builtGeneration = builtGeneration,
             )
         }
 

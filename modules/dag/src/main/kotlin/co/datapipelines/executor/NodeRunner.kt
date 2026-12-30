@@ -198,6 +198,8 @@ data class NodeExecutionContext(
     val resultFill: ReusableFillWrite? = null,
     /** #1288: a reusable computation and its children read no clock: a script that asks for one is refused. */
     val withoutClock: Boolean = false,
+    /** #1352: non-null only on unrecorded Pages executions, propagated recursively into child runs. */
+    val unrecorded: UnrecordedNodeContext? = null,
 )
 
 /**
@@ -287,6 +289,8 @@ class NodeRunner(
      * test is a SCRIPT.
      */
     private val scripts: ScriptSupport? = null,
+    /** #1352: separate unrecorded composition runner for Pages executions; never shares recorded state. */
+    private val unrecordedSubPipelineRunner: UnrecordedSubPipelineRunner? = null,
 ) {
     /**
      * A CALCULATOR node dispatches to [CalculatorNodeRuns] — its own object for the reason
@@ -343,15 +347,7 @@ class NodeRunner(
         // BEFORE render/source dispatch (design §4.1): a PIPELINE node carries neither a
         // template nor a source, so it never enters the SQL paths below.
         if (node.type == NodeType.PIPELINE) {
-            // 149: the child execution is the parent node's operation; the composition runner
-            // reports the child id and the parent's own output write onto this tracker.
-            ctx.operations.begin(node.id, OperationKind.CHILD, NodeOperations.destinationOf(node.output)).enter(OperationPhase.EXECUTING)
-            return subPipelineRunner?.run(node, ctx)
-                ?: throw DatapipelinesException(
-                    code = PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
-                    message = "Pipeline composition is not wired in this runtime.",
-                    details = mapOf("node" to node.id),
-                )
+            return runPipelineNode(node, ctx)
         }
         // Same reason, one step earlier in the same dispatch: a CALCULATOR node has no template
         // and no source either. It evaluates a pure catalog function and writes ONE typed value
@@ -608,12 +604,17 @@ class NodeRunner(
         val op = ctx.operations.observerFor(node.id)
         op.phase(OperationPhase.CONNECTING)
         return ctx.staging.withConnection { connection ->
+            ctx.unrecorded?.requireActive()
             BoundStatements.statementFor(connection, bound).use { statement ->
+                ctx.unrecorded?.requireActive()
                 statement.queryTimeout = resolved.seconds
                 ctx.handle.withStatement(node.id, statement) {
                     op.phase(OperationPhase.EXECUTING)
                     withQueryTimeoutSource(resolved) {
-                        ctx.handle.whileExecuting(node.id, statement) { BoundStatements.query(statement, bound) }
+                        ctx.handle.whileExecuting(node.id, statement) {
+                            ctx.unrecorded?.requireActive()
+                            BoundStatements.query(statement, bound)
+                        }
                     }.use { rs -> block(rs) }
                 }
             }
@@ -671,25 +672,23 @@ class NodeRunner(
                 val op = ctx.operations.observerFor(node.id)
                 op.phase(OperationPhase.WAITING_OUTPUT)
                 ctx.staging.withConnection { connection ->
+                    ctx.unrecorded?.requireActive()
                     BoundStatements.statementFor(connection, fullBound).use { statement ->
+                        ctx.unrecorded?.requireActive()
                         statement.queryTimeout = resolved.seconds
                         ctx.handle.withStatement(node.id, statement) {
                             op.phase(OperationPhase.EXECUTING)
                             withQueryTimeoutSource(resolved) {
-                                ctx.handle.whileExecuting(node.id, statement) { BoundStatements.update(statement, fullBound) }
+                                ctx.handle.whileExecuting(node.id, statement) {
+                                    ctx.unrecorded?.requireActive()
+                                    BoundStatements.update(statement, fullBound)
+                                }
                             }
                             op.phase(OperationPhase.FINALIZING)
                             // The row count runs on its OWN statement: H2 (and other drivers)
                             // refuse Statement-level `executeQuery(String)` on a prepared
                             // statement, so the count cannot ride the one that executed the CTAS.
-                            connection.createStatement().use { countStatement ->
-                                countStatement.queryTimeout = resolved.seconds
-                                ctx.handle.withStatement(node.id, countStatement) {
-                                    withQueryTimeoutSource(resolved) {
-                                        ctx.handle.whileExecuting(node.id, countStatement) { countRows(countStatement, table) }
-                                    }
-                                }
-                            }
+                            countTempdbTable(connection, node, ctx, resolved, table)
                         }
                     }
                 }
@@ -706,6 +705,28 @@ class NodeRunner(
         // half-populated counter reads as a real number.
         metrics.rowsStaged(rows)
         return NodeResult.of(node.id, rows, startedAt)
+    }
+
+    private suspend fun countTempdbTable(
+        connection: Connection,
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+        resolved: ResolvedQueryTimeout,
+        quotedTable: String,
+    ): Long {
+        ctx.unrecorded?.requireActive()
+        return connection.createStatement().use { countStatement ->
+            ctx.unrecorded?.requireActive()
+            countStatement.queryTimeout = resolved.seconds
+            ctx.handle.withStatement(node.id, countStatement) {
+                withQueryTimeoutSource(resolved) {
+                    ctx.handle.whileExecuting(node.id, countStatement) {
+                        ctx.unrecorded?.requireActive()
+                        countRows(countStatement, quotedTable)
+                    }
+                }
+            }
+        }
     }
 
     /** `SELECT COUNT(*)` over a table this class just created — exactly one row; no row is a failure, never a count of 0. */
@@ -731,12 +752,17 @@ class NodeRunner(
         val affected =
             phase(ctx, NodePhase.EXECUTE, node.id) {
                 ctx.staging.withConnection { connection ->
+                    ctx.unrecorded?.requireActive()
                     BoundStatements.statementFor(connection, bound).use { statement ->
+                        ctx.unrecorded?.requireActive()
                         statement.queryTimeout = resolved.seconds
                         ctx.handle.withStatement(node.id, statement) {
                             op.phase(OperationPhase.EXECUTING)
                             withQueryTimeoutSource(resolved) {
-                                ctx.handle.whileExecuting(node.id, statement) { BoundStatements.executeDdl(statement, bound) }
+                                ctx.handle.whileExecuting(node.id, statement) {
+                                    ctx.unrecorded?.requireActive()
+                                    BoundStatements.executeDdl(statement, bound)
+                                }
                             }
                         }
                     }
@@ -790,6 +816,10 @@ class NodeRunner(
         ctx: NodeExecutionContext,
         startedAt: Instant,
     ): NodeResult {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            return runUnrecordedOnDatasource(node, name, bound, ctx, unrecorded, startedAt)
+        }
         // Workspaces design §5.3 at EXECUTION time (025 A5): resolve through the
         // execution's workspace, not by bare name — the same visibility save-time
         // validation applied. A datasource re-bound away from this workspace after the
@@ -801,6 +831,214 @@ class NodeRunner(
             }
         return withResolvedDatasource(node, datasource, bound, ctx, startedAt)
     }
+
+    @Suppress("LongParameterList", "ThrowsCount", "TooGenericExceptionCaught")
+    private suspend fun runUnrecordedOnDatasource(
+        node: ExecutableNode,
+        name: String,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+    ): NodeResult {
+        if (node.type != NodeType.DQL || node.output is NodeOutput.Datasource) {
+            throw UnrecordedExecutionException.BindingDefect(
+                PipelineErrorCodes.Endpoint.PIPELINE_NOT_READONLY,
+                "Unrecorded Pages execution refuses write or datasource-output node '${node.id}'",
+            )
+        }
+        unrecorded.requireActive()
+        val leased = acquireUnrecordedLease(name, ctx, unrecorded)
+        val postLeaseFailure = postLeaseTermination(unrecorded)
+        if (postLeaseFailure != null) {
+            runCatching { leased.connection.close() }
+            throw postLeaseFailure
+        }
+        val remainingNanos = unrecorded.remainingNanos()
+        val ceilingSeconds =
+            ((remainingNanos + NANOS_CEILING_OFFSET) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
+        val resolvedTimeout = ResolvedQueryTimeout(ceilingSeconds, QueryTimeoutSource.NODE)
+        return executeOnUnrecordedLease(node, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout)
+    }
+
+    private fun postLeaseTermination(unrecorded: UnrecordedNodeContext): UnrecordedExecutionException? =
+        when {
+            unrecorded.isExpired() -> UnrecordedExecutionException.DeadlineExpired()
+            !unrecorded.admitted() -> UnrecordedExecutionException.AdmissionRefused()
+            unrecorded.cancelled() -> UnrecordedExecutionException.Cancelled()
+            else -> null
+        }
+
+    private suspend fun runPipelineNode(
+        node: ExecutableNode,
+        ctx: NodeExecutionContext,
+    ): NodeResult {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            val runner =
+                unrecorded.subPipelineRunner ?: unrecordedSubPipelineRunner
+                    ?: throw UnrecordedExecutionException.BindingDefect(
+                        PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
+                        "Unrecorded pipeline composition is not wired in this runtime.",
+                    )
+            return runner.run(node, ctx)
+        }
+        ctx.operations.begin(node.id, OperationKind.CHILD, NodeOperations.destinationOf(node.output)).enter(OperationPhase.EXECUTING)
+        return subPipelineRunner?.run(node, ctx)
+            ?: throw DatapipelinesException(
+                code = PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
+                message = "Pipeline composition is not wired in this runtime.",
+                details = mapOf("node" to node.id),
+            )
+    }
+
+    private fun acquireUnrecordedLease(
+        name: String,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+    ): co.datapipelines.datasources.CertifiedLeaseOutcome.Leased {
+        val expectedIncarnation =
+            unrecorded.approvedSources[name]
+                ?: throw UnrecordedExecutionException.AuthorityLost(
+                    co.datapipelines.datasources.AuthorityLossReason.STALE_OR_MISSING_SOURCE,
+                )
+        val outcome =
+            datasourceRegistry.acquireCertifiedConnection(
+                name = name,
+                workspaceId = ctx.workspaceId,
+                expectedIncarnationId = expectedIncarnation,
+                deadlineNanos = unrecorded.deadlineNanos,
+                admitted = unrecorded.admitted,
+                cancelled = unrecorded.cancelled,
+                nanoClock = unrecorded.nanoClock,
+            )
+        if (outcome is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased) return outcome
+        throw mapUnrecordedLeaseRefusal(outcome)
+    }
+
+    private fun mapUnrecordedLeaseRefusal(outcome: co.datapipelines.datasources.CertifiedLeaseOutcome): UnrecordedExecutionException =
+        when (outcome) {
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityLost -> {
+                UnrecordedExecutionException.AuthorityLost(outcome.reason)
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityUnavailable -> {
+                UnrecordedExecutionException.AuthorityUnavailable()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.AdmissionLost -> {
+                UnrecordedExecutionException.AdmissionRefused()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.DeadlineExpired -> {
+                UnrecordedExecutionException.DeadlineExpired()
+            }
+
+            co.datapipelines.datasources.CertifiedLeaseOutcome.Cancelled -> {
+                UnrecordedExecutionException.Cancelled()
+            }
+
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.BindingLocalTemporary -> {
+                UnrecordedExecutionException.BindingLocalTemporary(outcome.cause)
+            }
+
+            is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased -> {
+                UnrecordedExecutionException.Cancelled()
+            }
+        }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught", "ThrowsCount")
+    private suspend fun executeOnUnrecordedLease(
+        node: ExecutableNode,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+    ): NodeResult {
+        var discarded = false
+        val discardOnce: (Connection) -> Unit = { conn ->
+            if (!discarded) {
+                discarded = true
+                leased.pool.discard(conn)
+            }
+        }
+        return try {
+            leased.connection.use { conn ->
+                runUnrecordedWithDiscard(node, conn, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout, discardOnce)
+            }
+        } catch (e: UnrecordedExecutionException) {
+            throw e
+        } catch (e: CancellationException) {
+            runCatching { discardOnce(leased.connection) }
+            throw e
+        } catch (e: Exception) {
+            if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
+            if (!unrecorded.admitted()) throw UnrecordedExecutionException.AdmissionRefused()
+            if (unrecorded.cancelled()) throw UnrecordedExecutionException.Cancelled()
+            throw e
+        }
+    }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught")
+    private suspend fun runUnrecordedWithDiscard(
+        node: ExecutableNode,
+        conn: Connection,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+        discardOnce: (Connection) -> Unit,
+    ): NodeResult =
+        try {
+            unrecorded.requireActive()
+            runUnrecordedReadOnlyQuery(node, conn, bound, ctx, startedAt, leased, resolvedTimeout, discardOnce)
+        } catch (e: Throwable) {
+            if (shouldDiscardConnection(e, unrecorded)) {
+                discardOnce(conn)
+            }
+            throw e
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun runUnrecordedReadOnlyQuery(
+        node: ExecutableNode,
+        conn: Connection,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        startedAt: Instant,
+        leased: co.datapipelines.datasources.CertifiedLeaseOutcome.Leased,
+        resolvedTimeout: ResolvedQueryTimeout,
+        discardOnce: (Connection) -> Unit,
+    ): NodeResult =
+        co.datapipelines.datasources.ReadOnlyConnectionMode.within(
+            connection = conn,
+            dialect = leased.datasource.dialect,
+            discard = discardOnce,
+            active = true,
+            onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+            onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+        ) {
+            ctx.unrecorded?.requireActive()
+            datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect)
+        }
+
+    private fun shouldDiscardConnection(
+        e: Throwable,
+        unrecorded: UnrecordedNodeContext,
+    ): Boolean =
+        when (e) {
+            is CancellationException,
+            is UnrecordedExecutionException.DeadlineExpired,
+            is UnrecordedExecutionException.AdmissionRefused,
+            is UnrecordedExecutionException.Cancelled,
+            -> true
+
+            else -> unrecorded.isExpired() || !unrecorded.admitted() || unrecorded.cancelled()
+        }
 
     /**
      * The resolved-datasource leg (057): from resolution on, the failure record can name the
@@ -1066,8 +1304,10 @@ class NodeRunner(
         startedAt: Instant,
         resolved: ResolvedQueryTimeout,
         dialect: Dialect,
-    ): NodeResult =
-        BoundStatements.statementFor(conn, bound).use { statement ->
+    ): NodeResult {
+        ctx.unrecorded?.requireActive()
+        return BoundStatements.statementFor(conn, bound).use { statement ->
+            ctx.unrecorded?.requireActive()
             statement.queryTimeout = resolved.seconds
             SourceStreaming.fetchSizeFor(dialect, config.sourceFetchSize)?.let { statement.fetchSize = it }
             ctx.handle.withStatement(node.id, statement) {
@@ -1075,13 +1315,17 @@ class NodeRunner(
                 val rs =
                     phase(ctx, NodePhase.EXECUTE, node.id) {
                         withQueryTimeoutSource(resolved) {
-                            ctx.handle.whileExecuting(node.id, statement) { BoundStatements.query(statement, bound) }
+                            ctx.handle.whileExecuting(node.id, statement) {
+                                ctx.unrecorded?.requireActive()
+                                BoundStatements.query(statement, bound)
+                            }
                         }
                     }
                 // Every branch consumes the cursor INSIDE this `use` — no live ResultSet escapes.
                 dispatchOutput(node, rs, ctx, startedAt, dialect)
             }
         }
+    }
 
     private suspend fun dispatchOutput(
         node: ExecutableNode,
@@ -1177,11 +1421,20 @@ class NodeRunner(
         sink: DirectResultSink,
     ): NodeResult {
         val schema = ResultRowReader.schemaOf(rs.metaData, dialect)
+        val maxSourceBytes = ctx.unrecorded?.maxSourceBytes
         var rowsOut = 0L
         val rows =
             sequence {
                 while (rs.next()) {
-                    yield(schema.columns.mapIndexed { index, column -> ResultRowReader.readValue(rs, index + 1, column) })
+                    yield(
+                        schema.columns.mapIndexed { index, column ->
+                            if (maxSourceBytes != null) {
+                                BoundedFieldReader.readValue(rs, index + 1, column, maxSourceBytes)
+                            } else {
+                                ResultRowReader.readValue(rs, index + 1, column)
+                            }
+                        },
+                    )
                     rowsOut++
                 }
             }
@@ -1308,6 +1561,7 @@ class NodeRunner(
     ): Exception =
         when (error) {
             is CancellationException -> error
+            is UnrecordedExecutionException -> error
             is NodeFailedSignal -> error
             else -> NodeFailedSignal(ErrorCodeMapper.map(error, phase, nodeId), error)
         }
@@ -1315,6 +1569,8 @@ class NodeRunner(
     private companion object {
         const val BYTES_PER_KB = 1024L
         const val KB_PER_MB = 1024L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+        const val NANOS_CEILING_OFFSET = 999_999_999L
 
         val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(NodeRunner::class.java)
     }

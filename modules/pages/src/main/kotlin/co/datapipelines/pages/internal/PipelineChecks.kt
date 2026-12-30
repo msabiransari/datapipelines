@@ -42,7 +42,7 @@ internal class PipelineChecks(
         checkInputs(reader, inputs, paging, described)
         checkColumns(reader, fields, described)
         paging?.let { checkPaging(reader.obj("paging") ?: reader, it, described) }
-        return BindingModel.Pipeline(id, shape.second, shape.first, many, required, paging, pin, fields, inputs)
+        return BindingModel.Pipeline(id, shape.second, shape.first, many, required, paging, pin, fields, inputs, described.parameters)
     }
 
     private fun pipelinePin(reader: ObjectReader): DesignPin? {

@@ -91,11 +91,89 @@ class DesignCommands(
 
     /** Recheck the addressed bytes and revision under the same lock as the write. */
     @DesignReleaseEntry
+    @Suppress("LongParameterList")
     fun release(
         address: DesignAddress,
         expected: ExpectedDesign,
         actor: UUID,
-    ): DesignHead = transition(address, expected, DesignTransition.RELEASE, actor)
+        probeInputs: Map<String, String>? = null,
+        approvedSources: Map<String, UUID>? = null,
+        preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
+        beforeTransitionCommit: (() -> Unit)? = null,
+        onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+    ): DesignHead =
+        if (address.kind == DesignKind.PAGE) {
+            releasePage(
+                address = address,
+                expected = expected,
+                actor = actor,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+                preAcquiredAdmission = preAcquiredAdmission,
+                beforeTransitionCommit = beforeTransitionCommit,
+                onSliceDispatched = onSliceDispatched,
+            )
+        } else {
+            transition(address, expected, DesignTransition.RELEASE, actor)
+        }
+
+    @Suppress("LongParameterList")
+    private fun releasePage(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+        probeInputs: Map<String, String>?,
+        approvedSources: Map<String, UUID>?,
+        preAcquiredAdmission: PagesExecutionAdmissionHandle?,
+        beforeTransitionCommit: (() -> Unit)?,
+        onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)?,
+    ): DesignHead {
+        val candidate =
+            writer.locked(address) { db ->
+                val version = addressed(store(db), address, expected)
+                checkPins(db, version, DesignTransition.RELEASE)
+                validateStored(db, version)
+            }
+        // Probe executes OUTSIDE any metadata DB connection/transaction under one admission lifetime & deadline.
+        return compilation
+            .runReleaseProbe(
+                address = address,
+                compiled = candidate,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+                preAcquiredAdmission = preAcquiredAdmission,
+                onSliceDispatched = onSliceDispatched,
+            ).use { session ->
+                beforeTransitionCommit?.invoke()
+                commitReleasedPage(address, expected, actor, candidate, session)
+            }
+    }
+
+    private fun commitReleasedPage(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+        candidate: CompileResult.Compiled,
+        session: ActiveReleaseProbeSession,
+    ): DesignHead =
+        writer.mutateWithRemoteCheck(
+            address,
+            preview = { db ->
+                compilation.verifyFinalReleaseAuthority(address, candidate, session)
+                inspect(db, address, expected, DesignTransition.RELEASE)
+            },
+            remoteUnderReservation = { reservation ->
+                checkRetainedContentPins(reservation, address, expected.version, DesignTransition.RELEASE)
+            },
+        ) { db ->
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            checkPins(db, version, DesignTransition.RELEASE)
+            compilation.verifyFinalReleaseAuthority(address, candidate, session)
+            val finalCompiled = validateStored(db, version)
+            compilation.verifyFinalReleaseAuthority(address, finalCompiled, session)
+            repository.transition(address, expected, DesignTransition.RELEASE, actor)
+        }
 
     fun change(
         address: DesignAddress,
@@ -202,7 +280,7 @@ class DesignCommands(
                 val compiled = validateStored(db, version)
                 if (operation == DesignTransition.RELEASE) {
                     compilation.probe(address, compiled)?.let { failure ->
-                        val details = failure.binding?.let { mapOf("binding" to it) }.orEmpty()
+                        val details = failure.binding?.let { mapOf("binding_id" to it, "binding" to it) }.orEmpty()
                         throw DatapipelinesException(failure.code, "Page release probe failed", details)
                     }
                 }

@@ -101,6 +101,7 @@ class MetadataPrivilegeSplitIntegrationTest {
                     line.startsWith("schema ") -> "USAGE"
                     line.startsWith("sequence ") -> "SELECT,USAGE"
                     line.startsWith("table public.flyway_schema_history ") -> "-"
+                    line.substringAfter(' ').substringBefore(' ') in SELECT_ONLY -> "SELECT"
                     line.substringAfter(' ').substringBefore(' ') in APPEND_ONLY -> "INSERT,SELECT"
                     line.substringAfter(' ').substringBefore(' ') in NO_DELETE -> "INSERT,SELECT,UPDATE"
                     else -> "DELETE,INSERT,SELECT,UPDATE"
@@ -450,6 +451,9 @@ class MetadataPrivilegeSplitIntegrationTest {
         const val INSUFFICIENT_PRIVILEGE = "42501"
         const val LEGACY_ID = "5b117000-0000-0000-0000-000000000001"
         const val DML_ID = "5b117000-0000-0000-0000-000000000002"
+
+        /** V85, #1352: custodian certification register is SELECT-only for the runtime login. */
+        val SELECT_ONLY = setOf("public.pages_source_certifications")
 
         /** V77, #1293 round 2 R2-D10: registry tables keep their rows, and the audit and version tables are insert-only. */
         val APPEND_ONLY = setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.site_operations")

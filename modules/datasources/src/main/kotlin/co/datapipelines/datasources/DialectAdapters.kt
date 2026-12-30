@@ -494,11 +494,57 @@ class SqliteDialectAdapter : AbstractDialectAdapter(Dialect.SQLITE, "sqlite") {
     /** §7D: `EXPLAIN QUERY PLAN` — the only non-bytecode plan SQLite exposes. */
     override fun explainSelectSql(sql: String): String = "EXPLAIN QUERY PLAN $sql"
 
+    /**
+     * xerial sqlite-jdbc throws `"Cannot change read-only flag after establishing a connection"` from
+     * `Connection.setReadOnly` unless `explicit_readonly=true` — identical to DuckDB; `PRAGMA query_only = ON`
+     * (ReadOnlyConnectionMode) and OS-level read-only mounts carry read-only enforcement instead (#1352).
+     */
+    override val driverSupportsConnectionReadOnly: Boolean get() = false
+
+    /**
+     * Mirrors `sqlite-jdbc`'s actual connection read-only state at open time (#1352-r2.5, `docs/datasources.md` §8A.4):
+     * - Effective `open_mode` (URL query parameter or `properties.jdbc.open_mode`) with `SQLITE_OPEN_READONLY` bit 0
+     *   set (`(mode and 1) != 0`) opens connections with `isReadOnly() == true`, so Hikari `poolReadOnly = true`.
+     * - Connections opened without `SQLITE_OPEN_READONLY` (including `explicit_readonly=true` without `open_mode=1`
+     *   and POSIX `0444` files) open with `isReadOnly() == false` in `sqlite-jdbc` 3.49.1.0, so Hikari keeps
+     *   `poolReadOnly = false` and `ReadOnlyConnectionMode` applies per-lease `PRAGMA query_only = ON`.
+     */
+    override fun connectionOpensReadOnly(datasource: Datasource): Boolean {
+        val openModeRaw = effectiveSqliteParam(datasource, OPEN_MODE_KEY) ?: return false
+        val mode = openModeRaw.trim().toIntOrNull() ?: 0
+        return (mode and SQLITE_OPEN_READONLY) != 0
+    }
+
+    private fun effectiveSqliteParam(
+        datasource: Datasource,
+        key: String,
+    ): String? {
+        val urlQuery = datasource.jdbcUrl.substringAfter('?', "")
+        if (urlQuery.isNotEmpty()) {
+            urlQuery
+                .split('&')
+                .mapNotNull { pair ->
+                    val eq = pair.indexOf('=')
+                    if (eq <= 0) null else pair.substring(0, eq) to pair.substring(eq + 1)
+                }.lastOrNull { (k, _) -> k.equals(key, ignoreCase = true) }
+                ?.let { return it.second }
+        }
+        return datasource.properties.jdbc.entries
+            .firstOrNull { (k, _) -> k.equals(key, ignoreCase = true) }
+            ?.value
+            ?.toString()
+    }
+
     override val defaultProperties: Map<String, String> =
         mapOf(
             "enable_load_extension" to "false",
             "limit_attached" to "0",
         )
+
+    private companion object {
+        const val OPEN_MODE_KEY = "open_mode"
+        const val SQLITE_OPEN_READONLY = 1
+    }
 }
 
 /**

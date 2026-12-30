@@ -4,7 +4,6 @@ import co.datapipelines.application.datasources.DatasourceCreateService
 import co.datapipelines.application.datasources.DatasourceUpdateService
 import co.datapipelines.application.dependencies.DatasourceReferencesAdapter
 import co.datapipelines.application.dependencies.RegistryIncomingRows
-import co.datapipelines.application.pages.ClosedDesignReader
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignFleetFence
 import co.datapipelines.application.pages.DesignWriter
@@ -569,9 +568,6 @@ class DomainConfiguration {
                 )
             }
         }
-
-    @Bean
-    fun privateDesignReader(): co.datapipelines.pages.SourceReader = ClosedDesignReader()
 
     @Bean
     fun designWriter(

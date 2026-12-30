@@ -86,13 +86,18 @@ internal object DmlNodeRuns {
         val affected =
             ScriptNodeRuns.phase(ctx, target.connectPhase, node.id) {
                 target.withConnection { conn ->
+                    ctx.unrecorded?.requireActive()
                     countStatement(conn, bound, target).use { statement ->
+                        ctx.unrecorded?.requireActive()
                         statement.queryTimeout = target.resolved.seconds
                         ctx.handle.withStatement(node.id, statement) {
                             op.phase(OperationPhase.EXECUTING)
                             ScriptNodeRuns.phase(ctx, NodePhase.EXECUTE, node.id) {
                                 withQueryTimeoutSource(target.resolved) {
-                                    ctx.handle.whileExecuting(node.id, statement) { executeCount(statement, bound).toLong() }
+                                    ctx.handle.whileExecuting(node.id, statement) {
+                                        ctx.unrecorded?.requireActive()
+                                        executeCount(statement, bound).toLong()
+                                    }
                                 }
                             }
                         }
@@ -171,8 +176,10 @@ internal object DmlNodeRuns {
         input: DmlInputRows,
         key: DeclaredKey,
         target: DmlTarget,
-    ): List<Any> =
-        conn.prepareStatement(shape.sql, arrayOf(key.column)).use { statement ->
+    ): List<Any> {
+        ctx.unrecorded?.requireActive()
+        return conn.prepareStatement(shape.sql, arrayOf(key.column)).use { statement ->
+            ctx.unrecorded?.requireActive()
             statement.queryTimeout = target.resolved.seconds
             ctx.handle.withStatement(node.id, statement) {
                 ctx.operations.observerFor(node.id).phase(OperationPhase.EXECUTING)
@@ -185,6 +192,7 @@ internal object DmlNodeRuns {
                 }
             }
         }
+    }
 
     @Suppress("LongParameterList") // one row's fixed facts
     private suspend fun insertOne(
@@ -198,11 +206,15 @@ internal object DmlNodeRuns {
         index: Int,
         target: DmlTarget,
     ): Any {
+        ctx.unrecorded?.requireActive()
         statement.clearParameters()
         SqlBindTranslator.bind(statement, bound.bindValues)
         val affected =
             withQueryTimeoutSource(target.resolved) {
-                ctx.handle.whileExecuting(node.id, statement) { statement.executeUpdate() }
+                ctx.handle.whileExecuting(node.id, statement) {
+                    ctx.unrecorded?.requireActive()
+                    statement.executeUpdate()
+                }
             }
         if (affected != 1) {
             throw DatapipelinesException(
@@ -426,6 +438,7 @@ internal object DmlInputs {
     ): DmlInputRows {
         val quoted = SqlIdentifiers.quote(SqlIdentifiers.requireValidTable(table, PipelineErrorCodes.Node.STAGING_FAILED))
         val budget = ctx.stagingMaxMemoryMb * DmlNodeRuns.BYTES_PER_MB
+        ctx.unrecorded?.requireActive()
         return ctx.staging.withQuery("SELECT * FROM $quoted") { rs ->
             val columns = ResultRowReader.schemaOf(rs.metaData, ctx.tempdbDialect).columns
             var bytes = 0L
