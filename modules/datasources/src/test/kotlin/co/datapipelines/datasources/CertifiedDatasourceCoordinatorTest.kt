@@ -1,10 +1,9 @@
 package co.datapipelines.datasources
 
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ConnectionPoolManager
+import co.datapipelines.logcapture.SnapshotListAppender
 import co.datapipelines.typesystem.Dialect
 import com.zaxxer.hikari.HikariDataSource
 import io.kotest.matchers.longs.shouldBeLessThan
@@ -441,6 +440,8 @@ class CertifiedDatasourceCoordinatorTest {
             )
         stRes shouldBe ScopedCertificationBatchResult.RegisterUnavailable
         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stStart) shouldBeLessThan 600L
+        // Cancellation is dispatched asynchronously after the caller budget expires.
+        stmtRelease.await(2, TimeUnit.SECONDS) shouldBe true
         stmtCancelled.get() shouldBe true
         poolManager.close()
     }
@@ -722,7 +723,7 @@ private fun verifyOffCallerCancelBarrier(
     buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
 ) {
     val logger = LoggerFactory.getLogger(CertificationEventTracker::class.java) as LogbackLogger
-    val appender = ListAppender<ILoggingEvent>().apply { start() }
+    val appender = SnapshotListAppender()
     logger.addAppender(appender)
     val poolManager = ConnectionPoolManager()
     val safetyPool =
@@ -747,7 +748,7 @@ private fun runSingleOffCallerCancelCase(
     buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
     poolManager: ConnectionPoolManager,
     safetyPool: java.util.concurrent.ScheduledExecutorService,
-    appender: ListAppender<ILoggingEvent>,
+    appender: SnapshotListAppender,
     triggerByInterrupt: Boolean,
 ) {
     val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
@@ -794,7 +795,7 @@ private fun runSingleOffCallerCancelCase(
             null
         }
     val safetyRelease = safetyPool.schedule({ releaseCancel.countDown() }, 750L, TimeUnit.MILLISECONDS)
-    val unrBefore = appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") }
+    val unrBefore = appender.messages().count { it.contains("event=datasource.certification_unreadable") }
     val t0 = System.nanoTime()
     val budgetMs = if (triggerByInterrupt) 2_000L else 120L
     val res =
@@ -819,7 +820,7 @@ private fun runSingleOffCallerCancelCase(
     psCloseCount.get() shouldBe 1
     arrayFreeCount.get() shouldBe 1
     cancelCount.get() shouldBe 1
-    appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") } shouldBe (unrBefore + 1)
+    appender.messages().count { it.contains("event=datasource.certification_unreadable") } shouldBe (unrBefore + 1)
 }
 
 private fun verifyPrepExpiryFailureAndRecovery(
@@ -829,12 +830,12 @@ private fun verifyPrepExpiryFailureAndRecovery(
     buildPool: (QualifiedDatasourceRow) -> ConnectionPool,
 ) {
     val logger = LoggerFactory.getLogger(CertificationEventTracker::class.java) as LogbackLogger
-    val appender = ListAppender<ILoggingEvent>().apply { start() }
+    val appender = SnapshotListAppender()
     logger.addAppender(appender)
     val poolManager = ConnectionPoolManager()
     val tracker = CertificationEventTracker()
     tracker.recordMissing("ro_pg", inc1, 1L)
-    val unrCount = { appender.list.count { it.formattedMessage.contains("event=datasource.certification_unreadable") } }
+    val unrCount = { appender.messages().count { it.contains("event=datasource.certification_unreadable") } }
     try {
         val unrBefore = unrCount()
         verifyHeldPrepareStatementExpiry(wsId, inc1, row, buildPool, poolManager, tracker, unrBefore, unrCount)
