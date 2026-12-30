@@ -973,7 +973,7 @@ pages:
   sitemapMaxBytes: 524288
   sitemapDeadlineMs: 2500
   previewOrigin: "https://preview.example.test"
-  ingressListeners: "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|10.0.0.0/8"
+  ingressListeners: 'probe|probe|$(DP_PAGES_POD_IP)|8080|10.244.0.0/16;external|external|0.0.0.0|8080|10.96.0.0/16'
   previewHandoffSecret: "pages-preview-handoff"
   previewRecoveryConfigMap: "pages-preview-recovery"
 pagesIngress:
@@ -983,8 +983,8 @@ pagesIngress:
     - "platform.example.test"
     - "preview.example.test"
     - "site.example.test"
-  digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  configJson: '{"version":1,"generation":1,"mixed_routing":true,"authorities":["platform.example.test","preview.example.test","site.example.test"]}'
+  digest: "e46cc4f34574251e521d441d58f7622b26ab9b93d86a4ba366e6c407630baeb6"
+  configJson: '{"customer_origins":[{"origin":"https://site.example.test","site_id":"33333333-4444-4555-8666-777777777777","workspace_id":"22222222-3333-4444-8555-666666666666"}],"format":1,"generation":1,"installation_id":"11111111-2222-4333-8444-555555555555","listeners":[{"bind":"0.0.0.0","name":"external","port":8080,"role":"external","trusted_peers":["10.96.0.0/16"]},{"bind":"$(DP_PAGES_POD_IP)","name":"probe","port":8080,"role":"probe","trusted_peers":["10.244.0.0/16"]}],"platform_origin":"https://platform.example.test","preview_origin":"https://preview.example.test"}'
 pagesWalCustodian:
   uploadCycleSeconds: 60
   profileSecret: pages-profile
@@ -996,13 +996,19 @@ pagesWalCustodian:
 VALUES
 "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" -f "$WORK/pages-mixed.values.yaml" >"$WORK/pages-mixed.out"
 pages_mixed_report=$(python3 - "$WORK/pages-mixed.out" <<'PY'
-import sys, yaml
+import json, sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 cm, = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "dp-datapipelines-pages-ingress"]
 if cm["metadata"]["annotations"].get("datapipelines.co/pages-mixed-routing") != "true":
     sys.exit("missing mixed-routing annotation on ConfigMap")
 if "pages-ingress.json" not in cm.get("data", {}):
     sys.exit("missing pages-ingress.json key in ConfigMap")
+ingress = json.loads(cm["data"]["pages-ingress.json"])
+if ingress.get("format") != 1:
+    sys.exit(f"unexpected pages-ingress.json format: {ingress.get('format')}")
+probe_listeners = [l for l in ingress.get("listeners", []) if l.get("role") == "probe"]
+if not probe_listeners or probe_listeners[0].get("bind") != "$(DP_PAGES_POD_IP)":
+    sys.exit(f"probe listener must reference $(DP_PAGES_POD_IP): {probe_listeners}")
 dep, = [d for d in docs if d["kind"] == "Deployment" and
         any(c["name"] == "datapipelines" for c in d["spec"]["template"]["spec"]["containers"])]
 app, = [c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"] == "datapipelines"]
@@ -1016,6 +1022,8 @@ for k, v in [
 ]:
     if env.get(k, {}).get("value") != v:
         sys.exit(f"env mismatch for {k}: {env.get(k)}")
+if "$(DP_PAGES_POD_IP)" not in env.get("DATAPIPELINES_PAGES_INGRESS_LISTENERS", {}).get("value", ""):
+    sys.exit("DATAPIPELINES_PAGES_INGRESS_LISTENERS must reference $(DP_PAGES_POD_IP)")
 if env.get("DP_PAGES_POD_IP", {}).get("valueFrom", {}).get("fieldRef", {}).get("fieldPath") != "status.podIP":
     sys.exit("missing Downward API status.podIP for DP_PAGES_POD_IP")
 mounts = {m["name"]: m for m in app["volumeMounts"]}
@@ -2636,29 +2644,89 @@ VALUES
 
 if [ -n "${HELM_CHECK_RENDERER_JAR:-}" ]; then
   pages_helm_gradle="${HELM_CHECK_GRADLE:-./gradlew}"
+  pages_helm_xml_dir="${HELM_CHECK_PAGES_XML_DIR:-$ROOT/tests/integration-tests/build/test-results/pagesHelmTest}"
+  pages_helm_stamp="$WORK/pages-helm-test.stamp"
+  python3 - "$pages_helm_stamp" "$pages_helm_xml_dir" <<'PY'
+import os, pathlib, sys, time
+stamp = pathlib.Path(sys.argv[1])
+xml_path = pathlib.Path(sys.argv[2]) / "TEST-co.datapipelines.integration.PagesHelmDeliveryTest.xml"
+stamp.write_text("stamp\n", encoding="utf-8")
+now_ns = time.time_ns()
+if xml_path.is_file():
+    existing_ns = xml_path.stat().st_mtime_ns
+    target_ns = max(now_ns, existing_ns)
+    os.utime(stamp, ns=(target_ns, target_ns))
+    if time.time_ns() <= target_ns:
+        time.sleep(0.02)
+PY
   pages_helm_start=$SECONDS
   pages_helm_rc=0
   "$pages_helm_gradle" :tests:integration-tests:pagesHelmTest --rerun "-Pdp.pages.helmRender=$WORK/pages-mixed.out" || pages_helm_rc=$?
   pages_helm_elapsed=$((SECONDS - pages_helm_start))
-  pages_helm_xml_dir="$ROOT/tests/integration-tests/build/test-results/pagesHelmTest"
-  pages_helm_counts=$(python3 - "$pages_helm_xml_dir" <<'PY'
-import glob, sys, xml.etree.ElementTree as ET
-files = sorted(glob.glob(f"{sys.argv[1]}/TEST-*.xml"))
-tests = failures = errors = skipped = 0
-for f in files:
-    r = ET.parse(f).getroot()
-    tests += int(r.attrib.get("tests", 0))
-    failures += int(r.attrib.get("failures", 0))
-    errors += int(r.attrib.get("errors", 0))
-    skipped += int(r.attrib.get("skipped", 0))
-print(f"files={len(files)} tests={tests} failures={failures} errors={errors} skipped={skipped}")
+  pages_helm_check_rc=0
+  pages_helm_counts=$(python3 - "$pages_helm_xml_dir" "$pages_helm_stamp" <<'PY'
+import pathlib, sys, xml.etree.ElementTree as ET
+
+REQUIRED_CASES = [
+    "rendered Helm release projects mixed ingress ConfigMap, Downward podIP, handoff secret, and app-port probes()",
+    "packaged prepare-mixed --verify-fleet enforces all four replacement cases including P2 valid-pair history on rendered Helm(Path)",
+    "packaged prepare-mixed --verify checks rendered Helm ConfigMap against staged ingress and refuses drift(Path)",
+    "rendered Helm listener mapping with podIP enforces distinct non-loopback peers and edge-peer verify on live connector(Path)",
+]
+
+xml_dir = pathlib.Path(sys.argv[1])
+stamp = pathlib.Path(sys.argv[2])
+suite_xml = xml_dir / "TEST-co.datapipelines.integration.PagesHelmDeliveryTest.xml"
+
+if not suite_xml.is_file():
+    print(f"ERROR:missing:suite XML absent at {suite_xml}")
+    sys.exit(1)
+
+if suite_xml.stat().st_mtime_ns <= stamp.stat().st_mtime_ns:
+    print(f"ERROR:stale:suite XML mtime {suite_xml.stat().st_mtime_ns} <= stamp {stamp.stat().st_mtime_ns}")
+    sys.exit(1)
+
+try:
+    root = ET.parse(suite_xml).getroot()
+except Exception as exc:
+    print(f"ERROR:malformed:cannot parse suite XML: {exc}")
+    sys.exit(1)
+
+tests = int(root.attrib.get("tests", "0"))
+failures = int(root.attrib.get("failures", "0"))
+errors = int(root.attrib.get("errors", "0"))
+skipped = int(root.attrib.get("skipped", "0"))
+cases = root.findall("testcase")
+
+if tests <= 0 or len(cases) == 0 or tests != len(cases):
+    print(f"ERROR:empty:tests={tests} testcases={len(cases)} failures={failures} errors={errors} skipped={skipped}")
+    sys.exit(1)
+
+failed_cases = [c.attrib.get("name", "<unnamed>") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+skipped_cases = [c.attrib.get("name", "<unnamed>") for c in cases if c.find("skipped") is not None]
+
+if failures != 0 or errors != 0 or failed_cases:
+    print(f"ERROR:failed:tests={tests} failures={failures} errors={errors} failed_cases={failed_cases}")
+    sys.exit(1)
+
+if skipped != 0 or skipped_cases:
+    print(f"ERROR:skipped:tests={tests} skipped={skipped} skipped_cases={skipped_cases}")
+    sys.exit(1)
+
+executed = {c.attrib.get("name", "") for c in cases}
+missing = [name for name in REQUIRED_CASES if name not in executed]
+if missing:
+    print(f"ERROR:partial:tests={tests} missing={missing}")
+    sys.exit(1)
+
+print(f"files=1 tests={tests} failures=0 errors=0 skipped=0 required={len(REQUIRED_CASES)}")
 PY
-)
-  echo "helm-check: pagesHelmTest elapsed=${pages_helm_elapsed}s exit=${pages_helm_rc} (${pages_helm_counts})"
-  if [ "$pages_helm_rc" -eq 0 ] && [[ $pages_helm_counts != *"files=0"* ]] && [[ $pages_helm_counts == *"failures=0 errors=0"* ]]; then
+) || pages_helm_check_rc=$?
+  echo "helm-check: pagesHelmTest elapsed=${pages_helm_elapsed}s exit=${pages_helm_rc} xml_rc=${pages_helm_check_rc} (${pages_helm_counts})"
+  if [ "$pages_helm_rc" -eq 0 ] && [ "$pages_helm_check_rc" -eq 0 ]; then
     verdict "(pages) pagesHelmTest packaged renderer leg" 0 "elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
   else
-    verdict "(pages) pagesHelmTest packaged renderer leg" 1 "exit=${pages_helm_rc} elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
+    verdict "(pages) pagesHelmTest packaged renderer leg" 1 "exit=${pages_helm_rc} xml_rc=${pages_helm_check_rc} elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
   fi
 fi
 

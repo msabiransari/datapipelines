@@ -1,6 +1,6 @@
 package co.datapipelines.integration
 
-import com.fasterxml.jackson.databind.ObjectMapper
+import co.datapipelines.pages.PagesIngressCodec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -24,8 +24,6 @@ import java.util.concurrent.TimeUnit
  * Fails closed when the render file or packaged `prepare-mixed` distribution is absent.
  */
 class PagesHelmDeliveryTest {
-    private val mapper = ObjectMapper()
-
     @Test
     fun `rendered Helm release projects mixed ingress ConfigMap, Downward podIP, handoff secret, and app-port probes`() {
         val renderPath = requireRenderPath()
@@ -38,10 +36,10 @@ class PagesHelmDeliveryTest {
             }
         val annotations = ((configMap["metadata"] as Map<*, *>)["annotations"] as Map<*, *>)
         annotations["datapipelines.co/pages-mixed-routing"] shouldBe "true"
-        val ingressJson = ((configMap["data"] as Map<*, *>)["pages-ingress.json"] as String)
-        val parsedIngress = mapper.readTree(ingressJson)
-        parsedIngress.get("mixed_routing").asBoolean() shouldBe true
-        parsedIngress.get("authorities").map { it.asText() } shouldContain "site.example.test"
+        val ingressJson = ((configMap["data"] as Map<*, *>)["pages-ingress.json"] as String).trim()
+        val parsedIngress = PagesIngressCodec.decode(ingressJson.toByteArray(Charsets.UTF_8))
+        parsedIngress.activeAuthorities() shouldContain "site.example.test"
+        parsedIngress.listeners.single { it.name == "probe" }.bind shouldBe "\$(DP_PAGES_POD_IP)"
 
         val deployment =
             docs.single {
@@ -61,6 +59,7 @@ class PagesHelmDeliveryTest {
         envs.getValue("DP_PAGES_PREVIEW_RECOVERY_FILE")["value"] shouldBe "/run/pages-preview-recovery/preview-recovery.json"
         val podIpRef = ((envs.getValue("DP_PAGES_POD_IP")["valueFrom"] as Map<*, *>)["fieldRef"] as Map<*, *>)["fieldPath"]
         podIpRef shouldBe "status.podIP"
+        (envs.getValue("DATAPIPELINES_PAGES_INGRESS_LISTENERS")["value"] as String) shouldContain "\$(DP_PAGES_POD_IP)"
         envs.getValue("DATAPIPELINES_PAGES_SITE_CONCURRENCY")["value"] shouldBe "6"
         envs.getValue("DATAPIPELINES_PAGES_PREVIEW_ORIGIN")["value"] shouldBe "https://preview.example.test"
 
@@ -295,6 +294,56 @@ class PagesHelmDeliveryTest {
             )
         staleEdge.exitCode shouldBe 1
         renderedJson shouldContain "site.example.test"
+    }
+
+    @Test
+    fun `rendered Helm listener mapping with podIP enforces distinct non-loopback peers and edge-peer verify on live connector`(
+        @TempDir tempDir: Path,
+    ) {
+        val renderPath = requireRenderPath()
+        val distDir = requirePrepareMixedDist()
+        val caddyDir = requireCaddyDir()
+        val docs = parseYamlDocuments(renderPath)
+        val configMap =
+            docs.single {
+                it["kind"] == "ConfigMap" &&
+                    (it["metadata"] as? Map<*, *>)?.get("name") == "dp-datapipelines-pages-ingress"
+            }
+        val ingressJson = ((configMap["data"] as Map<*, *>)["pages-ingress.json"] as String).trim()
+        val renderedConfig = PagesIngressCodec.decode(ingressJson.toByteArray(Charsets.UTF_8))
+
+        val deployment =
+            docs.single {
+                it["kind"] == "Deployment" &&
+                    (it["metadata"] as? Map<*, *>)?.get("name") == "dp-datapipelines"
+            }
+        val podSpec = ((deployment["spec"] as Map<*, *>)["template"] as Map<*, *>)["spec"] as Map<*, *>
+
+        @Suppress("UNCHECKED_CAST")
+        val containers = podSpec["containers"] as List<Map<String, Any?>>
+        val app = containers.single { it["name"] == "datapipelines" }
+
+        @Suppress("UNCHECKED_CAST")
+        val envs = (app["env"] as List<Map<String, Any?>>).associateBy { it["name"] as String }
+        val listenersEnv = envs.getValue("DATAPIPELINES_PAGES_INGRESS_LISTENERS")["value"] as String
+
+        PagesHelmLiveConnectorSupport.verifyLiveConnectorAndEdgeReopen(
+            tempDir = tempDir,
+            distDir = distDir,
+            caddyDir = caddyDir,
+            rendered = PagesHelmLiveConnectorSupport.RenderedMixedInputs(ingressJson, listenersEnv, renderedConfig),
+        ) { dist, parent, args ->
+            val res = runPrepareMixed(dist, parent, *args)
+            res.exitCode to res.combinedOutput
+        }
+    }
+
+    private fun requireCaddyDir(): Path {
+        val raw = System.getProperty("dp.pages.caddyDir")?.takeIf { it.isNotBlank() }
+        require(raw != null) { "dp.pages.caddyDir system property must be supplied" }
+        val path = Path.of(raw)
+        require(Files.isDirectory(path)) { "Caddy fixture directory missing: $path" }
+        return path
     }
 
     private fun requireRenderPath(): Path {

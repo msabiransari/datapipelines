@@ -1,5 +1,6 @@
 package co.datapipelines.browser
 
+import co.datapipelines.DatapipelinesApplication
 import co.datapipelines.web.ui.PagesHtmxRuntime
 import co.datapipelines.web.ui.pages.PagesMixedHandlers
 import com.microsoft.playwright.Browser
@@ -7,181 +8,230 @@ import com.microsoft.playwright.BrowserContext
 import com.microsoft.playwright.BrowserType
 import com.microsoft.playwright.Playwright
 import com.microsoft.playwright.Route
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpsConfigurator
-import com.sun.net.httpserver.HttpsServer
+import com.microsoft.playwright.options.RequestOptions
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import java.io.ByteArrayOutputStream
-import java.net.InetSocketAddress
-import java.nio.file.Files
-import java.nio.file.Path
-import java.security.KeyStore
-import java.security.MessageDigest
-import java.util.HexFormat
-import java.util.UUID
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
+import org.springframework.test.annotation.DirtiesContext
+import org.springframework.test.context.ContextConfiguration
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
 
 /**
- * Browser verification over real deployed HTTPS for DP Pages customer and isolated live-preview delivery
+ * Browser verification through the private Host-allowlisting Caddy TLS edge (`deploy/pages/caddy/`)
+ * to the real booted `DatapipelinesApplication` connector on customer and live-preview HTTPS origins
  * (#1353 A2, B 513, I 75-81).
  *
- * Uses separate fresh browser contexts for the customer origin (`https://site.localhost:<port>`) and the
- * authorized live-preview origin (`https://preview.localhost:<port>` after `POST /preview/exchange`),
- * asserting:
- * - Zero `[autofocus]` on first document load and single `meta[name="htmx-config"]` before sole runtime `<script>`.
- * - All six htmx configuration settings match I 75-81 verbatim.
- * - Served runtime bytes and SHA-256 digest match P1's Web asset provider (`PagesHtmxRuntime`).
- * - Pager navigation to both ends sets sole `[autofocus]` + `tabindex="-1"` on the result heading and moves
- *   `document.activeElement` to it, including when the triggering link disappears at either end.
- * - Zero localStorage/sessionStorage entries, zero console errors, zero CSP violations, zero injected `<style>` elements.
- * - B 513: External stylesheet loads on each host's own origin (`200`, `text/css`, exact packaged digest) and applies
- *   the themed computed property; blocking that stylesheet causes the computed-style check to fail.
+ * Uses separate fresh Playwright HTTPS contexts for `https://site.localhost:<httpsPort>` and
+ * `https://preview.localhost:<httpsPort>` (after real `LivePreviewCommand.mint` + `POST /preview/exchange`),
+ * with zero test-synthesized HTML, CSS, headers, or cookies.
  */
+@SpringBootTest(
+    classes = [DatapipelinesApplication::class],
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+)
+@ContextConfiguration(initializers = [BrowserPreviewAuthInitializer::class])
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PagesDeliveryBrowserTest {
+    @LocalServerPort
+    private var appPort: Int = 0
+
+    @Autowired
+    private lateinit var applicationContext: ApplicationContext
+
     private lateinit var playwright: Playwright
     private lateinit var browser: Browser
-    private lateinit var server: HttpsServer
-    private var httpsPort: Int = 0
+    private lateinit var seededPage: SeededBrowserPage
     private lateinit var runtimeBytes: ByteArray
     private lateinit var runtimeSha: String
     private lateinit var sheetBytes: ByteArray
     private lateinit var sheetSha: String
-
-    private val pageId: UUID = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
-    private val bodyHash: String = "b".repeat(64)
-    private val previewScope: String get() = "/preview/$pageId/$bodyHash"
-    private val expectedCookie = "pv-browser-cookie-1353"
-    private val validHandoff = "pv-browser-handoff-1353"
+    private lateinit var expectedLogoSha: String
 
     @BeforeAll
-    fun startHttpsAndBrowser() {
-        val loader = PagesHtmxRuntime::class.java.classLoader
+    fun startEdgeBrowserAndSeed() {
         runtimeBytes =
-            requireNotNull(loader.getResourceAsStream(PagesHtmxRuntime.RESOURCE)?.use { it.readBytes() }) {
+            requireNotNull(PagesHtmxRuntime::class.java.classLoader.getResourceAsStream(PagesHtmxRuntime.RESOURCE)) {
                 "Missing packaged htmx runtime"
-            }
-        runtimeSha = sha256Hex(runtimeBytes)
-        sheetBytes = PACKAGED_CSS.toByteArray(Charsets.UTF_8)
-        sheetSha = sha256Hex(sheetBytes)
+            }.use { it.readBytes() }
+        runtimeSha = PagesDeliveryBrowserFixture.sha256Hex(runtimeBytes)
 
-        val sslContext = buildSelfSignedSslContext()
-        server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.httpsConfigurator = HttpsConfigurator(sslContext)
-        server.executor = Executors.newCachedThreadPool()
-        server.createContext("/") { ex -> handleHttpsRequest(ex) }
-        server.start()
-        httpsPort = server.address.port
+        sheetBytes =
+            requireNotNull(javaClass.getResourceAsStream(THEME_SHEET_RESOURCE)) {
+                "Missing packaged theme sheet $THEME_SHEET_RESOURCE"
+            }.use { it.readBytes() }
+        sheetSha = PagesDeliveryBrowserFixture.sha256Hex(sheetBytes)
+
+        val bundledLogoClass = Class.forName("co.datapipelines.components.BundledLogo")
+        val bundledLogoObj = bundledLogoClass.getField("INSTANCE").get(null)
+        val verifiedPng = bundledLogoClass.getMethod("getPng").invoke(bundledLogoObj)
+        expectedLogoSha = verifiedPng.javaClass.getMethod("getSha256Hex").invoke(verifiedPng) as String
+
+        fixture.reloadCaddyForAppPort(appPort)
 
         playwright = Playwright.create()
-        browser =
-            playwright.chromium().launch(
-                BrowserType.LaunchOptions().setHeadless(true),
-            )
+        browser = playwright.chromium().launch(BrowserType.LaunchOptions().setHeadless(true))
+        newHttpsContext().use { setupCtx ->
+            seededPage = fixture.seedPageableDirectoryFixture(applicationContext, setupCtx.request())
+        }
     }
 
     @AfterAll
-    fun stopHttpsAndBrowser() {
+    fun tearDown() {
         if (::browser.isInitialized) browser.close()
         if (::playwright.isInitialized) playwright.close()
-        if (::server.isInitialized) server.stop(0)
+        fixture.close()
     }
 
     @Test
-    fun `customer HTTPS host verifies htmx config head order, runtime, pager focus, hygiene, and B513 CSS`() {
-        val origin = "https://site.localhost:$httpsPort"
+    fun `customer HTTPS host through Caddy edge verifies delivered htmx config, runtime, logo, pager focus, hygiene, and B513 CSS`() {
         verifyHostDelivery(
-            origin = origin,
+            origin = fixture.customerOrigin,
             entryPath = "/directory",
             expectedCssPath = "/_pages/css/$sheetSha.css",
             expectedRuntimePath = "/_pages/runtime/$runtimeSha.js",
-            requiresExchange = false,
+            expectedLogoPath = "/_pages/logo/$expectedLogoSha.png",
+            isPreview = false,
         )
     }
 
     @Test
-    fun `preview HTTPS host after exchange verifies htmx config, runtime, pager focus, hygiene, and B513 CSS`() {
-        val origin = "https://preview.localhost:$httpsPort"
+    fun `preview HTTPS host through Caddy edge after real exchange verifies delivered htmx config, runtime, logo, pager, and B513 CSS`() {
+        val scope = seededPage.previewScope
         verifyHostDelivery(
-            origin = origin,
-            entryPath = previewScope,
-            expectedCssPath = "$previewScope/assets/$sheetSha.css",
-            expectedRuntimePath = "$previewScope/assets/$runtimeSha.js",
-            requiresExchange = true,
+            origin = fixture.previewOrigin,
+            entryPath = scope,
+            expectedCssPath = "$scope/assets/$sheetSha.css",
+            expectedRuntimePath = "$scope/assets/$runtimeSha.js",
+            expectedLogoPath = "$scope/assets/$expectedLogoSha.png",
+            isPreview = true,
         )
     }
 
+    @Suppress("LongParameterList")
     private fun verifyHostDelivery(
         origin: String,
         entryPath: String,
         expectedCssPath: String,
         expectedRuntimePath: String,
-        requiresExchange: Boolean,
+        expectedLogoPath: String,
+        isPreview: Boolean,
     ) {
         newHttpsContext().use { ctx ->
             val page = ctx.newPage()
             val consoleErrors = CopyOnWriteArrayList<String>()
             val seenCss = CopyOnWriteArrayList<Pair<String, ByteArray>>()
             val seenJs = CopyOnWriteArrayList<Pair<String, ByteArray>>()
-            attachDeliveryListeners(page, expectedCssPath, expectedRuntimePath, consoleErrors, seenCss, seenJs)
-            if (requiresExchange) performPreviewExchange(ctx, origin) shouldBe 200
+            val seenLogo = CopyOnWriteArrayList<Pair<String, String>>()
+            attachDeliveryListeners(page, expectedCssPath, expectedRuntimePath, expectedLogoPath, consoleErrors, seenCss, seenJs, seenLogo)
+
+            val mintedSecrets =
+                if (isPreview) {
+                    performRealPreviewExchange(ctx, origin)
+                } else {
+                    emptyList()
+                }
             installCspCollector(page)
-            page.navigate("$origin$entryPath")
+
+            val response = checkNotNull(page.navigate("$origin$entryPath"))
+            response.status() shouldBe 200
+            assertDeliveredDocumentHeaders(response.headers(), isPreview)
             page.waitForLoadState()
+
             assertHeadOrderAndRuntime(page, origin, expectedRuntimePath, seenJs)
+            assertLogoLoaded(seenLogo, origin, expectedLogoPath)
             assertCssPositiveControl(page, origin, expectedCssPath, seenCss)
-            assertPagerBothEnds(page)
+            assertPagerBothEnds(page, mintedSecrets)
             assertZeroConsoleAndCspErrors(page, consoleErrors)
         }
-        assertBlockedStylesheetNegativeControl(origin, entryPath, expectedCssPath, requiresExchange)
+        assertBlockedStylesheetNegativeControl(origin, entryPath, expectedCssPath, isPreview)
     }
 
+    @Suppress("LongParameterList")
     private fun attachDeliveryListeners(
         page: com.microsoft.playwright.Page,
         expectedCssPath: String,
         expectedRuntimePath: String,
+        expectedLogoPath: String,
         consoleErrors: MutableList<String>,
         seenCss: MutableList<Pair<String, ByteArray>>,
         seenJs: MutableList<Pair<String, ByteArray>>,
+        seenLogo: MutableList<Pair<String, String>>,
     ) {
         page.onConsoleMessage { msg ->
             if (msg.type() == "error") consoleErrors += msg.text()
         }
         page.onResponse { resp ->
-            if (resp.url().endsWith(expectedCssPath) && resp.status() == 200) {
+            val url = resp.url()
+            if (url.endsWith(expectedCssPath) && resp.status() == 200) {
                 resp.headers()["content-type"].orEmpty() shouldContain "text/css"
-                seenCss += resp.url() to resp.body()
+                seenCss += url to resp.body()
             }
-            if (resp.url().endsWith(expectedRuntimePath) && resp.status() == 200) {
-                seenJs += resp.url() to resp.body()
+            if (url.endsWith(expectedRuntimePath) && resp.status() == 200) {
+                seenJs += url to resp.body()
+            }
+            if (url.endsWith(expectedLogoPath) && resp.status() == 200) {
+                seenLogo += url to resp.headers()["content-type"].orEmpty()
             }
         }
     }
 
-    private fun performPreviewExchange(
+    private fun performRealPreviewExchange(
         ctx: BrowserContext,
         origin: String,
-    ): Int =
-        ctx
-            .request()
-            .post(
+    ): List<String> {
+        val handoff = fixture.mintPreviewHandoff(applicationContext, seededPage.pageId, seededPage.bodyHash)
+        val exchangeResp =
+            ctx.request().post(
                 "$origin/preview/exchange",
-                com.microsoft.playwright.options.RequestOptions
+                RequestOptions
                     .create()
+                    .setMaxRedirects(0)
                     .setHeader("Content-Type", "application/x-www-form-urlencoded")
-                    .setData("handoff=$validHandoff"),
-            ).status()
+                    .setData("handoff=$handoff"),
+            )
+        exchangeResp.status() shouldBe 303
+        exchangeResp.headers()["location"] shouldBe seededPage.previewScope
+        val setCookie = requireNotNull(exchangeResp.headers()["set-cookie"]) { "Missing Set-Cookie on preview exchange" }
+        setCookie shouldContain "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}="
+        setCookie shouldContain "Path=/preview"
+        setCookie shouldContain "HttpOnly"
+        setCookie shouldContain "Secure"
+        setCookie shouldContain "SameSite=None"
+        setCookie shouldContain "Partitioned"
+        setCookie shouldNotContain "Domain="
+        val cookieValue = setCookie.substringAfter("${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=").substringBefore(';')
+        return listOf(handoff, cookieValue)
+    }
+
+    private fun assertDeliveredDocumentHeaders(
+        headers: Map<String, String>,
+        isPreview: Boolean,
+    ) {
+        val csp = headers["content-security-policy"].orEmpty()
+        headers["x-content-type-options"] shouldBe "nosniff"
+        if (isPreview) {
+            headers["cache-control"] shouldBe "private, no-store"
+            headers["x-robots-tag"] shouldBe "noindex, nofollow"
+            headers["referrer-policy"] shouldBe "no-referrer"
+            csp shouldContain "frame-ancestors ${fixture.platformOrigin}"
+            csp shouldContain "default-src 'none'"
+        } else {
+            headers["x-frame-options"] shouldBe "DENY"
+            csp shouldBe PagesMixedHandlers.CUSTOMER_CSP
+        }
+    }
 
     private fun installCspCollector(page: com.microsoft.playwright.Page) {
         page.addInitScript(
@@ -226,8 +276,18 @@ class PagesDeliveryBrowserTest {
 
         seenJs.size shouldBe 1
         seenJs.single().first shouldBe "$origin$expectedRuntimePath"
-        sha256Hex(seenJs.single().second) shouldBe runtimeSha
+        PagesDeliveryBrowserFixture.sha256Hex(seenJs.single().second) shouldBe runtimeSha
         seenJs.single().second.contentEquals(runtimeBytes) shouldBe true
+    }
+
+    private fun assertLogoLoaded(
+        seenLogo: List<Pair<String, String>>,
+        origin: String,
+        expectedLogoPath: String,
+    ) {
+        seenLogo.size shouldBe 1
+        seenLogo.single().first shouldBe "$origin$expectedLogoPath"
+        seenLogo.single().second shouldContain "image/png"
     }
 
     private fun assertCssPositiveControl(
@@ -238,26 +298,90 @@ class PagesDeliveryBrowserTest {
     ) {
         seenCss.size shouldBe 1
         seenCss.single().first shouldBe "$origin$expectedCssPath"
-        sha256Hex(seenCss.single().second) shouldBe sheetSha
-        val computedColor =
-            page.evaluate("() => getComputedStyle(document.querySelector('.dp-page-shell')).backgroundColor") as String
-        computedColor shouldBe EXPECTED_BG_RGB
+        PagesDeliveryBrowserFixture.sha256Hex(seenCss.single().second) shouldBe sheetSha
+        val accent =
+            page.evaluate("() => getComputedStyle(document.documentElement).getPropertyValue('--dp-accent').trim()") as String
+        accent shouldBe EXPECTED_ACCENT_HEX
+        val pageMaxInline =
+            page.evaluate("() => getComputedStyle(document.querySelector('.dp-page')).maxInlineSize") as String
+        pageMaxInline shouldBe EXPECTED_PAGE_MAX_INLINE
     }
 
-    private fun assertPagerBothEnds(page: com.microsoft.playwright.Page) {
-        page.click("a[data-pager='next']")
-        page.waitForFunction(
-            "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
-                "document.activeElement.getAttribute('data-page') === '2'",
-        )
-        assertSwapFocusAndHygiene(page, "2")
+    private fun assertPagerBothEnds(
+        page: com.microsoft.playwright.Page,
+        mintedSecrets: List<String>,
+    ) {
+        page.locator("#dp-c-staff").textContent() shouldContain "marker-1353-row-1"
+        page.locator("#dp-c-staff-next").count() shouldBe 1
+        page.locator("#dp-c-staff-prev").count() shouldBe 0
 
-        page.click("a[data-pager='prev']")
+        page.click("#dp-c-staff-next")
         page.waitForFunction(
-            "() => document.activeElement && document.activeElement.id === 'results-heading' && " +
-                "document.activeElement.getAttribute('data-page') === '1'",
+            "() => document.activeElement && document.activeElement.id === 'dp-c-staff-h' && " +
+                "document.querySelector('#dp-c-staff-next') === null && " +
+                "document.querySelector('#dp-c-staff-prev') !== null",
         )
-        assertSwapFocusAndHygiene(page, "1")
+        page.locator("#dp-c-staff").textContent() shouldContain "marker-1353-row-2"
+        assertSwapFocusAndHygiene(page, "Page 2", mintedSecrets)
+
+        page.click("#dp-c-staff-prev")
+        page.waitForFunction(
+            "() => document.activeElement && document.activeElement.id === 'dp-c-staff-h' && " +
+                "document.querySelector('#dp-c-staff-prev') === null && " +
+                "document.querySelector('#dp-c-staff-next') !== null",
+        )
+        page.locator("#dp-c-staff").textContent() shouldContain "marker-1353-row-1"
+        assertSwapFocusAndHygiene(page, "Page 1", mintedSecrets)
+    }
+
+    private fun assertSwapFocusAndHygiene(
+        page: com.microsoft.playwright.Page,
+        expectedHeading: String,
+        mintedSecrets: List<String>,
+    ) {
+        page.locator("[autofocus]").count() shouldBe 1
+        val info =
+            page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    const readStorage = (s) => {
+                        const out = {};
+                        for (let i = 0; i < s.length; i++) {
+                            const k = s.key(i);
+                            out[k] = s.getItem(k);
+                        }
+                        return out;
+                    };
+                    return {
+                        id: el ? el.id : null,
+                        tag: el ? el.tagName : null,
+                        cls: el ? el.className : null,
+                        tabIndex: el ? el.getAttribute('tabindex') : null,
+                        text: el ? el.textContent.trim() : null,
+                        autofocus: el ? el.hasAttribute('autofocus') : false,
+                        styles: document.querySelectorAll('style').length,
+                        ls: readStorage(window.localStorage),
+                        ss: readStorage(window.sessionStorage)
+                    };
+                }""",
+            ) as Map<*, *>
+        info["id"] shouldBe "dp-c-staff-h"
+        info["tag"] shouldBe "H2"
+        info["cls"] shouldBe "dp-result-heading"
+        info["tabIndex"] shouldBe "-1"
+        info["text"] shouldBe expectedHeading
+        info["autofocus"] shouldBe true
+        (info["styles"] as Number).toInt() shouldBe 0
+
+        val ls = info["ls"] as Map<*, *>
+        val ss = info["ss"] as Map<*, *>
+        ls.size shouldBe 0
+        ss.containsKey("htmx-history-cache") shouldBe false
+        val storageText = (ls.entries + ss.entries).joinToString("\n") { "${it.key}=${it.value}" }
+        storageText.contains("marker-1353-row-") shouldBe false
+        for (secret in mintedSecrets) {
+            storageText.contains(secret) shouldBe false
+        }
     }
 
     private fun assertZeroConsoleAndCspErrors(
@@ -274,300 +398,61 @@ class PagesDeliveryBrowserTest {
         origin: String,
         entryPath: String,
         expectedCssPath: String,
-        requiresExchange: Boolean,
+        isPreview: Boolean,
     ) {
         newHttpsContext().use { blockedCtx ->
             val page = blockedCtx.newPage()
-            if (requiresExchange) performPreviewExchange(blockedCtx, origin)
+            if (isPreview) performRealPreviewExchange(blockedCtx, origin)
             blockedCtx.route("**$expectedCssPath") { route: Route -> route.abort() }
             page.navigate("$origin$entryPath")
             page.waitForLoadState()
-            val unstyledBg =
-                page.evaluate("() => getComputedStyle(document.querySelector('.dp-page-shell')).backgroundColor") as String
-            (unstyledBg == EXPECTED_BG_RGB) shouldBe false
+            val accent =
+                page.evaluate("() => getComputedStyle(document.documentElement).getPropertyValue('--dp-accent').trim()") as String
+            (accent == EXPECTED_ACCENT_HEX) shouldBe false
+            val maxInline =
+                page.evaluate("() => getComputedStyle(document.querySelector('.dp-page')).maxInlineSize") as String
+            (maxInline == EXPECTED_PAGE_MAX_INLINE) shouldBe false
         }
     }
 
-    private fun assertSwapFocusAndHygiene(
-        page: com.microsoft.playwright.Page,
-        expectedPage: String,
-    ) {
-        page.locator("[autofocus]").count() shouldBe 1
-        val focusInfo =
-            page.evaluate(
-                """() => {
-                    const el = document.activeElement;
-                    const readStorage = (s) => {
-                        const out = {};
-                        for (let i = 0; i < s.length; i++) {
-                            const k = s.key(i);
-                            out[k] = s.getItem(k);
-                        }
-                        return out;
-                    };
-                    return {
-                        id: el ? el.id : null,
-                        tabIndex: el ? el.getAttribute('tabindex') : null,
-                        page: el ? el.getAttribute('data-page') : null,
-                        autofocus: el ? el.hasAttribute('autofocus') : false,
-                        styles: document.querySelectorAll('style').length,
-                        ls: readStorage(window.localStorage),
-                        ss: readStorage(window.sessionStorage)
-                    };
-                }""",
-            ) as Map<*, *>
-        focusInfo["id"] shouldBe "results-heading"
-        focusInfo["tabIndex"] shouldBe "-1"
-        focusInfo["page"] shouldBe expectedPage
-        focusInfo["autofocus"] shouldBe true
-        (focusInfo["styles"] as Number).toInt() shouldBe 0
-        val ls = focusInfo["ls"] as Map<*, *>
-        val ss = focusInfo["ss"] as Map<*, *>
-        ls.size shouldBe 0
-        ss.containsKey("htmx-history-cache") shouldBe false
-        val allStorageText =
-            (ls.entries + ss.entries).joinToString("\n") { "${it.key}=${it.value}" }
-        allStorageText.contains("browser-1353-page-") shouldBe false
-        allStorageText.contains(validHandoff) shouldBe false
-        allStorageText.contains(expectedCookie) shouldBe false
-    }
-
-    private fun newHttpsContext(): BrowserContext =
-        browser.newContext(
-            Browser.NewContextOptions().setIgnoreHTTPSErrors(true),
-        )
-
-    @Suppress("ReturnCount")
-    private fun handleHttpsRequest(exchange: HttpExchange) {
-        val host =
-            exchange.requestHeaders
-                .getFirst("Host")
-                .orEmpty()
-                .substringBefore(':')
-                .lowercase()
-        val path = exchange.requestURI.rawPath.orEmpty()
-        val query = exchange.requestURI.rawQuery.orEmpty()
-        val isPreview = host == "preview.localhost"
-        val csp = cspForHost(isPreview)
-        if (isPreview && path == "/preview/exchange" && exchange.requestMethod == "POST") {
-            handlePreviewExchange(exchange, csp)
-            return
-        }
-        if (isPreview && !hasValidPreviewCookie(exchange)) {
-            respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview = true)
-            return
-        }
-        serveAuthorizedPath(exchange, path, query, csp, isPreview)
-    }
-
-    private fun cspForHost(isPreview: Boolean): String =
-        if (isPreview) {
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-                "frame-ancestors https://platform.localhost:$httpsPort; base-uri 'self'; " +
-                "form-action 'self'; object-src 'none'"
-        } else {
-            PagesMixedHandlers.CUSTOMER_CSP
-        }
-
-    private fun hasValidPreviewCookie(exchange: HttpExchange): Boolean =
-        exchange.requestHeaders
-            .getFirst("Cookie")
-            .orEmpty()
-            .contains("${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie")
-
-    private fun handlePreviewExchange(
-        exchange: HttpExchange,
-        csp: String,
-    ) {
-        val body = exchange.requestBody.readAllBytes().toString(Charsets.UTF_8)
-        if (body != "handoff=$validHandoff") {
-            respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview = true)
-            return
-        }
-        val cookieAttrs = "Path=/preview; Max-Age=300; HttpOnly; Secure; SameSite=None; Partitioned"
-        exchange.responseHeaders.add("Set-Cookie", "${PagesMixedHandlers.PREVIEW_COOKIE_NAME}=$expectedCookie; $cookieAttrs")
-        exchange.responseHeaders.add("Location", previewScope)
-        respond(exchange, 303, "text/plain; charset=utf-8", ByteArray(0), csp, isPreview = true)
-    }
-
-    private fun serveAuthorizedPath(
-        exchange: HttpExchange,
-        path: String,
-        query: String,
-        csp: String,
-        isPreview: Boolean,
-    ) {
-        val cssUrl = if (isPreview) "$previewScope/assets/$sheetSha.css" else "/_pages/css/$sheetSha.css"
-        val jsUrl = if (isPreview) "$previewScope/assets/$runtimeSha.js" else "/_pages/runtime/$runtimeSha.js"
-        val fragBase = if (isPreview) "$previewScope/fragment/results/fp1" else "/_pages/fragment/$pageId/1/results/fp1"
-        when {
-            path == jsUrl -> {
-                respond(exchange, 200, "application/javascript; charset=utf-8", runtimeBytes, csp, isPreview)
-            }
-
-            path == cssUrl -> {
-                respond(exchange, 200, "text/css; charset=utf-8", sheetBytes, csp, isPreview)
-            }
-
-            path == "/directory" || path == previewScope -> {
-                val html = renderFullDocument(cssUrl, jsUrl, fragBase)
-                respond(exchange, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), csp, isPreview)
-            }
-
-            path.contains("/fragment/") -> {
-                val pageNum = if (query.contains("p=2")) 2 else 1
-                val frag = renderPagerFragment(pageNum, fragBase, isSwap = true)
-                respond(exchange, 200, "text/html; charset=utf-8", frag.toByteArray(Charsets.UTF_8), csp, isPreview)
-            }
-
-            else -> {
-                respond(exchange, 404, "text/plain; charset=utf-8", "not found".toByteArray(), csp, isPreview)
-            }
-        }
-    }
-
-    private fun respond(
-        exchange: HttpExchange,
-        status: Int,
-        contentType: String,
-        body: ByteArray,
-        csp: String,
-        isPreview: Boolean,
-    ) {
-        exchange.responseHeaders.set("Content-Type", contentType)
-        exchange.responseHeaders.set("Content-Security-Policy", csp)
-        exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
-        exchange.responseHeaders.set("Referrer-Policy", if (isPreview) "no-referrer" else "strict-origin-when-cross-origin")
-        exchange.responseHeaders.set("Cache-Control", if (isPreview) "private, no-store" else "no-store")
-        if (isPreview) {
-            exchange.responseHeaders.set("X-Robots-Tag", "noindex, nofollow")
-        } else {
-            exchange.responseHeaders.set("X-Frame-Options", "DENY")
-        }
-        exchange.sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
-        if (body.isNotEmpty()) {
-            exchange.responseBody.use { it.write(body) }
-        } else {
-            exchange.responseBody.close()
-        }
-    }
-
-    private fun renderFullDocument(
-        cssUrl: String,
-        jsUrl: String,
-        fragBase: String,
-    ): String {
-        val htmxConfigJson =
-            """{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,""" +
-                """"historyEnabled":false,"historyCacheSize":0,"attributesToSettle":["class","width","height"]}"""
-        return """<!DOCTYPE html>
-<html lang="en-US" dir="ltr">
-<head>
-  <meta charset="utf-8">
-  <title>Directory</title>
-  <link rel="stylesheet" href="$cssUrl">
-  <meta name="htmx-config" content='$htmxConfigJson'>
-  <script src="$jsUrl" defer></script>
-</head>
-<body class="dp-page-shell">
-  <main>
-    ${renderPagerFragment(1, fragBase, isSwap = false)}
-  </main>
-</body>
-</html>"""
-    }
-
-    private fun renderPagerFragment(
-        pageNum: Int,
-        fragBase: String,
-        isSwap: Boolean,
-    ): String {
-        val autofocusAttr = if (isSwap) " autofocus" else ""
-        val navLink =
-            if (pageNum == 1) {
-                val target = "$fragBase?p=2"
-                """<a data-pager="next" href="$target" hx-get="$target" hx-target="#results-region" hx-swap="outerHTML">Next</a>"""
-            } else {
-                val target = "$fragBase?p=1"
-                """<a data-pager="prev" href="$target" hx-get="$target" hx-target="#results-region" hx-swap="outerHTML">Previous</a>"""
-            }
-        return """<section id="results-region">
-  <h2 id="results-heading" tabindex="-1" data-page="$pageNum"$autofocusAttr>Results Page $pageNum</h2>
-  <p>Marker browser-1353-page-$pageNum</p>
-  <nav>$navLink</nav>
-</section>"""
-    }
-
-    private fun buildSelfSignedSslContext(): SSLContext {
-        val dir = Files.createTempDirectory("dp-pages-tls-1353-")
-        val key = dir.resolve("server.key")
-        val cert = dir.resolve("server.crt")
-        val p12 = dir.resolve("server.p12")
-        val pass = "changeit".toCharArray()
-        try {
-            awaitOpenSsl(
-                ProcessBuilder(
-                    "openssl",
-                    "req",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-keyout",
-                    key.toString(),
-                    "-out",
-                    cert.toString(),
-                    "-days",
-                    "2",
-                    "-subj",
-                    "/CN=localhost",
-                    "-addext",
-                    "subjectAltName=DNS:site.localhost,DNS:preview.localhost,DNS:platform.localhost,IP:127.0.0.1",
-                ).redirectErrorStream(true)
-                    .start(),
-            )
-            awaitOpenSsl(
-                ProcessBuilder(
-                    "openssl",
-                    "pkcs12",
-                    "-export",
-                    "-in",
-                    cert.toString(),
-                    "-inkey",
-                    key.toString(),
-                    "-out",
-                    p12.toString(),
-                    "-passout",
-                    "pass:${String(pass)}",
-                ).redirectErrorStream(true)
-                    .start(),
-            )
-            val ks = KeyStore.getInstance("PKCS12")
-            Files.newInputStream(p12).use { ks.load(it, pass) }
-            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            kmf.init(ks, pass)
-            return SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
-        } finally {
-            Files.deleteIfExists(p12)
-            Files.deleteIfExists(cert)
-            Files.deleteIfExists(key)
-            Files.deleteIfExists(dir)
-        }
-    }
-
-    private fun awaitOpenSsl(proc: Process) {
-        val out = ByteArrayOutputStream()
-        proc.inputStream.copyTo(out)
-        val done = proc.waitFor(30, TimeUnit.SECONDS)
-        if (!done || proc.exitValue() != 0) {
-            error("openssl failed: ${out.toString(Charsets.UTF_8)}")
-        }
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun newHttpsContext(): BrowserContext = browser.newContext(Browser.NewContextOptions().setIgnoreHTTPSErrors(true))
 
     companion object {
-        private const val PACKAGED_CSS = ".dp-page-shell { background-color: rgb(18, 52, 86); color: rgb(240, 244, 248); }\n"
-        private const val EXPECTED_BG_RGB = "rgb(18, 52, 86)"
+        private const val THEME_SHEET_RESOURCE = "/co/datapipelines/styles/pages/v1/theme-light-neutral.css"
+        private const val EXPECTED_ACCENT_HEX = "#3d4752"
+        private const val EXPECTED_PAGE_MAX_INLINE = "1152px"
+
+        private val fixture = PagesDeliveryBrowserFixture()
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun registerProperties(registry: DynamicPropertyRegistry) {
+            registry.add("spring.datasource.url") { fixture.postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { fixture.postgres.username }
+            registry.add("spring.datasource.password") { fixture.postgres.password }
+            registry.add("datapipelines.redis.host") { fixture.redis.host }
+            registry.add("datapipelines.redis.port") { fixture.redis.getMappedPort(6379) }
+            registry.add("datapipelines.redis.password") { "" }
+            registry.add("datapipelines.jwt.secret") { PagesDeliveryBrowserFixture.JWT_SECRET }
+            registry.add("datapipelines.db.encryption-key") { PagesDeliveryBrowserFixture.DB_ENCRYPTION_KEY }
+            registry.add("datapipelines.auth.local.enabled") { "true" }
+            registry.add("datapipelines.auth.base-url") { fixture.platformOrigin }
+            registry.add("datapipelines.org.currency.code") { "USD" }
+            registry.add("datapipelines.pages.preview-origin") { fixture.previewOrigin }
+            registry.add("datapipelines.pages.ingress-listeners") {
+                "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|${fixture.edgeIp}/32"
+            }
+            registry.add("DP_PAGES_ADMISSION_MODE") { "enrolled" }
+            registry.add("DP_PAGES_FLEET_CAPABILITIES_FILE") { fixture.fleetFile.toAbsolutePath().toString() }
+            registry.add("DP_PAGES_FLEET_CAPABILITIES_SHA256") { fixture.fleetSha }
+            registry.add("datapipelines.pages.installation-id") { PagesDeliveryBrowserFixture.INSTALLATION_ID.toString() }
+            registry.add("datapipelines.pages.witness-target") {
+                """{"kind":"directory","path":"${fixture.witnessDir.toAbsolutePath()}"}"""
+            }
+            registry.add("datapipelines.pages.enrollment-file") { fixture.enrollmentFile.toAbsolutePath().toString() }
+            registry.add("DP_PAGES_INGRESS_FILE") { fixture.ingressFile.toAbsolutePath().toString() }
+            registry.add("DP_PAGES_HANDOFF_PASSWORD_FILE") { fixture.handoffPwFile.toAbsolutePath().toString() }
+            registry.add("DP_PAGES_PREVIEW_RECOVERY_FILE") { fixture.recoveryFile.toAbsolutePath().toString() }
+        }
     }
 }
