@@ -1,6 +1,7 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.application.SharedPostgres
+import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.datasources.AuthorityLossReason
 import co.datapipelines.datasources.CertifiedLeaseOutcome
 import co.datapipelines.datasources.Datasource
@@ -12,18 +13,65 @@ import co.datapipelines.datasources.ExpectedDatasourceIncarnation
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.DataKey
 import co.datapipelines.datasources.crypto.KeyProvider
+import co.datapipelines.events.EventEmitter
+import co.datapipelines.executor.CancellationFlags
+import co.datapipelines.executor.CancellationRegistry
+import co.datapipelines.executor.ExecutionProgress
+import co.datapipelines.executor.ExecutionSlots
+import co.datapipelines.executor.ExecutorConfig
+import co.datapipelines.executor.ExecutorDispatcher
+import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.UnrecordedPipelineRunner
+import co.datapipelines.executor.WritebackRunner
+import co.datapipelines.pages.CallerKind
+import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.DescribeOutcome
+import co.datapipelines.pages.DescribeRejection
+import co.datapipelines.pages.DescribeRequest
+import co.datapipelines.pages.DesignAddress
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignLimits
+import co.datapipelines.pages.DesignPin
+import co.datapipelines.pages.ExpectedDesign
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesCapabilities
+import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PagesValue
+import co.datapipelines.pages.ReadPurpose
+import co.datapipelines.pages.RefusingProtectedSelectionPort
+import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.NewPipeline
+import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
+import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.templates.TemplateDraft
+import co.datapipelines.templates.TemplateDryRendererImpl
+import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.WorkspaceTemplateEngines
+import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.typesystem.guard.MetadataWriterGuard
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import io.mockk.mockk
+import kotlin.reflect.jvm.kotlinFunction
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -433,6 +481,469 @@ class PagesSourceEngineIntegrationTest {
         assertTrue(missingPage.sourceCurrent)
         assertFalse(missingPage.eligible)
         assertTrue(missingPage.certificationRequired)
+    }
+
+    @Test
+    fun `real PagesSourceReader, PagesGraphAdmission, PageReleaseService release lifecycle, revoked visibility, and deadline-bounded lookup`() {
+        val dsName = "p6_e2e_pg_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        registry.save(
+            Datasource(
+                name = dsName,
+                displayName = "P6 Reader PG",
+                dialect = Dialect.POSTGRES,
+                jdbcUrl = customerUrl,
+                username = customerUser,
+                secret = customerPassword,
+                isReadonly = true,
+                ownerWorkspaceId = workspaceId,
+                properties = DatasourceProperties(hikari = mapOf("maximumPoolSize" to 2, "connectionTimeout" to 1000)),
+            ),
+            actorId,
+        )
+        grantRepo.grant(dsName, workspaceId, actorId)
+        val dsFacts = datasourceRepo.findVisibleGraphFacts(setOf(dsName), workspaceId).single()
+        ownerJdbc.update(
+            "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
+            dsFacts.incarnationId,
+            dsFacts.generation,
+            "eng-reader-cert",
+        )
+
+        val templateRepo = TemplateRepository(namedJdbc)
+        val pipelineRepo = PipelineRepository(namedJdbc)
+        val engines = WorkspaceTemplateEngines(templateRepo, cacheSize = 32, renderTimeoutMs = 2000L, maxOutputChars = 65536L)
+        val dryRenderer = TemplateDryRendererImpl(engines)
+        val tplId = "p6/eng-staff-${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        templateRepo.create(
+            workspaceId = workspaceId,
+            draft =
+                TemplateDraft(
+                    id = tplId,
+                    displayName = "Staff",
+                    description = "Staff query",
+                    dialect = Dialect.POSTGRES,
+                    body = "SELECT staff_id, display_name, job_title FROM staff ORDER BY staff_id OFFSET :start_row LIMIT :fetch_rows",
+                ),
+            createdBy = actorId,
+            lifecycle = CreateLifecycle.RELEASED,
+            via = WriteSurface.SESSION,
+        )
+        val pipeName = "p6/eng-staff-${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val pipeBodyJson =
+            """
+            {
+              "schema_version": 1,
+              "name": "$pipeName",
+              "display_name": "Staff Paged",
+              "description": "Staff paged query",
+              "settings": {},
+              "parameters": {
+                "start_row": {"type": "INTEGER", "required": true},
+                "fetch_rows": {"type": "INTEGER", "required": true}
+              },
+              "nodes": [
+                {
+                  "id": "q",
+                  "type": "DQL",
+                  "description": "Read staff",
+                  "source": "$dsName",
+                  "template": {"id": "$tplId", "version": 1},
+                  "depends_on": [],
+                  "output": {"target": "caller"}
+                }
+              ]
+            }
+            """.trimIndent()
+        val pipeRec =
+            pipelineRepo.create(
+                workspaceId = workspaceId,
+                pipeline = NewPipeline(UUID.randomUUID(), pipeName, "Staff Paged", "Staff paged", actorId),
+                bodyJson = pipeBodyJson,
+                createdBy = actorId,
+                lifecycle = CreateLifecycle.RELEASED,
+                via = WriteSurface.SESSION,
+            )
+        val reqPipeName = "p6/eng-req-${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val reqPipeBodyJson =
+            """
+            {
+              "schema_version": 1,
+              "name": "$reqPipeName",
+              "display_name": "Staff Req",
+              "description": "Staff paged query with required dept",
+              "settings": {},
+              "parameters": {
+                "start_row": {"type": "INTEGER", "required": true},
+                "fetch_rows": {"type": "INTEGER", "required": true},
+                "dept": {"type": "STRING", "required": true}
+              },
+              "nodes": [
+                {
+                  "id": "q",
+                  "type": "DQL",
+                  "description": "Read staff",
+                  "source": "$dsName",
+                  "template": {"id": "$tplId", "version": 1},
+                  "depends_on": [],
+                  "output": {"target": "caller"}
+                }
+              ]
+            }
+            """.trimIndent()
+        pipelineRepo.create(
+            workspaceId = workspaceId,
+            pipeline = NewPipeline(UUID.randomUUID(), reqPipeName, "Staff Req", "Staff req", actorId),
+            bodyJson = reqPipeBodyJson,
+            createdBy = actorId,
+            lifecycle = CreateLifecycle.RELEASED,
+            via = WriteSurface.SESSION,
+        )
+
+        val resolver = PipelineResolver { _, _, _ -> null }
+        val graphAdmission =
+            PagesGraphAdmission(
+                pipelines = pipelineRepo,
+                templates = templateRepo,
+                datasources = datasourceRepo,
+                dryRenderer = dryRenderer,
+                readOnlyRule = ReadOnlyPipelineRule(resolver, maxCompositionDepth = 5),
+                maxCompositionDepth = 5,
+            )
+        val config = ExecutorConfig(maxParallelNodes = 2, executionTimeoutSeconds = 30)
+        val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 2)
+        val stagingCls = Class.forName("co.datapipelines.staging.Staging")
+        val noopStaging =
+            java.lang.reflect.Proxy.newProxyInstance(stagingCls.classLoader, arrayOf(stagingCls)) { _, m, _ ->
+                when (m.name) {
+                    "close" -> Unit
+                    "toString" -> "NoopStaging"
+                    else -> null
+                }
+            }
+        val stagingFactoryCls = Class.forName("co.datapipelines.staging.StagingFactory")
+        val stagingFactory =
+            java.lang.reflect.Proxy.newProxyInstance(stagingFactoryCls.classLoader, arrayOf(stagingFactoryCls)) { _, m, _ ->
+                if (m.name == "create") noopStaging else null
+            }
+        val slots = ExecutionSlots(maxPerUser = 4, maxPerInstance = 4)
+        val resultStore = mockk<ResultStore>(relaxed = true)
+        val writeback = mockk<WritebackRunner>(relaxed = true)
+        val cancelReg = mockk<CancellationRegistry>(relaxed = true)
+        val cancelFlags = mockk<CancellationFlags>(relaxed = true)
+        val urls = ResultUrlFactory { "/r/$it" }
+        val factoryFn =
+            Class
+                .forName("co.datapipelines.executor.PipelineExecutorKt")
+                .methods
+                .first { it.name == "pipelineExecutor" && !it.name.contains("default") }
+                .kotlinFunction!!
+        lateinit var subRunner: UnrecordedPipelineRunner
+        fun execFor(ws: UUID): PipelineExecutor =
+            factoryFn.callBy(
+                mapOf(
+                    factoryFn.parameters.first { it.name == "templateEngine" } to engines.engineFor(ws),
+                    factoryFn.parameters.first { it.name == "datasourceRegistry" } to registry,
+                    factoryFn.parameters.first { it.name == "stagingFactory" } to stagingFactory,
+                    factoryFn.parameters.first { it.name == "writebackRunner" } to writeback,
+                    factoryFn.parameters.first { it.name == "resultStore" } to resultStore,
+                    factoryFn.parameters.first { it.name == "eventEmitter" } to EventEmitter.NONE,
+                    factoryFn.parameters.first { it.name == "cancellationRegistry" } to cancelReg,
+                    factoryFn.parameters.first { it.name == "cancellationFlags" } to cancelFlags,
+                    factoryFn.parameters.first { it.name == "executionSlots" } to slots,
+                    factoryFn.parameters.first { it.name == "dispatcher" } to dispatcher,
+                    factoryFn.parameters.first { it.name == "config" } to config,
+                    factoryFn.parameters.first { it.name == "resultUrls" } to urls,
+                    factoryFn.parameters.first { it.name == "progress" } to ExecutionProgress.NONE,
+                    factoryFn.parameters.first { it.name == "unrecordedSubPipelineRunner" } to subRunner,
+                ),
+            ) as PipelineExecutor
+        subRunner = UnrecordedPipelineRunner(pipelineRepo, maxCompositionDepth = 5, executorFactory = ::execFor)
+        // Smoke-check factory wiring immediately before running reader/probe:
+        assertNotEquals(null, execFor(workspaceId))
+
+        val admissionsCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val admission =
+            PagesExecutionAdmission { scope ->
+                admissionsCount.incrementAndGet()
+                PagesAdmissionAcquireResult.Admitted(
+                    object : PagesExecutionAdmissionHandle {
+                        override val admissionId: String = "eng-adm-${UUID.randomUUID()}"
+                        override val deadlineNanos: Long = scope.deadlineNanos
+
+                        override fun isCurrent(): Boolean = true
+
+                        override fun close() = Unit
+                    },
+                )
+            }
+        val reader =
+            PagesSourceReader(
+                graphAdmission = graphAdmission,
+                executorFactory = ::execFor,
+                subPipelineRunner = subRunner,
+                admission = admission,
+                datasourceRegistry = registry,
+            )
+        val coordinator = PagesReadCoordinator(reader, admission, graphAdmission = graphAdmission)
+        val pres = PagesPresentations.productionDefault("USD")
+        val approved = mapOf(dsName to dsFacts.incarnationId)
+
+        try {
+            // 1. Describe resolves SQL caller & paging evidence with 0 admissions!
+            val pipeHash = pipelineRepo.findVersionDetail(workspaceId, pipeRec.id, 1)!!.bodyHash
+            val described =
+                reader.describe(
+                    DescribeRequest(
+                        workspaceId.toString(),
+                        ReadPurpose.DESIGN_VALIDATION,
+                        null,
+                        DesignPin("pipeline", pipeName, 1, true, pipeHash),
+                        emptyList(),
+                    ),
+                ) as DescribeOutcome.Described
+            assertEquals(CallerKind.SQL, described.callerKind)
+            assertEquals(setOf("start_row", "fetch_rows"), described.evidence)
+            assertEquals(0, admissionsCount.get())
+
+            // Smoke-check direct reader.read() before release probe:
+            val directSmoke =
+                reader.read(
+                    co.datapipelines.pages.ReadRequest(
+                        workspaceId = workspaceId.toString(),
+                        purpose = ReadPurpose.SITE_READ,
+                        pins = listOf(DesignPin("pipeline", pipeName, 1, true, pipeHash)),
+                        binds = mapOf("start_row" to PagesValue.Integral(0L), "fetch_rows" to PagesValue.Integral(2L)),
+                        projection = mapOf("name" to "display_name", "title" to "job_title"),
+                        order = listOf("staff_id"),
+                        offset = 0L,
+                        rowBound = 2,
+                        sourceByteBudget = 1024L * 1024L,
+                        projectedByteBudget = 1024L * 1024L,
+                        deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                        approvedSources = listOf("$dsName=${dsFacts.incarnationId}"),
+                        cancellation = co.datapipelines.pages.ReadCancellation.NEVER,
+                    ),
+                )
+            assertTrue(directSmoke is co.datapipelines.pages.ReadOutcome.Rows, "Direct read failed: $directSmoke")
+            (directSmoke as co.datapipelines.pages.ReadOutcome.Rows).rows.close()
+
+            // 2. Wire real DesignCommands + PageReleaseService on SharedPostgres!
+            val tx = TransactionTemplate(DataSourceTransactionManager(ds))
+            val writer = DesignWriter(MetadataWriterGuard.NONE, tx, jdbc, DesignFleetFence(jdbc, 4))
+            val capsBytes = requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
+            val compat = DesignCompatibility(PagesCapabilities.verifyBuild(capsBytes))
+            val comp = DesignCompilation(Pages.compiler(), pipelineRepo, reader, DesignLimits(), pres, coordinator)
+            val cmds = DesignCommands(writer, comp, compat, true, RefusingProtectedSelectionPort())
+            val releaseSvc = PageReleaseService(cmds)
+
+            // Save & release shape StaffSummary@1
+            val shapeId = UUID.randomUUID()
+            val shapeAddr = DesignAddress(workspaceId, DesignKind.SHAPE, shapeId)
+            val shapeBody =
+                """
+                {
+                  "name":"StaffSummary",
+                  "fields":[
+                    {"id":"name","label":"Name","type":"STRING","nullable":false},
+                    {"id":"title","label":"Title","type":"STRING","nullable":false}
+                  ],
+                  "projections":{"public":["name","title"],"editor":["name","title"]}
+                }
+                """.trimIndent().toByteArray()
+            val shapeCompiled = cmds.validate(shapeAddr, shapeBody) as CompileResult.Compiled
+            val savedShape = cmds.save(DesignEdit(shapeAddr, actorId, null), shapeBody)
+            val shapeRel =
+                ShapeReleaseService(cmds).release(
+                    workspaceId,
+                    shapeId,
+                    ExpectedDesign(1, shapeCompiled.design.digest, savedShape.revision),
+                    actorId,
+                )
+            assertEquals(1, shapeRel.currentVersion)
+
+            // 2a. Upfront binding-2 missing required input -> 409 naming binding_2 with 0 admissions!
+            val badPageId = UUID.randomUUID()
+            val badPageAddr = DesignAddress(workspaceId, DesignKind.PAGE, badPageId)
+            val badPageBody =
+                """
+                {
+                  "name":"BadTwo","site":"community","route":"/eng-bad-two","title":"BadTwo",
+                  "metadata":{"description":"d","index":true},"layout":"single-column@1",
+                  "theme":{"preset":"light","accent":"ocean"},"access_policy":"public-directory",
+                  "slots":{"main":[
+                    {"id":"t1","component":"table@1","binding":"b1","props":{"caption":"1","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}},
+                    {"id":"t2","component":"table@1","binding":"b2","props":{"caption":"2","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}
+                  ]},
+                  "parameters":{"dept_q":{"from":"query","type":"STRING","label":"Dept","nullable":true,"choices":["Eng","Mgr"]}},
+                  "bindings":{
+                    "b1":{"pipeline":"$pipeName@1","shape":"StaffSummary@1/public","cardinality":"many","required":true,"inputs":{},"fields":{"name":"display_name","title":"job_title"},"paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}},
+                    "b2":{"pipeline":"$reqPipeName@1","shape":"StaffSummary@1/public","cardinality":"many","required":true,"inputs":{"dept":{"parameter":"dept_q"}},"fields":{"name":"display_name","title":"job_title"},"paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}}
+                  }
+                }
+                """.trimIndent().toByteArray()
+            val badVal = cmds.validate(badPageAddr, badPageBody)
+            assertTrue(badVal is CompileResult.Compiled, "Expected Compiled, got $badVal")
+            val badDigest = (badVal as CompileResult.Compiled).design.digest
+            val badSaved = cmds.save(DesignEdit(badPageAddr, actorId, null), badPageBody)
+            admissionsCount.set(0)
+            val upfrontEx =
+                assertThrows(DatapipelinesException::class.java) {
+                    releaseSvc.release(
+                        workspaceId = workspaceId,
+                        pageId = badPageId,
+                        expected = ExpectedDesign(1, badDigest, badSaved.revision),
+                        actor = actorId,
+                        approvedSources = approved,
+                    )
+                }
+            assertEquals(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, upfrontEx.code)
+            assertEquals("b2", upfrontEx.details["binding_id"])
+            assertEquals(0, admissionsCount.get())
+
+            // 2b. Valid page: beforeTransitionCommit withdrawal -> 409 naming binding_id; then clean single-lifetime release!
+            val okPageId = UUID.randomUUID()
+            val okPageAddr = DesignAddress(workspaceId, DesignKind.PAGE, okPageId)
+            val okPageBody =
+                """
+                {
+                  "name":"OkDir","site":"community","route":"/eng-ok-dir","title":"OkDir",
+                  "metadata":{"description":"d","index":true},"layout":"single-column@1",
+                  "theme":{"preset":"light","accent":"ocean"},"access_policy":"public-directory",
+                  "slots":{"main":[{"id":"t1","component":"table@1","binding":"people","props":{"caption":"Staff","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]},
+                  "parameters":{},
+                  "bindings":{"people":{"pipeline":"$pipeName@1","shape":"StaffSummary@1/public","cardinality":"many","required":true,"inputs":{},"fields":{"name":"display_name","title":"job_title"},"paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}}}
+                }
+                """.trimIndent().toByteArray()
+            val okDigest = (cmds.validate(okPageAddr, okPageBody) as CompileResult.Compiled).design.digest
+            val okSaved = cmds.save(DesignEdit(okPageAddr, actorId, null), okPageBody)
+            val beforeCommitted = AtomicBoolean(false)
+            try {
+                val wdEx =
+                    assertThrows(DatapipelinesException::class.java) {
+                        releaseSvc.release(
+                            workspaceId = workspaceId,
+                            pageId = okPageId,
+                            expected = ExpectedDesign(1, okDigest, okSaved.revision),
+                            actor = actorId,
+                            approvedSources = approved,
+                            beforeTransitionCommit = {
+                                beforeCommitted.set(true)
+                                ownerJdbc.update("DELETE FROM public.pages_source_certifications WHERE incarnation_id = ?", dsFacts.incarnationId)
+                            },
+                        )
+                    }
+                assertTrue(beforeCommitted.get(), "beforeTransitionCommit did not run; probe threw ${wdEx.code} ${wdEx.message} ${wdEx.details}")
+                assertEquals(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, wdEx.code)
+                assertEquals("people", wdEx.details["binding_id"])
+            } finally {
+                ownerJdbc.update(
+                    "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) " +
+                        "VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    dsFacts.incarnationId,
+                    dsFacts.generation,
+                    "eng-reader-cert-reissued",
+                )
+            }
+
+            admissionsCount.set(0)
+            val sliceDeadlines = CopyOnWriteArrayList<Long>()
+            val released =
+                releaseSvc.release(
+                    workspaceId = workspaceId,
+                    pageId = okPageId,
+                    expected = ExpectedDesign(1, okDigest, okSaved.revision),
+                    actor = actorId,
+                    approvedSources = approved,
+                    onSliceDispatched = { _, _, _, dl -> sliceDeadlines.add(dl) },
+                )
+            assertEquals(1, released.currentVersion)
+            assertEquals(1, admissionsCount.get())
+            assertEquals(2, sliceDeadlines.size)
+            assertEquals(1, sliceDeadlines.distinct().size)
+
+            // 3. Real live read through PagesReadCoordinator -> Alice & hasNextPage=true, then revoked visibility -> AuthorityLost!
+            val compiledPage =
+                tx.execute {
+                    ds.connection.use { conn ->
+                        comp.compile(
+                            conn,
+                            DesignAddress(workspaceId, DesignKind.PAGE, okPageId),
+                            co.datapipelines.pages.DesignOperation.RELEASE,
+                            co.datapipelines.pages.BodyOrigin.STORED,
+                            okPageBody,
+                        )
+                    }
+                } as CompileResult.Compiled
+            val liveOk =
+                coordinator.read(
+                    PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, compiledPage, pres, approved),
+                ) as PagesCoordinatorReadResult.Success
+            val rowsOut = liveOk.bindings.getValue("people") as PagesBindingReadOutcome.Rows
+            assertEquals(listOf(PagesValue.Text("Alice")), rowsOut.rows.map { it["name"] })
+            assertTrue(rowsOut.hasNextPage)
+
+            // Revoke workspace grant -> authoring describe UNRESOLVED_PIN, live read AuthorityLost (404 opaque)!
+            try {
+                jdbc.update("DELETE FROM datasource_workspaces WHERE datasource_name = ? AND workspace_id = ?", dsName, workspaceId)
+                val authDesc =
+                    reader.describe(
+                        DescribeRequest(
+                            workspaceId.toString(),
+                            ReadPurpose.DESIGN_VALIDATION,
+                            null,
+                            DesignPin("pipeline", pipeName, 1, true, pipeHash),
+                            emptyList(),
+                        ),
+                    ) as DescribeOutcome.Rejected
+                assertEquals(DescribeRejection.UNRESOLVED_PIN, authDesc.reason)
+
+                val lostRes =
+                    coordinator.read(
+                        PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, compiledPage, pres, approved),
+                    ) as PagesCoordinatorReadResult.Refused
+                assertEquals(404, lostRes.status)
+                assertTrue(lostRes.opaque)
+                val lostFail = lostRes.wholeReadFailure as PagesWholeReadFailure.AuthorityLost
+                assertEquals(AuthorityLossReason.STALE_OR_MISSING_SOURCE, lostFail.reason)
+            } finally {
+                grantRepo.grant(dsName, workspaceId, actorId)
+            }
+
+            // 4. Deadline-bounded scoped certification lookup on held metadata checkout (< 600ms -> Unavailable)!
+            val tinyMeta =
+                HikariDataSource(
+                    HikariConfig().apply {
+                        jdbcUrl = SharedPostgres.postgres.jdbcUrl
+                        username = SharedPostgres.postgres.username
+                        password = SharedPostgres.postgres.password
+                        maximumPoolSize = 1
+                        minimumIdle = 1
+                        connectionTimeout = 5000L
+                    },
+                )
+            try {
+                val tinyReg = DefaultDatasourceRegistry(DatasourceRepository(NamedParameterJdbcTemplate(tinyMeta)), encryptor)
+                val tinyLookup = PagesCertificationLookupService(tinyReg)
+                tinyMeta.connection.use {
+                    val t0 = System.nanoTime()
+                    val res =
+                        tinyLookup.checkPagesByMap(
+                            workspaceId,
+                            mapOf("p" to mapOf(dsName to dsFacts.incarnationId)),
+                            deadlineNanos = t0 + TimeUnit.MILLISECONDS.toNanos(120),
+                        )
+                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+                    assertEquals(ScopedPagesCertificationResult.Unavailable, res)
+                    assertTrue(elapsedMs < 600L, "Expected sub-second expiry, got ${elapsedMs}ms")
+                }
+                tinyReg.shutdown()
+            } finally {
+                tinyMeta.close()
+            }
+        } finally {
+            dispatcher.close()
+            engines.close()
+        }
     }
 
     private class LocalTcpProxy(

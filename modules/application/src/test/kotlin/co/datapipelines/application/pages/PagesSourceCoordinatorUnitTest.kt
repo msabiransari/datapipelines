@@ -1,6 +1,7 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
+import co.datapipelines.datasources.AuthorityLossReason
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.DatasourceRepository
 import co.datapipelines.datasources.ExpectedDatasourceIncarnation
@@ -22,6 +23,7 @@ import co.datapipelines.pages.DesignResolver
 import co.datapipelines.pages.ObjectReference
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PagesType
 import co.datapipelines.pages.PagesValue
@@ -853,5 +855,406 @@ class PagesSourceCoordinatorUnitTest {
             )
         assertTrue(res is CompileResult.Compiled)
         return res as CompileResult.Compiled
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `PagesReadCoordinator covers detail cardinality, unpaged maxRows, stream failures, presentation faults, parallel reads, fragment, static, and probe refusals`() {
+        val permAdm =
+            PagesExecutionAdmission { scope ->
+                PagesAdmissionAcquireResult.Admitted(
+                    object : PagesExecutionAdmissionHandle {
+                        override val admissionId = "adm-cov-${UUID.randomUUID()}"
+                        override val deadlineNanos = scope.deadlineNanos
+
+                        override fun isCurrent() = true
+
+                        override fun close() = Unit
+                    },
+                )
+            }
+        val pres = PagesPresentations.productionDefault("USD")
+
+        // Helper to build single-binding page (detail / unpaged many / paged many / static)
+        fun compileSingle(
+            cardinality: String = "many",
+            required: Boolean = true,
+            pageable: Boolean = false,
+            staticOnly: Boolean = false,
+        ): CompileResult.Compiled {
+            val shapeJson =
+                """
+                {
+                  "name":"StaffSummary",
+                  "fields":[
+                    {"id":"name","label":"Name","type":"STRING","nullable":false},
+                    {"id":"title","label":"Title","type":"STRING","nullable":false}
+                  ],
+                  "projections":{"public":["name","title"],"editor":["name","title"]}
+                }
+                """.trimIndent().toByteArray()
+            val pagingJson =
+                if (pageable) ""","paging":{"size":2,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}""" else ""
+            val slotsJson =
+                if (staticOnly) {
+                    """[{"id":"h1","component":"heading@1","props":{"text":"Hello"}}]"""
+                } else {
+                    """[{"id":"t1","component":"table@1","binding":"people","props":{"caption":"A","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}]"""
+                }
+            val bindingsJson =
+                if (staticOnly) {
+                    "{}"
+                } else {
+                    """{"people":{"pipeline":"people/staff@1","shape":"StaffSummary@1/public","cardinality":"$cardinality","required":$required,"inputs":{},"fields":{"name":"display_name","title":"job_title"}$pagingJson}}"""
+                }
+            val pageJson =
+                """
+                {
+                  "name":"CovPage","site":"community","route":"/cov","title":"Cov",
+                  "metadata":{"description":"d","index":true},"layout":"single-column@1",
+                  "theme":{"preset":"light","accent":"ocean"},"access_policy":"public-directory",
+                  "slots":{"main":$slotsJson},"parameters":{},"bindings":$bindingsJson
+                }
+                """.trimIndent().toByteArray()
+            val shapePin = DesignPin("shape", "StaffSummary", 1, true, digest)
+            val pipePin = DesignPin("pipeline", "people/staff", 1, true, digest)
+            val resolver =
+                object : DesignResolver {
+                    override fun shape(
+                        workspaceId: String,
+                        reference: ObjectReference,
+                    ) = ShapeResolution.Resolved(shapePin, shapeJson)
+
+                    override fun pipeline(
+                        workspaceId: String,
+                        reference: ObjectReference,
+                    ) = PipelineResolution.Resolved(pipePin)
+                }
+            val descReader =
+                object : SourceReader {
+                    override fun describe(request: DescribeRequest) =
+                        DescribeOutcome.Described(
+                            callerKind = CallerKind.SQL,
+                            parameters =
+                                listOf(
+                                    PipelineParameter("start_row", PagesType.INTEGER, false),
+                                    PipelineParameter("fetch_rows", PagesType.INTEGER, false),
+                                ),
+                            evidence = setOf("start_row", "fetch_rows"),
+                            columns =
+                                listOf(
+                                    ColumnFact("staff_id", PagesType.INTEGER, false),
+                                    ColumnFact("display_name", PagesType.STRING, false),
+                                    ColumnFact("job_title", PagesType.STRING, false),
+                                ),
+                        )
+
+                    override fun read(request: ReadRequest) = error("unused")
+                }
+            return Pages.compiler().compile(
+                pageJson,
+                CompileContext(
+                    workspaceId = workspaceId.toString(),
+                    kind = DesignKind.PAGE,
+                    operation = DesignOperation.VALIDATE,
+                    origin = BodyOrigin.SUBMITTED,
+                    limits = DesignLimits(),
+                    resolver = resolver,
+                    reader = descReader,
+                    presentation = pres,
+                ),
+            ) as CompileResult.Compiled
+        }
+
+        fun rowsReader(
+            rowsList: List<Map<String, PagesValue?>>,
+            throwOnRow: PagesStreamFailureException? = null,
+            outcomeOverride: ReadOutcome? = null,
+        ): SourceReader =
+            object : SourceReader {
+                override fun describe(request: DescribeRequest) = error("unused")
+
+                override fun read(request: ReadRequest): ReadOutcome {
+                    if (outcomeOverride != null) return outcomeOverride
+                    val it = rowsList.iterator()
+                    return ReadOutcome.Rows(
+                        schema =
+                            listOf(
+                                ColumnFact("staff_id", PagesType.INTEGER, false),
+                                ColumnFact("display_name", PagesType.STRING, false),
+                                ColumnFact("job_title", PagesType.STRING, false),
+                            ),
+                        rows =
+                            object : ProjectedRows {
+                                override fun next(): Map<String, PagesValue?>? {
+                                    if (throwOnRow != null) throw throwOnRow
+                                    return if (it.hasNext()) it.next() else null
+                                }
+
+                                override fun close() = Unit
+                            },
+                    )
+                }
+            }
+
+        val r1 =
+            mapOf<String, PagesValue?>(
+                "name" to PagesValue.Text("Alice"),
+                "title" to PagesValue.Text("Eng"),
+                "staff_id" to PagesValue.Integral(1L),
+            )
+        val r2 =
+            mapOf<String, PagesValue?>(
+                "name" to PagesValue.Text("Bob"),
+                "title" to PagesValue.Text("Mgr"),
+                "staff_id" to PagesValue.Integral(2L),
+            )
+        val r3 =
+            mapOf<String, PagesValue?>(
+                "name" to PagesValue.Text("Cara"),
+                "title" to PagesValue.Text("Lead"),
+                "staff_id" to PagesValue.Integral(3L),
+            )
+
+        // 1. Static page -> 0 executions, empty bindings
+        val staticCompiled = compileSingle(staticOnly = true)
+        val staticRes =
+            PagesReadCoordinator(rowsReader(emptyList()), RefusingPagesExecutionAdmission).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, staticCompiled, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Success
+        assertTrue(staticRes.bindings.isEmpty())
+
+        // 2. Detail (cardinality = one): 0 rows -> 404 required / OptionalUnavailable optional; 1 row -> ok; 2 rows -> 500 required / OptionalUnavailable optional
+        val detailReq = compileSingle(cardinality = "one", required = true)
+        val detailOpt = compileSingle(cardinality = "one", required = false)
+        val d0Req =
+            PagesReadCoordinator(rowsReader(emptyList()), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, detailReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(404, d0Req.status)
+        val d0Opt =
+            PagesReadCoordinator(rowsReader(emptyList()), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, detailOpt, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Success
+        assertTrue(
+            d0Opt.bindings.getValue("people") is PagesBindingReadOutcome.MissingDetail ||
+                d0Opt.bindings.getValue("people") is PagesBindingReadOutcome.OptionalUnavailable,
+        )
+        val d1 =
+            PagesReadCoordinator(rowsReader(listOf(r1)), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, detailReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Success
+        assertEquals(1, (d1.bindings.getValue("people") as PagesBindingReadOutcome.Rows).rows.size)
+        val d2Req =
+            PagesReadCoordinator(rowsReader(listOf(r1, r2)), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, detailReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(500, d2Req.status)
+        val d2Opt =
+            PagesReadCoordinator(rowsReader(listOf(r1, r2)), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, detailOpt, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Success
+        assertTrue(d2Opt.bindings.getValue("people") is PagesBindingReadOutcome.OptionalUnavailable)
+
+        // 3. Unpaged many maxRows exact vs maxRows+1 overflow; paged many lookahead hasNextPage=true
+        val unpagedReq = compileSingle(cardinality = "many", required = true, pageable = false)
+        val ok2 =
+            PagesReadCoordinator(rowsReader(listOf(r1, r2)), permAdm).read(
+                PagesLiveReadRequest(
+                    workspaceId,
+                    "community",
+                    ReadPurpose.SITE_READ,
+                    unpagedReq,
+                    pres,
+                    emptyMap(),
+                    limits = PagesReadLimits(maxRows = 2),
+                ),
+            ) as PagesCoordinatorReadResult.Success
+        assertEquals(2, (ok2.bindings.getValue("people") as PagesBindingReadOutcome.Rows).rows.size)
+        val over2 =
+            PagesReadCoordinator(rowsReader(listOf(r1, r2, r3)), permAdm).read(
+                PagesLiveReadRequest(
+                    workspaceId,
+                    "community",
+                    ReadPurpose.SITE_READ,
+                    unpagedReq,
+                    pres,
+                    emptyMap(),
+                    limits = PagesReadLimits(maxRows = 2),
+                ),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(500, over2.status)
+
+        val pagedReq = compileSingle(cardinality = "many", required = true, pageable = true)
+        val hasMoreRes =
+            PagesReadCoordinator(rowsReader(listOf(r1, r2, r3)), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, pagedReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Success
+        assertTrue((hasMoreRes.bindings.getValue("people") as PagesBindingReadOutcome.Rows).hasNextPage)
+
+        // 4. All ReadOutcome & mid-stream PagesStreamFailureException mappings on live read
+        val outcomes =
+            listOf(
+                ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "tmp") to 503,
+                ReadOutcome.Temporary(TemporaryReason.AUTHORITY_UNAVAILABLE, "unr") to 503,
+                ReadOutcome.Permanent(PermanentReason.BINDING_DEFECT, "def") to 500,
+                ReadOutcome.Permanent(PermanentReason.AUTHORITY_LOST, "lost") to 404,
+                ReadOutcome.ProjectedBytesExceeded("proj") to 413,
+            )
+        for ((outcome, expectedStatus) in outcomes) {
+            val res =
+                PagesReadCoordinator(rowsReader(emptyList(), outcomeOverride = outcome), permAdm).read(
+                    PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, unpagedReq, pres, emptyMap()),
+                ) as PagesCoordinatorReadResult.Refused
+            assertEquals(expectedStatus, res.status, "Mismatch for $outcome")
+        }
+
+        val streamWholeFailures =
+            listOf(
+                PagesWholeReadFailure.SourceCapacityExhausted to 429,
+                PagesWholeReadFailure.AdmissionRefused to 503,
+                PagesWholeReadFailure.DeadlineExpired to 503,
+                PagesWholeReadFailure.AuthorityLost("people", AuthorityLossReason.CERTIFICATION_MISSING) to 404,
+                PagesWholeReadFailure.AuthorityUnavailable("people") to 503,
+                PagesWholeReadFailure.ProjectedBytesExceeded("people") to 413,
+                PagesWholeReadFailure.PresentationFault("people", UUID.randomUUID()) to 500,
+            )
+        for ((wf, expectedStatus) in streamWholeFailures) {
+            val ex = PagesStreamFailureException(ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "x"), wf)
+            val res =
+                PagesReadCoordinator(rowsReader(emptyList(), throwOnRow = ex), permAdm).read(
+                    PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, unpagedReq, pres, emptyMap()),
+                ) as PagesCoordinatorReadResult.Refused
+            assertEquals(expectedStatus, res.status, "Mismatch for $wf")
+        }
+
+        // 5. Admission ConfirmedFull -> 429 & Refused -> 503
+        val fullLive =
+            PagesReadCoordinator(rowsReader(emptyList()), PagesExecutionAdmission { PagesAdmissionAcquireResult.ConfirmedFull }).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, unpagedReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(429, fullLive.status)
+        assertEquals(1, fullLive.retryAfterSeconds)
+
+        val refLive =
+            PagesReadCoordinator(rowsReader(emptyList()), RefusingPagesExecutionAdmission).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, unpagedReq, pres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(503, refLive.status)
+
+        // 6. Parallel execution (`parallelBindings = 2`) & fragment binding selector on two-binding page
+        val twoCompiled = compileTwoBindingPage()
+        val parRes =
+            PagesReadCoordinator(rowsReader(listOf(r1)), permAdm).read(
+                PagesLiveReadRequest(
+                    workspaceId,
+                    "community",
+                    ReadPurpose.SITE_READ,
+                    twoCompiled,
+                    pres,
+                    emptyMap(),
+                    limits = PagesReadLimits(parallelBindings = 2),
+                ),
+            ) as PagesCoordinatorReadResult.Success
+        assertEquals(2, parRes.bindings.size)
+
+        val fragRes =
+            PagesReadCoordinator(rowsReader(listOf(r1)), permAdm).read(
+                PagesLiveReadRequest(
+                    workspaceId,
+                    "community",
+                    ReadPurpose.SITE_READ,
+                    twoCompiled,
+                    pres,
+                    emptyMap(),
+                    fragmentBindingId = "people_a",
+                ),
+            ) as PagesCoordinatorReadResult.Success
+        assertEquals(setOf("people_a"), fragRes.bindings.keys)
+
+        // 7. Presentation fault -> 500 with correlationId
+        val faultyPres = mockk<PagesPresentation>(relaxed = true)
+        every { faultyPres.validateField(any(), any()) } answers { pres.validateField(firstArg(), secondArg()) }
+        every { faultyPres.format(any(), any(), any()) } throws IllegalStateException("presentation boom")
+        val faultLive =
+            PagesReadCoordinator(rowsReader(listOf(r1)), permAdm).read(
+                PagesLiveReadRequest(workspaceId, "community", ReadPurpose.SITE_READ, unpagedReq, faultyPres, emptyMap()),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(500, faultLive.status)
+        assertTrue(faultLive.wholeReadFailure is PagesWholeReadFailure.PresentationFault)
+
+        // 8. probeSelection: beforeWriteCommit hook, mid-slice failures, ConfirmedFull 429, Refused 503, stream whole failures
+        val commitCalled = AtomicBoolean(false)
+        val probeOk =
+            PagesReadCoordinator(
+                object : SourceReader {
+                    override fun describe(request: DescribeRequest) = error("unused")
+
+                    override fun read(request: ReadRequest): ReadOutcome {
+                        val slice = listOf(r1, r2).drop(request.offset.toInt()).take(request.rowBound).iterator()
+                        return ReadOutcome.Rows(
+                            schema =
+                                listOf(
+                                    ColumnFact("staff_id", PagesType.INTEGER, false),
+                                    ColumnFact("display_name", PagesType.STRING, false),
+                                    ColumnFact("job_title", PagesType.STRING, false),
+                                ),
+                            rows =
+                                object : ProjectedRows {
+                                    override fun next(): Map<String, PagesValue?>? = if (slice.hasNext()) slice.next() else null
+
+                                    override fun close() = Unit
+                                },
+                        )
+                    }
+                },
+                permAdm,
+            ).probeSelection(
+                PagesSelectionProbeRequest(
+                    workspaceId = workspaceId,
+                    site = "community",
+                    compiled = pagedReq,
+                    presentation = pres,
+                    approvedSources = emptyMap(),
+                    beforeWriteCommit = { commitCalled.set(true) },
+                ),
+            ) as PagesProbeResult.Passed
+        assertTrue(commitCalled.get())
+        assertEquals(2, probeOk.slicesExecuted)
+
+        val probeFull =
+            PagesReadCoordinator(rowsReader(emptyList()), PagesExecutionAdmission { PagesAdmissionAcquireResult.ConfirmedFull }).probeSelection(
+                PagesSelectionProbeRequest(workspaceId, "community", pagedReq, pres, emptyMap()),
+            ) as PagesProbeResult.Refused
+        assertEquals(429, probeFull.status)
+        assertEquals(1, probeFull.retryAfterSeconds)
+
+        val probeRefused =
+            PagesReadCoordinator(rowsReader(emptyList()), RefusingPagesExecutionAdmission).probeSelection(
+                PagesSelectionProbeRequest(workspaceId, "community", pagedReq, pres, emptyMap()),
+            ) as PagesProbeResult.Refused
+        assertEquals(503, probeRefused.status)
+
+        val probeStatic =
+            PagesReadCoordinator(rowsReader(emptyList()), RefusingPagesExecutionAdmission).probeSelection(
+                PagesSelectionProbeRequest(workspaceId, "community", staticCompiled, pres, emptyMap()),
+            ) as PagesProbeResult.Passed
+        assertEquals(0, probeStatic.slicesExecuted)
+
+        for ((wf, expectedStatus) in listOf(
+            PagesWholeReadFailure.SourceCapacityExhausted to 429,
+            PagesWholeReadFailure.AuthorityLost("people", AuthorityLossReason.CERTIFICATION_MISSING) to 409,
+            PagesWholeReadFailure.AuthorityUnavailable("people") to 503,
+            PagesWholeReadFailure.ProjectedBytesExceeded("people") to 413,
+            PagesWholeReadFailure.DeadlineExpired to 503,
+            PagesWholeReadFailure.PresentationFault("people", UUID.randomUUID()) to 500,
+        )) {
+            val ex = PagesStreamFailureException(ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "x"), wf)
+            val pr =
+                PagesReadCoordinator(rowsReader(emptyList(), throwOnRow = ex), permAdm).probeSelection(
+                    PagesSelectionProbeRequest(workspaceId, "community", pagedReq, pres, emptyMap()),
+                ) as PagesProbeResult.Refused
+            assertEquals(expectedStatus, pr.status, "Probe mismatch for $wf")
+        }
     }
 }
