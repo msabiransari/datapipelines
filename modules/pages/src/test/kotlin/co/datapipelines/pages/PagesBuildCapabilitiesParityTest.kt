@@ -29,7 +29,13 @@ class PagesBuildCapabilitiesParityTest {
         assertEquals(templates.size, templates.toSet().size)
         assertEquals(templates.sorted(), build.catalogIds.sorted())
         assertEquals(
-            expected + mapOf("site-metadata" to 1..1, "witness-journal" to 1..2, "content-store" to 1..1),
+            expected +
+                mapOf(
+                    "site-metadata" to 1..1,
+                    "source-certifications" to 1..1,
+                    "witness-journal" to 1..2,
+                    "content-store" to 1..1,
+                ),
             build.schemas,
         )
         assertEquals(
@@ -119,6 +125,39 @@ class PagesBuildCapabilitiesParityTest {
         assertEquals(pin, RegisteredMigrationPin.decode(decoded))
     }
 
+    @Test
+    fun sourceCertificationRegisterParity() {
+        val root =
+            generateSequence(Path.of("").toAbsolutePath()) { it.parent }
+                .first { Files.isRegularFile(it.resolve("settings.gradle.kts")) }
+        val migrations = root.resolve("modules/app/src/main/resources/db/migration")
+        val matching =
+            Files.list(migrations).use { paths ->
+                paths
+                    .toList()
+                    .filter { it.fileName.toString().endsWith(".sql") }
+                    .filter { Files.readString(it).contains("CREATE TABLE public.pages_source_certifications") }
+            }
+        assertEquals(1, matching.size, "Expected exactly one migration creating public.pages_source_certifications")
+        val ddl = Files.readString(matching.single())
+        val normalized = ddl.replace(Regex("\\s+"), " ")
+        val hasIncarnation = Regex("incarnation_id\\s+UUID\\s+NOT\\s+NULL", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
+        val hasGeneration = Regex("generation\\s+BIGINT\\s+NOT\\s+NULL", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
+        val hasPrimaryKey =
+            Regex("PRIMARY\\s+KEY\\s*\\(\\s*incarnation_id\\s*,\\s*generation\\s*\\)", RegexOption.IGNORE_CASE)
+                .containsMatchIn(normalized)
+        val hasCheck = "chk_pages_source_certifications_evidence_ref_bytes" in ddl
+        assertEquals(true, hasIncarnation && hasGeneration && hasPrimaryKey && hasCheck)
+        val derivedVersion = if (hasIncarnation && hasGeneration && hasPrimaryKey) 1..1 else 0..0
+        val build = PagesCapabilities.verifyBuild(resource)
+        assertEquals(derivedVersion, build.schemas.getValue("source-certifications"))
+        assertEquals(PagesCapabilities.SOURCE_CERTIFICATIONS_SCHEMA..PagesCapabilities.SOURCE_CERTIFICATIONS_SCHEMA, derivedVersion)
+        val preP6Json = json.replace(""", "source-certifications": [1, 1]""", "")
+        val preP6 = PagesCapabilities.decode(preP6Json.toByteArray())
+        val intersectedKeys = build.schemas.keys intersect preP6.schemas.keys
+        assertEquals(false, "source-certifications" in intersectedKeys)
+    }
+
     @TestFactory
     fun incompleteOrOverstatedBuild() =
         listOf(
@@ -130,6 +169,8 @@ class PagesBuildCapabilitiesParityTest {
             "understated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 1]")),
             "overstated writer" to json.replaceAfter("\"writers\":", json.substringAfter("\"writers\":").replace("[1, 2]", "[1, 3]")),
             "omitted metadata schema" to json.replace(""", "site-metadata": [1, 1]""", ""),
+            "omitted source-certifications schema" to json.replace(""", "source-certifications": [1, 1]""", ""),
+            "overstated source-certifications schema" to json.replace(""""source-certifications": [1, 1]""", """"source-certifications": [1, 2]"""),
             "omitted content schema" to json.replace(""""content-store": [1, 1], """, ""),
             "invented witness schema" to json.replace("witness-journal", "unknown-journal"),
             "overstated witness schema" to json.replace(""""witness-journal": [1, 2]""", """"witness-journal": [1, 3]"""),

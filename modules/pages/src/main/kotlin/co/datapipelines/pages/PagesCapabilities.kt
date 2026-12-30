@@ -26,10 +26,12 @@ class PagesCapabilities private constructor(
 
     companion object {
         const val RESOURCE = "/co/datapipelines/pages/build-capabilities.json"
+        const val SOURCE_CERTIFICATIONS_SCHEMA = 1
         private val schemasInBuild =
             DesignFormat.formats +
                 mapOf(
                     "site-metadata" to OperationalInventory.SCHEMA..OperationalInventory.SCHEMA,
+                    "source-certifications" to SOURCE_CERTIFICATIONS_SCHEMA..SOURCE_CERTIFICATIONS_SCHEMA,
                     "witness-journal" to WitnessFrames.FORMAT..WitnessFrames.MAX_FORMAT,
                     "content-store" to ContentStoreContract.SCHEMA..ContentStoreContract.SCHEMA,
                 )

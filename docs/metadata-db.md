@@ -3286,6 +3286,27 @@ The block cannot see the witness. A first use whose effect committed but whose w
 pair, so the block succeeds and the V83 startup then refuses. Migrating to V84 again restores the schema with nothing lost.
 The operation, its receipt and its effect are still there for V84 to settle.
 
+### 4.95 `pages_source_certifications` (#1352, V85)
+
+**Custodian-issued read-only source certification register for DP Pages persistent pipeline sources** (V85; #1352). Environment-local, in `public`, created empty, owned by the migration login, with runtime login privileges explicitly restricted to `SELECT` only (`REVOKE INSERT, UPDATE, DELETE` from `"${runtimeRole}"`, no `PUBLIC` access, no triggers).
+
+```sql
+CREATE TABLE public.pages_source_certifications (
+    incarnation_id UUID        NOT NULL,
+    generation     BIGINT      NOT NULL,
+    certified_by   TEXT        NOT NULL DEFAULT session_user,
+    certified_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    evidence_ref   TEXT        NULL,
+    PRIMARY KEY (incarnation_id, generation),
+    CONSTRAINT chk_pages_source_certifications_evidence_ref_bytes
+        CHECK (octet_length(convert_to(evidence_ref, 'UTF8')) <= 256)
+);
+```
+
+- **Columns and provenance.** `incarnation_id` and `generation` match the exact live `public.datasources` pair certified by the datasource custodian (V59). `certified_by` (`DEFAULT session_user`) records the PostgreSQL login that authenticated the issuing connection and `certified_at` (`DEFAULT clock_timestamp()`) records the database clock timestamp of insertion. `evidence_ref` is an optional opaque locator bounded to 256 UTF-8 bytes by `chk_pages_source_certifications_evidence_ref_bytes`. Ordinary custodian issuance supplies only `(incarnation_id, generation, evidence_ref)` via an explicit `INSERT` column list; the restricted custodian login holds column-level `INSERT` on those three columns only and cannot override `certified_by` or `certified_at`.
+- **Lifecycle and cleanup.** Credential rotation, datasource definition edits (including display name, description, or timeout), soft deletion/recreation, and adding or removing a workspace grant in any workspace advance `datasources.generation` (or mint a new `incarnation_id`) and immediately invalidate any prior certification across all workspaces. Superseded certification rows remain inert and cannot admit the new generation; the custodian deletes exact pairs for that `incarnation_id` with `generation < <verified_live_generation>` at the next reissuance, or clears pairs on confirmed retirement, while preserving any current winner's row and provenance on retry.
+- **Cutover, restore, and rollback.** See [§7.9](#79-the-privilege-split-v70-1236) for custodian role provisioning, external change-record attribution, widening drain, and verification rules, and [Deployment §7.1 (Metadata DB — certified-source cutover and restore)](deployment.md#certified-source-cutover-and-restore-1352) for mandatory endpoint exclusion, backup restore, and promotion reconciliation procedures.
+
 ## 5. Index Strategy Summary
 
 **This table is generated from §4 and must contain nothing §4 does not create.** Two kinds of entry appear:
@@ -3566,6 +3587,7 @@ The operation, its receipt and its effect are still there for V84 to settle.
 | `auth_registry_audit` | `idx_auth_registry_audit_created` | explicit | V77 (#1293): chronological audit listing |
 | `auth_registry_audit` | `idx_auth_registry_audit_provider` | explicit (partial) | V77 (#1293): per-provider audit lookup |
 | `auth_registry_audit` | `idx_auth_registry_audit_correlation` | explicit | V77 (#1293): correlation trace lookup |
+| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.95](#495-pages_source_certifications-1352-v85)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3659,6 +3681,7 @@ table and the test's expected-table list in the same commit.
 | `site_exposure_grants` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
 | `site_continuity` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
 | `site_operations` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `pages_source_certifications` | environment-local | PagesSourceCertification | — | — | Per-deployment custodian certifications bound to local `datasources` `(incarnation_id, generation)` pairs (V85, #1352); never promoted. |
 | `dashboard_versions` | promotable | Dashboard | per-dashboard `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an export carries its pinned visualizations and REFERENCES its pipelines and set (spec §12) |
 | `visualization_test_runs` | environment-local | Visualization | — | — | Test evidence qualifies a release in the environment that ran it; the released version travels, its evidence does not |
 | `visualization_test_screenshots` | environment-local | Visualization | — | — | A run's image — the run's classification |

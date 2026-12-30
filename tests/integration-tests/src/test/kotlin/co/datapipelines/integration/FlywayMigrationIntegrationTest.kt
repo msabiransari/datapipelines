@@ -255,6 +255,7 @@ class FlywayMigrationIntegrationTest {
                 "82|page and shape designs|true",
                 "83|site continuity|true",
                 "84|site first use|true",
+                "85|pages source certifications|true",
                 // #1035 — the repeatable downgrade barrier of V66 (repeatables run in description order, so it precedes
                 // #1037's): a binary that does not resolve it refuses to start on V66 metadata (metadata-db §7.5;
                 // ExecutionCommitOutcomeDowngradeBarrierIntegrationTest).
@@ -2672,6 +2673,7 @@ class FlywayMigrationIntegrationTest {
             listOf(
                 "pages",
                 "page_versions",
+                "pages_source_certifications",
                 "site_content_stores",
                 "sites",
                 "site_origins",
@@ -2851,6 +2853,7 @@ class FlywayMigrationIntegrationTest {
                 "page_versions.pk_page_versions",
                 "page_versions.uq_page_versions_scope",
                 "page_versions.uq_page_versions_draft",
+                "pages_source_certifications.pages_source_certifications_pkey",
                 "site_assets.site_assets_pkey",
                 "site_content_stores.site_content_stores_binding_id_key",
                 "site_content_stores.site_content_stores_database_identity_schema_name_key",
@@ -3421,6 +3424,7 @@ class FlywayMigrationIntegrationTest {
                 "chk_page_versions_version",
                 "chk_pages_name",
                 "chk_pages_revision",
+                "chk_pages_source_certifications_evidence_ref_bytes",
                 "chk_parameter_evaluation_queries_codes",
                 "chk_parameter_evaluation_queries_outcome",
                 "chk_parameter_evaluations_caller",
