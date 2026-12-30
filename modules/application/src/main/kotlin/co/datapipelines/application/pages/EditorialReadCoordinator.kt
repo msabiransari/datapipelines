@@ -51,6 +51,7 @@ internal class EditorialReadCoordinator(
     private val presentation: PagesPresentation,
     private val recordService: RecordService,
     private val meta: EditorialMetadataQueries,
+    private val nanoClock: () -> Long = System::nanoTime,
 ) {
     @Suppress("LongParameterList")
     fun listOperator(
@@ -157,7 +158,7 @@ internal class EditorialReadCoordinator(
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (_, refs) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
-                    EditorialBindingReader(db, binding.schemaName).workingPins(trustedQuery, deadlineNanos)
+                    EditorialBindingReader(db, binding.schemaName, nanoClock).workingPins(trustedQuery, deadlineNanos)
                 }
             val target = trustedQuery.shape.pin
             val shapes = loadReferencedShapes(workspaceId, refs + (target.shapeId to target.shapeVersion), deadlineNanos)
@@ -172,6 +173,7 @@ internal class EditorialReadCoordinator(
                         activeShape = pm.activeShape,
                         shapeLoader = shapeLookup(shapes),
                         deadlineNanos = deadlineNanos,
+                        nanoClock = nanoClock,
                     )
                 }
             val consistent = observedMarker == expectedContent && isPinStillValid(pin, deadlineNanos)
@@ -202,7 +204,7 @@ internal class EditorialReadCoordinator(
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, result) =
                 readOnlySnapshot(binding, StoreRole.READER, scope, expectedContent, deadlineNanos) { db ->
-                    recordService.readPublished(db, binding.schemaName, trustedQuery, presentation, deadlineNanos)
+                    recordService.readPublished(db, binding.schemaName, trustedQuery, presentation, deadlineNanos, nanoClock)
                 }
             hooks.beforePublicDisclosure()
             val grantStillValid = hasMatchingPublicGrant(deadlineNanos, workspaceId, binding.bindingId, trustedQuery, requireSiteEnabled)
@@ -263,6 +265,7 @@ internal class EditorialReadCoordinator(
                         maxUrls,
                         maxBytes,
                         deadlineNanos,
+                        nanoClock,
                     )
                 }
             hooks.beforePublicDisclosure()
@@ -328,8 +331,10 @@ internal class EditorialReadCoordinator(
 
                 WorkspacePrefix.State.PENDING -> {
                     hooks.onPendingWait()
-                    if (System.nanoTime() >= deadlineNanos) unavailable()
-                    Thread.sleep(POLL_MS)
+                    val remaining = deadlineNanos - nanoClock()
+                    if (remaining <= 0L) unavailable()
+                    val sleepMs = minOf(POLL_MS, ((remaining + NANOS_ROUNDING_PAD) / NANOS_PER_MILLI).coerceAtLeast(1L))
+                    Thread.sleep(sleepMs)
                 }
 
                 WorkspacePrefix.State.HELD, WorkspacePrefix.State.RETIRED -> {
@@ -388,7 +393,7 @@ internal class EditorialReadCoordinator(
             } catch (_: WitnessHeadChangedException) {
                 return null
             } catch (e: DatapipelinesException) {
-                if (e.code != PagesErrorCodes.PAGE_UNAVAILABLE) throw e
+                if (e.code != PagesErrorCodes.PAGE_UNAVAILABLE || nanoClock() >= deadlineNanos) throw e
                 hooks.onPendingWait()
                 return null
             }
@@ -531,7 +536,10 @@ internal class EditorialReadCoordinator(
         db.isReadOnly = true
         db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
         try {
-            EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(deadlineNanos))
+            if (deadlineNanos != Long.MAX_VALUE) {
+                EditorialSqlDeadlines.tighten(db, remainingMs(deadlineNanos))
+                checkNotExpired(deadlineNanos)
+            }
             val marker = ContentStoreJournal(db, binding.schemaName).observeMarker(scope, expected.store)
             val value = work(db)
             db.rollback()
@@ -591,18 +599,20 @@ internal class EditorialReadCoordinator(
     }
 
     private fun remainingMs(deadlineNanos: Long): Long {
-        val left = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-        if (left <= 0L) unavailable()
-        return left
+        val leftNanos = deadlineNanos - nanoClock()
+        if (leftNanos <= 0L) unavailable()
+        return (leftNanos - 1L) / NANOS_PER_MILLI + 1L
     }
 
     private fun checkNotExpired(deadlineNanos: Long) {
-        if (System.nanoTime() >= deadlineNanos) unavailable()
+        if (nanoClock() >= deadlineNanos) unavailable()
     }
 
     private fun checkDeadline(deadlineNanos: Long) {
-        if (System.nanoTime() >= deadlineNanos) unavailable()
-        Thread.sleep(POLL_MS)
+        val leftNanos = deadlineNanos - nanoClock()
+        if (leftNanos <= 0L) unavailable()
+        val sleepMs = minOf(POLL_MS, ((leftNanos + NANOS_ROUNDING_PAD) / NANOS_PER_MILLI).coerceAtLeast(1L))
+        Thread.sleep(sleepMs)
     }
 
     private fun notFound(message: String): Nothing = throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, message)
@@ -635,5 +645,7 @@ internal class EditorialReadCoordinator(
 
     companion object {
         private const val POLL_MS = 10L
+        private const val NANOS_ROUNDING_PAD = 999_999L
+        private const val NANOS_PER_MILLI = 1_000_000L
     }
 }

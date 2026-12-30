@@ -125,8 +125,8 @@ class PagesReadContext(
     val expectedPins: List<DesignPin> = emptyList(),
     val nanoClock: () -> Long = System::nanoTime,
     private val externalCancelled: () -> Boolean = { false },
+    val remainingProjectedBytes: AtomicLong = AtomicLong(maxProjectedBytes),
 ) {
-    val remainingProjectedBytes: AtomicLong = AtomicLong(maxProjectedBytes)
     private val cancelled = AtomicBoolean(false)
     private val wholeFailure = AtomicReference<PagesWholeReadFailure?>(null)
 

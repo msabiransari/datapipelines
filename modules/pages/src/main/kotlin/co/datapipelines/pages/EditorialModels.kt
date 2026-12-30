@@ -278,7 +278,7 @@ data class RecordBindingQuery(
         require(fields.isNotEmpty() && fields.toSet().size == fields.size)
         require(maxRows in 1..EditorialLimits.MAX_ROWS)
         require(page in 1..EditorialLimits.MAX_PAGE)
-        require(maxSourceBytes > 0 && maxProjectedBytes > 0)
+        require(maxSourceBytes > 0 && maxProjectedBytes >= 0)
         if (pageSize != null) require(many && pageSize in 1..minOf(EditorialLimits.MAX_ROWS, maxRows))
     }
 }
@@ -344,6 +344,22 @@ object EditorialLimits {
 object EditorialSqlDeadlines {
     private const val PG_LOCK_NOT_AVAILABLE = "55P03"
     private const val PG_QUERY_CANCELED = "57014"
+
+    /** Tighten transaction-local timeouts without widening an existing connection or caller limit. */
+    fun tighten(
+        db: java.sql.Connection,
+        remainingMs: Long,
+    ) {
+        val sql =
+            """
+            SELECT set_config(name, LEAST(NULLIF(setting::bigint, 0), ?)::text, true)
+            FROM pg_settings WHERE name IN ('lock_timeout', 'statement_timeout')
+            """.trimIndent()
+        db.prepareStatement(sql).use { statement ->
+            statement.setLong(1, remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()))
+            statement.executeQuery().use { result -> check(result.next() && result.next()) }
+        }
+    }
 
     /** Sets transaction-local PostgreSQL `lock_timeout` and `statement_timeout` from remaining request/recovery time. */
     fun applyTransactionDeadlines(

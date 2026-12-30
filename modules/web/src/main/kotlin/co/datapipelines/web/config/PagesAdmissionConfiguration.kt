@@ -52,6 +52,8 @@ import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.OriginVerificationPort
+import co.datapipelines.pages.OriginVerificationResult
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PolicyPort
@@ -243,7 +245,20 @@ class PagesAdmissionConfiguration {
         writer: DesignWriter,
         writerInventory: PagesWriterInventory,
         policyPort: PolicyPort,
-    ): SiteCommands = SiteCommands(writer, writerInventory, policyPort)
+        originVerifier: ObjectProvider<OriginVerificationPort>,
+    ): SiteCommands =
+        SiteCommands(
+            writer,
+            writerInventory,
+            policyPort,
+            originVerifier.ifAvailable ?: OriginVerificationPort { _, _, origins ->
+                if (origins.isEmpty()) {
+                    OriginVerificationResult.Verified
+                } else {
+                    OriginVerificationResult.Unverified("origin verification is not configured")
+                }
+            },
+        )
 
     @Bean
     @Suppress("LongParameterList")

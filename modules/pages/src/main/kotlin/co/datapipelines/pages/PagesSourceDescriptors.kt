@@ -36,6 +36,18 @@ data class PipelineBindingDescriptor(
     val pipelineParameters: List<PipelineParameter> = emptyList(),
 )
 
+/** Public immutable descriptor of one editorial record (`content:<type>`) binding compiled into a page. */
+data class RecordBindingDescriptor(
+    val id: String,
+    val recordType: String,
+    val shapePin: DesignPin,
+    val publicFields: List<PagesField>,
+    val many: Boolean,
+    val required: Boolean,
+    val pageSize: Int?,
+    val slugParameter: String?,
+)
+
 /** Compiled page binding catalog exposed to Application orchestration without leaking internal models. */
 data class PageBindingCatalog(
     val name: String,
@@ -45,10 +57,14 @@ data class PageBindingCatalog(
     val parameterDefaults: Map<String, PagesValue?>,
     val pipelineBindings: List<PipelineBindingDescriptor>,
     val componentBindings: Map<String, String>,
+    val recordBindings: List<RecordBindingDescriptor> = emptyList(),
+    val bindingOrder: List<String> = pipelineBindings.map { it.id } + recordBindings.map { it.id },
 ) {
-    val isStatic: Boolean get() = pipelineBindings.isEmpty()
+    val isStatic: Boolean get() = pipelineBindings.isEmpty() && recordBindings.isEmpty()
 
     fun pipelineBinding(id: String): PipelineBindingDescriptor? = pipelineBindings.firstOrNull { it.id == id }
+
+    fun recordBinding(id: String): RecordBindingDescriptor? = recordBindings.firstOrNull { it.id == id }
 
     fun pipelineBindingForComponent(componentId: String): PipelineBindingDescriptor? =
         componentBindings[componentId]?.let(::pipelineBinding)
@@ -108,6 +124,21 @@ object PagesSourceDescriptors {
             page.bindings.values
                 .filterIsInstance<BindingModel.Pipeline>()
                 .map { binding -> toDescriptor(page, binding) }
+        val records =
+            page.bindings.values
+                .filterIsInstance<BindingModel.Records>()
+                .map { binding ->
+                    RecordBindingDescriptor(
+                        id = binding.id,
+                        recordType = binding.type,
+                        shapePin = binding.shapePin,
+                        publicFields = binding.shape.publicFields,
+                        many = binding.many,
+                        required = binding.required,
+                        pageSize = binding.paging?.size,
+                        slugParameter = binding.slugParameter,
+                    )
+                }
         return PageBindingCatalog(
             name = page.name,
             site = page.site,
@@ -116,6 +147,8 @@ object PagesSourceDescriptors {
             parameterDefaults = page.parameters.mapValues { (_, param) -> param.default },
             pipelineBindings = pipelines,
             componentBindings = componentBindings,
+            recordBindings = records,
+            bindingOrder = page.bindings.keys.toList(),
         )
     }
 

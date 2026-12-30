@@ -1,11 +1,35 @@
 // module-structure.md §5.11 — test-only edges: app (full context), log-capture, authorization (System inventory), and the
 // modules whose types a contract suite composes directly.
+import java.time.Duration
+
 plugins { id("datapipelines.common-conventions") }
 
 val pagesStoreDist by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
     isTransitive = false
+}
+
+val pagesPrepareMixedDist =
+    configurations.create("pagesPrepareMixedDist") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }
+
+val pagesHelmSourceSet =
+    sourceSets.create("pagesHelm") {
+        java.srcDir("src/pagesHelm/kotlin")
+        resources.srcDir("src/test/resources")
+        compileClasspath += sourceSets["main"].output + sourceSets["test"].output
+        runtimeClasspath += output + compileClasspath
+    }
+
+configurations.named(pagesHelmSourceSet.implementationConfigurationName) {
+    extendsFrom(configurations["testImplementation"])
+}
+configurations.named(pagesHelmSourceSet.runtimeOnlyConfigurationName) {
+    extendsFrom(configurations["testRuntimeOnly"])
 }
 
 val pagesStoreHelmSourceSet =
@@ -25,6 +49,7 @@ configurations.named(pagesStoreHelmSourceSet.runtimeOnlyConfigurationName) {
 
 dependencies {
     pagesStoreDist(project(path = ":modules:pages-store", configuration = "pagesStoreDistribution"))
+    pagesPrepareMixedDist(project(path = ":modules:pages", configuration = "pagesPrepareMixedDist"))
     testImplementation(project(":modules:app"))
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
@@ -183,9 +208,10 @@ tasks.named<Test>("test") {
     // #1290 (P01a): pass the built bootJar path so PromotionFamilyExtensionIntegrationTest verifies test-module exclusion
     // without walking up to the repository root.
     systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
-    inputs.files(pagesStoreDist)
+    inputs.files(pagesStoreDist, pagesPrepareMixedDist)
     doFirst {
         systemProperty("dp.pagesStore.distDir", pagesStoreDist.singleFile.absolutePath)
+        systemProperty("dp.prepareMixed.dist", pagesPrepareMixedDist.singleFile.absolutePath)
     }
 }
 
@@ -202,16 +228,101 @@ tasks.register<Test>("pagesStoreHelmTest") {
     }
 }
 
+// #1353: dedicated Helm verification task invoked by scripts/helm-check.sh in its packaged-renderer leg.
+tasks.register<Test>("pagesHelmTest") {
+    group = "verification"
+    description = "Rendered Helm release verification for DP Pages mixed delivery and fleet admission (#1353)."
+    dependsOn(":modules:app:bootJar")
+    testClassesDirs = pagesHelmSourceSet.output.classesDirs
+    classpath = pagesHelmSourceSet.runtimeClasspath
+    outputs.upToDateWhen { false }
+    maxHeapSize = "1g"
+    maxParallelForks = 1
+    timeout.set(Duration.ofMinutes(5))
+    val pagesCaddyDir = rootProject.layout.projectDirectory.dir("deploy/pages/caddy")
+    val helmRenderProp = providers.gradleProperty("dp.pages.helmRender")
+    val pagesHelmResultsDir = layout.buildDirectory.dir("test-results/pagesHelmTest")
+    val pagesHelmStampFile = layout.buildDirectory.file("tmp/pagesHelmTest/run.stamp")
+    val requiredPagesHelmCases =
+        listOf(
+            "rendered Helm release projects mixed ingress ConfigMap, Downward podIP, handoff secret, and app-port probes()",
+            "packaged prepare-mixed --verify-fleet enforces all four replacement cases including P2 valid-pair history on rendered Helm(Path)",
+            "packaged prepare-mixed --verify checks rendered Helm ConfigMap against staged ingress and refuses drift(Path)",
+            "rendered Helm listener mapping with podIP enforces distinct non-loopback peers and edge-peer verify on live connector(Path)",
+        )
+    inputs.files(pagesPrepareMixedDist)
+    inputs.dir(pagesCaddyDir).withPropertyName("pagesCaddyDir").withPathSensitivity(PathSensitivity.RELATIVE)
+    helmRenderProp.orNull?.let { systemProperty("dp.pages.helmRender", it) }
+    systemProperty("dp.pages.caddyDir", pagesCaddyDir.asFile.absolutePath)
+    systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
+    doFirst {
+        val renderRaw = helmRenderProp.orNull?.takeIf { it.isNotBlank() }
+            ?: throw GradleException("pagesHelmTest requires -Pdp.pages.helmRender pointing to an existing regular file")
+        val renderFile = file(renderRaw)
+        if (!renderFile.isFile) {
+            throw GradleException("pagesHelmTest -Pdp.pages.helmRender is not an existing regular file: $renderFile")
+        }
+        systemProperty("dp.prepareMixed.dist", pagesPrepareMixedDist.singleFile.absolutePath)
+        val resultsDir = pagesHelmResultsDir.get().asFile
+        resultsDir.listFiles { f -> f.isFile && f.name.startsWith("TEST-") && f.name.endsWith(".xml") }?.forEach { it.delete() }
+        val stamp = pagesHelmStampFile.get().asFile
+        stamp.parentFile.mkdirs()
+        stamp.writeText("start\n")
+        Thread.sleep(20)
+    }
+    doLast {
+        val suiteXml = pagesHelmResultsDir.get().asFile.resolve("TEST-co.datapipelines.integration.PagesHelmDeliveryTest.xml")
+        val stamp = pagesHelmStampFile.get().asFile
+        if (!suiteXml.isFile) {
+            throw GradleException("pagesHelmTest missing required JUnit XML report: $suiteXml")
+        }
+        if (suiteXml.lastModified() <= stamp.lastModified()) {
+            throw GradleException("pagesHelmTest XML report is stale (not freshly written): $suiteXml")
+        }
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(suiteXml)
+        val rootEl = doc.documentElement
+        val tests = rootEl.getAttribute("tests").toIntOrNull() ?: 0
+        val failures = rootEl.getAttribute("failures").toIntOrNull() ?: 0
+        val errors = rootEl.getAttribute("errors").toIntOrNull() ?: 0
+        val skipped = rootEl.getAttribute("skipped").toIntOrNull() ?: 0
+        val nodes = rootEl.getElementsByTagName("testcase")
+        if (tests <= 0 || nodes.length == 0 || tests != nodes.length) {
+            throw GradleException("pagesHelmTest XML report is empty or inconsistent (tests=$tests, testcases=${nodes.length})")
+        }
+        if (failures != 0 || errors != 0 || skipped != 0) {
+            throw GradleException("pagesHelmTest XML report has failures=$failures errors=$errors skipped=$skipped")
+        }
+        val executed = linkedSetOf<String>()
+        for (i in 0 until nodes.length) {
+            val el = nodes.item(i) as org.w3c.dom.Element
+            val name = el.getAttribute("name")
+            if (el.getElementsByTagName("failure").length > 0 ||
+                el.getElementsByTagName("error").length > 0 ||
+                el.getElementsByTagName("skipped").length > 0
+            ) {
+                throw GradleException("pagesHelmTest testcase did not pass cleanly: $name")
+            }
+            executed += name
+        }
+        val missing = requiredPagesHelmCases.filterNot { it in executed }
+        if (missing.isNotEmpty()) {
+            throw GradleException("pagesHelmTest missing required testcase(s): $missing (executed=$executed)")
+        }
+    }
+}
+
 kover {
     currentProject {
         instrumentation {
             disabledForTestTasks.add("pagesStoreHelmTest")
+            disabledForTestTasks.add("pagesHelmTest")
         }
     }
 }
 
 tasks.named("check") {
     dependsOn(tasks.named(pagesStoreHelmSourceSet.classesTaskName))
+    dependsOn(tasks.named(pagesHelmSourceSet.classesTaskName))
 }
 
 // #345 — the gate's security-assurance classes run in THEIR OWN task, never as a filtered

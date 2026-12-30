@@ -1,9 +1,11 @@
 package co.datapipelines.pages
 
+import co.datapipelines.components.BundledLogo
 import co.datapipelines.pages.internal.LivePageRenderer
 import co.datapipelines.pages.internal.PagesDesignCompiler
 import co.datapipelines.pages.internal.PagesSampleRenderer
 import co.datapipelines.pages.internal.PagesStatusDocuments
+import co.datapipelines.styles.PagesStylesheets
 
 /** The entry points of the Pages domain (#1347): the compiler, the live renderer and the saved-sample renderer. */
 object Pages {
@@ -18,4 +20,10 @@ object Pages {
 
     /** The isolated renderer of saved versions. It has no reader, repository or loader input. */
     fun sampleRenderer(): SavedSampleRenderer = PagesSampleRenderer()
+
+    /** Returns a defensive copy of the packaged Pages stylesheet matching [sha256Hex], or null if unknown. */
+    fun packagedStylesheet(sha256Hex: String): ByteArray? = PagesStylesheets.all.firstOrNull { it.sha256Hex == sha256Hex }?.bytes
+
+    /** Returns a defensive copy of the bundled default logo PNG when [sha256Hex] matches, or null otherwise. */
+    fun bundledLogoPng(sha256Hex: String): ByteArray? = BundledLogo.png.takeIf { it.sha256Hex == sha256Hex }?.bytes
 }

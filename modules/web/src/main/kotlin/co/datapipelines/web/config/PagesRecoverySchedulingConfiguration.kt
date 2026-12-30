@@ -1,5 +1,6 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.pages.CanonicalSizeRefreshService
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.PagesRecoveryReport
 import co.datapipelines.application.pages.PagesRecoverySweep
@@ -36,7 +37,15 @@ class PagesRecoverySchedulingConfiguration {
         metadataTransactionManager: PlatformTransactionManager,
         jdbc: NamedParameterJdbcTemplate,
         bounds: ReleaseBounds,
-    ): PagesRecoveryScheduler = scheduler(compatibility, metadataTransactionManager, jdbc, bounds)
+        staticSizeRefresh: org.springframework.beans.factory.ObjectProvider<CanonicalSizeRefreshService>? = null,
+    ): PagesRecoveryScheduler =
+        scheduler(
+            compatibility,
+            metadataTransactionManager,
+            jdbc,
+            bounds,
+            staticSizeRefresh = staticSizeRefresh?.ifAvailable,
+        )
 
     companion object {
         /** Shared scheduler factory for production and the two-store recovery tests. */
@@ -48,6 +57,7 @@ class PagesRecoverySchedulingConfiguration {
             clock: () -> Long = System::nanoTime,
             onReport: (PagesRecoveryReport) -> Unit = {},
             recoveryDeadlineMs: Long = TimeUnit.SECONDS.toMillis(RECOVERY_TIMEOUT_SECONDS.toLong()),
+            staticSizeRefresh: CanonicalSizeRefreshService? = null,
         ): PagesRecoveryScheduler =
             PagesRecoveryScheduler(
                 PagesRecoverySweep(
@@ -63,6 +73,7 @@ class PagesRecoverySchedulingConfiguration {
                     recoveryDeadlineMs = recoveryDeadlineMs,
                 ),
                 onReport,
+                staticSizeRefresh,
             )
 
         /** Twice the writer's lock budget, never less than one tick interval. */
@@ -81,6 +92,7 @@ class PagesRecoverySchedulingConfiguration {
 class PagesRecoveryScheduler(
     private val sweep: PagesRecoverySweep,
     private val onReport: (PagesRecoveryReport) -> Unit = {},
+    private val staticSizeRefresh: CanonicalSizeRefreshService? = null,
 ) {
     @Scheduled(fixedDelay = PagesRecoverySchedulingConfiguration.SWEEP_INTERVAL_MILLIS)
     @Suppress("TooGenericExceptionCaught") // A failed tick defers recovery; driver and library text never reach the log.
@@ -96,6 +108,17 @@ class PagesRecoveryScheduler(
                     report.recovered,
                     report.deferred,
                 )
+            }
+            staticSizeRefresh?.tick()?.let { sizing ->
+                if (sizing.attempted > 0 || sizing.reclaimed > 0) {
+                    log.info(
+                        "event=pages.static_sizes.tick attempted={} published={} deferred={} reclaimed={}",
+                        sizing.attempted,
+                        sizing.published,
+                        sizing.deferred,
+                        sizing.reclaimed,
+                    )
+                }
             }
         } catch (failure: Exception) {
             log.warn("event=pages.recovery.tick_failed cause={} sql_state={}", FailureShape.cause(failure), FailureShape.sqlState(failure))

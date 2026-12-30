@@ -167,11 +167,12 @@ class RecordService(
         activeShape: EditorialShape,
         shapeLoader: (UUID, Int) -> EditorialShape,
         deadlineNanos: Long = Long.MAX_VALUE,
+        nanoClock: () -> Long = System::nanoTime,
     ): RecordBindingResult {
         requireCapability(actor, EditorialCapability.READ)
         require(actor.siteId == query.siteId && actor.recordType == query.recordType)
         counters.workingReads.incrementAndGet()
-        return EditorialBindingReader(db, schema).readWorkingBindingRows(
+        return EditorialBindingReader(db, schema, nanoClock).readWorkingBindingRows(
             query,
             presentation,
             activeShape,
@@ -181,15 +182,17 @@ class RecordService(
     }
 
     /** Reads published records through P4's restricted `published_content_view` on the reader pool. */
+    @Suppress("LongParameterList")
     fun readPublished(
         db: Connection,
         schema: String,
         query: RecordBindingQuery,
         presentation: PagesPresentation,
         deadlineNanos: Long = Long.MAX_VALUE,
+        nanoClock: () -> Long = System::nanoTime,
     ): RecordBindingResult {
         counters.publishedReads.incrementAndGet()
-        return EditorialBindingReader(db, schema).readPublishedBindingRows(query, presentation, deadlineNanos)
+        return EditorialBindingReader(db, schema, nanoClock).readPublishedBindingRows(query, presentation, deadlineNanos)
     }
 
     /** Enumerates published detail URLs through P4's restricted `published_content_view`. */
@@ -204,9 +207,10 @@ class RecordService(
         maxUrls: Int,
         maxBytes: Long,
         deadlineNanos: Long,
+        nanoClock: () -> Long = System::nanoTime,
     ): SitemapReadResult {
         counters.publishedReads.incrementAndGet()
-        return EditorialBindingReader(db, schema).readPublishedSitemap(
+        return EditorialBindingReader(db, schema, nanoClock).readPublishedSitemap(
             siteId,
             recordType,
             pathPrefix,

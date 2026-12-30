@@ -774,8 +774,18 @@ class PagesSourceReader(
             if (!closed.compareAndSet(false, true)) return
             itemQueue.clear()
             nextDemand.release()
-            workerFuture.cancel(true)
-            runCatching { workerFuture.get(CLOSE_AWAIT_MS, TimeUnit.MILLISECONDS) }
+            // Interrupting runBlocking first cancels the executor watchdog before it can cancel JDBC.
+            // Let the watchdog observe closed and release the lease before falling back to interruption.
+            try {
+                workerFuture.get(CLOSE_AWAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                workerFuture.cancel(true)
+            } catch (_: InterruptedException) {
+                workerFuture.cancel(true)
+                Thread.currentThread().interrupt()
+            } catch (_: java.util.concurrent.ExecutionException) {
+                // The producer has exited and already published its failure through the stream.
+            }
             standaloneHandle?.let { runCatching { it.close() } }
         }
     }

@@ -1,0 +1,7 @@
+# Isolated DP Pages rehearsal overlay (#1353).
+# Activated only when APP_PAGES_REHEARSAL=1; keeps containers labeled and non-restarting on loopback.
+services:
+  datapipelines:
+    labels:
+      dp.pages.rehearsal: "true"
+    restart: "no"

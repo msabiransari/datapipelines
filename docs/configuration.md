@@ -878,6 +878,17 @@ neither is a LAKE datasource other than the managed one; leave room for them in 
 | `datapipelines.pages.max-response-bytes` | `1048576` | Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`. |
 | `datapipelines.pages.deadline-ms` | `3000` | Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`. |
 | `datapipelines.pages.connection-limit` | `24` | Maximum sum of content-store pool maxima across active and draining generations on one server instance. Range 1 through 24 inclusive. Environment `DATAPIPELINES_PAGES_CONNECTION_LIMIT`. |
+| `datapipelines.pages.max-source-bytes` | `2097152` | Raw source JSON bytes per binding read before projection. Range 1 through 2097152 inclusive. Environment `DATAPIPELINES_PAGES_MAX_SOURCE_BYTES`. |
+| `datapipelines.pages.parallel-bindings` | `2` | Maximum concurrent source bindings executed for one live page read. Range 1 through 2 inclusive. Environment `DATAPIPELINES_PAGES_PARALLEL_BINDINGS`. |
+| `datapipelines.pages.client-reads-per-minute` | `60` | Fixed-window per-client customer read cap per minute. Range 1 through 60 inclusive. Environment `DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE`. |
+| `datapipelines.pages.site-reads-per-minute` | `600` | Fixed-window per-site customer read cap per minute. Range 1 through 600 inclusive. Environment `DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE`. |
+| `datapipelines.pages.site-concurrency` | `8` | Shared Redis concurrent live-read lease cap per site. Range 1 through 8 inclusive. Environment `DATAPIPELINES_PAGES_SITE_CONCURRENCY`. |
+| `datapipelines.pages.installation-concurrency` | `32` | Shared Redis concurrent live-read lease cap across the installation. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY`. |
+| `datapipelines.pages.sitemap-max-urls` | `10000` | Maximum URL entries emitted in one `sitemap.xml` response. Range 1 through 10000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_URLS`. |
+| `datapipelines.pages.sitemap-max-bytes` | `1048576` | Maximum UTF-8 bytes emitted in one `sitemap.xml` response. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES`. |
+| `datapipelines.pages.sitemap-deadline-ms` | `3000` | Monotonic deadline in milliseconds for one `sitemap.xml` generation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS`. |
+| `datapipelines.pages.preview-origin` | empty | Dedicated normalized external origin for live preview isolation (`https://...`, or loopback `http://` in development). Environment `DATAPIPELINES_PAGES_PREVIEW_ORIGIN`. |
+| `datapipelines.pages.ingress-listeners` | empty | Semicolon-separated ingress listener declarations (`name\|role\|bind\|port[\|peer1,peer2]`) for mixed routing. Environment `DATAPIPELINES_PAGES_INGRESS_LISTENERS`. |
 | `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
 | `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
 | `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
@@ -1329,6 +1340,17 @@ datapipelines:
     max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
     deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
     connection-limit: ${DATAPIPELINES_PAGES_CONNECTION_LIMIT:24}
+    max-source-bytes: ${DATAPIPELINES_PAGES_MAX_SOURCE_BYTES:2097152}
+    parallel-bindings: ${DATAPIPELINES_PAGES_PARALLEL_BINDINGS:2}
+    client-reads-per-minute: ${DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE:60}
+    site-reads-per-minute: ${DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE:600}
+    site-concurrency: ${DATAPIPELINES_PAGES_SITE_CONCURRENCY:8}
+    installation-concurrency: ${DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY:32}
+    sitemap-max-urls: ${DATAPIPELINES_PAGES_SITEMAP_MAX_URLS:10000}
+    sitemap-max-bytes: ${DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES:1048576}
+    sitemap-deadline-ms: ${DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS:3000}
+    preview-origin: ${DATAPIPELINES_PAGES_PREVIEW_ORIGIN:}
+    ingress-listeners: ${DATAPIPELINES_PAGES_INGRESS_LISTENERS:}
     installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
     witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
     enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
@@ -1558,7 +1580,7 @@ The following index records the bindings, wiring and effect-producing consumers 
 | §3.15: logging format | `modules/app/src/main/kotlin/co/datapipelines/logging/ObservabilityLoggingFormatPostProcessor.kt` validates the format before logging starts and sets structured-logging properties | `modules/app/src/main/resources/logback-spring.xml` selects `modules/app/src/main/kotlin/co/datapipelines/logging/FormatSwitchingEncoder.kt`; JSON uses redaction/customization and disables the startup banner. |
 | §3.15: reserved tracing controls | `tracing.enabled` is declared in packaged YAML; `tracing.endpoint` has no packaged binding | No runtime consumer, OpenTelemetry SDK/exporter dependency or tracing bridge is present in the shipped source/dependency graph. These declarations do not enable telemetry export; [Observability §9.1](observability.md#91-configuration-keys) also records the deferred wiring. |
 | §3.37: `datapipelines.business.enabled` | `modules/auth/src/main/kotlin/co/datapipelines/auth/business/BusinessProperties.kt`; validated by `modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt` and ordered by `ConfigValidatorPrecedence` | `modules/app/src/main/kotlin/co/datapipelines/config/MetadataLoginGuard.kt` gates the isolated `business_auth` Flyway migration and disable/re-enable lifecycle; `BusinessMetadataConfiguration` (`modules/auth`) and `BusinessWebConfiguration` (`modules/web`) load Business beans only when enabled, and `DpAdminMain` refuses Business setup commands when disabled. |
-| §3.38: `datapipelines.pages` (all eleven settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt`, `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt`, and `modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesContentStorePools.kt` |
+| §3.38: `datapipelines.pages` (all twenty-two settings) | `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesProperties.kt` via `modules/app/src/main/kotlin/co/datapipelines/config/ConfigValidator.kt` | `modules/pages/src/main/kotlin/co/datapipelines/pages/DesignCompiler.kt`, `modules/pages/src/main/kotlin/co/datapipelines/pages/PageRenderer.kt`, `modules/application/src/main/kotlin/co/datapipelines/application/pages/PagesContentStorePools.kt`, and `modules/web/src/main/kotlin/co/datapipelines/web/config/PagesHostDispatchConfiguration.kt` |
 
 ## 9. Keeping this reference current
 
@@ -1618,6 +1640,14 @@ The following launcher controls are read from the **invoking process environment
 | `DP_PAGES_RUNTIME_WITNESS` | omitted | Compose deployment directory mounted read-only at `/run/secrets/dp-pages/witness`. Project only the serving PostgreSQL login file under the target reference and its independent `root.crt`. Set only for enrolled primary custody. |
 | `DP_PAGES_STORE_JVM_TMPDIR` | omitted | Private temporary directory of the host's `dp-pages-store` and `dp-pages-permit-helper` commands, whose start scripts read it. It is not a Compose or chart input. `app.sh` refuses to start while it is set or declared in an env file, no Compose file may name it (`scripts/compose-env-audit.sh`), and the chart refuses it in `extraEnv`. |
 | `DP_PAGES_FLEET_CAPABILITIES_SHA256` | omitted | SHA-256 of the exact checked file bytes as 64 lowercase hexadecimal characters, stored independently of the mount. See §10.4. |
+| `DP_PAGES_INGRESS_DIR` | omitted | Absolute read-only Compose directory prepared by `prepare-mixed` (`pages-ingress.json`, `preview-recovery.json`, `caddy-hosts.conf`), mounted at `/run/pages-ingress` via `deploy/compose.pages-mixed.yml`. |
+| `DP_PAGES_INGRESS_FILE` | omitted | Container-visible path to the canonical `pages-ingress.json` document (`/run/pages-ingress/pages-ingress.json`), activating mixed-routing host classification on enrolled deployments. |
+| `DP_PAGES_HANDOFF_SECRET_DIR` | omitted | Absolute Compose directory holding the Redis `pages-handoff` password file (`password`), mounted read-only at `/run/secrets/dp-pages/preview-handoff`. |
+| `DP_PAGES_HANDOFF_PASSWORD_FILE` | omitted | Container-visible path to the Redis `pages-handoff` password file (`/run/secrets/dp-pages/preview-handoff/password`) for isolated live-preview handoff. |
+| `DP_PAGES_PREVIEW_RECOVERY_FILE` | omitted | Container-visible path to the operator-written `preview-recovery.json` witness record (`/run/pages-ingress/preview-recovery.json` or `/run/pages-preview-recovery/preview-recovery.json`). |
+| `DP_PAGES_POD_IP` | omitted | Kubernetes Downward API `status.podIP` projected into mixed-routing pods by the reference Helm chart for pod-local listener binding checks. |
+| `DP_PAGES_REDIS_ACL_FILE` | omitted | Absolute Compose path to the hash-only Redis 7 ACL file (`pages-users.acl`) mounted via `deploy/pages/compose.pages-redis-acl.yml`. |
+| `APP_PAGES_REHEARSAL` | `0` | When set to `1`, activates `deploy/compose.pages-rehearsal.yml` and forces loopback-only host publication (`127.0.0.1`) for isolated Pages rehearsals. |
 | `APP_COMPOSE_PROJECT` | `dp` | Passed as Compose `-p`; scopes containers, network and volumes. A non-default project requires an explicitly supplied `APP_HOST_PORT`. |
 | `APP_HOST_PORT` | `8080` | Host publication of the fixed container port `8080`; accepts a port or address-and-port such as `127.0.0.1:8080`. Also determines the launcher's health URL and the base URL written when scaffolding new secrets. It does not change `server.port`. |
 | `IMAGE_TAG` | `datapipelines:local` for `dp`; otherwise `datapipelines:local-<project>` | Local image built or reused by the launcher and selected by `compose.local-build.yml`. |

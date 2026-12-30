@@ -1,0 +1,10 @@
+# DP Pages Host-allowlisting TLS edge fixture (#1353).
+# Restricted host-local admin API only; active Host matchers and mixed-routing marker come from /run/pages-ingress/caddy-hosts.conf.
+{
+    admin 127.0.0.1:2019
+    http_port 8081
+    https_port 8443
+    auto_https disable_redirects
+}
+
+import /run/pages-ingress/caddy-hosts.conf

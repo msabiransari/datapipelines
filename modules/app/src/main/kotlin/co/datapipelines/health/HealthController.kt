@@ -1,5 +1,6 @@
 package co.datapipelines.health
 
+import co.datapipelines.web.config.PagesProbePort
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import org.springframework.beans.factory.ObjectProvider
@@ -32,8 +33,10 @@ class HealthController(
     private val healthEndpoint: HealthEndpoint,
     private val availability: ApplicationAvailability,
     buildProperties: ObjectProvider<BuildProperties>,
+    pagesProbe: ObjectProvider<PagesProbePort>? = null,
 ) {
     private val build: BuildProperties? = buildProperties.ifAvailable
+    private val pagesProbePort: PagesProbePort? = pagesProbe?.ifAvailable
 
     @GetMapping("/health")
     fun health(): HealthResponse {
@@ -51,7 +54,8 @@ class HealthController(
     fun ready(): ResponseEntity<HealthResponse> {
         val body = health()
         val accepting = availability.readinessState == ReadinessState.ACCEPTING_TRAFFIC
-        val ready = accepting && body.status == Status.UP.code
+        val pagesReady = pagesProbePort?.isReady() ?: true
+        val ready = accepting && pagesReady && body.status == Status.UP.code
         // 503 during startup (until Boot signals ready) and during shutdown draining.
         return ResponseEntity.status(if (ready) HttpStatus.OK else HttpStatus.SERVICE_UNAVAILABLE).body(body)
     }

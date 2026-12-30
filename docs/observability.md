@@ -102,7 +102,7 @@ The switch is `datapipelines.observability.logging.format` ([configuration.md §
 | `mcp-server` | tool calls (tool name + caller), transport errors |
 | `web` | request log (method, path, status, duration), CORS preflight, SSE connections opened/closed; `staging.scratch.health` on a scratch-health status change: WARN into a non-`UP` status (path, `usable_bytes` or `unknown` on a failed reading, `threshold_bytes`, reason), INFO on return to `UP` (path, reason with the usable and threshold bytes); never one per probe (§6.1, #806) |
 
-The tables below catalogue fourteen namespaces: `audit`, `dashboard`, `datasource`, `endpoint`, `execution`, `pipeline`, `shutdown`, `parameter`, `lake`, `mail`, `persistence`, `scheduler`, `retention` and `result`. All fourteen are enforced by `ObservabilityEventCatalogParityTest` (#439, #443, #1289); `staging.scratch.health` is catalogued in the module table above, which the test does not read: the `event=<namespace>.<name>` literals under `modules/<module>/src/main/kotlin` and the backticked names in these tables' event column must agree in both directions. Per-namespace non-vacuity floors prevent an empty extraction from passing. This is a source-text check (comments count), not an AST or runtime inventory; uncatalogued code namespaces remain outside it. Computed event identities in files logging an enforced namespace are refused. The two exact retained `audit_log write failed` formats in `AuditLogger.kt` (§3.4G) carry an audit-row identity in `event={}` rather than a structured-log identity; each exception is pinned to that file and required exactly once. `audit_event={}` is a separate field.
+The tables below catalogue fifteen namespaces: `audit`, `dashboard`, `datasource`, `endpoint`, `execution`, `pipeline`, `shutdown`, `parameter`, `lake`, `mail`, `persistence`, `scheduler`, `retention`, `result` and `pages`. All fifteen are enforced by `ObservabilityEventCatalogParityTest` (#439, #443, #1289, #1353); `staging.scratch.health` is catalogued in the module table above, which the test does not read: the `event=<namespace>.<name>` literals under `modules/<module>/src/main/kotlin` and the backticked names in these tables' event column must agree in both directions. Per-namespace non-vacuity floors prevent an empty extraction from passing. This is a source-text check (comments count), not an AST or runtime inventory; uncatalogued code namespaces remain outside it. Computed event identities in files logging an enforced namespace are refused. The two exact retained `audit_log write failed` formats in `AuditLogger.kt` (§3.4G) carry an audit-row identity in `event={}` rather than a structured-log identity; each exception is pinned to that file and required exactly once. `audit_event={}` is a separate field.
 
 #### 3.4A The pool-retirement events (094)
 
@@ -654,6 +654,21 @@ On an installation enrolled for Pages, a boot or scheduled datasource write that
 | WARN | `auth.workspace.demo_deferred` | The demo workspace was not created, so its grants, content seed and published endpoints were not either and the demo is not advertised. `reason=bootstrap_entry_deferred` when a bootstrap entry was deferred, otherwise the refusal code | `reason` |
 | WARN | `lake.managed_sync_deferred` | The managed lake's definition write was deferred, with its registry backfill and the bulk grant repair. A restart reruns the sync | `datasource`, `code` |
 | WARN | `lake.managed_grant_deferred` | Pages members whose missing managed grant was deferred; the next freshness tick retries them | `datasource`, `workspaces`, `codes` |
+
+#### 3.4AE Pages delivery events (#1353)
+
+Structured diagnostic events emitted by the DP Pages delivery, preview exchange, continuity recovery, and canonical static-size refresh paths. No credential, Redis password, handoff token, preview cookie, SQL statement, or visitor payload ever appears in any field.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| INFO | `pages.delivery.startup` | Mixed-routing host dispatch activated at boot after pre-Flyway validation; emits the unique per-startup `instance_id`, authorities, listener map, and effective limits for `prepare-mixed --verify` readback | `instance_id`, `platform_origin`, `preview_origin`, `customer_origins`, `listeners`, `max_components`, `max_bindings`, `max_rows`, `max_design_bytes`, `max_projected_bytes`, `max_response_bytes`, `deadline_ms`, `max_source_bytes`, `parallel_bindings`, `client_reads_per_minute`, `site_reads_per_minute`, `site_concurrency`, `installation_concurrency`, `sitemap_max_urls`, `sitemap_max_bytes`, `sitemap_deadline_ms` |
+| WARN | `pages.delivery.refused` | A customer or preview delivery request was refused due to rate limit, concurrency saturation, admission outage, or bounded domain refusal | `status`, `code`, `site_id` (present on admission refusals) |
+| ERROR | `pages.delivery.fault` | An internal error reached the classified Pages `ERROR` dispatch boundary and returned the packaged localized fault document | `correlation_id`, `preview` |
+| WARN | `pages.preview.exchange_refused` | `POST /preview/exchange` refused a request before or during handoff consumption (over-cap body, malformed body, unknown/replayed handoff, or post-exchange authority revocation) | `reason` |
+| INFO | `pages.recovery.tick` | The scheduled Pages continuity recovery sweep recovered or deferred at least one pending workspace reservation | `scanned`, `awaiting`, `recovered`, `deferred` |
+| WARN | `pages.recovery.deferred` | One workspace could not be settled during the recovery sweep and is deferred to a later tick | `workspace_id`, `cause` |
+| WARN | `pages.recovery.tick_failed` | The Pages recovery sweep tick failed with an unexpected database or runtime exception; the next tick retries | `cause`, `sql_state` |
+| INFO | `pages.static_sizes.tick` | The bounded canonical static-size refresh pass attempted measurements or reclaimed obsolete keys after verified drain | `attempted`, `published`, `deferred`, `reclaimed` |
 
 ### 3.5 Log destination
 

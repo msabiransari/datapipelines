@@ -180,6 +180,7 @@ waived-for-cost co.datapipelines.application.pages.DesignCommandsPostgresTest  s
 waived-for-cost co.datapipelines.application.pages.EditorialApplicationPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.HeldSurvivorPostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.NarrowRebootPostgresTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.pages.PagesDeliveryServicePostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.PagesSourceEngineIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.ReconciliationRacePostgresTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.pages.SurvivorCompatibilityPostgresTest  starts a container or context: PostgreSQLContainer

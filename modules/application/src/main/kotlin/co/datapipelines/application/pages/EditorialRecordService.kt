@@ -39,6 +39,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.io.InputStream
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /** Exact released projection presented to both working preview authorization checks. */
 data class WorkingPreviewScope(
@@ -92,6 +93,7 @@ class EditorialRecordService(
     private val maxRequestBytes: Long = RequestLimits.DEFAULT_MAX_REQUEST_BYTES,
     private val defaultDeadlineMs: Long = DEFAULT_DEADLINE_MS,
     override val protocolVersion: Int = RecordService.WRITER_PROTOCOL_VERSION,
+    private val nanoClock: () -> Long = System::nanoTime,
 ) : PagesWriterAdapter {
     override val adapterId: String = RecordService.WRITER_ADAPTER_ID
 
@@ -107,6 +109,7 @@ class EditorialRecordService(
             presentation,
             recordService,
             meta,
+            nanoClock,
         )
 
     /** Interactive human session editorial mutation (A1–A2, Roles). */
@@ -320,29 +323,34 @@ class EditorialRecordService(
         previewGrantApproved: (WorkingPreviewScope) -> Boolean,
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorialHooks = EditorialHooks.NONE,
+        deadlineNanos: Long? = null,
     ): RecordBindingResult {
         outside()
+        val effectiveDeadline = deadlineNanos ?: computeDeadlineNanos(deadlineMs)
         return reads.readWorkingPreview(
             principal,
             workspaceId,
             query,
             previewAuthorized,
             previewGrantApproved,
-            settlement.deadlineNanos(deadlineMs),
+            effectiveDeadline,
             hooks,
         )
     }
 
     /** Public binding read strictly through P4's restricted reader login and published view (A3). */
+    @Suppress("LongParameterList")
     fun readPublicBinding(
         workspaceId: UUID,
         query: RecordBindingQuery,
         requireSiteEnabled: Boolean = true,
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorialHooks = EditorialHooks.NONE,
+        deadlineNanos: Long? = null,
     ): RecordBindingResult {
         outside()
-        return reads.readPublicBinding(workspaceId, query, requireSiteEnabled, settlement.deadlineNanos(deadlineMs), hooks)
+        val effectiveDeadline = deadlineNanos ?: computeDeadlineNanos(deadlineMs)
+        return reads.readPublicBinding(workspaceId, query, requireSiteEnabled, effectiveDeadline, hooks)
     }
 
     /** Bounded published sitemap enumeration strictly through P4's restricted reader login (B 178, A3). */
@@ -361,8 +369,10 @@ class EditorialRecordService(
         requireSiteEnabled: Boolean = true,
         deadlineMs: Long = defaultDeadlineMs,
         hooks: EditorialHooks = EditorialHooks.NONE,
+        deadlineNanos: Long? = null,
     ): SitemapReadResult {
         outside()
+        val effectiveDeadline = deadlineNanos ?: computeDeadlineNanos(deadlineMs)
         return reads.readPublicSitemap(
             workspaceId,
             siteId,
@@ -375,10 +385,12 @@ class EditorialRecordService(
             maxUrls,
             maxBytes,
             requireSiteEnabled,
-            settlement.deadlineNanos(deadlineMs),
+            effectiveDeadline,
             hooks,
         )
     }
+
+    private fun computeDeadlineNanos(deadlineMs: Long): Long = nanoClock() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
 
     private fun executeAuthorized(
         authorize: () -> ScopedActor,

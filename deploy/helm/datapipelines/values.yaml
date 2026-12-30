@@ -60,6 +60,19 @@ pages: {}
   # maxResponseBytes: 1048576  # Escaped sample document bytes including CSS and images
   # deadlineMs: 3000  # Milliseconds per private operation
   # connectionLimit: 24  # Per-instance content-store pool maxima bound (1 through 24)
+  # maxSourceBytes: 2097152  # Combined source rows and payload ceiling per page read
+  # parallelBindings: 2  # Maximum concurrent source bindings per page read (1 or 2)
+  # clientReadsPerMinute: 60  # Visitor fixed-window requests per minute per client
+  # siteReadsPerMinute: 600  # Visitor fixed-window requests per minute per site
+  # siteConcurrency: 8  # Concurrent active page reads per site
+  # installationConcurrency: 32  # Concurrent active page reads across the installation
+  # sitemapMaxUrls: 10000  # Maximum indexable URLs emitted in sitemap.xml
+  # sitemapMaxBytes: 1048576  # Maximum UTF-8 bytes emitted in sitemap.xml
+  # sitemapDeadlineMs: 3000  # Monotonic millisecond deadline for sitemap.xml generation
+  # previewOrigin: ""  # Isolated HTTPS preview origin (e.g. https://preview.example.com)
+  # ingressListeners: ""  # Semicolon-separated listener map (role|bind|port|peers)
+  # previewHandoffSecret: ""  # Operator Secret with key 'password' for Redis pages-handoff user
+  # previewRecoveryConfigMap: ""  # Operator ConfigMap with key 'preview-recovery.json'
   # installationId: ""  # Deployment UUID in canonical lowercase notation
   # witnessTarget: ""  # Tagged JSON string with runtime credential reference only
   # Operator-created immutable peer copy. Project enrollment.json and enrollment.json.admission together.
@@ -73,6 +86,14 @@ pages: {}
   # fleetCapabilitiesSha256: <sha256>
   # ConfigMap holding the checked bytes in the key inventory.json.
   # fleetConfigMap: protected-pages
+
+# Operator-managed mixed-routing ingress overlay (#1353). Empty by default so stock releases remain unchanged.
+pagesIngress: {}
+  # mixedRouting: true
+  # generation: 1
+  # authorities: ["platform.example.com", "preview.example.com", "site.example.com"]
+  # digest: <sha256>
+  # configJson: '{"version":1,...}'
 
 # configuration.md §3.25 — the two DuckDB operator keys (#140). Both EMPTY by default, and an
 # empty value renders NO env entry: the image's own

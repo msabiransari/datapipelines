@@ -474,6 +474,9 @@ class IntegrationContextSharingGuardTest {
                     "private promotion-target HTTP stub and server key",
                 "co.datapipelines.integration.OverviewSchedulesE2eTest" to
                     "private promotion-target HTTP stub",
+                "co.datapipelines.integration.PagesHostDispatchIntegrationTest" to
+                    "owned mixed-routing DP Pages host-dispatch context, Redis 7 ACL container, " +
+                    "and test-only delivery/preview authority bindings (#1353)",
                 "co.datapipelines.integration.ParameterEvaluationHistoryE2eTest" to
                     "private promotion-target HTTP stub and server key",
                 "co.datapipelines.integration.ParameterSetFlatListingE2eTest" to
