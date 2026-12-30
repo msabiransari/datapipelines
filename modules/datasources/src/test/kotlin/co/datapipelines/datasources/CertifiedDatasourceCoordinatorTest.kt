@@ -4,21 +4,30 @@ import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ConnectionPoolManager
 import co.datapipelines.typesystem.Dialect
+import com.zaxxer.hikari.HikariDataSource
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.sql.Connection
+import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -310,5 +319,194 @@ class CertifiedDatasourceCoordinatorTest {
             CertifiedPoolOutcome.AuthorityLost(AuthorityLossReason.STALE_OR_MISSING_SOURCE)
         registry.acquireCertifiedConnection("missing", wsId, inc1, System.nanoTime() - 1L, { true }, { false }, System::nanoTime) shouldBe
             CertifiedLeaseOutcome.DeadlineExpired
+    }
+
+    @Test
+    fun `checkCertifiedSourcesWithDeadline bounds held metadata checkout and statement without mutating tracker when unobserved`() {
+        val checkoutEntered = CountDownLatch(1)
+        val allowCheckoutReturn = CountDownLatch(1)
+        val lateConnCloses = AtomicInteger(0)
+        val lateConn =
+            java.lang.reflect.Proxy.newProxyInstance(
+                Connection::class.java.classLoader,
+                arrayOf(Connection::class.java),
+            ) { _, method, _ ->
+                if (method.name == "close") lateConnCloses.incrementAndGet()
+                null
+            } as Connection
+        val blockedDs =
+            mockk<javax.sql.DataSource> {
+                every { connection } answers {
+                    checkoutEntered.countDown()
+                    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    while (System.nanoTime() < end) {
+                        try {
+                            if (allowCheckoutReturn.await(end - System.nanoTime(), TimeUnit.NANOSECONDS)) break
+                        } catch (_: InterruptedException) {
+                            // Simulates slow pool wait before late connection delivery.
+                        }
+                    }
+                    lateConn
+                }
+            }
+        val jt = JdbcTemplate(blockedDs)
+        val named = NamedParameterJdbcTemplate(jt)
+        val queries = DatasourceCertificationQueries(named, RowMapper { _, _ -> sampleRow() }, "d.name")
+        val tracker = CertificationEventTracker()
+        val poolManager = ConnectionPoolManager()
+        val coordinator =
+            CertifiedDatasourceLeaseCoordinator(
+                queries = queries,
+                poolManager = poolManager,
+                certificationEvents = tracker,
+                buildPool = { fakePool(it.incarnationId, it.generation) },
+                onPoolRebuild = {},
+            )
+        // Seed missing state for inc1 to prove held-checkout expiry preserves tracker state untouched!
+        tracker.recordMissing("ro_pg", inc1, 1L)
+        val s1 = ExpectedDatasourceIncarnation("ro_pg", inc1)
+        val start = System.nanoTime()
+        val res =
+            coordinator.checkCertifiedSourcesWithDeadline(
+                workspaceId = wsId,
+                sources = listOf(s1),
+                deadlineNanos = start + TimeUnit.MILLISECONDS.toNanos(120),
+                nanoClock = System::nanoTime,
+            )
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        res shouldBe ScopedCertificationBatchResult.RegisterUnavailable
+        elapsedMs shouldBeLessThan 600L
+        tracker.trackedMissingGenerations(inc1) shouldBe setOf(1L)
+        allowCheckoutReturn.countDown()
+        val waitEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (lateConnCloses.get() == 0 && System.nanoTime() < waitEnd) {
+            Thread.sleep(5)
+        }
+        lateConnCloses.get() shouldBe 1
+
+        // Pre-expired deadline returns RegisterUnavailable immediately with 0 DB calls.
+        coordinator.checkCertifiedSourcesWithDeadline(wsId, listOf(s1), System.nanoTime() - 1L, System::nanoTime) shouldBe
+            ScopedCertificationBatchResult.RegisterUnavailable
+
+        // Held metadata statement calls ps.cancel() and returns on time!
+        val stmtCancelled = AtomicBoolean(false)
+        val stmtBlocked = CountDownLatch(1)
+        val stmtRelease = CountDownLatch(1)
+        val mockPs = mockk<PreparedStatement>(relaxed = true)
+        every { mockPs.cancel() } answers {
+            stmtCancelled.set(true)
+            stmtRelease.countDown()
+        }
+        every { mockPs.executeQuery() } answers {
+            stmtBlocked.countDown()
+            stmtRelease.await(5, TimeUnit.SECONDS)
+            throw SQLException("canceling statement due to user request")
+        }
+        val mockConn = mockk<Connection>(relaxed = true)
+        every { mockConn.metaData } returns null
+        every { mockConn.prepareStatement(any()) } returns mockPs
+        every { mockConn.createArrayOf("text", any()) } returns mockk(relaxed = true)
+        val stmtDs = mockk<javax.sql.DataSource> { every { connection } returns mockConn }
+        val stmtQueries = DatasourceCertificationQueries(NamedParameterJdbcTemplate(JdbcTemplate(stmtDs)), RowMapper { _, _ -> sampleRow() }, "d.name")
+        val stmtCoord =
+            CertifiedDatasourceLeaseCoordinator(
+                queries = stmtQueries,
+                poolManager = poolManager,
+                certificationEvents = tracker,
+                buildPool = { fakePool(it.incarnationId, it.generation) },
+                onPoolRebuild = {},
+            )
+        val stStart = System.nanoTime()
+        val stRes =
+            stmtCoord.checkCertifiedSourcesWithDeadline(
+                workspaceId = wsId,
+                sources = listOf(s1),
+                deadlineNanos = stStart + TimeUnit.MILLISECONDS.toNanos(120),
+                nanoClock = System::nanoTime,
+            )
+        stRes shouldBe ScopedCertificationBatchResult.RegisterUnavailable
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stStart) shouldBeLessThan 600L
+        stmtCancelled.get() shouldBe true
+        poolManager.close()
+    }
+
+    @Test
+    fun `SqliteDialectAdapter mirrors open_mode=1, URL open_mode, explicit_readonly, and POSIX 0444 files with HikariCP`(
+        @TempDir tempDir: Path,
+    ) {
+        val dbFile = tempDir.resolve("sample-open-mode.sqlite")
+        val baseUrl = "jdbc:sqlite:${dbFile.toAbsolutePath()}"
+        DriverManager.getConnection(baseUrl).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE items (id INT PRIMARY KEY, label TEXT NOT NULL)")
+                st.execute("INSERT INTO items VALUES (1, 'sqlite-open-mode-marker')")
+            }
+        }
+        val adapter = SqliteDialectAdapter()
+
+        fun queryMarker(ds: Datasource): Pair<Boolean, String> {
+            val cfg = adapter.buildHikariConfig(ds)
+            val marker =
+                HikariDataSource(cfg).use { hds ->
+                    hds.connection.use { c ->
+                        c.createStatement().use { st ->
+                            st.executeQuery("SELECT label FROM items WHERE id = 1").use { rs ->
+                                rs.next() shouldBe true
+                                rs.getString(1)
+                            }
+                        }
+                    }
+                }
+            return cfg.isReadOnly to marker
+        }
+
+        // 1. docs/datasources.md §8A.4 sample-style properties.jdbc.open_mode = "1"
+        val sampleDs =
+            Datasource(
+                name = "sqlite_sample",
+                displayName = "SQLite Sample",
+                dialect = Dialect.SQLITE,
+                jdbcUrl = baseUrl,
+                credentialKind = CredentialKind.NONE,
+                isReadonly = true,
+                properties = DatasourceProperties(jdbc = mapOf("open_mode" to "1")),
+            )
+        val (ro1, m1) = queryMarker(sampleDs)
+        ro1 shouldBe true
+        m1 shouldBe "sqlite-open-mode-marker"
+
+        // 2. URL query ?open_mode=1
+        val urlModeDs = sampleDs.copy(name = "sqlite_url", jdbcUrl = "$baseUrl?open_mode=1", properties = DatasourceProperties())
+        val (ro2, m2) = queryMarker(urlModeDs)
+        ro2 shouldBe true
+        m2 shouldBe "sqlite-open-mode-marker"
+
+        // 3. explicit_readonly=true without open_mode=1 opens with isReadOnly=false in sqlite-jdbc 3.49.1.0 -> poolReadOnly = false
+        val explicitRoDs =
+            sampleDs.copy(name = "sqlite_explicit", properties = DatasourceProperties(jdbc = mapOf("explicit_readonly" to "true")))
+        val (ro3, m3) = queryMarker(explicitRoDs)
+        ro3 shouldBe false
+        m3 shouldBe "sqlite-open-mode-marker"
+
+        // 3b. open_mode=65 (SQLITE_OPEN_READONLY | SQLITE_OPEN_URI) -> poolReadOnly = true
+        val uriRoDs = sampleDs.copy(name = "sqlite_uri_ro", properties = DatasourceProperties(jdbc = mapOf("open_mode" to "65")))
+        val (ro3b, m3b) = queryMarker(uriRoDs)
+        ro3b shouldBe true
+        m3b shouldBe "sqlite-open-mode-marker"
+
+        // 4. Writable open_mode=2 -> poolReadOnly = false
+        val rwModeCfg = adapter.buildHikariConfig(sampleDs.copy(properties = DatasourceProperties(jdbc = mapOf("open_mode" to "2"))))
+        rwModeCfg.isReadOnly shouldBe false
+
+        // 5. POSIX 0444 read-only file opened without open_mode=1 -> poolReadOnly = false, reads cleanly under PRAGMA query_only
+        Files.setPosixFilePermissions(dbFile, PosixFilePermissions.fromString("r--r--r--"))
+        try {
+            val posixDs = sampleDs.copy(name = "sqlite_posix", properties = DatasourceProperties())
+            val (ro5, m5) = queryMarker(posixDs)
+            ro5 shouldBe false
+            m5 shouldBe "sqlite-open-mode-marker"
+        } finally {
+            Files.setPosixFilePermissions(dbFile, PosixFilePermissions.fromString("rw-r--r--"))
+        }
     }
 }

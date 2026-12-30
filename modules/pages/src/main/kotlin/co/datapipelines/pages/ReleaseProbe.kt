@@ -66,17 +66,17 @@ class ReleaseProbe(
                 ?.pipelineBindings
                 ?.associateBy { it.id }
                 .orEmpty()
-        val effectiveDeadline = deadlineNanos ?: (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs))
-        val scope = ProbeScope(workspaceId, compiled.pins, effectiveDeadline, sourceBytes, projectedBytes, externalCancellation)
+        val prepared = mutableListOf<Pair<BindingModel.Pipeline, Map<String, PagesValue?>>>()
         for (binding in pipelines) {
-            val values = binding.inputs.mapValues { (_, key) -> page.parameters.getValue(key).default }
-            val binds = values.toMutableMap()
-            for ((name, key) in binding.inputs) {
-                if (key == path) binds[name] = PagesValue.Text(requireNotNull(inputs?.get(key)))
-            }
-            if (!requiredInputsSatisfied(binding.id, binds)) {
+            val binds = buildProbeBinds(page, binding, path, inputs)
+            if (!checkBindingInputsUpfront(binding, binds)) {
                 return ProbeRefusal(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, binding.id)
             }
+            prepared += binding to binds
+        }
+        val effectiveDeadline = deadlineNanos ?: (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs))
+        val scope = ProbeScope(workspaceId, compiled.pins, effectiveDeadline, sourceBytes, projectedBytes, externalCancellation)
+        for ((binding, binds) in prepared) {
             val refusal =
                 BindingProbe(
                     reader = reader,
@@ -92,6 +92,36 @@ class ReleaseProbe(
             if (refusal != null) return ProbeRefusal(refusal, binding.id)
         }
         return null
+    }
+
+    private fun buildProbeBinds(
+        page: PageModel,
+        binding: BindingModel.Pipeline,
+        path: String?,
+        inputs: Map<String, String>?,
+    ): Map<String, PagesValue?> {
+        val binds = binding.inputs.mapValues { (_, key) -> page.parameters.getValue(key).default }.toMutableMap()
+        for ((name, key) in binding.inputs) {
+            if (key == path) binds[name] = PagesValue.Text(requireNotNull(inputs?.get(key)))
+        }
+        return binds
+    }
+
+    private fun checkBindingInputsUpfront(
+        binding: BindingModel.Pipeline,
+        binds: Map<String, PagesValue?>,
+    ): Boolean {
+        val paging = requireNotNull(binding.paging)
+        val fullBinds =
+            binds +
+                mapOf(
+                    requireNotNull(paging.offsetInput) to PagesValue.Integral(0L),
+                    requireNotNull(paging.limitInput) to PagesValue.Integral(2L),
+                )
+        if (!PagesSourceDescriptors.satisfiesPipelineParameters(binding.pipelineParameters, fullBinds)) {
+            return false
+        }
+        return requiredInputsSatisfied(binding.id, binds)
     }
 
     private fun accepts(

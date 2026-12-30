@@ -96,8 +96,7 @@ class PagesCertificationLookupService(
         if (remainingNanos <= 0L) {
             return ScopedPagesCertificationResult.Unavailable
         }
-        val timeoutSeconds = ((remainingNanos + NANOS_CEILING_OFFSET) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
-        val batch = datasourceRegistry.checkCertifiedSources(workspaceId, distinctSources, timeoutSeconds)
+        val batch = datasourceRegistry.checkCertifiedSources(workspaceId, distinctSources, deadlineNanos, nanoClock)
         if (deadlineNanos - nanoClock() <= 0L) {
             return ScopedPagesCertificationResult.Unavailable
         }
@@ -142,7 +141,5 @@ class PagesCertificationLookupService(
 
     companion object {
         const val DEFAULT_DEADLINE_MS: Long = 3_000L
-        private const val NANOS_PER_SECOND: Long = 1_000_000_000L
-        private const val NANOS_CEILING_OFFSET: Long = 999_999_999L
     }
 }

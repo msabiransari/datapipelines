@@ -5,14 +5,14 @@ import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.SQLException
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Expected datasource identity `(name, incarnationId)` from an approved Pages grant.
@@ -195,16 +195,34 @@ class CertificationEventTracker {
 /**
  * Bounded, single-owner connection acquisition from a certified [ConnectionPool].
  *
- * Bounds blocking pool waits by [deadlineNanos] and assigns exactly one owner to close a late
- * connection that arrives after cancellation or deadline expiry.
+ * Bounds blocking pool waits by [deadlineNanos], enforces [admitted] before, during, and after
+ * `pool.leaseConnection()`, and assigns exactly one owner via a lock-free [AtomicReference]
+ * state machine to close a late connection that arrives after cancellation, admission loss,
+ * deadline expiry, or caller interruption (#1352-r2.3).
  */
 object CertifiedConnectionAcquisition {
-    private const val POLL_SLICE_MS = 25L
+    private const val POLL_SLICE_MS = 10L
     private val threadCounter = AtomicInteger(0)
     private val executor: ExecutorService =
         Executors.newCachedThreadPool { task ->
             Thread(task, "dp-pages-acquire-${threadCounter.incrementAndGet()}").apply { isDaemon = true }
         }
+
+    private sealed interface HandoffState {
+        data object Pending : HandoffState
+
+        data class Delivered(
+            val connection: Connection,
+        ) : HandoffState
+
+        data class Failed(
+            val cause: Throwable,
+        ) : HandoffState
+
+        data object Claimed : HandoffState
+
+        data object Abandoned : HandoffState
+    }
 
     @Suppress("ReturnCount", "LongParameterList")
     fun acquire(
@@ -215,34 +233,59 @@ object CertifiedConnectionAcquisition {
         deadlineNanos: Long,
         cancelled: () -> Boolean,
         nanoClock: () -> Long = System::nanoTime,
+        admitted: () -> Boolean = { true },
     ): CertifiedLeaseOutcome {
-        if (cancelled()) return CertifiedLeaseOutcome.Cancelled
-        if (deadlineNanos - nanoClock() <= 0L) return CertifiedLeaseOutcome.DeadlineExpired
-        val claimed = AtomicBoolean(false)
-        val future = CompletableFuture<Connection>()
+        terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock)?.let { return it }
+        val state = AtomicReference<HandoffState>(HandoffState.Pending)
+        val settled = CountDownLatch(1)
         val worker =
             executor.submit {
-                runWorker(pool, claimed, future)
+                runWorker(pool, deadlineNanos, admitted, cancelled, nanoClock, state, settled)
             }
-        return awaitLease(datasource, pool, incarnationId, generation, deadlineNanos, cancelled, nanoClock, claimed, future, worker)
+        return awaitLease(
+            datasource = datasource,
+            pool = pool,
+            incarnationId = incarnationId,
+            generation = generation,
+            deadlineNanos = deadlineNanos,
+            admitted = admitted,
+            cancelled = cancelled,
+            nanoClock = nanoClock,
+            state = state,
+            settled = settled,
+            worker = worker,
+        )
     }
 
-    @Suppress("TooGenericExceptionCaught")
+    @Suppress("LongParameterList", "TooGenericExceptionCaught", "ReturnCount")
     private fun runWorker(
         pool: ConnectionPool,
-        claimed: AtomicBoolean,
-        future: CompletableFuture<Connection>,
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long,
+        state: AtomicReference<HandoffState>,
+        settled: CountDownLatch,
     ) {
         try {
+            if (state.get() !== HandoffState.Pending || terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock) != null) {
+                state.compareAndSet(HandoffState.Pending, HandoffState.Abandoned)
+                return
+            }
             val conn = pool.leaseConnection()
-            if (claimed.compareAndSet(false, true)) {
-                future.complete(conn)
-            } else {
-                // Caller already cancelled or timed out: worker is the sole owner and closes once.
+            if (terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock) != null) {
+                state.compareAndSet(HandoffState.Pending, HandoffState.Abandoned)
+                runCatching { conn.close() }
+                return
+            }
+            if (!state.compareAndSet(HandoffState.Pending, HandoffState.Delivered(conn))) {
+                // Caller already abandoned while leaseConnection() was blocked: worker is sole owner and closes once.
                 runCatching { conn.close() }
             }
         } catch (t: Throwable) {
-            future.completeExceptionally(t)
+            state.compareAndSet(HandoffState.Pending, HandoffState.Failed(t))
+        } finally {
+            settled.countDown()
         }
     }
 
@@ -253,59 +296,105 @@ object CertifiedConnectionAcquisition {
         incarnationId: UUID,
         generation: Long,
         deadlineNanos: Long,
+        admitted: () -> Boolean,
         cancelled: () -> Boolean,
         nanoClock: () -> Long,
-        claimed: AtomicBoolean,
-        future: CompletableFuture<Connection>,
+        state: AtomicReference<HandoffState>,
+        settled: CountDownLatch,
         worker: java.util.concurrent.Future<*>,
     ): CertifiedLeaseOutcome {
         while (true) {
-            val remainingNanos = deadlineNanos - nanoClock()
-            if (cancelled()) {
-                return cancelAndCloseIfWon(claimed, future, worker, CertifiedLeaseOutcome.Cancelled)
+            terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock)?.let {
+                return abandonAndClose(state, worker, it)
             }
-            if (remainingNanos <= 0L) {
-                return cancelAndCloseIfWon(claimed, future, worker, CertifiedLeaseOutcome.DeadlineExpired)
-            }
-            val sliceNanos = minOf(remainingNanos, TimeUnit.MILLISECONDS.toNanos(POLL_SLICE_MS))
-            try {
-                val conn = future.get(sliceNanos, TimeUnit.NANOSECONDS)
-                return CertifiedLeaseOutcome.Leased(datasource, pool, conn, incarnationId, generation)
-            } catch (_: TimeoutException) {
-                continue
-            } catch (e: java.util.concurrent.ExecutionException) {
-                return mapWorkerFailure(e.cause, deadlineNanos, nanoClock)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return cancelAndCloseIfWon(claimed, future, worker, CertifiedLeaseOutcome.Cancelled)
+            when (val cur = state.get()) {
+                is HandoffState.Delivered -> {
+                    terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock)?.let {
+                        return abandonAndClose(state, worker, it)
+                    }
+                    if (state.compareAndSet(cur, HandoffState.Claimed)) {
+                        return CertifiedLeaseOutcome.Leased(datasource, pool, cur.connection, incarnationId, generation)
+                    }
+                }
+
+                is HandoffState.Failed -> {
+                    return mapWorkerFailure(cur.cause, deadlineNanos, admitted, cancelled, nanoClock)
+                }
+
+                HandoffState.Abandoned -> {
+                    return terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock) ?: CertifiedLeaseOutcome.Cancelled
+                }
+
+                HandoffState.Claimed -> {
+                    return CertifiedLeaseOutcome.Cancelled
+                }
+
+                HandoffState.Pending -> {
+                    val remainingNanos = deadlineNanos - nanoClock()
+                    if (remainingNanos <= 0L) {
+                        return abandonAndClose(state, worker, CertifiedLeaseOutcome.DeadlineExpired)
+                    }
+                    val sliceNanos = minOf(remainingNanos, TimeUnit.MILLISECONDS.toNanos(POLL_SLICE_MS))
+                    try {
+                        settled.await(sliceNanos, TimeUnit.NANOSECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return abandonAndClose(state, worker, CertifiedLeaseOutcome.Cancelled)
+                    }
+                }
             }
         }
     }
 
-    private fun cancelAndCloseIfWon(
-        claimed: AtomicBoolean,
-        future: CompletableFuture<Connection>,
+    private fun abandonAndClose(
+        state: AtomicReference<HandoffState>,
         worker: java.util.concurrent.Future<*>,
         outcome: CertifiedLeaseOutcome,
     ): CertifiedLeaseOutcome {
-        if (claimed.compareAndSet(false, true)) {
-            worker.cancel(true)
-        } else {
-            // Worker already claimed and completed (or is completing) the future with a live Connection:
-            // caller is the sole owner and closes it exactly once.
-            runCatching { future.get(POLL_SLICE_MS, TimeUnit.MILLISECONDS) }.getOrNull()?.let { conn ->
-                runCatching { conn.close() }
+        while (true) {
+            when (val cur = state.get()) {
+                HandoffState.Pending -> {
+                    if (state.compareAndSet(HandoffState.Pending, HandoffState.Abandoned)) {
+                        worker.cancel(true)
+                        return outcome
+                    }
+                }
+
+                is HandoffState.Delivered -> {
+                    if (state.compareAndSet(cur, HandoffState.Abandoned)) {
+                        runCatching { cur.connection.close() }
+                        return outcome
+                    }
+                }
+
+                is HandoffState.Failed, HandoffState.Abandoned, HandoffState.Claimed -> {
+                    return outcome
+                }
             }
         }
-        return outcome
     }
+
+    private fun terminationOutcome(
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long,
+    ): CertifiedLeaseOutcome? =
+        when {
+            deadlineNanos - nanoClock() <= 0L -> CertifiedLeaseOutcome.DeadlineExpired
+            !admitted() -> CertifiedLeaseOutcome.AdmissionLost
+            cancelled() -> CertifiedLeaseOutcome.Cancelled
+            else -> null
+        }
 
     private fun mapWorkerFailure(
         cause: Throwable?,
         deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
         nanoClock: () -> Long,
     ): CertifiedLeaseOutcome {
-        if (deadlineNanos - nanoClock() <= 0L) return CertifiedLeaseOutcome.DeadlineExpired
+        terminationOutcome(deadlineNanos, admitted, cancelled, nanoClock)?.let { return it }
         val ex = (cause as? Exception) ?: RuntimeException(cause?.message ?: "Connection acquisition failed", cause)
         return CertifiedLeaseOutcome.BindingLocalTemporary(ex)
     }

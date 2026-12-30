@@ -173,6 +173,11 @@ object PagesActiveReadContext {
 
     fun currentBindingId(): String? = current.get()?.second
 
+    fun setBindingId(bindingId: String) {
+        val existing = current.get() ?: return
+        current.set(existing.first to bindingId)
+    }
+
     fun <T> withContext(
         context: PagesReadContext,
         bindingId: String,

@@ -1,6 +1,10 @@
 package co.datapipelines.executor
 
 import co.datapipelines.datasources.AuthorityLossReason
+import co.datapipelines.datasources.CertifiedLeaseOutcome
+import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceRegistry
+import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.pipeline.NodeOutput
 import co.datapipelines.pipeline.NodeSource
 import co.datapipelines.pipeline.NodeType
@@ -16,6 +20,7 @@ import co.datapipelines.staging.StageResult
 import co.datapipelines.staging.Staging
 import co.datapipelines.staging.StagingMemoryLimitException
 import co.datapipelines.staging.StagingStats
+import co.datapipelines.templates.TemplateEngine
 import co.datapipelines.typesystem.ColumnSchema
 import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.LogicalType
@@ -33,11 +38,14 @@ import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.sql.Connection
 import java.sql.ResultSet
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class UnrecordedPipelineRunnerTest {
     private val workspaceId = UUID.randomUUID()
@@ -349,4 +357,91 @@ class UnrecordedPipelineRunnerTest {
         UnrecordedExecutionException.AuthorityUnavailable().message shouldContain "verified"
         UnrecordedExecutionException.BindingLocalTemporary(RuntimeException("t")).message shouldContain "Temporary"
     }
+
+    @Test
+    fun `NodeRunner closes leased connection with zero SQL statements when admission is lost right after acquisition`() =
+        runTest {
+            val inc = UUID.randomUUID()
+            val closeCount = AtomicInteger(0)
+            val prepareCount = AtomicInteger(0)
+            val fakeConn =
+                java.lang.reflect.Proxy.newProxyInstance(
+                    Connection::class.java.classLoader,
+                    arrayOf(Connection::class.java),
+                ) { _, method, _ ->
+                    when (method.name) {
+                        "close" -> {
+                            closeCount.incrementAndGet()
+                            null
+                        }
+
+                        "prepareStatement", "createStatement" -> {
+                            prepareCount.incrementAndGet()
+                            error("No SQL statement may start after admission is lost")
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
+                } as Connection
+            val fakePool = mockk<ConnectionPool>(relaxed = true)
+            val ds =
+                Datasource(
+                    name = "ro_pg",
+                    displayName = "ro_pg",
+                    dialect = Dialect.POSTGRES,
+                    jdbcUrl = "jdbc:postgresql://localhost:5432/db",
+                    username = "ro",
+                    secret = null,
+                    isReadonly = true,
+                )
+            val admittedFlag = AtomicBoolean(true)
+            val registry = mockk<DatasourceRegistry>(relaxed = true)
+            every {
+                registry.acquireCertifiedConnection("ro_pg", workspaceId, inc, any(), any(), any(), any())
+            } answers {
+                // Flip admission to false right as lease acquisition returns!
+                admittedFlag.set(false)
+                CertifiedLeaseOutcome.Leased(ds, fakePool, fakeConn, inc, 1L)
+            }
+            val templateEngine = mockk<TemplateEngine>(relaxed = true)
+            every { templateEngine.render(any(), any(), any()) } returns "SELECT 1"
+
+            val runner =
+                NodeRunner(
+                    templateEngine = templateEngine,
+                    datasourceRegistry = registry,
+                    writebackRunner = mockk(relaxed = true),
+                    resultStore = mockk(relaxed = true),
+                    config = ExecutorConfig(),
+                )
+            val dqlNode =
+                ExecutableNode(
+                    id = "q_ds",
+                    description = "dql",
+                    type = NodeType.DQL,
+                    source = NodeSource.Datasource("ro_pg"),
+                    template = TemplateRef("sql-t", 1),
+                    output = NodeOutput.Caller,
+                    dependsOn = emptySet(),
+                    pipeline = null,
+                    parameters = null,
+                )
+            val unrecorded =
+                UnrecordedNodeContext(
+                    site = "community",
+                    purpose = "SITE_READ",
+                    approvedSources = mapOf("ro_pg" to inc),
+                    deadlineNanos = System.nanoTime() + 30_000_000_000L,
+                    admitted = admittedFlag::get,
+                    cancelled = { false },
+                )
+            val ctx = contextWith(unrecorded = unrecorded, directSink = DirectResultSink { _, _ -> })
+            shouldThrow<UnrecordedExecutionException.AdmissionRefused> {
+                runner.run(dqlNode, ctx, Instant.now())
+            }
+            closeCount.get() shouldBe 1
+            prepareCount.get() shouldBe 0
+        }
 }

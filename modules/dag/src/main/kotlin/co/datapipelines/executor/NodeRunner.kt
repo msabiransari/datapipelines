@@ -817,17 +817,27 @@ class NodeRunner(
                 "Unrecorded Pages execution refuses write or datasource-output node '${node.id}'",
             )
         }
+        unrecorded.requireActive()
         val leased = acquireUnrecordedLease(name, ctx, unrecorded)
-        val remainingNanos = unrecorded.remainingNanos()
-        if (remainingNanos <= 0L) {
+        val postLeaseFailure = postLeaseTermination(unrecorded)
+        if (postLeaseFailure != null) {
             runCatching { leased.connection.close() }
-            throw UnrecordedExecutionException.DeadlineExpired()
+            throw postLeaseFailure
         }
+        val remainingNanos = unrecorded.remainingNanos()
         val ceilingSeconds =
             ((remainingNanos + NANOS_CEILING_OFFSET) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
         val resolvedTimeout = ResolvedQueryTimeout(ceilingSeconds, QueryTimeoutSource.NODE)
         return executeOnUnrecordedLease(node, bound, ctx, unrecorded, startedAt, leased, resolvedTimeout)
     }
+
+    private fun postLeaseTermination(unrecorded: UnrecordedNodeContext): UnrecordedExecutionException? =
+        when {
+            unrecorded.isExpired() -> UnrecordedExecutionException.DeadlineExpired()
+            !unrecorded.admitted() -> UnrecordedExecutionException.AdmissionRefused()
+            unrecorded.cancelled() -> UnrecordedExecutionException.Cancelled()
+            else -> null
+        }
 
     private suspend fun runPipelineNode(
         node: ExecutableNode,
@@ -931,6 +941,7 @@ class NodeRunner(
             throw e
         } catch (e: Exception) {
             if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
+            if (!unrecorded.admitted()) throw UnrecordedExecutionException.AdmissionRefused()
             if (unrecorded.cancelled()) throw UnrecordedExecutionException.Cancelled()
             throw e
         }
@@ -949,6 +960,7 @@ class NodeRunner(
         markDiscarded: () -> Unit,
     ): NodeResult =
         try {
+            unrecorded.requireActive()
             runUnrecordedReadOnlyQuery(node, conn, bound, ctx, startedAt, leased, resolvedTimeout)
         } catch (e: Throwable) {
             if (shouldDiscardConnection(e, unrecorded)) {
@@ -975,7 +987,10 @@ class NodeRunner(
             active = true,
             onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
             onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
-        ) { datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect) }
+        ) {
+            ctx.unrecorded?.requireActive()
+            datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect)
+        }
 
     private fun shouldDiscardConnection(
         e: Throwable,
@@ -984,10 +999,11 @@ class NodeRunner(
         when (e) {
             is CancellationException,
             is UnrecordedExecutionException.DeadlineExpired,
+            is UnrecordedExecutionException.AdmissionRefused,
             is UnrecordedExecutionException.Cancelled,
             -> true
 
-            else -> unrecorded.isExpired() || unrecorded.cancelled()
+            else -> unrecorded.isExpired() || !unrecorded.admitted() || unrecorded.cancelled()
         }
 
     /**

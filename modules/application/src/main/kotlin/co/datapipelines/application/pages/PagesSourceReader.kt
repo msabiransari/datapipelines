@@ -1,6 +1,7 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.datasources.AuthorityLossReason
+import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.executor.DirectResultSink
 import co.datapipelines.executor.PipelineExecutor
 import co.datapipelines.executor.ResultBytes
@@ -63,12 +64,13 @@ class PagesStreamFailureException(
  */
 @Suppress("LongParameterList", "TooManyFunctions")
 class PagesSourceReader(
-    private val graphAdmission: PagesGraphAdmission,
+    internal val graphAdmission: PagesGraphAdmission,
     private val executorFactory: (UUID) -> PipelineExecutor,
     private val subPipelineRunner: UnrecordedSubPipelineRunner,
-    private val admission: PagesExecutionAdmission = RefusingPagesExecutionAdmission,
-    private val nanoClock: () -> Long = System::nanoTime,
+    internal val admission: PagesExecutionAdmission = RefusingPagesExecutionAdmission,
+    internal val nanoClock: () -> Long = System::nanoTime,
     private val onExecutionStarted: (() -> Unit)? = null,
+    internal val datasourceRegistry: DatasourceRegistry? = null,
 ) : SourceReader {
     override fun describe(request: DescribeRequest): DescribeOutcome = graphAdmission.describe(request)
 
@@ -85,6 +87,7 @@ class PagesSourceReader(
             admission = admission,
             nanoClock = nanoClock,
             onExecutionStarted = onExecutionStarted,
+            datasourceRegistry = datasourceRegistry,
         )
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
@@ -152,8 +155,9 @@ class PagesSourceReader(
                 standaloneHandle?.close()
                 return ReadOutcome.Permanent(PermanentReason.BINDING_DEFECT, "ReadRequest carries no pipeline pin")
             }
+        val approvedSources = resolveApprovedSources(request, activeCtx)
         val admittedGraph =
-            when (val res = graphAdmission.resolveGraph(workspaceId, pipelinePin, requireReleased = true)) {
+            when (val res = graphAdmission.resolveForRead(workspaceId, pipelinePin, approvedSources)) {
                 is GraphAdmissionResult.Admitted -> {
                     res.graph
                 }
@@ -163,22 +167,18 @@ class PagesSourceReader(
                     return ReadOutcome.Permanent(PermanentReason.BINDING_DEFECT, res.message)
                 }
 
+                is GraphAdmissionResult.AuthorityLost -> {
+                    standaloneHandle?.close()
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityLost(bindingId, res.reason))
+                    return ReadOutcome.Permanent(PermanentReason.AUTHORITY_LOST, res.message)
+                }
+
                 GraphAdmissionResult.ProviderUnavailable -> {
                     standaloneHandle?.close()
                     activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityUnavailable(bindingId))
                     return ReadOutcome.Temporary(TemporaryReason.AUTHORITY_UNAVAILABLE, "Metadata provider unavailable")
                 }
             }
-
-        val approvedSources = resolveApprovedSources(request, activeCtx)
-        val unapproved = admittedGraph.persistentSources.keys.firstOrNull { it !in approvedSources }
-        if (unapproved != null) {
-            standaloneHandle?.close()
-            activeCtx?.recordWholeFailureAndCancel(
-                PagesWholeReadFailure.AuthorityLost(bindingId, AuthorityLossReason.STALE_OR_MISSING_SOURCE),
-            )
-            return ReadOutcome.Permanent(PermanentReason.AUTHORITY_LOST, "Persistent source is not in approved sources")
-        }
 
         return startStreamingExecution(workspaceId, request, admittedGraph, approvedSources, activeCtx, bindingId, standaloneHandle)
     }
@@ -198,7 +198,9 @@ class PagesSourceReader(
         val nextDemand = Semaphore(0)
         val itemQueue = ArrayBlockingQueue<RowStep>(1)
         val headerFuture = CompletableFuture<HeaderOutcome>()
-        val localCancelled = { closed.get() || request.cancellation.cancelled() || activeCtx?.isCancelled() == true }
+        val localCancelled = {
+            closed.get() || activeCtx?.isCancelled() == true || (activeCtx == null && request.cancellation.cancelled())
+        }
         val admittedCheck = { !localCancelled() && handle.isCurrent() }
 
         val sink =
@@ -642,7 +644,7 @@ class PagesSourceReader(
         }
     }
 
-    private fun encodeBinds(binds: Map<String, PagesValue?>): Map<String, JsonNode> =
+    internal fun encodeBinds(binds: Map<String, PagesValue?>): Map<String, JsonNode> =
         binds.mapValues { (_, value) ->
             when (value) {
                 null -> NullNode.instance

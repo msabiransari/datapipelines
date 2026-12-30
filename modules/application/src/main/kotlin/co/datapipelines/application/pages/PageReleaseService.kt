@@ -11,10 +11,26 @@ class PageReleaseService(
     private val commands: DesignCommands,
 ) {
     @OptIn(DesignReleaseEntry::class)
+    @Suppress("LongParameterList")
     fun release(
         workspaceId: UUID,
         pageId: UUID,
         expected: ExpectedDesign,
         actor: UUID,
-    ): DesignHead = commands.release(DesignAddress(workspaceId, DesignKind.PAGE, pageId), expected, actor)
+        probeInputs: Map<String, String>? = null,
+        approvedSources: Map<String, UUID>? = null,
+        preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
+        beforeTransitionCommit: (() -> Unit)? = null,
+        onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+    ): DesignHead =
+        commands.release(
+            address = DesignAddress(workspaceId, DesignKind.PAGE, pageId),
+            expected = expected,
+            actor = actor,
+            probeInputs = probeInputs,
+            approvedSources = approvedSources,
+            preAcquiredAdmission = preAcquiredAdmission,
+            beforeTransitionCommit = beforeTransitionCommit,
+            onSliceDispatched = onSliceDispatched,
+        )
 }

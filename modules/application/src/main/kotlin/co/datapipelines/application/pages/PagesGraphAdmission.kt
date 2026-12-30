@@ -2,6 +2,7 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.application.endpoints.EndpointBodyContract
 import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
+import co.datapipelines.datasources.AuthorityLossReason
 import co.datapipelines.datasources.DatasourceGraphFacts
 import co.datapipelines.datasources.DatasourceRepository
 import co.datapipelines.datasources.ExpectedDatasourceIncarnation
@@ -107,6 +108,11 @@ sealed interface GraphAdmissionResult {
         val message: String,
     ) : GraphAdmissionResult
 
+    data class AuthorityLost(
+        val reason: AuthorityLossReason,
+        val message: String,
+    ) : GraphAdmissionResult
+
     data object ProviderUnavailable : GraphAdmissionResult
 }
 
@@ -172,6 +178,10 @@ class PagesGraphAdmission(
                 DescribeOutcome.Rejected(result.reason, result.message)
             }
 
+            is GraphAdmissionResult.AuthorityLost -> {
+                DescribeOutcome.Rejected(DescribeRejection.UNRESOLVED_PIN, result.message)
+            }
+
             GraphAdmissionResult.ProviderUnavailable -> {
                 DescribeOutcome.ProviderUnavailable
             }
@@ -218,6 +228,26 @@ class PagesGraphAdmission(
         workspaceId: UUID,
         pin: DesignPin,
         requireReleased: Boolean,
+    ): GraphAdmissionResult = resolveGraphInternal(workspaceId, pin, requireReleased, approvedSources = null)
+
+    /**
+     * Resolves and validates the complete transitive graph for an admitted live or selection-probe read (#1352-r2.1).
+     * Any root or nested persistent datasource missing from [approvedSources], missing from live workspace-visible
+     * `findVisibleGraphFacts`, or carrying a stale `incarnationId` yields [GraphAdmissionResult.AuthorityLost]
+     * (`STALE_OR_MISSING_SOURCE`) rather than `Rejected` (`BINDING_DEFECT`).
+     */
+    fun resolveForRead(
+        workspaceId: UUID,
+        pin: DesignPin,
+        approvedSources: Map<String, UUID>,
+    ): GraphAdmissionResult = resolveGraphInternal(workspaceId, pin, requireReleased = true, approvedSources = approvedSources)
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod")
+    private fun resolveGraphInternal(
+        workspaceId: UUID,
+        pin: DesignPin,
+        requireReleased: Boolean,
+        approvedSources: Map<String, UUID>?,
     ): GraphAdmissionResult {
         val walked =
             when (val w = walkPipelines(workspaceId, pin, requireReleased)) {
@@ -238,9 +268,10 @@ class PagesGraphAdmission(
                 TemplateWalkResult.Unavailable -> return GraphAdmissionResult.ProviderUnavailable
             }
         val sourceFacts =
-            when (val sf = resolvePersistentSources(workspaceId, walked.pipelines.values)) {
+            when (val sf = resolvePersistentSources(workspaceId, walked.pipelines.values, approvedSources)) {
                 is SourcesResult.Ok -> sf.facts
                 is SourcesResult.Rejected -> return GraphAdmissionResult.Rejected(sf.reason, sf.message)
+                is SourcesResult.AuthorityLost -> return GraphAdmissionResult.AuthorityLost(sf.reason, sf.message)
                 SourcesResult.Unavailable -> return GraphAdmissionResult.ProviderUnavailable
             }
         return finishGraphAdmission(workspaceId, walked, templateClosure, sourceFacts)
@@ -558,6 +589,11 @@ class PagesGraphAdmission(
             val message: String,
         ) : SourcesResult
 
+        data class AuthorityLost(
+            val reason: AuthorityLossReason,
+            val message: String,
+        ) : SourcesResult
+
         data object Unavailable : SourcesResult
     }
 
@@ -565,9 +601,16 @@ class PagesGraphAdmission(
     private fun resolvePersistentSources(
         workspaceId: UUID,
         pipelineNodes: Collection<ResolvedPipelineNode>,
+        approvedSources: Map<String, UUID>?,
     ): SourcesResult {
         val names = collectPersistentSourceNames(pipelineNodes)
         if (names.isEmpty()) return SourcesResult.Ok(emptyMap())
+        if (approvedSources != null && names.any { it !in approvedSources }) {
+            return SourcesResult.AuthorityLost(
+                AuthorityLossReason.STALE_OR_MISSING_SOURCE,
+                "Persistent source is not in approved sources",
+            )
+        }
         val facts =
             try {
                 datasources.findVisibleGraphFacts(names, workspaceId).associateBy { it.name }
@@ -579,14 +622,26 @@ class PagesGraphAdmission(
                 }
             }
         val missing = names.filter { it !in facts }
-        return if (missing.isNotEmpty()) {
-            SourcesResult.Rejected(
-                DescribeRejection.UNRESOLVED_PIN,
-                "Datasource(s) not visible in workspace: ${missing.sorted().joinToString(", ")}",
-            )
-        } else {
-            SourcesResult.Ok(facts)
+        if (missing.isNotEmpty()) {
+            return if (approvedSources != null) {
+                SourcesResult.AuthorityLost(
+                    AuthorityLossReason.STALE_OR_MISSING_SOURCE,
+                    "Datasource(s) no longer visible in workspace",
+                )
+            } else {
+                SourcesResult.Rejected(
+                    DescribeRejection.UNRESOLVED_PIN,
+                    "Datasource(s) not visible in workspace: ${missing.sorted().joinToString(", ")}",
+                )
+            }
         }
+        if (approvedSources != null && names.any { facts.getValue(it).incarnationId != approvedSources[it] }) {
+            return SourcesResult.AuthorityLost(
+                AuthorityLossReason.STALE_OR_MISSING_SOURCE,
+                "Datasource incarnation no longer matches approved grant",
+            )
+        }
+        return SourcesResult.Ok(facts)
     }
 
     private fun collectPersistentSourceNames(pipelineNodes: Collection<ResolvedPipelineNode>): Set<String> =

@@ -219,4 +219,106 @@ class LiveQueryValidatorTest {
         val cmp = PagesSourceDescriptors.compareOrderTuples(listOf(PagesType.STRING), listOf(e000), listOf(u10000))
         assertTrue(cmp < 0)
     }
+
+    @Test
+    fun `ReleaseProbe validates all pageable bindings required inputs upfront before dispatching binding 1`() {
+        val pageJson =
+            """
+            {
+              "name":"TwoBindingsProbe",
+              "site":"community",
+              "route":"/two-probe",
+              "title":"Two Probe",
+              "metadata":{"description":"Probe","index":true},
+              "layout":"single-column@1",
+              "theme":{"preset":"light","accent":"ocean"},
+              "access_policy":"public-directory",
+              "slots":{"main":[
+                {"id":"t1","component":"table@1","binding":"first_ok",
+                  "props":{"caption":"First","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}},
+                {"id":"t2","component":"table@1","binding":"second_missing_req",
+                  "props":{"caption":"Second","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}
+              ]},
+              "parameters":{"filter_q":{"from":"query","type":"STRING","label":"Filter","nullable":true}},
+              "bindings":{
+                "first_ok":{
+                  "pipeline":"people/ok@1","shape":"StaffSummary@1/public","cardinality":"many","required":true,
+                  "inputs":{},"fields":{"name":"display_name","title":"job_title","salary":"salary_amt","currency":"curr_code","row_pay":"row_amt"},
+                  "paging":{"size":2,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}
+                },
+                "second_missing_req":{
+                  "pipeline":"people/needs-req@1","shape":"StaffSummary@1/public","cardinality":"many","required":false,
+                  "inputs":{"req_job":{"parameter":"filter_q"}},
+                  "fields":{"name":"display_name","title":"job_title","salary":"salary_amt","currency":"curr_code","row_pay":"row_amt"},
+                  "paging":{"size":2,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}
+                }
+              }
+            }
+            """.trimIndent().toByteArray()
+        val shapePin = DesignPin("shape", "StaffSummary", 1, true, "a".repeat(64))
+        val okPin = DesignPin("pipeline", "people/ok", 1, true, "b".repeat(64))
+        val reqPin = DesignPin("pipeline", "people/needs-req", 1, true, "c".repeat(64))
+        val resolver =
+            object : DesignResolver {
+                override fun shape(
+                    workspaceId: String,
+                    reference: ObjectReference,
+                ) = ShapeResolution.Resolved(shapePin, shapeJson)
+
+                override fun pipeline(
+                    workspaceId: String,
+                    reference: ObjectReference,
+                ) = PipelineResolution.Resolved(if (reference.name == "people/ok") okPin else reqPin)
+            }
+        var readCalls = 0
+        val reader =
+            object : SourceReader {
+                override fun describe(request: DescribeRequest): DescribeOutcome {
+                    val params =
+                        mutableListOf(
+                            PipelineParameter("start_row", PagesType.INTEGER, false),
+                            PipelineParameter("fetch_rows", PagesType.INTEGER, false),
+                        )
+                    if (request.pipeline.name == "people/needs-req") {
+                        params += PipelineParameter("req_job", PagesType.STRING, nullable = false)
+                    }
+                    return DescribeOutcome.Described(
+                        callerKind = CallerKind.SQL,
+                        parameters = params,
+                        evidence = setOf("start_row", "fetch_rows"),
+                        columns =
+                            listOf(
+                                ColumnFact("staff_id", PagesType.INTEGER, false),
+                                ColumnFact("display_name", PagesType.STRING, false),
+                                ColumnFact("job_title", PagesType.STRING, false),
+                                ColumnFact("salary_amt", PagesType.BIGDECIMAL, true),
+                                ColumnFact("curr_code", PagesType.STRING, true),
+                                ColumnFact("row_amt", PagesType.BIGDECIMAL, true),
+                            ),
+                    )
+                }
+
+                override fun read(request: ReadRequest): ReadOutcome {
+                    readCalls++
+                    error("Binding 1 must not dispatch when binding 2 lacks a required probe input")
+                }
+            }
+        val compiled =
+            Pages.compiler().compile(
+                pageJson,
+                CompileContext(
+                    workspaceId = workspaceId,
+                    kind = DesignKind.PAGE,
+                    operation = DesignOperation.RELEASE,
+                    origin = BodyOrigin.SUBMITTED,
+                    limits = DesignLimits(),
+                    resolver = resolver,
+                    reader = reader,
+                    presentation = PagesPresentations.productionDefault("USD"),
+                ),
+            ) as CompileResult.Compiled
+        val refusal = ReleaseProbe(reader).check(workspaceId, compiled)
+        assertEquals(ProbeRefusal(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, "second_missing_req"), refusal)
+        assertEquals(0, readCalls)
+    }
 }

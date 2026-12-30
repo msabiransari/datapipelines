@@ -94,9 +94,9 @@ class UnrecordedNodeContext(
     fun requireActive() {
         val failure =
             when {
-                cancelled() -> UnrecordedExecutionException.Cancelled()
                 isExpired() -> UnrecordedExecutionException.DeadlineExpired()
                 !admitted() -> UnrecordedExecutionException.AdmissionRefused()
+                cancelled() -> UnrecordedExecutionException.Cancelled()
                 else -> null
             }
         if (failure != null) throw failure

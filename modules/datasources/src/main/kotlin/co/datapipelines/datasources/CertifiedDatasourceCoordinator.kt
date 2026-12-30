@@ -2,12 +2,21 @@ package co.datapipelines.datasources
 
 import co.datapipelines.datasources.pooling.ConnectionPool
 import co.datapipelines.datasources.pooling.ConnectionPoolManager
-import co.datapipelines.datasources.pooling.PoolRetirementCause
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.ConnectionCallback
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import java.sql.Connection
+import java.sql.PreparedStatement
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * #1352 (P6 A3) — single-statement certification-register SQL lookups against `public.datasources`
@@ -79,6 +88,187 @@ internal class DatasourceCertificationQueries(
     ): List<LiveCertificationRow> {
         val distinctNames = names.distinct()
         if (distinctNames.isEmpty()) return emptyList()
+        return jdbc.jdbcOperations.execute(
+            ConnectionCallback { conn ->
+                queryLiveCertificationsOnConnection(conn, workspaceId, distinctNames, timeoutSeconds, null)
+            },
+        )
+    }
+
+    /**
+     * Runs [findLiveCertificationsVisible] under a sub-second monotonic [deadlineNanos], bounding BOTH
+     * metadata connection checkout and SQL execution (PostgreSQL `SET LOCAL statement_timeout` + `Statement.cancel()`).
+     * Reports whether an actual metadata statement was attempted so the caller preserves `CertificationEventTracker`
+     * when the deadline expired before observing the register (#1352-r2.4).
+     */
+    internal fun findLiveCertificationsVisibleBounded(
+        workspaceId: UUID,
+        names: Collection<String>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+    ): BoundedBatchQueryResult {
+        val distinctNames = names.distinct()
+        if (distinctNames.isEmpty()) return BoundedBatchQueryResult.Rows(emptyList())
+        if (deadlineNanos - nanoClock() <= 0L) return BoundedBatchQueryResult.TimedOut(statementAttempted = false)
+
+        val state = AtomicReference<MetaCheckoutState>(MetaCheckoutState.Pending)
+        val activeStmt = AtomicReference<PreparedStatement?>(null)
+        val attempted = AtomicBoolean(false)
+        val outcome = AtomicReference<BoundedBatchQueryResult?>(null)
+        val done = CountDownLatch(1)
+
+        val worker =
+            metaExecutor.submit {
+                runBoundedBatchWorker(workspaceId, distinctNames, deadlineNanos, nanoClock, state, activeStmt, attempted, outcome, done)
+            }
+        return awaitBoundedBatch(deadlineNanos, nanoClock, state, activeStmt, attempted, outcome, done, worker)
+    }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught")
+    private fun runBoundedBatchWorker(
+        workspaceId: UUID,
+        distinctNames: List<String>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+        state: AtomicReference<MetaCheckoutState>,
+        activeStmt: AtomicReference<PreparedStatement?>,
+        attempted: AtomicBoolean,
+        outcome: AtomicReference<BoundedBatchQueryResult?>,
+        done: CountDownLatch,
+    ) {
+        try {
+            if (state.get() !== MetaCheckoutState.Pending || deadlineNanos - nanoClock() <= 0L) {
+                state.compareAndSet(MetaCheckoutState.Pending, MetaCheckoutState.Abandoned)
+                return
+            }
+            val dataSource = (jdbc.jdbcOperations as? JdbcTemplate)?.dataSource
+            val rows =
+                if (dataSource != null) {
+                    executeWithDirectDataSource(dataSource, workspaceId, distinctNames, deadlineNanos, nanoClock, state, activeStmt, attempted)
+                } else {
+                    jdbc.jdbcOperations.execute(
+                        ConnectionCallback { conn ->
+                            executeOnAcquiredMetadataConn(
+                                conn,
+                                workspaceId,
+                                distinctNames,
+                                deadlineNanos,
+                                nanoClock,
+                                state,
+                                activeStmt,
+                                attempted,
+                            )
+                        },
+                    )
+                }
+            if (rows != null) {
+                outcome.compareAndSet(null, BoundedBatchQueryResult.Rows(rows))
+            }
+        } catch (t: Throwable) {
+            outcome.compareAndSet(null, BoundedBatchQueryResult.Failed(t, statementAttempted = attempted.get()))
+        } finally {
+            done.countDown()
+        }
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    private fun executeWithDirectDataSource(
+        dataSource: javax.sql.DataSource,
+        workspaceId: UUID,
+        distinctNames: List<String>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+        state: AtomicReference<MetaCheckoutState>,
+        activeStmt: AtomicReference<PreparedStatement?>,
+        attempted: AtomicBoolean,
+    ): List<LiveCertificationRow>? {
+        val conn = dataSource.connection
+        return try {
+            executeOnAcquiredMetadataConn(conn, workspaceId, distinctNames, deadlineNanos, nanoClock, state, activeStmt, attempted)
+        } finally {
+            runCatching { conn.close() }
+        }
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    private fun executeOnAcquiredMetadataConn(
+        conn: Connection,
+        workspaceId: UUID,
+        distinctNames: List<String>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+        state: AtomicReference<MetaCheckoutState>,
+        activeStmt: AtomicReference<PreparedStatement?>,
+        attempted: AtomicBoolean,
+    ): List<LiveCertificationRow>? {
+        if (!state.compareAndSet(MetaCheckoutState.Pending, MetaCheckoutState.Active)) {
+            return null
+        }
+        val remainingNanos = deadlineNanos - nanoClock()
+        if (remainingNanos <= 0L) return null
+        val timeoutMs = (remainingNanos / NANOS_PER_MS).coerceAtLeast(1L)
+        val timeoutSecs = ((remainingNanos + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
+        val isPostgres =
+            runCatching { conn.metaData?.databaseProductName?.contains("PostgreSQL", ignoreCase = true) == true }.getOrDefault(false)
+        if (!isPostgres) {
+            attempted.set(true)
+            return queryLiveCertificationsOnConnection(conn, workspaceId, distinctNames, timeoutSecs, activeStmt)
+        }
+        val prevAutoCommit = conn.autoCommit
+        if (prevAutoCommit) conn.autoCommit = false
+        return try {
+            conn.createStatement().use { st -> st.execute("SET LOCAL statement_timeout = $timeoutMs") }
+            if (deadlineNanos - nanoClock() <= 0L) return null
+            attempted.set(true)
+            queryLiveCertificationsOnConnection(conn, workspaceId, distinctNames, timeoutSecs, activeStmt)
+        } finally {
+            runCatching { conn.rollback() }
+            if (prevAutoCommit) runCatching { conn.autoCommit = true }
+        }
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    private fun awaitBoundedBatch(
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+        state: AtomicReference<MetaCheckoutState>,
+        activeStmt: AtomicReference<PreparedStatement?>,
+        attempted: AtomicBoolean,
+        outcome: AtomicReference<BoundedBatchQueryResult?>,
+        done: CountDownLatch,
+        worker: java.util.concurrent.Future<*>,
+    ): BoundedBatchQueryResult {
+        while (true) {
+            outcome.get()?.let { return it }
+            val remainingNanos = deadlineNanos - nanoClock()
+            if (remainingNanos <= 0L) {
+                state.compareAndSet(MetaCheckoutState.Pending, MetaCheckoutState.Abandoned)
+                activeStmt.get()?.let { runCatching { it.cancel() } }
+                worker.cancel(true)
+                return BoundedBatchQueryResult.TimedOut(statementAttempted = attempted.get())
+            }
+            val sliceNanos = minOf(remainingNanos, TimeUnit.MILLISECONDS.toNanos(POLL_SLICE_MS))
+            try {
+                if (done.await(sliceNanos, TimeUnit.NANOSECONDS)) {
+                    return outcome.get() ?: BoundedBatchQueryResult.TimedOut(statementAttempted = attempted.get())
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                state.compareAndSet(MetaCheckoutState.Pending, MetaCheckoutState.Abandoned)
+                activeStmt.get()?.let { runCatching { it.cancel() } }
+                worker.cancel(true)
+                return BoundedBatchQueryResult.TimedOut(statementAttempted = attempted.get())
+            }
+        }
+    }
+
+    private fun queryLiveCertificationsOnConnection(
+        conn: Connection,
+        workspaceId: UUID,
+        distinctNames: List<String>,
+        timeoutSeconds: Int?,
+        activeStmt: AtomicReference<PreparedStatement?>?,
+    ): List<LiveCertificationRow> {
         val sql =
             """
             SELECT d.name,
@@ -100,39 +290,71 @@ internal class DatasourceCertificationQueries(
                       AND g.workspace_id = ?
                )
             """.trimIndent()
-        return jdbc.jdbcOperations.execute(
-            ConnectionCallback { conn ->
-                conn.prepareStatement(sql).use { ps ->
-                    if (timeoutSeconds != null && timeoutSeconds > 0) ps.queryTimeout = timeoutSeconds
-                    val array = conn.createArrayOf("text", distinctNames.toTypedArray())
-                    try {
-                        ps.setArray(PARAM_NAME, array)
-                        ps.setObject(PARAM_WORKSPACE, workspaceId)
-                        ps.executeQuery().use { rs ->
-                            val rows = mutableListOf<LiveCertificationRow>()
-                            while (rs.next()) {
-                                rows +=
-                                    LiveCertificationRow(
-                                        name = rs.getString("name"),
-                                        incarnationId = rs.getObject("incarnation_id", UUID::class.java),
-                                        generation = rs.getLong("generation"),
-                                        certified = rs.getBoolean("is_certified"),
-                                    )
-                            }
-                            rows
+        return conn.prepareStatement(sql).use { ps ->
+            activeStmt?.set(ps)
+            try {
+                if (timeoutSeconds != null && timeoutSeconds > 0) ps.queryTimeout = timeoutSeconds
+                val array = conn.createArrayOf("text", distinctNames.toTypedArray())
+                try {
+                    ps.setArray(PARAM_NAME, array)
+                    ps.setObject(PARAM_WORKSPACE, workspaceId)
+                    ps.executeQuery().use { rs ->
+                        val rows = mutableListOf<LiveCertificationRow>()
+                        while (rs.next()) {
+                            rows +=
+                                LiveCertificationRow(
+                                    name = rs.getString("name"),
+                                    incarnationId = rs.getObject("incarnation_id", UUID::class.java),
+                                    generation = rs.getLong("generation"),
+                                    certified = rs.getBoolean("is_certified"),
+                                )
                         }
-                    } finally {
-                        runCatching { array.free() }
+                        rows
                     }
+                } finally {
+                    runCatching { array.free() }
                 }
-            },
-        )
+            } finally {
+                activeStmt?.set(null)
+            }
+        }
+    }
+
+    private sealed interface MetaCheckoutState {
+        data object Pending : MetaCheckoutState
+
+        data object Active : MetaCheckoutState
+
+        data object Abandoned : MetaCheckoutState
+    }
+
+    internal sealed interface BoundedBatchQueryResult {
+        data class Rows(
+            val rows: List<LiveCertificationRow>,
+        ) : BoundedBatchQueryResult
+
+        data class TimedOut(
+            val statementAttempted: Boolean,
+        ) : BoundedBatchQueryResult
+
+        data class Failed(
+            val cause: Throwable,
+            val statementAttempted: Boolean,
+        ) : BoundedBatchQueryResult
     }
 
     private companion object {
         const val PARAM_NAME = 1
         const val PARAM_WORKSPACE = 2
         const val PARAM_INCARNATION = 3
+        const val POLL_SLICE_MS = 10L
+        const val NANOS_PER_MS = 1_000_000L
+        const val NANOS_PER_SECOND = 1_000_000_000L
+        val metaThreadCounter = AtomicInteger(0)
+        val metaExecutor: ExecutorService =
+            Executors.newCachedThreadPool { task ->
+                Thread(task, "dp-pages-meta-cert-${metaThreadCounter.incrementAndGet()}").apply { isDaemon = true }
+            }
     }
 }
 
@@ -242,6 +464,7 @@ internal class CertifiedDatasourceLeaseCoordinator(
                 deadlineNanos = deadlineNanos,
                 cancelled = cancelled,
                 nanoClock = nanoClock,
+                admitted = admitted,
             )
         return if (shouldRetryRetiredLease(leased, resolved.pool)) null else leased
     }
@@ -286,9 +509,9 @@ internal class CertifiedDatasourceLeaseCoordinator(
         nanoClock: () -> Long,
     ): CertifiedLeaseOutcome? =
         when {
-            cancelled() -> CertifiedLeaseOutcome.Cancelled
             deadlineNanos - nanoClock() <= 0L -> CertifiedLeaseOutcome.DeadlineExpired
             !admitted() -> CertifiedLeaseOutcome.AdmissionLost
+            cancelled() -> CertifiedLeaseOutcome.Cancelled
             else -> null
         }
 
@@ -316,6 +539,58 @@ internal class CertifiedDatasourceLeaseCoordinator(
                 certificationEvents.recordUnreadable(label)
                 return ScopedCertificationBatchResult.RegisterUnavailable
             }
+        return summarizeBatchRows(distinct, liveRows)
+    }
+
+    /**
+     * Sub-second monotonic deadline-bounded scoped batch lookup (#1352-r2.4).
+     * Never records `datasource.certification_unreadable` when the deadline expired before any statement
+     * observed the register (preserving existing `missing` and `unreadable` deduplication state).
+     */
+    @Suppress("ReturnCount")
+    fun checkCertifiedSourcesWithDeadline(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+    ): ScopedCertificationBatchResult {
+        val distinct = sources.distinct()
+        if (distinct.isEmpty()) return ScopedCertificationBatchResult.Resolved(emptyMap())
+        if (deadlineNanos - nanoClock() <= 0L) return ScopedCertificationBatchResult.RegisterUnavailable
+        val label = distinct.minByOrNull { it.name }?.name ?: "register"
+        return when (
+            val queryRes =
+                queries.findLiveCertificationsVisibleBounded(workspaceId, distinct.map { it.name }, deadlineNanos, nanoClock)
+        ) {
+            is DatasourceCertificationQueries.BoundedBatchQueryResult.Rows -> {
+                if (deadlineNanos - nanoClock() <= 0L) {
+                    ScopedCertificationBatchResult.RegisterUnavailable
+                } else {
+                    summarizeBatchRows(distinct, queryRes.rows)
+                }
+            }
+
+            is DatasourceCertificationQueries.BoundedBatchQueryResult.TimedOut -> {
+                if (queryRes.statementAttempted) {
+                    certificationEvents.recordUnreadable(label)
+                }
+                ScopedCertificationBatchResult.RegisterUnavailable
+            }
+
+            is DatasourceCertificationQueries.BoundedBatchQueryResult.Failed -> {
+                log.debug("Scoped certification batch lookup failed: {}", queryRes.cause.javaClass.simpleName)
+                if (queryRes.statementAttempted) {
+                    certificationEvents.recordUnreadable(label)
+                }
+                ScopedCertificationBatchResult.RegisterUnavailable
+            }
+        }
+    }
+
+    private fun summarizeBatchRows(
+        distinct: List<ExpectedDatasourceIncarnation>,
+        liveRows: List<LiveCertificationRow>,
+    ): ScopedCertificationBatchResult.Resolved {
         certificationEvents.recordReadable()
         val byName = liveRows.associateBy { it.name }
         val result = linkedMapOf<ExpectedDatasourceIncarnation, ScopedCertificationStatus>()

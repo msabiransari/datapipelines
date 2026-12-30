@@ -800,6 +800,14 @@ class DefaultDatasourceRegistry(
         timeoutSeconds: Int?,
     ): ScopedCertificationBatchResult = certifiedCoordinator.checkCertifiedSources(workspaceId, sources, timeoutSeconds)
 
+    override fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+    ): ScopedCertificationBatchResult =
+        certifiedCoordinator.checkCertifiedSourcesWithDeadline(workspaceId, sources, deadlineNanos, nanoClock)
+
     private fun buildPoolFromRow(
         row: DatasourceRow,
         builtIncarnationId: UUID? = null,

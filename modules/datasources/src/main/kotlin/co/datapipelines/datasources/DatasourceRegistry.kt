@@ -360,6 +360,25 @@ interface DatasourceRegistry {
         timeoutSeconds: Int? = null,
     ): ScopedCertificationBatchResult =
         if (sources.isEmpty()) ScopedCertificationBatchResult.Resolved(emptyMap()) else ScopedCertificationBatchResult.RegisterUnavailable
+
+    /**
+     * #1352-r2.4 — sub-second monotonic deadline-bounded scoped metadata certification lookup.
+     * Bounds both metadata connection checkout and statement execution by [deadlineNanos], returning
+     * [ScopedCertificationBatchResult.RegisterUnavailable] on time without recording `unreadable`
+     * when the register was never queried.
+     */
+    fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long = System::nanoTime,
+    ): ScopedCertificationBatchResult {
+        if (sources.isEmpty()) return ScopedCertificationBatchResult.Resolved(emptyMap())
+        val remaining = deadlineNanos - nanoClock()
+        if (remaining <= 0L) return ScopedCertificationBatchResult.RegisterUnavailable
+        val secs = ((remaining + 999_999_999L) / 1_000_000_000L).coerceAtLeast(1L).toInt()
+        return checkCertifiedSources(workspaceId, sources, secs)
+    }
 }
 
 /**

@@ -449,7 +449,7 @@ class PagesSourceCoordinatorUnitTest {
     fun `PagesReadCoordinator enforces shared admission, deduplication, fragments, SourceCapacityExhausted 429, and A2 probe`() {
         val compiled = compileTwoBindingPage()
         val readCalls = AtomicInteger(0)
-        val observedAdmissions = mutableListOf<String>()
+        val observedAdmissions = java.util.concurrent.CopyOnWriteArrayList<String>()
 
         val fakeReader =
             object : SourceReader {
@@ -508,7 +508,8 @@ class PagesSourceCoordinatorUnitTest {
         val coordinator = PagesReadCoordinator(fakeReader, admission)
         val presentation = PagesPresentations.productionDefault("USD")
 
-        // 1. Two identical bindings deduplicate to ONE runner execution.
+        // 1. Two components sharing `people_a` execute once, while distinct binding `people_b` targeting the
+        //    same pipeline/inputs executes independently -> 2 executions total (NOT 1 and NOT 3) (#1352-r2.9).
         val full =
             coordinator.read(
                 PagesLiveReadRequest(
@@ -520,7 +521,7 @@ class PagesSourceCoordinatorUnitTest {
                     approvedSources = emptyMap(),
                 ),
             ) as PagesCoordinatorReadResult.Success
-        assertEquals(1, readCalls.get())
+        assertEquals(2, readCalls.get())
         assertEquals(setOf("people_a", "people_b"), full.bindings.keys)
 
         // 2. Fragment executes ONLY requested binding.
@@ -539,6 +540,86 @@ class PagesSourceCoordinatorUnitTest {
             ) as PagesCoordinatorReadResult.Success
         assertEquals(1, readCalls.get())
         assertEquals(setOf("people_b"), frag.bindings.keys)
+
+        // 2b. Aggregate maxProjectedBytes overflow across 2 distinct same-pipeline bindings that individually fit -> 413!
+        val singleRowBytes =
+            co.datapipelines.pages.PagesSourceDescriptors.canonicalProjectedRowBytes(
+                mapOf("name" to PagesValue.Text("A"), "title" to PagesValue.Text("Eng")),
+            ) +
+                co.datapipelines.pages.PagesSourceDescriptors.canonicalProjectedRowBytes(
+                    mapOf("name" to PagesValue.Text("B"), "title" to PagesValue.Text("Mgr")),
+                )
+        val aggregateBudget = singleRowBytes + (singleRowBytes / 2)
+        val aggReader =
+            object : SourceReader {
+                override fun describe(request: DescribeRequest): DescribeOutcome = error("unused")
+
+                override fun read(request: ReadRequest): ReadOutcome {
+                    val activeCtx = PagesActiveReadContext.currentContext()!!
+                    val bId = PagesActiveReadContext.currentBindingId()!!
+                    val schema =
+                        listOf(
+                            ColumnFact("staff_id", PagesType.INTEGER, false),
+                            ColumnFact("display_name", PagesType.STRING, false),
+                            ColumnFact("job_title", PagesType.STRING, false),
+                        )
+                    val rows =
+                        listOf(
+                            mapOf("staff_id" to PagesValue.Integral(1), "name" to PagesValue.Text("A"), "title" to PagesValue.Text("Eng")),
+                            mapOf("staff_id" to PagesValue.Integral(2), "name" to PagesValue.Text("B"), "title" to PagesValue.Text("Mgr")),
+                        ).iterator()
+                    return ReadOutcome.Rows(
+                        schema,
+                        object : ProjectedRows {
+                            override fun next(): Map<String, PagesValue?>? {
+                                if (!rows.hasNext()) return null
+                                val r = rows.next()
+                                val pub = r.filterKeys { it in request.projection }
+                                val bytes = co.datapipelines.pages.PagesSourceDescriptors.canonicalProjectedRowBytes(pub)
+                                if (!activeCtx.chargeProjectedBytes(bytes, bId)) {
+                                    throw PagesStreamFailureException(
+                                        ReadOutcome.ProjectedBytesExceeded("overflow"),
+                                        PagesWholeReadFailure.ProjectedBytesExceeded(bId),
+                                    )
+                                }
+                                return r
+                            }
+
+                            override fun close() = Unit
+                        },
+                    )
+                }
+            }
+        val aggCoord = PagesReadCoordinator(aggReader, admission)
+        // Single fragment fits easily within aggregateBudget:
+        aggCoord
+            .read(
+                PagesLiveReadRequest(
+                    workspaceId = workspaceId,
+                    site = "community",
+                    purpose = ReadPurpose.SITE_READ,
+                    compiled = compiled,
+                    presentation = presentation,
+                    approvedSources = emptyMap(),
+                    fragmentBindingId = "people_a",
+                    limits = PagesReadLimits(maxProjectedBytes = aggregateBudget, parallelBindings = 1),
+                ),
+            ).let { assertTrue(it is PagesCoordinatorReadResult.Success) }
+        // Both distinct bindings on the same pipeline together overflow aggregateBudget -> 413 page.limit_exceeded!
+        val aggOverflow =
+            aggCoord.read(
+                PagesLiveReadRequest(
+                    workspaceId = workspaceId,
+                    site = "community",
+                    purpose = ReadPurpose.SITE_READ,
+                    compiled = compiled,
+                    presentation = presentation,
+                    approvedSources = emptyMap(),
+                    limits = PagesReadLimits(maxProjectedBytes = aggregateBudget, parallelBindings = 1),
+                ),
+            ) as PagesCoordinatorReadResult.Refused
+        assertEquals(413, aggOverflow.status)
+        assertEquals(PagesErrorCodes.PAGE_LIMIT_EXCEEDED, aggOverflow.code)
 
         // 3. A2 selection probe acquires ONE admission lifetime and reuses it across all slices and bindings.
         acquireCount.set(0)
@@ -615,10 +696,10 @@ class PagesSourceCoordinatorUnitTest {
                 listOf(ScopedPageSources("static-page", emptySet())),
             ) as ScopedPagesCertificationResult.Resolved
         assertTrue(emptyRes.pages.getValue("static-page").eligible)
-        verify(exactly = 0) { registry.checkCertifiedSources(any(), any(), any()) }
+        verify(exactly = 0) { registry.checkCertifiedSources(any(), any(), any<Long>(), any()) }
 
         // Batched lookup distinguishes certified sibling vs missing-certification dependent page (sourceCurrent stays true).
-        every { registry.checkCertifiedSources(workspaceId, setOf(srcA, srcB), any()) } returns
+        every { registry.checkCertifiedSources(workspaceId, setOf(srcA, srcB), any<Long>(), any()) } returns
             ScopedCertificationBatchResult.Resolved(
                 mapOf(
                     srcA to ScopedCertificationStatus.CERTIFICATION_MISSING,
@@ -643,7 +724,7 @@ class PagesSourceCoordinatorUnitTest {
         assertFalse(sib.certificationRequired)
 
         // Register unavailable -> whole-call Unavailable.
-        every { registry.checkCertifiedSources(workspaceId, setOf(srcA), any()) } returns
+        every { registry.checkCertifiedSources(workspaceId, setOf(srcA), any<Long>(), any()) } returns
             ScopedCertificationBatchResult.RegisterUnavailable
         val unavail = service.checkPages(workspaceId, listOf(ScopedPageSources("dependent", setOf(srcA))))
         assertEquals(ScopedPagesCertificationResult.Unavailable, unavail)
@@ -701,6 +782,8 @@ class PagesSourceCoordinatorUnitTest {
               "slots":{"main":[
                 {"id":"t1","component":"table@1","binding":"people_a",
                   "props":{"caption":"A","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}},
+                {"id":"l1","component":"list@1","binding":"people_a",
+                  "props":{"text_field":"name"}},
                 {"id":"t2","component":"table@1","binding":"people_b",
                   "props":{"caption":"B","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}
               ]},

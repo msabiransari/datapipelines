@@ -3,7 +3,9 @@ package co.datapipelines.application.pages
 import co.datapipelines.pages.ColumnFact
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DescriptorValidationResult
+import co.datapipelines.pages.DesignPin
 import co.datapipelines.pages.LiveRowValidationResult
+import co.datapipelines.pages.PageBindingCatalog
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesSourceDescriptors
@@ -19,6 +21,15 @@ import co.datapipelines.pages.ReadRequest
 import co.datapipelines.pages.ReleaseProbe
 import co.datapipelines.pages.SourceReader
 import co.datapipelines.pages.TemporaryReason
+import co.datapipelines.pipeline.ParameterBinder
+import co.datapipelines.pipeline.PipelineValidationException
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.BooleanNode
+import com.fasterxml.jackson.databind.node.DecimalNode
+import com.fasterxml.jackson.databind.node.DoubleNode
+import com.fasterxml.jackson.databind.node.LongNode
+import com.fasterxml.jackson.databind.node.NullNode
+import com.fasterxml.jackson.databind.node.TextNode
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -160,8 +171,9 @@ sealed interface PagesProbeResult {
 @Suppress("TooManyFunctions", "LargeClass")
 class PagesReadCoordinator(
     private val reader: SourceReader,
-    private val admission: PagesExecutionAdmission = RefusingPagesExecutionAdmission,
-    private val nanoClock: () -> Long = System::nanoTime,
+    internal val admission: PagesExecutionAdmission = RefusingPagesExecutionAdmission,
+    internal val nanoClock: () -> Long = System::nanoTime,
+    private val graphAdmission: PagesGraphAdmission? = (reader as? PagesSourceReader)?.graphAdmission,
 ) {
     /** Executes a live full-page or single-binding fragment read. */
     @Suppress("ReturnCount")
@@ -213,6 +225,7 @@ class PagesReadCoordinator(
             val unmet = request.compiled.plan?.let { request.presentation.unmetRequirements(it).isNotEmpty() } ?: false
             return PagesProbeResult.Passed(unmetLocalCurrency = unmet, admissionId = null, slicesExecuted = 0)
         }
+        validateProbeBindingsUpfront(request, checkNotNull(catalog), pageable)?.let { return it }
 
         val deadlineNanos =
             request.preAcquiredAdmission?.deadlineNanos
@@ -327,10 +340,124 @@ class PagesReadCoordinator(
             ctx.recordWholeFailureAndCancel(PagesWholeReadFailure.AdmissionRefused)
             return PagesErrorCodes.PAGE_UNAVAILABLE
         }
+        PagesActiveReadContext.setBindingId(bindingId)
         sliceCounter.incrementAndGet()
         request.onSliceDispatched?.invoke(bindingId, offset, handle.admissionId, ctx.deadlineNanos)
         return null
     }
+
+    /**
+     * Validates EVERY pageable binding's bound probe inputs upfront BEFORE acquiring any execution admission
+     * or dispatching binding 1 (#1352-r2.2).
+     */
+    internal fun validateProbeBindingsUpfront(
+        request: PagesSelectionProbeRequest,
+        catalog: PageBindingCatalog,
+        pageable: List<PipelineBindingDescriptor>,
+    ): PagesProbeResult.Refused? {
+        val path = catalog.pathParameter?.takeIf { key -> pageable.any { key in it.inputs.values } }
+        for (binding in pageable) {
+            val binds = buildProbeInputValues(catalog, binding, path, request.probeInputs)
+            val refusal = validateOneProbeBindingInputs(request, binding, binds)
+            if (refusal != null) return refusal
+        }
+        return null
+    }
+
+    @Suppress("ReturnCount")
+    private fun validateOneProbeBindingInputs(
+        request: PagesSelectionProbeRequest,
+        binding: PipelineBindingDescriptor,
+        binds: Map<String, PagesValue?>,
+    ): PagesProbeResult.Refused? {
+        val paging = requireNotNull(binding.paging)
+        val fullBinds =
+            binds +
+                mapOf(
+                    paging.offsetInput to PagesValue.Integral(0L),
+                    paging.limitInput to PagesValue.Integral(2L),
+                )
+        if (!PagesSourceDescriptors.satisfiesPipelineParameters(binding.pipelineParameters, fullBinds)) {
+            return PagesProbeResult.Refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, bindingId = binding.id)
+        }
+        if (!request.requiredInputsSatisfied(binding.id, binds)) {
+            return PagesProbeResult.Refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, bindingId = binding.id)
+        }
+        val ga = graphAdmission ?: return null
+        return validateWithParameterBinder(ga, request.workspaceId, binding, fullBinds)
+    }
+
+    @Suppress("ReturnCount")
+    private fun validateWithParameterBinder(
+        ga: PagesGraphAdmission,
+        workspaceId: UUID,
+        binding: PipelineBindingDescriptor,
+        fullBinds: Map<String, PagesValue?>,
+    ): PagesProbeResult.Refused? {
+        val resolved = ga.resolveGraph(workspaceId, binding.pipelinePin, requireReleased = true)
+        return when (resolved) {
+            is GraphAdmissionResult.Admitted -> {
+                try {
+                    ParameterBinder(resolved.graph.rootPipeline.parameters).bindOrThrow(encodePagesBinds(fullBinds))
+                    null
+                } catch (_: PipelineValidationException) {
+                    PagesProbeResult.Refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, bindingId = binding.id)
+                }
+            }
+
+            GraphAdmissionResult.ProviderUnavailable -> {
+                PagesProbeResult.Refused(
+                    HTTP_SERVICE_UNAVAILABLE,
+                    PagesErrorCodes.PAGE_UNAVAILABLE,
+                    bindingId = binding.id,
+                    wholeReadFailure = PagesWholeReadFailure.AuthorityUnavailable(binding.id),
+                )
+            }
+
+            is GraphAdmissionResult.AuthorityLost -> {
+                PagesProbeResult.Refused(
+                    HTTP_CONFLICT,
+                    PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
+                    bindingId = binding.id,
+                    wholeReadFailure = PagesWholeReadFailure.AuthorityLost(binding.id, resolved.reason),
+                )
+            }
+
+            is GraphAdmissionResult.Rejected -> {
+                PagesProbeResult.Refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, bindingId = binding.id)
+            }
+        }
+    }
+
+    private fun buildProbeInputValues(
+        catalog: PageBindingCatalog,
+        binding: PipelineBindingDescriptor,
+        path: String?,
+        probeInputs: Map<String, String>?,
+    ): Map<String, PagesValue?> {
+        val binds = linkedMapOf<String, PagesValue?>()
+        for ((inputName, paramKey) in binding.inputs) {
+            binds[inputName] =
+                if (paramKey == path) {
+                    PagesValue.Text(requireNotNull(probeInputs?.get(paramKey)))
+                } else {
+                    catalog.parameterDefaults[paramKey]
+                }
+        }
+        return binds
+    }
+
+    private fun encodePagesBinds(binds: Map<String, PagesValue?>): Map<String, JsonNode> =
+        binds.mapValues { (_, value) ->
+            when (value) {
+                null -> NullNode.instance
+                is PagesValue.Bool -> BooleanNode.valueOf(value.value)
+                is PagesValue.Integral -> LongNode.valueOf(value.value)
+                is PagesValue.Approximate -> DoubleNode.valueOf(value.value)
+                is PagesValue.Exact -> DecimalNode.valueOf(value.value)
+                is PagesValue.Text -> TextNode.valueOf(value.value)
+            }
+        }
 
     @Suppress("ReturnCount")
     private fun finalizeProbeOutcome(
@@ -479,6 +606,8 @@ class PagesReadCoordinator(
     ): List<PipelineBindingDescriptor> = if (fragmentBindingId == null) all else all.filter { it.id == fragmentBindingId }
 
     private data class ExecutionKey(
+        val bindingId: String,
+        val shapePin: DesignPin,
         val pipelineName: String,
         val pipelineVersion: Int,
         val pipelineDigest: String,
@@ -640,6 +769,8 @@ class PagesReadCoordinator(
         }
         val key =
             ExecutionKey(
+                bindingId = binding.id,
+                shapePin = binding.shapePin,
                 pipelineName = binding.pipelinePin.name,
                 pipelineVersion = binding.pipelinePin.version,
                 pipelineDigest = binding.pipelinePin.digest,

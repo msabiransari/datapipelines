@@ -148,37 +148,47 @@ class PagesAdmissionConfiguration {
         graphAdmission: PagesGraphAdmission,
         unrecordedExecutors: PagesUnrecordedExecutorFactory,
         admission: PagesExecutionAdmission,
+        datasourceRegistry: DatasourceRegistry,
     ): SourceReader =
         PagesSourceReader(
             graphAdmission = graphAdmission,
             executorFactory = unrecordedExecutors::executorFor,
             subPipelineRunner = unrecordedExecutors.subPipelineRunner,
             admission = admission,
+            datasourceRegistry = datasourceRegistry,
         )
 
     @Bean
     fun pagesReadCoordinator(
         sourceReader: SourceReader,
         admission: PagesExecutionAdmission,
-    ): PagesReadCoordinator = PagesReadCoordinator(sourceReader, admission)
+        graphAdmission: PagesGraphAdmission,
+    ): PagesReadCoordinator = PagesReadCoordinator(sourceReader, admission, graphAdmission = graphAdmission)
 
     @Bean
     fun pagesCertificationLookupService(datasourceRegistry: DatasourceRegistry): PagesCertificationLookupService =
         PagesCertificationLookupService(datasourceRegistry)
 
     @Bean
+    @Suppress("LongParameterList")
     fun designCompilation(
         pipelines: PipelineRepository,
         sourceReader: SourceReader,
         properties: PagesProperties,
         org: OrgContext,
+        coordinator: PagesReadCoordinator,
+        graphAdmission: PagesGraphAdmission,
+        datasourceRegistry: DatasourceRegistry,
     ): DesignCompilation =
         DesignCompilation(
-            Pages.compiler(),
-            pipelines,
-            sourceReader,
-            properties.designLimits(),
-            PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String),
+            compiler = Pages.compiler(),
+            pipelines = pipelines,
+            reader = sourceReader,
+            limits = properties.designLimits(),
+            presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String),
+            coordinator = coordinator,
+            graphAdmission = graphAdmission,
+            datasourceRegistry = datasourceRegistry,
         )
 
     @Bean

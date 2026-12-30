@@ -13,6 +13,11 @@ data class SelectionCommand(
     val operation: DesignTransition,
     val expected: ExpectedDesign,
     val actor: UUID,
+    val probeInputs: Map<String, String>? = null,
+    val approvedSources: Map<String, UUID>? = null,
+    val preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
+    val beforeTransitionCommit: (() -> Unit)? = null,
+    val onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
 )
 
 /** The private deployment has no site tenant. A later operational assembly must own both pointers. */
@@ -41,8 +46,23 @@ class SelectionService(
             when (request.operation) {
                 DesignTransition.RELEASE -> {
                     when (address.kind) {
-                        DesignKind.PAGE -> pages.release(address.workspaceId, address.id, expected, actor)
-                        DesignKind.SHAPE -> shapes.release(address.workspaceId, address.id, expected, actor)
+                        DesignKind.PAGE -> {
+                            pages.release(
+                                workspaceId = address.workspaceId,
+                                pageId = address.id,
+                                expected = expected,
+                                actor = actor,
+                                probeInputs = request.probeInputs,
+                                approvedSources = request.approvedSources,
+                                preAcquiredAdmission = request.preAcquiredAdmission,
+                                beforeTransitionCommit = request.beforeTransitionCommit,
+                                onSliceDispatched = request.onSliceDispatched,
+                            )
+                        }
+
+                        DesignKind.SHAPE -> {
+                            shapes.release(address.workspaceId, address.id, expected, actor)
+                        }
                     }
                 }
 

@@ -563,7 +563,12 @@ internal class PagesSourceTestRig(
         val facCtor = springFactory.javaClass.constructors.first()
         val customFactory = facCtor.newInstance(*facArgs.toTypedArray()) as co.datapipelines.web.config.PagesUnrecordedExecutorFactory
 
-        val readerCtor = PagesSourceReader::class.java.constructors.first { it.parameterCount == 6 }
+        val dsReg =
+            PagesSourceReader::class.java
+                .getDeclaredField("datasourceRegistry")
+                .apply { isAccessible = true }
+                .get(stockReader)
+        val readerCtor = PagesSourceReader::class.java.constructors.first { it.parameterCount == 7 }
         val execMethod = customFactory.javaClass.getMethod("executorFor", UUID::class.java)
         val subRunner = customFactory.javaClass.getMethod("getSubPipelineRunner").invoke(customFactory)
         val execFn: (UUID) -> Any = { ws -> execMethod.invoke(customFactory, ws) }
@@ -575,6 +580,7 @@ internal class PagesSourceTestRig(
                 admission,
                 nanoClock,
                 null,
+                dsReg,
             ) as PagesSourceReader
         return IsolatedScriptHarness(pool, reader)
     }
@@ -696,13 +702,14 @@ internal class PagesSourceTestRig(
         val subRunner = customFactory.javaClass.getMethod("getSubPipelineRunner").invoke(customFactory)
         val execFn: (UUID) -> Any = { ws -> execMethod.invoke(customFactory, ws) }
         val reader =
-            PagesSourceReader::class.java.constructors.first { it.parameterCount == 6 }.newInstance(
+            PagesSourceReader::class.java.constructors.first { it.parameterCount == 7 }.newInstance(
                 graphAdmission,
                 execFn,
                 subRunner,
                 admission,
                 System::nanoTime,
                 null,
+                customReg,
             ) as PagesSourceReader
         return reader to ::registerSqliteDatasource
     }

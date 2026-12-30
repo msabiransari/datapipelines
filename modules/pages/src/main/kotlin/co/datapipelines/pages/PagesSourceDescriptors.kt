@@ -33,6 +33,7 @@ data class PipelineBindingDescriptor(
     val many: Boolean,
     val required: Boolean,
     val paging: PipelinePagingDescriptor?,
+    val pipelineParameters: List<PipelineParameter> = emptyList(),
 )
 
 /** Compiled page binding catalog exposed to Application orchestration without leaking internal models. */
@@ -335,8 +336,28 @@ object PagesSourceDescriptors {
                         order = p.order,
                     )
                 },
+            pipelineParameters = binding.pipelineParameters,
         )
     }
+
+    /**
+     * Validates a pageable binding's probe [binds] against its compiled [PipelineParameter] contract
+     * (non-null required parameters and scalar type parseability).
+     */
+    fun satisfiesPipelineParameters(
+        parameters: List<PipelineParameter>,
+        binds: Map<String, PagesValue?>,
+    ): Boolean =
+        parameters.all { param ->
+            val value = binds[param.name]
+            if (value == null) {
+                param.nullable
+            } else {
+                val wire = WireValues.wire(value) ?: return@all false
+                val field = PagesField(param.name, param.name, param.type, param.nullable)
+                WireValues.read(field, wire) is WireValues.Read.Value
+            }
+        }
 
     /** Validates operation probe `inputs` per B §4 & A2: require iff a pageable pipeline consumes the route path param. */
     fun acceptsProbeInputs(
