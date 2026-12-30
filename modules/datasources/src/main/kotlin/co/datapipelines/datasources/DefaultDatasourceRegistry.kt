@@ -848,6 +848,15 @@ class DefaultDatasourceRegistry(
                         deadlineNanos - nanoClock() <= 0L -> CertifiedLeaseOutcome.DeadlineExpired
                         else -> CertifiedLeaseOutcome.AdmissionLost
                     }
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") e: Exception,
+                ) {
+                    return when {
+                        cancelled() -> CertifiedLeaseOutcome.Cancelled
+                        deadlineNanos - nanoClock() <= 0L -> CertifiedLeaseOutcome.DeadlineExpired
+                        !admitted() -> CertifiedLeaseOutcome.AdmissionLost
+                        else -> CertifiedLeaseOutcome.BindingLocalTemporary(e)
+                    }
                 }
             if (cancelled()) return CertifiedLeaseOutcome.Cancelled
             if (deadlineNanos - nanoClock() <= 0L) return CertifiedLeaseOutcome.DeadlineExpired

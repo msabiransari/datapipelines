@@ -494,6 +494,13 @@ class SqliteDialectAdapter : AbstractDialectAdapter(Dialect.SQLITE, "sqlite") {
     /** §7D: `EXPLAIN QUERY PLAN` — the only non-bytecode plan SQLite exposes. */
     override fun explainSelectSql(sql: String): String = "EXPLAIN QUERY PLAN $sql"
 
+    /**
+     * xerial sqlite-jdbc throws `"Cannot change read-only flag after establishing a connection"` from
+     * `Connection.setReadOnly` — identical to DuckDB; `PRAGMA query_only = ON` (ReadOnlyConnectionMode)
+     * and OS-level read-only mounts carry read-only enforcement instead (#1352).
+     */
+    override val driverSupportsConnectionReadOnly: Boolean get() = false
+
     override val defaultProperties: Map<String, String> =
         mapOf(
             "enable_load_extension" to "false",

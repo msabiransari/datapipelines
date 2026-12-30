@@ -52,14 +52,37 @@ class DesignCompilation(
         inputs: Map<String, String>? = null,
         approvedSources: Map<String, UUID> = emptyMap(),
     ): ProbeRefusal? {
-        val approved = approvedSources.entries.map { (k, v) -> "$k=$v" }
+        val activeCtx = PagesActiveReadContext.currentContext()
+        val effectiveApproved = if (approvedSources.isNotEmpty()) approvedSources else activeCtx?.approvedSources.orEmpty()
+        val approved = effectiveApproved.entries.map { (k, v) -> "$k=$v" }
+        val cancellation =
+            if (activeCtx != null) {
+                co.datapipelines.pages.ReadCancellation { activeCtx.isCancelled() || activeCtx.isExpired() }
+            } else {
+                co.datapipelines.pages.ReadCancellation.NEVER
+            }
         return try {
-            ReleaseProbe(
-                reader = reader,
-                projectedBytes = limits.maxProjectedBytes,
-                presentation = presentation,
-                approvedSources = { approved },
-            ).check(address.workspaceId.toString(), compiled, inputs)
+            val refusal =
+                ReleaseProbe(
+                    reader = reader,
+                    projectedBytes = limits.maxProjectedBytes,
+                    presentation = presentation,
+                    approvedSources = { approved },
+                ).checkWithDeadline(
+                    workspaceId = address.workspaceId.toString(),
+                    compiled = compiled,
+                    inputs = inputs,
+                    deadlineNanos = activeCtx?.deadlineNanos,
+                    externalCancellation = cancellation,
+                )
+            when (activeCtx?.currentWholeFailure()) {
+                is PagesWholeReadFailure.SourceCapacityExhausted -> ProbeRefusal(PagesErrorCodes.PAGE_BUSY, refusal?.binding)
+                is PagesWholeReadFailure.AdmissionRefused,
+                is PagesWholeReadFailure.DeadlineExpired,
+                is PagesWholeReadFailure.AuthorityUnavailable,
+                -> ProbeRefusal(PagesErrorCodes.PAGE_UNAVAILABLE, refusal?.binding)
+                else -> refusal
+            }
         } catch (e: PagesStreamFailureException) {
             val code =
                 when {

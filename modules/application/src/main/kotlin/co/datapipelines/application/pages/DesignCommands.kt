@@ -202,7 +202,7 @@ class DesignCommands(
                 val compiled = validateStored(db, version)
                 if (operation == DesignTransition.RELEASE) {
                     compilation.probe(address, compiled)?.let { failure ->
-                        val details = failure.binding?.let { mapOf("binding" to it) }.orEmpty()
+                        val details = failure.binding?.let { mapOf("binding_id" to it, "binding" to it) }.orEmpty()
                         throw DatapipelinesException(failure.code, "Page release probe failed", details)
                     }
                 }

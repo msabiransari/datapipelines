@@ -49,6 +49,24 @@ class PagesCertificationLookupService(
     private val datasourceRegistry: DatasourceRegistry,
     private val nanoClock: () -> Long = System::nanoTime,
 ) {
+    /** Convenience overload accepting `pageId -> (datasourceName -> incarnationId)` maps without exposing `:modules:datasources` types. */
+    fun checkPagesByMap(
+        workspaceId: UUID,
+        pages: Map<String, Map<String, UUID>>,
+        deadlineNanos: Long = nanoClock() + TimeUnit.MILLISECONDS.toNanos(DEFAULT_DEADLINE_MS),
+    ): ScopedPagesCertificationResult =
+        checkPages(
+            workspaceId = workspaceId,
+            pages =
+                pages.map { (pageId, sources) ->
+                    ScopedPageSources(
+                        pageId = pageId,
+                        approvedSources = sources.entries.mapTo(linkedSetOf()) { (name, inc) -> ExpectedDatasourceIncarnation(name, inc) },
+                    )
+                },
+            deadlineNanos = deadlineNanos,
+        )
+
     /**
      * Checks current workspace-visible incarnation and certification for every distinct approved persistent source
      * referenced by [pages] within [workspaceId] and [deadlineNanos].

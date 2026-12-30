@@ -72,16 +72,31 @@ class PagesSourceReader(
 ) : SourceReader {
     override fun describe(request: DescribeRequest): DescribeOutcome = graphAdmission.describe(request)
 
+    /** Returns a copy sharing the wired graph admission and unrecorded executors with overridden admission, clock, or hook. */
+    fun withAdmission(
+        admission: PagesExecutionAdmission = this.admission,
+        nanoClock: () -> Long = this.nanoClock,
+        onExecutionStarted: (() -> Unit)? = this.onExecutionStarted,
+    ): PagesSourceReader =
+        PagesSourceReader(
+            graphAdmission = graphAdmission,
+            executorFactory = executorFactory,
+            subPipelineRunner = subPipelineRunner,
+            admission = admission,
+            nanoClock = nanoClock,
+            onExecutionStarted = onExecutionStarted,
+        )
+
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
     override fun read(request: ReadRequest): ReadOutcome {
         val activeCtx = PagesActiveReadContext.currentContext()
         val bindingId = PagesActiveReadContext.currentBindingId() ?: "binding"
-        if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
-            return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled before start")
-        }
         if (request.deadlineNanos - nanoClock() <= 0L) {
             activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
             return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Request deadline expired")
+        }
+        if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
+            return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled before start")
         }
 
         val standaloneHandle = acquireStandaloneIfNeeded(request, activeCtx)
@@ -410,15 +425,15 @@ class PagesSourceReader(
         standaloneHandle: PagesExecutionAdmissionHandle?,
     ): ReadOutcome {
         while (true) {
-            if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
-                closeResources(closed, nextDemand, itemQueue, workerFuture, standaloneHandle)
-                return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled")
-            }
             val remaining = request.deadlineNanos - nanoClock()
             if (remaining <= 0L) {
                 activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
                 closeResources(closed, nextDemand, itemQueue, workerFuture, standaloneHandle)
                 return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Request deadline expired")
+            }
+            if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
+                closeResources(closed, nextDemand, itemQueue, workerFuture, standaloneHandle)
+                return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled")
             }
             val slice = minOf(remaining, TimeUnit.MILLISECONDS.toNanos(POLL_SLICE_MS))
             try {
@@ -665,13 +680,6 @@ class PagesSourceReader(
             if (finished || closed.get()) return null
             nextDemand.release()
             while (true) {
-                if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
-                    close()
-                    throw PagesStreamFailureException(
-                        ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled"),
-                        activeCtx?.currentWholeFailure(),
-                    )
-                }
                 val remaining = request.deadlineNanos - nanoClock()
                 if (remaining <= 0L) {
                     val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
@@ -680,6 +688,13 @@ class PagesSourceReader(
                     throw PagesStreamFailureException(
                         ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Request deadline expired"),
                         whole,
+                    )
+                }
+                if (request.cancellation.cancelled() || activeCtx?.isCancelled() == true) {
+                    close()
+                    throw PagesStreamFailureException(
+                        ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Read cancelled"),
+                        activeCtx?.currentWholeFailure(),
                     )
                 }
                 val slice = minOf(remaining, TimeUnit.MILLISECONDS.toNanos(POLL_SLICE_MS))

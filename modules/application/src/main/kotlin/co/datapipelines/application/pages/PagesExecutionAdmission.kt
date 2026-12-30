@@ -166,7 +166,7 @@ class PagesReadContext(
 }
 
 /** Thread-scoped bridge connecting [PagesReadCoordinator] and P1's frozen [co.datapipelines.pages.SourceReader.read]. */
-internal object PagesActiveReadContext {
+object PagesActiveReadContext {
     private val current = ThreadLocal<Pair<PagesReadContext, String>?>()
 
     fun currentContext(): PagesReadContext? = current.get()?.first

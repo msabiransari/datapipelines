@@ -137,6 +137,20 @@ class PagesGraphAdmission(
     private val deserializer: PipelineDeserializer = PipelineDeserializer(),
     private val customPipelineLoader: ((UUID, String, Int) -> ResolvedPipelineNode?)? = null,
 ) {
+    /** Returns a copy with an isolated pipeline loader (e.g. downstream-only SCRIPT target verification). */
+    fun withCustomPipelineLoader(loader: (UUID, String, Int) -> ResolvedPipelineNode?): PagesGraphAdmission =
+        PagesGraphAdmission(
+            pipelines = pipelines,
+            templates = templates,
+            datasources = datasources,
+            dryRenderer = dryRenderer,
+            readOnlyRule = readOnlyRule,
+            maxCompositionDepth = maxCompositionDepth,
+            allowDraftForAuthoring = allowDraftForAuthoring,
+            deserializer = deserializer,
+            customPipelineLoader = loader,
+        )
+
     /** Implements `SourceReader.describe` with zero executions and zero execution-admission requests. */
     fun describe(request: DescribeRequest): DescribeOutcome {
         val workspaceId =
