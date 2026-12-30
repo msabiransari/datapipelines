@@ -384,7 +384,7 @@ class PagesReadCoordinator(
             return PagesProbeResult.Refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, bindingId = binding.id)
         }
         val ga = graphAdmission ?: return null
-        return validateWithParameterBinder(ga, request.workspaceId, binding, fullBinds)
+        return validateWithParameterBinder(ga, request.workspaceId, binding, fullBinds, request.approvedSources)
     }
 
     @Suppress("ReturnCount")
@@ -393,8 +393,9 @@ class PagesReadCoordinator(
         workspaceId: UUID,
         binding: PipelineBindingDescriptor,
         fullBinds: Map<String, PagesValue?>,
+        approvedSources: Map<String, UUID>,
     ): PagesProbeResult.Refused? {
-        val resolved = ga.resolveGraph(workspaceId, binding.pipelinePin, requireReleased = true)
+        val resolved = ga.resolveForRead(workspaceId, binding.pipelinePin, approvedSources)
         return when (resolved) {
             is GraphAdmissionResult.Admitted -> {
                 try {

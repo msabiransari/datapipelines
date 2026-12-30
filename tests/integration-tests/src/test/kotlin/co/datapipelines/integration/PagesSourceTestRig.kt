@@ -464,6 +464,24 @@ internal class PagesSourceTestRig(
                 )
             }.orElse(null)
 
+    data class PagePersistedState(
+        val revision: Long,
+        val currentVersion: Int?,
+        val digest: String,
+        val status: String,
+    )
+
+    fun readPageState(addr: DesignAddress): PagePersistedState =
+        designWriter.locked(addr) { db ->
+            val v = checkNotNull(PostgresDesignRepository(db, permissiveDesignAdmission(), authoring = true).find(addr, 1))
+            PagePersistedState(
+                revision = v.head.revision,
+                currentVersion = v.head.currentVersion,
+                digest = v.digest,
+                status = v.status.name,
+            )
+        }
+
     fun customDesignCommands(compilation: DesignCompilation = designCompilation): DesignCommands =
         DesignCommands(
             writer = designWriter,
@@ -518,7 +536,7 @@ internal class PagesSourceTestRig(
             }
         }.getOrDefault(0L)
 
-    /** Builds an isolated `PagesSourceReader` backed by a real `ScriptEvaluationPool(size, queue)` for capacity & sub-second tests. */
+    /** Builds an isolated `PagesSourceReader` backed by a real `ScriptEvaluationPool(size, queue)` with engine timeline observer. */
     fun isolatedScriptPoolHarness(
         size: Int,
         queue: Int,
@@ -537,6 +555,8 @@ internal class PagesSourceTestRig(
         val springFactory = context.getBean(co.datapipelines.web.config.PagesUnrecordedExecutorFactory::class.java)
         val scriptSupportField = springFactory.javaClass.getDeclaredField("scriptSupport").apply { isAccessible = true }
         val baseScriptSupport = scriptSupportField.get(springFactory)
+        val observer = ScriptTimelineObserver()
+        val engineInterface = Class.forName("co.datapipelines.scripting.ScriptEngine")
         val fields =
             baseScriptSupport.javaClass.declaredFields.filter {
                 !java.lang.reflect.Modifier
@@ -546,7 +566,11 @@ internal class PagesSourceTestRig(
         val args =
             fields.map { f ->
                 f.isAccessible = true
-                if (f.name == "pool") pool else f.get(baseScriptSupport)
+                when (f.name) {
+                    "pool" -> pool
+                    "engines" -> wrapEngines(f.get(baseScriptSupport) as Map<*, *>, engineInterface, observer)
+                    else -> f.get(baseScriptSupport)
+                }
             }
         val customScriptSupport = ctor.newInstance(*args.toTypedArray())
 
@@ -582,7 +606,49 @@ internal class PagesSourceTestRig(
                 null,
                 dsReg,
             ) as PagesSourceReader
-        return IsolatedScriptHarness(pool, reader)
+        return IsolatedScriptHarness(pool, reader, observer)
+    }
+
+    private fun wrapEngines(
+        rawEngines: Map<*, *>,
+        engineInterface: Class<*>,
+        observer: ScriptTimelineObserver,
+    ): Map<Any?, Any?> =
+        rawEngines.mapValues { (_, engine) ->
+            java.lang.reflect.Proxy.newProxyInstance(
+                engineInterface.classLoader,
+                arrayOf(engineInterface),
+            ) { _, method, methodArgs ->
+                if (method.name == "evaluate") {
+                    observer.engineStarts.incrementAndGet()
+                    observer.lastEngineStartNanos.set(System.nanoTime())
+                    try {
+                        method.invoke(engine, *(methodArgs ?: emptyArray()))
+                    } catch (ite: java.lang.reflect.InvocationTargetException) {
+                        throw ite.targetException
+                    } finally {
+                        observer.lastWorkerEndNanos.set(System.nanoTime())
+                    }
+                } else {
+                    try {
+                        method.invoke(engine, *(methodArgs ?: emptyArray()))
+                    } catch (ite: java.lang.reflect.InvocationTargetException) {
+                        throw ite.targetException
+                    }
+                }
+            }
+        }
+
+    class ScriptTimelineObserver {
+        val engineStarts: AtomicInteger = AtomicInteger(0)
+        val lastEngineStartNanos: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+        val lastWorkerEndNanos: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+
+        fun reset() {
+            engineStarts.set(0)
+            lastEngineStartNanos.set(0L)
+            lastWorkerEndNanos.set(0L)
+        }
     }
 
     private fun permissiveDesignAdmission(): DesignAdmission =
@@ -621,6 +687,7 @@ internal class PagesSourceTestRig(
     class IsolatedScriptHarness(
         private val pool: Any,
         val reader: PagesSourceReader,
+        val observer: ScriptTimelineObserver,
     ) {
         private val bg = Executors.newCachedThreadPool()
 
@@ -655,15 +722,44 @@ internal class PagesSourceTestRig(
         }
     }
 
+    class FileRootHarness(
+        val reader: PagesSourceReader,
+        val registry: Any,
+        val registerSqlite: (name: String, jdbcUrl: String, isReadonly: Boolean, propertiesJson: String) -> DatasourceFact,
+    ) {
+        fun stockQueryMarker(
+            dsName: String,
+            sql: String,
+        ): String {
+            val getMethod = registry.javaClass.methods.first { it.name == "get" && it.parameterCount == 1 }
+            val ds = checkNotNull(getMethod.invoke(registry, dsName)) { "Datasource $dsName not found in stock registry" }
+            val poolForMethod = registry.javaClass.methods.first { it.name == "poolFor" && it.parameterCount == 1 }
+            val pool = poolForMethod.invoke(registry, ds)
+            val leaseMethod = pool.javaClass.methods.first { it.name == "leaseConnection" && it.parameterCount == 0 }
+            val conn = leaseMethod.invoke(pool) as Connection
+            return conn.use { c ->
+                c.createStatement().use { st ->
+                    st.executeQuery(sql).use { rs ->
+                        rs.next() shouldBe true
+                        rs.getString(1)
+                    }
+                }
+            }
+        }
+
+        fun shutdown() {
+            runCatching { registry.javaClass.methods.firstOrNull { it.name == "shutdown" }?.invoke(registry) }
+        }
+    }
+
     /**
-     * Registers a file-backed `SQLITE` datasource directly in `datasources` + `datasource_workspace_grants`
-     * and builds an isolated [PagesSourceReader] whose [DefaultDatasourceRegistry] allows [allowedRoot],
-     * exercising `credential_kind = 'none'` without needing a dedicated Spring Boot context.
+     * Registers a file-backed `SQLITE` datasource directly in `datasources` + `datasource_workspaces`
+     * and builds an isolated [PagesSourceReader] + stock [DefaultDatasourceRegistry] allowing [allowedRoot].
      */
     fun isolatedFileRootHarness(
         allowedRoot: java.nio.file.Path,
         admission: PagesExecutionAdmission = permissiveAdmission(),
-    ): Pair<PagesSourceReader, (String, String, Boolean) -> DatasourceFact> {
+    ): FileRootHarness {
         val springFactory = context.getBean(co.datapipelines.web.config.PagesUnrecordedExecutorFactory::class.java)
         val dsRegField = springFactory.javaClass.getDeclaredField("datasourceRegistry").apply { isAccessible = true }
         val baseRegistry = dsRegField.get(springFactory)
@@ -711,25 +807,27 @@ internal class PagesSourceTestRig(
                 null,
                 customReg,
             ) as PagesSourceReader
-        return reader to ::registerSqliteDatasource
+        return FileRootHarness(reader, customReg, ::registerSqliteDatasource)
     }
 
     private fun registerSqliteDatasource(
         name: String,
         jdbcUrl: String,
         isReadonly: Boolean,
+        propertiesJson: String = "{}",
     ): DatasourceFact {
         val inc = UUID.randomUUID()
         ownerJdbc.update(
             """
             INSERT INTO public.datasources
               (name, display_name, dialect, jdbc_url, username, credential_encrypted,
-               is_readonly, owner_workspace_id, created_by, credential_kind, incarnation_id, generation)
-            VALUES (?, ?, 'SQLITE', ?, NULL, NULL, ?, ?, ?, 'none', ?, 1)
+               properties_json, is_readonly, owner_workspace_id, created_by, credential_kind, incarnation_id, generation)
+            VALUES (?, ?, 'SQLITE', ?, NULL, NULL, ?::jsonb, ?, ?, ?, 'none', ?, 1)
             """.trimIndent(),
             name,
             "P6 $name",
             jdbcUrl,
+            propertiesJson,
             isReadonly,
             workspaceId,
             adminId,
@@ -744,20 +842,142 @@ internal class PagesSourceTestRig(
         return datasourceFact(name)
     }
 
+    /** Independent application-instance replica over a given metadata [DataSource] (with optional lease intercept). */
+    class IsolatedReplica(
+        val registry: Any,
+        val reader: PagesSourceReader,
+        val coordinator: PagesReadCoordinator,
+        val lookupService: PagesCertificationLookupService,
+        val customerAcquireAttempts: AtomicInteger,
+        val shutdownFn: () -> Unit,
+    ) : AutoCloseable {
+        override fun close() = shutdownFn()
+    }
+
+    fun isolatedReplica(
+        metadataDataSource: DataSource = dataSource,
+        admission: PagesExecutionAdmission = permissiveAdmission(),
+        onBeforeCertifiedAcquire: ((name: String) -> Unit)? = null,
+    ): IsolatedReplica {
+        val springFactory = context.getBean(co.datapipelines.web.config.PagesUnrecordedExecutorFactory::class.java)
+        val dsRegField = springFactory.javaClass.getDeclaredField("datasourceRegistry").apply { isAccessible = true }
+        val baseRegistry = dsRegField.get(springFactory)
+        val encField = baseRegistry.javaClass.getDeclaredField("encryptor").apply { isAccessible = true }
+        val namedJdbc = org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(metadataDataSource)
+        val repoKClass = Class.forName("co.datapipelines.datasources.DatasourceRepository").kotlin
+        val repoCtor = repoKClass.constructors.maxBy { it.parameters.size }
+        val dsRepo = repoCtor.callBy(mapOf(repoCtor.parameters.first { it.name == "jdbc" } to namedJdbc))
+        val defaultRegKClass = Class.forName("co.datapipelines.datasources.DefaultDatasourceRegistry").kotlin
+        val primaryCtor = defaultRegKClass.constructors.maxBy { it.parameters.size }
+        val rawReg =
+            primaryCtor.callBy(
+                mapOf(
+                    primaryCtor.parameters.first { it.name == "repository" } to dsRepo,
+                    primaryCtor.parameters.first { it.name == "encryptor" } to encField.get(baseRegistry),
+                ),
+            )
+        val acquireAttempts = AtomicInteger(0)
+        val regInterface = Class.forName("co.datapipelines.datasources.DatasourceRegistry")
+        val wrappedReg =
+            java.lang.reflect.Proxy.newProxyInstance(
+                regInterface.classLoader,
+                arrayOf(regInterface),
+            ) { _, method, args ->
+                if (method.name == "acquireCertifiedConnection") {
+                    val dsName = args?.firstOrNull() as? String ?: ""
+                    onBeforeCertifiedAcquire?.invoke(dsName)
+                    val res =
+                        try {
+                            method.invoke(rawReg, *(args ?: emptyArray()))
+                        } catch (ite: java.lang.reflect.InvocationTargetException) {
+                            throw ite.targetException
+                        }
+                    if (res != null && res.javaClass.simpleName == "Leased") {
+                        acquireAttempts.incrementAndGet()
+                    }
+                    res
+                } else {
+                    try {
+                        method.invoke(rawReg, *(args ?: emptyArray()))
+                    } catch (ite: java.lang.reflect.InvocationTargetException) {
+                        throw ite.targetException
+                    }
+                }
+            }
+        val facArgs =
+            springFactory.javaClass.declaredFields
+                .filter {
+                    !java.lang.reflect.Modifier
+                        .isStatic(it.modifiers) && it.name != "subPipelineRunner"
+                }.map { f ->
+                    f.isAccessible = true
+                    if (f.name == "datasourceRegistry") wrappedReg else f.get(springFactory)
+                }
+        val customFactory =
+            springFactory.javaClass.constructors
+                .first()
+                .newInstance(*facArgs.toTypedArray()) as co.datapipelines.web.config.PagesUnrecordedExecutorFactory
+        val gaCtor = PagesGraphAdmission::class.java.constructors.first { it.parameterCount == 9 }
+        val allowDraftFn: () -> Boolean = { false }
+        val ga =
+            gaCtor.newInstance(
+                pipelineRepository,
+                context.getBean(Class.forName("co.datapipelines.templates.TemplateRepository")),
+                dsRepo,
+                context.getBean(co.datapipelines.pipeline.TemplateDryRenderer::class.java),
+                context.getBean(co.datapipelines.application.endpoints.ReadOnlyPipelineRule::class.java),
+                5,
+                allowDraftFn,
+                co.datapipelines.pipeline.PipelineDeserializer(),
+                null,
+            ) as PagesGraphAdmission
+        val execMethod = customFactory.javaClass.getMethod("executorFor", UUID::class.java)
+        val subRunner = customFactory.javaClass.getMethod("getSubPipelineRunner").invoke(customFactory)
+        val execFn: (UUID) -> Any = { ws -> execMethod.invoke(customFactory, ws) }
+        val reader =
+            PagesSourceReader::class.java.constructors.first { it.parameterCount == 7 }.newInstance(
+                ga,
+                execFn,
+                subRunner,
+                admission,
+                System::nanoTime,
+                null,
+                wrappedReg,
+            ) as PagesSourceReader
+        val coordinator = PagesReadCoordinator(reader, admission, graphAdmission = ga)
+        val lookupCtor = PagesCertificationLookupService::class.java.constructors.first { it.parameterCount == 2 }
+        val lookup = lookupCtor.newInstance(wrappedReg, System::nanoTime) as PagesCertificationLookupService
+        return IsolatedReplica(rawReg, reader, coordinator, lookup, acquireAttempts) {
+            runCatching { rawReg.javaClass.methods.firstOrNull { it.name == "shutdown" }?.invoke(rawReg) }
+        }
+    }
+
     class LocalTcpForwarder(
         private val targetHost: String,
         private val targetPort: Int,
     ) {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        @Volatile
+        private var server: ServerSocket = bindSocket(0)
         private val running = AtomicBoolean(true)
         private val sockets = CopyOnWriteArrayList<Socket>()
         val port: Int = server.localPort
 
         init {
+            startAcceptLoop()
+        }
+
+        private fun bindSocket(bindPort: Int): ServerSocket =
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), bindPort), 16)
+            }
+
+        private fun startAcceptLoop() {
+            val currentServer = server
             Thread(
                 {
-                    while (running.get()) {
-                        val client = runCatching { server.accept() }.getOrNull() ?: break
+                    while (running.get() && !currentServer.isClosed) {
+                        val client = runCatching { currentServer.accept() }.getOrNull() ?: break
                         val upstream = runCatching { Socket(targetHost, targetPort) }.getOrNull()
                         if (upstream == null) {
                             runCatching { client.close() }
@@ -792,6 +1012,13 @@ internal class PagesSourceTestRig(
             runCatching { server.close() }
             sockets.forEach { runCatching { it.close() } }
             sockets.clear()
+        }
+
+        fun restart() {
+            if (running.get() && !server.isClosed) return
+            server = bindSocket(port)
+            running.set(true)
+            startAcceptLoop()
         }
     }
 

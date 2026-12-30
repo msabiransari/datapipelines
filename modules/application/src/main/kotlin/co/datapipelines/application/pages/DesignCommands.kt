@@ -145,7 +145,7 @@ class DesignCommands(
                 onSliceDispatched = onSliceDispatched,
             ).use { session ->
                 beforeTransitionCommit?.invoke()
-                commitReleasedPage(address, expected, actor, session)
+                commitReleasedPage(address, expected, actor, candidate, session)
             }
     }
 
@@ -153,11 +153,15 @@ class DesignCommands(
         address: DesignAddress,
         expected: ExpectedDesign,
         actor: UUID,
+        candidate: CompileResult.Compiled,
         session: ActiveReleaseProbeSession,
     ): DesignHead =
         writer.mutateWithRemoteCheck(
             address,
-            preview = { db -> inspect(db, address, expected, DesignTransition.RELEASE) },
+            preview = { db ->
+                compilation.verifyFinalReleaseAuthority(address, candidate, session)
+                inspect(db, address, expected, DesignTransition.RELEASE)
+            },
             remoteUnderReservation = { reservation ->
                 checkRetainedContentPins(reservation, address, expected.version, DesignTransition.RELEASE)
             },
@@ -165,6 +169,7 @@ class DesignCommands(
             val repository = store(db)
             val version = addressed(repository, address, expected)
             checkPins(db, version, DesignTransition.RELEASE)
+            compilation.verifyFinalReleaseAuthority(address, candidate, session)
             val finalCompiled = validateStored(db, version)
             compilation.verifyFinalReleaseAuthority(address, finalCompiled, session)
             repository.transition(address, expected, DesignTransition.RELEASE, actor)
