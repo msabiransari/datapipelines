@@ -65,11 +65,12 @@ internal class PagesSourceTestRig(
     val jdbc: JdbcTemplate = JdbcTemplate(dataSource)
     val ownerJdbc: JdbcTemplate by lazy {
         JdbcTemplate(
-            org.springframework.jdbc.datasource.DriverManagerDataSource(
-                SharedE2e.postgres.jdbcUrl,
-                SharedE2e.postgres.username,
-                SharedE2e.postgres.password,
-            ).apply { setDriverClassName(SharedE2e.postgres.driverClassName) },
+            org.springframework.jdbc.datasource
+                .DriverManagerDataSource(
+                    SharedE2e.postgres.jdbcUrl,
+                    SharedE2e.postgres.username,
+                    SharedE2e.postgres.password,
+                ).apply { setDriverClassName(SharedE2e.postgres.driverClassName) },
         )
     }
     val graphAdmission: PagesGraphAdmission = context.getBean(PagesGraphAdmission::class.java)
@@ -125,7 +126,12 @@ internal class PagesSourceTestRig(
         )
         adminJwt = E2eSession.jwt(SharedApp.jwtSecret, adminId.toString(), adminEmail, workspaceName)
 
-        val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+        val suffix =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(8)
         customerDbName = "p6_cust_$suffix"
         customerRoRole = "dp_p6_ro_$suffix"
         val adminUrl = SharedE2e.postgres.jdbcUrl.substringBeforeLast('/') + "/postgres"
@@ -185,8 +191,7 @@ internal class PagesSourceTestRig(
     fun <T> withCustomerAdmin(block: (Connection) -> T): T =
         DriverManager.getConnection(customerJdbcUrl, customerAdminUser, customerAdminPassword).use(block)
 
-    fun session(ws: String = workspaceName): RequestSpecification =
-        given().port(port).asSession(adminJwt).header("X-DP-Workspace", ws)
+    fun session(ws: String = workspaceName): RequestSpecification = given().port(port).asSession(adminJwt).header("X-DP-Workspace", ws)
 
     fun registerDatasource(
         name: String,
@@ -400,7 +405,9 @@ internal class PagesSourceTestRig(
         val address = DesignAddress(wsId, DesignKind.PAGE, UUID.randomUUID())
         val customComp =
             DesignCompilation(
-                compiler = co.datapipelines.pages.Pages.compiler(),
+                compiler =
+                    co.datapipelines.pages.Pages
+                        .compiler(),
                 pipelines = pipelineRepository,
                 reader = reader,
                 limits = co.datapipelines.pages.DesignLimits(),
@@ -522,13 +529,19 @@ internal class PagesSourceTestRig(
         val poolCls = Class.forName("co.datapipelines.scripting.ScriptEvaluationPool")
         val clockCls = Class.forName("co.datapipelines.scripting.ScriptClock")
         val sysClock = clockCls.getField("Companion").get(null).let { c -> c.javaClass.getMethod("getSYSTEM").invoke(c) }
-        val pool = poolCls.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Duration::class.java, clockCls)
-            .newInstance(size, queue, abandonGrace, sysClock)
+        val pool =
+            poolCls
+                .getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Duration::class.java, clockCls)
+                .newInstance(size, queue, abandonGrace, sysClock)
 
         val springFactory = context.getBean(co.datapipelines.web.config.PagesUnrecordedExecutorFactory::class.java)
         val scriptSupportField = springFactory.javaClass.getDeclaredField("scriptSupport").apply { isAccessible = true }
         val baseScriptSupport = scriptSupportField.get(springFactory)
-        val fields = baseScriptSupport.javaClass.declaredFields.filter { !java.lang.reflect.Modifier.isStatic(it.modifiers) }
+        val fields =
+            baseScriptSupport.javaClass.declaredFields.filter {
+                !java.lang.reflect.Modifier
+                    .isStatic(it.modifiers)
+            }
         val ctor = baseScriptSupport.javaClass.declaredConstructors.first { it.parameterCount == fields.size }
         val args =
             fields.map { f ->
@@ -537,9 +550,11 @@ internal class PagesSourceTestRig(
             }
         val customScriptSupport = ctor.newInstance(*args.toTypedArray())
 
-        val facFields = springFactory.javaClass.declaredFields.filter {
-            !java.lang.reflect.Modifier.isStatic(it.modifiers) && it.name != "subPipelineRunner"
-        }
+        val facFields =
+            springFactory.javaClass.declaredFields.filter {
+                !java.lang.reflect.Modifier
+                    .isStatic(it.modifiers) && it.name != "subPipelineRunner"
+            }
         val facArgs =
             facFields.map { f ->
                 f.isAccessible = true
@@ -649,35 +664,34 @@ internal class PagesSourceTestRig(
 
         val repoField = baseRegistry.javaClass.getDeclaredField("repository").apply { isAccessible = true }
         val encField = baseRegistry.javaClass.getDeclaredField("encryptor").apply { isAccessible = true }
-        val baseRepo = repoField.get(baseRegistry)
-        val baseEnc = encField.get(baseRegistry)
-
         val defaultRegKClass = Class.forName("co.datapipelines.datasources.DefaultDatasourceRegistry").kotlin
         val primaryCtor = defaultRegKClass.constructors.maxBy { it.parameters.size }
-        val fileRootsCls = Class.forName("co.datapipelines.datasources.DatasourceFileRoots")
-        val fileRoots = fileRootsCls.getConstructor(List::class.java).newInstance(listOf(allowedRoot))
+        val fileRoots =
+            Class
+                .forName("co.datapipelines.datasources.DatasourceFileRoots")
+                .getConstructor(List::class.java)
+                .newInstance(listOf(allowedRoot))
         val customReg =
             primaryCtor.callBy(
                 mapOf(
-                    primaryCtor.parameters.first { it.name == "repository" } to baseRepo,
-                    primaryCtor.parameters.first { it.name == "encryptor" } to baseEnc,
+                    primaryCtor.parameters.first { it.name == "repository" } to repoField.get(baseRegistry),
+                    primaryCtor.parameters.first { it.name == "encryptor" } to encField.get(baseRegistry),
                     primaryCtor.parameters.first { it.name == "fileRoots" } to fileRoots,
                 ),
             )
-
-        val facFields =
-            springFactory.javaClass.declaredFields.filter {
-                !java.lang.reflect.Modifier.isStatic(it.modifiers) && it.name != "subPipelineRunner"
-            }
         val facArgs =
-            facFields.map { f ->
-                f.isAccessible = true
-                if (f.name == "datasourceRegistry") customReg else f.get(springFactory)
-            }
+            springFactory.javaClass.declaredFields
+                .filter {
+                    !java.lang.reflect.Modifier
+                        .isStatic(it.modifiers) && it.name != "subPipelineRunner"
+                }.map { f ->
+                    f.isAccessible = true
+                    if (f.name == "datasourceRegistry") customReg else f.get(springFactory)
+                }
         val customFactory =
-            springFactory.javaClass.constructors.first().newInstance(*facArgs.toTypedArray())
-                as co.datapipelines.web.config.PagesUnrecordedExecutorFactory
-
+            springFactory.javaClass.constructors
+                .first()
+                .newInstance(*facArgs.toTypedArray()) as co.datapipelines.web.config.PagesUnrecordedExecutorFactory
         val execMethod = customFactory.javaClass.getMethod("executorFor", UUID::class.java)
         val subRunner = customFactory.javaClass.getMethod("getSubPipelineRunner").invoke(customFactory)
         val execFn: (UUID) -> Any = { ws -> execMethod.invoke(customFactory, ws) }
@@ -690,32 +704,37 @@ internal class PagesSourceTestRig(
                 System::nanoTime,
                 null,
             ) as PagesSourceReader
+        return reader to ::registerSqliteDatasource
+    }
 
-        val registerSqlite: (String, String, Boolean) -> DatasourceFact = { name, jdbcUrl, isReadonly ->
-            val inc = UUID.randomUUID()
-            ownerJdbc.update(
-                """
-                INSERT INTO public.datasources
-                  (name, display_name, dialect, jdbc_url, username, credential_encrypted, is_readonly, owner_workspace_id, created_by, credential_kind, incarnation_id, generation)
-                VALUES (?, ?, 'SQLITE', ?, NULL, NULL, ?, ?, ?, 'none', ?, 1)
-                """.trimIndent(),
-                name,
-                "P6 $name",
-                jdbcUrl,
-                isReadonly,
-                workspaceId,
-                adminId,
-                inc,
-            )
-            ownerJdbc.update(
-                "INSERT INTO public.datasource_workspaces (datasource_name, workspace_id, granted_by) VALUES (?, ?, ?)",
-                name,
-                workspaceId,
-                adminId,
-            )
-            datasourceFact(name)
-        }
-        return reader to registerSqlite
+    private fun registerSqliteDatasource(
+        name: String,
+        jdbcUrl: String,
+        isReadonly: Boolean,
+    ): DatasourceFact {
+        val inc = UUID.randomUUID()
+        ownerJdbc.update(
+            """
+            INSERT INTO public.datasources
+              (name, display_name, dialect, jdbc_url, username, credential_encrypted,
+               is_readonly, owner_workspace_id, created_by, credential_kind, incarnation_id, generation)
+            VALUES (?, ?, 'SQLITE', ?, NULL, NULL, ?, ?, ?, 'none', ?, 1)
+            """.trimIndent(),
+            name,
+            "P6 $name",
+            jdbcUrl,
+            isReadonly,
+            workspaceId,
+            adminId,
+            inc,
+        )
+        ownerJdbc.update(
+            "INSERT INTO public.datasource_workspaces (datasource_name, workspace_id, granted_by) VALUES (?, ?, ?)",
+            name,
+            workspaceId,
+            adminId,
+        )
+        return datasourceFact(name)
     }
 
     class LocalTcpForwarder(
@@ -732,15 +751,15 @@ internal class PagesSourceTestRig(
                 {
                     while (running.get()) {
                         val client = runCatching { server.accept() }.getOrNull() ?: break
-                        val upstream =
-                            runCatching { Socket(targetHost, targetPort) }.getOrNull() ?: run {
-                                runCatching { client.close() }
-                                continue
-                            }
-                        sockets.add(client)
-                        sockets.add(upstream)
-                        pipe(client, upstream)
-                        pipe(upstream, client)
+                        val upstream = runCatching { Socket(targetHost, targetPort) }.getOrNull()
+                        if (upstream == null) {
+                            runCatching { client.close() }
+                        } else {
+                            sockets.add(client)
+                            sockets.add(upstream)
+                            pipe(client, upstream)
+                            pipe(upstream, client)
+                        }
                     }
                 },
                 "p6-it-proxy-$port",
@@ -832,15 +851,10 @@ internal class PagesSourceTestRig(
             nameSuffix: String = "",
         ): ByteArray {
             val columns =
-                when (moneyKind) {
-                    "local", "fixed" ->
-                        """[{"field":"name","label":"Name"},{"field":"salary","label":"Salary"}]"""
-
-                    "row" ->
-                        """[{"field":"name","label":"Name"},{"field":"salary","label":"Salary"}]"""
-
-                    else ->
-                        """[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]"""
+                if (moneyKind != null) {
+                    """[{"field":"name","label":"Name"},{"field":"salary","label":"Salary"}]"""
+                } else {
+                    """[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]"""
                 }
             val fieldsMap =
                 when (moneyKind) {
@@ -848,48 +862,18 @@ internal class PagesSourceTestRig(
                     "row" -> """{"name":"display_name","salary":"salary_amount","currency_code":"salary_currency"}"""
                     else -> """{"name":"display_name","title":"job_title"}"""
                 }
-            val pagingBlock =
-                if (pageable) {
-                    ""","paging":{"size":$pageSize,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}"""
-                } else {
-                    ""
-                }
-            val slots =
-                mutableListOf(
-                    """{"id":"staff","component":"table@1","binding":"people","props":{"caption":"Staff","columns":$columns}}""",
-                )
-            if (secondComponentSameBinding) {
-                slots.add(
-                    """{"id":"staff_dup","component":"table@1","binding":"people","props":{"caption":"Staff 2","columns":$columns}}""",
-                )
-            }
-            if (extraBinding != null) {
-                slots.add(
-                    """{"id":"sib_tbl","component":"table@1","binding":"${extraBinding.first}","props":{"caption":"Sibling","columns":[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]}}""",
-                )
-            }
+            val pagingBlock = pagingJson(pageable, pageSize)
+            val slots = directorySlots(columns, secondComponentSameBinding, extraBinding)
             val extraBindJson =
-                extraBinding?.let { (bId, pName) ->
-                    val extPaging =
-                        if (extraBindingPageable) {
-                            ""","paging":{"size":$pageSize,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}"""
-                        } else {
-                            ""
-                        }
-                    ""","$bId":{"pipeline":"$pName@$pipelineVersion","shape":"StaffSummary@1/public","cardinality":"many","required":${!extraBindingOptional},"inputs":{},"fields":{"name":"display_name","title":"job_title"}$extPaging}"""
-                }.orEmpty()
+                extraBindingJson(extraBinding, pipelineVersion, extraBindingOptional, extraBindingPageable, pageSize)
             val paramsBlock =
                 if (pageable) {
-                    """{"title_filter":{"from":"query","type":"STRING","label":"Job title","nullable":true,"choices":["Engineer","Designer","Manager"]}}"""
+                    """{"title_filter":{"from":"query","type":"STRING","label":"Job title",""" +
+                        """"nullable":true,"choices":["Engineer","Designer","Manager"]}}"""
                 } else {
                     "{}"
                 }
-            val inputsBlock =
-                if (pageable) {
-                    """{"job":{"parameter":"title_filter"}}"""
-                } else {
-                    "{}"
-                }
+            val inputsBlock = if (pageable) """{"job":{"parameter":"title_filter"}}""" else "{}"
             return """
                 {
                   "name":"Directory$nameSuffix",
@@ -915,7 +899,56 @@ internal class PagesSourceTestRig(
                     $extraBindJson
                   }
                 }
-            """.trimIndent().toByteArray(Charsets.UTF_8)
+                """.trimIndent().toByteArray(Charsets.UTF_8)
         }
+
+        private fun pagingJson(
+            pageable: Boolean,
+            pageSize: Int,
+        ): String =
+            if (pageable) {
+                ""","paging":{"size":$pageSize,"offset_input":"start_row","limit_input":"fetch_rows","order":["staff_id"]}"""
+            } else {
+                ""
+            }
+
+        private fun directorySlots(
+            columns: String,
+            secondComponentSameBinding: Boolean,
+            extraBinding: Pair<String, String>?,
+        ): List<String> {
+            val slots =
+                mutableListOf(
+                    """{"id":"staff","component":"table@1","binding":"people","props":{"caption":"Staff","columns":$columns}}""",
+                )
+            if (secondComponentSameBinding) {
+                slots.add(
+                    """{"id":"staff_dup","component":"table@1","binding":"people","props":{"caption":"Staff 2","columns":$columns}}""",
+                )
+            }
+            if (extraBinding != null) {
+                val sibCols = """[{"field":"name","label":"Name"},{"field":"title","label":"Title"}]"""
+                slots.add(
+                    """{"id":"sib_tbl","component":"table@1","binding":"${extraBinding.first}",""" +
+                        """"props":{"caption":"Sibling","columns":$sibCols}}""",
+                )
+            }
+            return slots
+        }
+
+        private fun extraBindingJson(
+            extraBinding: Pair<String, String>?,
+            pipelineVersion: Int,
+            extraBindingOptional: Boolean,
+            extraBindingPageable: Boolean,
+            pageSize: Int,
+        ): String =
+            extraBinding
+                ?.let { (bId, pName) ->
+                    val extPaging = pagingJson(extraBindingPageable, pageSize)
+                    ""","$bId":{"pipeline":"$pName@$pipelineVersion","shape":"StaffSummary@1/public",""" +
+                        """"cardinality":"many","required":${!extraBindingOptional},"inputs":{},""" +
+                        """"fields":{"name":"display_name","title":"job_title"}$extPaging}"""
+                }.orEmpty()
     }
 }

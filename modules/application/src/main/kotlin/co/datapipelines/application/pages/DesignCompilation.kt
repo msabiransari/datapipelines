@@ -77,10 +77,12 @@ class DesignCompilation(
                 )
             when (activeCtx?.currentWholeFailure()) {
                 is PagesWholeReadFailure.SourceCapacityExhausted -> ProbeRefusal(PagesErrorCodes.PAGE_BUSY, refusal?.binding)
+
                 is PagesWholeReadFailure.AdmissionRefused,
                 is PagesWholeReadFailure.DeadlineExpired,
                 is PagesWholeReadFailure.AuthorityUnavailable,
                 -> ProbeRefusal(PagesErrorCodes.PAGE_UNAVAILABLE, refusal?.binding)
+
                 else -> refusal
             }
         } catch (e: PagesStreamFailureException) {

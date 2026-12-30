@@ -876,9 +876,7 @@ class NodeRunner(
         throw mapUnrecordedLeaseRefusal(outcome)
     }
 
-    private fun mapUnrecordedLeaseRefusal(
-        outcome: co.datapipelines.datasources.CertifiedLeaseOutcome,
-    ): UnrecordedExecutionException =
+    private fun mapUnrecordedLeaseRefusal(outcome: co.datapipelines.datasources.CertifiedLeaseOutcome): UnrecordedExecutionException =
         when (outcome) {
             is co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityLost -> {
                 UnrecordedExecutionException.AuthorityLost(outcome.reason)

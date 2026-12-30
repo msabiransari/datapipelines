@@ -97,7 +97,11 @@ internal object PagesSourceProbeAndScriptScenarios {
 
             // 1. Confirmed-full pre-dispatch -> 429 page.busy Retry-After: 1 with ZERO dispatches!
             val dispatches = AtomicInteger(0)
-            val fullReader = rig.stockReader.withAdmission(rig.confirmedFullAdmission(), onExecutionStarted = { dispatches.incrementAndGet() })
+            val fullReader =
+                rig.stockReader.withAdmission(
+                    rig.confirmedFullAdmission(),
+                    onExecutionStarted = { dispatches.incrementAndGet() },
+                )
             val fullCoord = PagesReadCoordinator(fullReader, rig.confirmedFullAdmission())
             val compiledMulti = rig.compileWith(multiPageableBody, DesignOperation.RELEASE, reader = fullReader) as CompileResult.Compiled
             val pres = PagesPresentations.productionDefault("USD")
@@ -227,7 +231,7 @@ internal object PagesSourceProbeAndScriptScenarios {
                 }
             releasedHead.currentVersion shouldBe 1
 
-            // 5. Mid-probe write overlap shift between slice 1 and slice 2 -> 409 page.requirement_missing naming binding_id, then retry succeeds!
+            // 5. Mid-probe overlap shift between slices 1 and 2 -> 409 naming binding_id, then retry succeeds.
             val dirCompiled =
                 rig.compileWith(
                     PagesSourceTestRig.directoryPageJson(dirPipe.name, pageSize = 2),
@@ -248,10 +252,11 @@ internal object PagesSourceProbeAndScriptScenarios {
                                     // Insert row with staff_id=0 between slice (0,2) and slice (1,2) so overlap shifts!
                                     rig.withCustomerAdmin { conn ->
                                         conn.createStatement().use { st ->
-                                            st.execute(
-                                                "INSERT INTO public.staff (staff_id, display_name, job_title, bio, salary_amount, salary_currency) " +
-                                                    "VALUES (0, 'Zed', 'Engineer', 'shift-marker', 99.00, 'USD')",
-                                            )
+                                            val insertSql =
+                                                "INSERT INTO public.staff " +
+                                                    "(staff_id, display_name, job_title, bio, salary_amount, salary_currency) " +
+                                                    "VALUES (0, 'Zed', 'Engineer', 'shift-marker', 99.00, 'USD')"
+                                            st.execute(insertSql)
                                         }
                                     }
                                 }
@@ -392,7 +397,8 @@ internal object PagesSourceProbeAndScriptScenarios {
                     mapOf(
                         "name" to "fast",
                         "input" to mapOf("inputs" to mapOf("spin" to false)),
-                        "expect" to mapOf("output" to listOf(mapOf("staff_id" to 1, "display_name" to "fast-js", "job_title" to "Engineer"))),
+                        "expect" to
+                            mapOf("output" to listOf(mapOf("staff_id" to 1, "display_name" to "fast-js", "job_title" to "Engineer"))),
                     ),
                 ),
         )
@@ -433,7 +439,8 @@ internal object PagesSourceProbeAndScriptScenarios {
                     mapOf(
                         "name" to "fast",
                         "input" to mapOf("inputs" to mapOf("spin" to false)),
-                        "expect" to mapOf("output" to listOf(mapOf("staff_id" to 1, "display_name" to "fast-jsonata", "job_title" to "Engineer"))),
+                        "expect" to
+                            mapOf("output" to listOf(mapOf("staff_id" to 1, "display_name" to "fast-jsonata", "job_title" to "Engineer"))),
                     ),
                 ),
         )
@@ -881,8 +888,9 @@ internal object PagesSourceProbeAndScriptScenarios {
                 nameSuffix = "FixedMoney",
             )
         for (pres in listOf(absentCurrencyPresentation, presentCurrencyPresentation)) {
-            val compFixed = rig.compileWith(fixedMoneyBody, DesignOperation.RELEASE, reader = liveReader, presentation = pres)
-                as CompileResult.Compiled
+            val compFixed =
+                rig.compileWith(fixedMoneyBody, DesignOperation.RELEASE, reader = liveReader, presentation = pres)
+                    as CompileResult.Compiled
             val pFixed =
                 coord.probeSelection(
                     PagesSelectionProbeRequest(
@@ -933,14 +941,24 @@ internal object PagesSourceProbeAndScriptScenarios {
             ) as CompileResult.Compiled
         val badRowMoneyReq =
             rig.compileWith(
-                PagesSourceTestRig.directoryPageJson(mistypedCurrPipe.name, shapeRef = "RowMoneySummary@1/public", moneyKind = "row", optionalPrimary = false),
+                PagesSourceTestRig.directoryPageJson(
+                    mistypedCurrPipe.name,
+                    shapeRef = "RowMoneySummary@1/public",
+                    moneyKind = "row",
+                    optionalPrimary = false,
+                ),
                 DesignOperation.RELEASE,
                 reader = liveReader,
                 presentation = presentCurrencyPresentation,
             ) as CompileResult.Compiled
         val badRowMoneyOpt =
             rig.compileWith(
-                PagesSourceTestRig.directoryPageJson(mistypedCurrPipe.name, shapeRef = "RowMoneySummary@1/public", moneyKind = "row", optionalPrimary = true),
+                PagesSourceTestRig.directoryPageJson(
+                    mistypedCurrPipe.name,
+                    shapeRef = "RowMoneySummary@1/public",
+                    moneyKind = "row",
+                    optionalPrimary = true,
+                ),
                 DesignOperation.RELEASE,
                 reader = liveReader,
                 presentation = presentCurrencyPresentation,

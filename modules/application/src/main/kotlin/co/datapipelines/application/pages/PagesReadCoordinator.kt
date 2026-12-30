@@ -476,8 +476,7 @@ class PagesReadCoordinator(
     private fun selectTargetBindings(
         all: List<PipelineBindingDescriptor>,
         fragmentBindingId: String?,
-    ): List<PipelineBindingDescriptor> =
-        if (fragmentBindingId == null) all else all.filter { it.id == fragmentBindingId }
+    ): List<PipelineBindingDescriptor> = if (fragmentBindingId == null) all else all.filter { it.id == fragmentBindingId }
 
     private data class ExecutionKey(
         val pipelineName: String,
@@ -872,8 +871,14 @@ class PagesReadCoordinator(
         ctx: PagesReadContext,
     ): RowCheck {
         when (val rowCheck = PagesSourceDescriptors.validateLiveRow(binding, row, presentation)) {
-            LiveRowValidationResult.Valid -> Unit
-            is LiveRowValidationResult.BindingDefect -> return RowCheck.Defect(rowCheck.reason)
+            LiveRowValidationResult.Valid -> {
+                // Valid live row; continue to ordering validation below.
+            }
+
+            is LiveRowValidationResult.BindingDefect -> {
+                return RowCheck.Defect(rowCheck.reason)
+            }
+
             is LiveRowValidationResult.PresentationFault -> {
                 val fault = PagesWholeReadFailure.PresentationFault(binding.id, UUID.randomUUID())
                 ctx.recordWholeFailureAndCancel(fault)
@@ -925,8 +930,14 @@ class PagesReadCoordinator(
     ): SingleExecutionResult {
         ctx.currentWholeFailure()?.let { return SingleExecutionResult.RequiredFailure(mapWholeFailureForLive(it)) }
         return when (outcome) {
-            is ReadOutcome.Permanent -> mapPermanentBindingFailure(binding, outcome, ctx)
-            is ReadOutcome.Temporary -> mapTemporaryBindingFailure(binding, outcome, ctx)
+            is ReadOutcome.Permanent -> {
+                mapPermanentBindingFailure(binding, outcome, ctx)
+            }
+
+            is ReadOutcome.Temporary -> {
+                mapTemporaryBindingFailure(binding, outcome, ctx)
+            }
+
             is ReadOutcome.ProjectedBytesExceeded -> {
                 val whole = ctx.recordWholeFailureAndCancel(PagesWholeReadFailure.ProjectedBytesExceeded(binding.id))
                 SingleExecutionResult.RequiredFailure(mapWholeFailureForLive(whole))

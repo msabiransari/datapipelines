@@ -966,9 +966,10 @@ internal class ScriptRun(
         }
 
     private fun runPooledEvaluation(inputObject: Map<String, Any?>): Any? {
-        val unrecorded = ctx.unrecorded ?: return support.pool.run(limits, node.template.key) {
-            ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
-        }
+        val unrecorded =
+            ctx.unrecorded ?: return support.pool.run(limits, node.template.key) {
+                ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
+            }
         return UnrecordedScriptRunner.evaluate(
             unrecorded = unrecorded,
             pool = support.pool,

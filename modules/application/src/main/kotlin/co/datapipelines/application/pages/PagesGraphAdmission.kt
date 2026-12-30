@@ -692,10 +692,18 @@ class PagesGraphAdmission(
     private fun parseOneRecordedColumn(el: com.fasterxml.jackson.databind.JsonNode): RecordedColumnParse {
         if (!el.isObject) return RecordedColumnParse.Malformed("caller_output_json element is not an object")
         val name =
-            el.get("name")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
+            el
+                .get("name")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.takeIf { it.isNotBlank() }
                 ?: return RecordedColumnParse.Malformed("caller_output_json column missing name")
         val typeWire =
-            el.get("type")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
+            el
+                .get("type")
+                ?.takeIf { it.isTextual }
+                ?.asText()
+                ?.takeIf { it.isNotBlank() }
                 ?: return RecordedColumnParse.Malformed("caller_output_json column missing type")
         val logical =
             try {

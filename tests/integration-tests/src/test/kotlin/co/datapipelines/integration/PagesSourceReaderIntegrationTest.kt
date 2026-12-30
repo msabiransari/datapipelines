@@ -30,12 +30,12 @@ class PagesSourceReaderIntegrationTest : SharedLocalAuthE2eBase() {
     fun setUpFixtures() {
         rig = PagesSourceTestRig(context, port)
         rig.initWorkspaceAndCustomerDb()
-
-        // Release canonical shapes for Directory, LocalMoney, FixedMoney, and RowMoney tests.
-        rig.saveAndReleaseShape(PagesSourceTestRig.STAFF_SUMMARY_SHAPE)
-        rig.saveAndReleaseShape(PagesSourceTestRig.LOCAL_MONEY_SHAPE)
-        rig.saveAndReleaseShape(PagesSourceTestRig.FIXED_MONEY_SHAPE)
-        rig.saveAndReleaseShape(PagesSourceTestRig.ROW_CURRENCY_MONEY_SHAPE)
+        listOf(
+            PagesSourceTestRig.STAFF_SUMMARY_SHAPE,
+            PagesSourceTestRig.LOCAL_MONEY_SHAPE,
+            PagesSourceTestRig.FIXED_MONEY_SHAPE,
+            PagesSourceTestRig.ROW_CURRENCY_MONEY_SHAPE,
+        ).forEach { rig.saveAndReleaseShape(it) }
 
         certifiedDs = rig.registerDatasource("p6_staff_ro_pg")
         rig.certify(certifiedDs, "p6-primary-staff-cert")
@@ -83,11 +83,7 @@ class PagesSourceReaderIntegrationTest : SharedLocalAuthE2eBase() {
                             "type" to "PIPELINE",
                             "pipeline" to mapOf("name" to directoryPipe.name, "version" to 1),
                             "parameters" to
-                                mapOf(
-                                    "job" to "\${job}",
-                                    "start_row" to "\${start_row}",
-                                    "fetch_rows" to "\${fetch_rows}",
-                                ),
+                                mapOf("job" to "\${job}", "start_row" to "\${start_row}", "fetch_rows" to "\${fetch_rows}"),
                             "output" to mapOf("target" to "caller"),
                         ),
                     ),
@@ -111,20 +107,20 @@ class PagesSourceReaderIntegrationTest : SharedLocalAuthE2eBase() {
         PagesSourceReaderScenarios.runBudgetsUnpagedAndParallel(rig, certifiedDs, directoryPipe)
 
     @Test
-    fun `B522-524 A2 single-command probe lifetime, confirmed-full 429, withheld vs unreadable 503, overlap shift, zero history-Redis writes and log redaction`() =
+    fun `B522-524 A2 single-command probe lifetime, confirmed-full 429, 503, overlap shift and zero history writes`() =
         PagesSourceProbeAndScriptScenarios.runA2ProbeLifecycleAdmissionAndZeroHistory(rig, certifiedDs, directoryPipe, nestedParentPipe)
 
     @Test
-    fun `B524 post-admission SCRIPT pool exhaustion 429, sub-second real JS and JSONata cancellation with controlled clock, and JDBC outage`() =
+    fun `B524 post-admission SCRIPT pool 429, sub-second JS and JSONata cancellation and JDBC outage`() =
         PagesSourceProbeAndScriptScenarios.runPostAdmissionScriptPoolSubSecondAndJdbcOutage(rig, certifiedDs, directoryPipe)
 
     @Test
-    fun `B522-524 absent domestic currency local-money release, fixed-money control, empty-result currency sibling check and presentation fault`() =
+    fun `B522-524 absent domestic currency local-money release, fixed-money control and presentation fault`() =
         PagesSourceProbeAndScriptScenarios.runCurrencyAndPresentationFaults(rig, certifiedDs)
 
     @Test
-    fun `V85 restricted custodian login custody, 42501 guards, 256-257 UTF-8 evidence_ref, issuer race, lost-reply retry, generation bump and shared-login record`() =
-        PagesSourceCustodyAndCutoverScenarios.runRestrictedCustodianAndEvidenceRules(rig)
+    fun `V85 restricted custodian custody, 42501 guards, 256-257 UTF-8 evidence_ref, issuer race and shared-login record`() =
+        PagesSourceCustodyAndCutoverScenarios.runRestrictedCustodianAndEvidenceRules()
 
     @Test
     fun `credential_kind none read-only vs writable SQLite negative control and zero-register-lookup SCRIPT-only and empty-set controls`(

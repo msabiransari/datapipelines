@@ -127,6 +127,7 @@ class DatasourceCertificationTest {
         val inc2 = UUID.randomUUID()
         val retiredPools = mutableListOf<String>()
         val manager = ConnectionPoolManager()
+
         fun fakePool(
             tag: String,
             inc: UUID,

@@ -449,15 +449,15 @@ class PagesSourceEngineIntegrationTest {
                 {
                     while (running.get()) {
                         val client = runCatching { server.accept() }.getOrNull() ?: break
-                        val upstream =
-                            runCatching { Socket(targetHost, targetPort) }.getOrNull() ?: run {
-                                runCatching { client.close() }
-                                continue
-                            }
-                        sockets.add(client)
-                        sockets.add(upstream)
-                        pipe(client, upstream)
-                        pipe(upstream, client)
+                        val upstream = runCatching { Socket(targetHost, targetPort) }.getOrNull()
+                        if (upstream == null) {
+                            runCatching { client.close() }
+                        } else {
+                            sockets.add(client)
+                            sockets.add(upstream)
+                            pipe(client, upstream)
+                            pipe(upstream, client)
+                        }
                     }
                 },
                 "p6-tcp-proxy-$port",

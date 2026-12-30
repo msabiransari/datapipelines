@@ -163,9 +163,8 @@ class PagesAdmissionConfiguration {
     ): PagesReadCoordinator = PagesReadCoordinator(sourceReader, admission)
 
     @Bean
-    fun pagesCertificationLookupService(
-        datasourceRegistry: DatasourceRegistry,
-    ): PagesCertificationLookupService = PagesCertificationLookupService(datasourceRegistry)
+    fun pagesCertificationLookupService(datasourceRegistry: DatasourceRegistry): PagesCertificationLookupService =
+        PagesCertificationLookupService(datasourceRegistry)
 
     @Bean
     fun designCompilation(

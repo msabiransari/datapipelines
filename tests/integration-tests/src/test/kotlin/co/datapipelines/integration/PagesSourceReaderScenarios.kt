@@ -148,7 +148,11 @@ internal object PagesSourceReaderScenarios {
         rig.createAndReleaseSqlTemplate(stageTpl, "SELECT staff_id, display_name, job_title FROM public.staff ORDER BY staff_id")
         rig.createAndReleaseSqlTemplate(stageDdl, "CREATE INDEX idx_stg_staff ON stg_staff(staff_id)", dialect = "H2")
         rig.createAndReleaseSqlTemplate(stageDml, "UPDATE stg_staff SET job_title = job_title", dialect = "H2")
-        rig.createAndReleaseSqlTemplate(stageRead, "SELECT staff_id, display_name, job_title FROM stg_staff ORDER BY staff_id", dialect = "H2")
+        rig.createAndReleaseSqlTemplate(
+            stageRead,
+            "SELECT staff_id, display_name, job_title FROM stg_staff ORDER BY staff_id",
+            dialect = "H2",
+        )
         val localStaging =
             rig.createAndReleasePipeline(
                 name = "p6-local-stage-${PagesSourceTestRig.COUNTER.incrementAndGet()}",
@@ -205,7 +209,7 @@ internal object PagesSourceReaderScenarios {
         verifyPagingEvidenceAndCallerMetadata(rig, dsFact, parentNestedPipe)
 
         // 7. Real PostgreSQL metadata outages at pipeline, template, and datasource boundaries -> ProviderUnavailable (503)!
-        verifyMetadataBoundaryOutages(rig, dsFact, dirPipe)
+        verifyMetadataBoundaryOutages(rig, dirPipe)
 
         // Confirm zero executions recorded throughout all describe & compile checks!
         rig.countHistoryAndRedis().executions shouldBe beforeCounts.executions
@@ -318,7 +322,7 @@ internal object PagesSourceReaderScenarios {
             ).shouldBeInstanceOf<DescribeOutcome.Rejected>()
             .reason shouldBe DescribeRejection.UNRESOLVED_PIN
 
-        // SCRIPT target check (downstream-only evidence): legal tempdb SCRIPT admitted; isolated resolver aiming SCRIPT at datasource refused!
+        // SCRIPT target check (downstream-only evidence): legal tempdb SCRIPT admitted; isolated datasource SCRIPT refused.
         val scrTpl = "p6_scr_tbl_${PagesSourceTestRig.COUNTER.incrementAndGet()}"
         rig.createAndReleaseScriptTemplate(
             id = scrTpl,
@@ -580,7 +584,9 @@ internal object PagesSourceReaderScenarios {
 
         // Recorded vs unrecorded vs malformed outer caller_output_json on PIPELINE caller (despite valid child metadata).
         val validJson =
-            """[{"name":"staff_id","type":"INTEGER","nullable":false},{"name":"display_name","type":"STRING","nullable":false},{"name":"job_title","type":"STRING","nullable":false}]"""
+            """[{"name":"staff_id","type":"INTEGER","nullable":false},""" +
+                """{"name":"display_name","type":"STRING","nullable":false},""" +
+                """{"name":"job_title","type":"STRING","nullable":false}]"""
         rig.recordCallerOutputJson(parentNestedPipe.id, 1, validJson)
         val recordedOuter =
             rig.stockReader
@@ -691,7 +697,6 @@ internal object PagesSourceReaderScenarios {
 
     private fun verifyMetadataBoundaryOutages(
         rig: PagesSourceTestRig,
-        dsFact: PagesSourceTestRig.DatasourceFact,
         dirPipe: PagesSourceTestRig.ReleasedPipelineInfo,
     ) {
         val pageBody = PagesSourceTestRig.directoryPageJson(dirPipe.name, 1)
@@ -745,7 +750,13 @@ internal object PagesSourceReaderScenarios {
         ): Boolean {
             val artCls = Class.forName("co.datapipelines.visualization.ArtifactRef")
             val ref = artCls.getConstructor(String::class.java, Int::class.javaPrimitiveType).newInstance(name, version)
-            val fact = releaseFactsReader.javaClass.getMethod("releaseOf", UUID::class.java, artCls).invoke(releaseFactsReader, rig.workspaceId, ref)!!
+            val fact =
+                releaseFactsReader.javaClass
+                    .getMethod(
+                        "releaseOf",
+                        UUID::class.java,
+                        artCls,
+                    ).invoke(releaseFactsReader, rig.workspaceId, ref)!!
             return fact.javaClass.getMethod("getReadOnly").invoke(fact) as Boolean
         }
 
@@ -803,7 +814,10 @@ internal object PagesSourceReaderScenarios {
                 description = "safe",
             )
         val getPinDml = getPinSafe.copy(pipelineName = dmlPipe.name)
-        val parsedPath = co.datapipelines.application.endpoints.EndpointPath.parse("/p6/v1/compat-check").getOrThrow()
+        val parsedPath =
+            co.datapipelines.application.endpoints.EndpointPath
+                .parse("/p6/v1/compat-check")
+                .getOrThrow()
         pinValidator.check(rig.workspaceId, parsedPath, getPinSafe, EndpointPinValidator.Admission.RELEASED_ONLY)
         val pinEx =
             shouldThrow<DatapipelinesException> {
@@ -1136,7 +1150,7 @@ internal object PagesSourceReaderScenarios {
             ) as PagesCoordinatorReadResult.Success
         (afterOverflow.bindings.getValue("people") as PagesBindingReadOutcome.Rows).rows.size shouldBe 5
 
-        // 2. B 526 multibyte UTF-8 source vs projected byte limits (exact fit, +1 private byte, +1 public byte -> 413, lookahead overflow -> 413)!
+        // 2. B 526 multibyte UTF-8 source vs projected byte limits (exact fit, +1 private, +1 public -> 413, lookahead -> 413).
         val utfTpl = "p6_utf_sel_${PagesSourceTestRig.COUNTER.incrementAndGet()}"
         rig.createAndReleaseSqlTemplate(
             utfTpl,
@@ -1163,7 +1177,7 @@ internal object PagesSourceReaderScenarios {
                 reader = liveReader,
             ) as CompileResult.Compiled
 
-        // Small maxSourceBytes triggers private-column excess -> optional unavailable; small maxProjectedBytes triggers 413 even when optional!
+        // Small maxSourceBytes -> optional unavailable; small maxProjectedBytes -> 413 even when optional.
         val privExceed =
             coord.read(
                 PagesLiveReadRequest(

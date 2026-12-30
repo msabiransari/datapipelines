@@ -189,8 +189,7 @@ class CertificationEventTracker {
     }
 
     /** Count of currently tracked uncertified incarnations (diagnostic/test inspection for superseded cleanup). */
-    internal fun trackedMissingGenerations(incarnationId: UUID): Set<Long> =
-        missingByIncarnation[incarnationId].orEmpty()
+    internal fun trackedMissingGenerations(incarnationId: UUID): Set<Long> = missingByIncarnation[incarnationId].orEmpty()
 }
 
 /**
@@ -318,17 +317,16 @@ object CertifiedConnectionAcquisition {
 }
 
 private const val MAX_LOGGED_IDENTIFIER = 128
+private val SAFE_IDENTIFIER_PUNCTUATION = setOf('_', '-', '.', '/')
+
+private fun isSafeLogIdentifierChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch in SAFE_IDENTIFIER_PUNCTUATION
 
 /** Bounded, safely encoded logical datasource identifier for structured certification logs (no raw control chars). */
 internal fun sanitizeLogicalName(name: String): String {
     val bounded = name.take(MAX_LOGGED_IDENTIFIER)
     val sb = StringBuilder(bounded.length)
     for (ch in bounded) {
-        if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch == '.' || ch == '/') {
-            sb.append(ch)
-        } else {
-            sb.append('_')
-        }
+        sb.append(if (isSafeLogIdentifierChar(ch)) ch else '_')
     }
     return sb.toString().ifEmpty { "_" }
 }

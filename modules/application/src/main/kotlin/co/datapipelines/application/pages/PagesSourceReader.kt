@@ -479,32 +479,37 @@ class PagesSourceReader(
         val unwrapped = unwrapUnrecorded(t)
         return when (unwrapped) {
             is UnrecordedExecutionException.CapacityExhausted -> {
-                val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.SourceCapacityExhausted)
-                    ?: PagesWholeReadFailure.SourceCapacityExhausted
+                val whole =
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.SourceCapacityExhausted)
+                        ?: PagesWholeReadFailure.SourceCapacityExhausted
                 ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Script pool capacity exhausted") to whole
             }
 
             is UnrecordedExecutionException.AdmissionRefused -> {
-                val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AdmissionRefused)
-                    ?: PagesWholeReadFailure.AdmissionRefused
+                val whole =
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AdmissionRefused)
+                        ?: PagesWholeReadFailure.AdmissionRefused
                 ReadOutcome.Temporary(TemporaryReason.AUTHORITY_UNAVAILABLE, "Pages source admission refused") to whole
             }
 
             is UnrecordedExecutionException.DeadlineExpired -> {
-                val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
-                    ?: PagesWholeReadFailure.DeadlineExpired
+                val whole =
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
+                        ?: PagesWholeReadFailure.DeadlineExpired
                 ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Request deadline expired") to whole
             }
 
             is UnrecordedExecutionException.AuthorityLost -> {
-                val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityLost(bindingId, unwrapped.reason))
-                    ?: PagesWholeReadFailure.AuthorityLost(bindingId, unwrapped.reason)
+                val whole =
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityLost(bindingId, unwrapped.reason))
+                        ?: PagesWholeReadFailure.AuthorityLost(bindingId, unwrapped.reason)
                 ReadOutcome.Permanent(PermanentReason.AUTHORITY_LOST, "Datasource authority lost") to whole
             }
 
             is UnrecordedExecutionException.AuthorityUnavailable -> {
-                val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityUnavailable(bindingId))
-                    ?: PagesWholeReadFailure.AuthorityUnavailable(bindingId)
+                val whole =
+                    activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.AuthorityUnavailable(bindingId))
+                        ?: PagesWholeReadFailure.AuthorityUnavailable(bindingId)
                 ReadOutcome.Temporary(TemporaryReason.AUTHORITY_UNAVAILABLE, "Certification authority unavailable") to whole
             }
 
@@ -603,9 +608,18 @@ class PagesSourceReader(
         if (raw == null) return null
         val encoded = JsonEncoder.encode(raw, col) ?: return null
         return when (col.type) {
-            LogicalType.BOOLEAN -> PagesValue.Bool(encoded as Boolean)
-            LogicalType.INTEGER -> PagesValue.Integral((encoded as Number).toLong())
-            LogicalType.BIGINTEGER -> PagesValue.Text(encoded.toString())
+            LogicalType.BOOLEAN -> {
+                PagesValue.Bool(encoded as Boolean)
+            }
+
+            LogicalType.INTEGER -> {
+                PagesValue.Integral((encoded as Number).toLong())
+            }
+
+            LogicalType.BIGINTEGER -> {
+                PagesValue.Text(encoded.toString())
+            }
+
             LogicalType.DECIMAL -> {
                 if (col.isApproximateNumeric) {
                     PagesValue.Approximate((encoded as Number).toDouble())
@@ -614,9 +628,17 @@ class PagesSourceReader(
                 }
             }
 
-            LogicalType.BIGDECIMAL -> PagesValue.Text(encoded.toString())
-            LogicalType.STRING, LogicalType.DATE, LogicalType.TIME, LogicalType.TIMESTAMP -> PagesValue.Text(encoded.toString())
-            LogicalType.BINARY, LogicalType.NULL -> null
+            LogicalType.BIGDECIMAL -> {
+                PagesValue.Text(encoded.toString())
+            }
+
+            LogicalType.STRING, LogicalType.DATE, LogicalType.TIME, LogicalType.TIMESTAMP -> {
+                PagesValue.Text(encoded.toString())
+            }
+
+            LogicalType.BINARY, LogicalType.NULL -> {
+                null
+            }
         }
     }
 
@@ -682,8 +704,9 @@ class PagesSourceReader(
             while (true) {
                 val remaining = request.deadlineNanos - nanoClock()
                 if (remaining <= 0L) {
-                    val whole = activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
-                        ?: PagesWholeReadFailure.DeadlineExpired
+                    val whole =
+                        activeCtx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
+                            ?: PagesWholeReadFailure.DeadlineExpired
                     close()
                     throw PagesStreamFailureException(
                         ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Request deadline expired"),
@@ -707,7 +730,10 @@ class PagesSourceReader(
                         throw PagesStreamFailureException(ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Interrupted"))
                     } ?: continue
                 return when (step) {
-                    is RowStep.Row -> step.values
+                    is RowStep.Row -> {
+                        step.values
+                    }
+
                     RowStep.End -> {
                         finished = true
                         null

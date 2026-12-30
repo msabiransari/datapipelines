@@ -686,38 +686,65 @@ class ConnectionPoolManager(
         val settlement = Settlement()
         var retiredSuperseded = false
         while (true) {
-            val existing = pools[name]
-            if (existing != null &&
-                (
-                    existing.pool.builtIncarnationId != expectedIncarnationId ||
-                        existing.pool.builtGeneration != expectedGeneration
-                )
-            ) {
-                if (takeOut(name, PoolRetirementCause.REGISTRY_RECONCILE) { it === existing } != null) {
-                    retiredSuperseded = true
-                }
-                continue
-            }
-            val live =
-                try {
-                    pools.computeIfAbsent(name) {
-                        if (!admitBuild(name, settlement)) throw SettleFirst()
-                        buildProtectedWith(name, factory)
-                    }
-                } catch (_: SettleFirst) {
-                    settleIdleRetired(name, settlement)
-                    continue
-                }
-            if (live.pool.builtIncarnationId != expectedIncarnationId || live.pool.builtGeneration != expectedGeneration) {
-                if (takeOut(name, PoolRetirementCause.REGISTRY_RECONCILE) { it === live } != null) {
-                    retiredSuperseded = true
-                }
-                continue
-            }
-            val age = expiredAge(live) ?: return CertifiedPoolBuildResult(live.pool, retiredSuperseded)
-            retireExpired(name, live, age, TRIGGER_LEASE)
+            val step = stepPoolForIdentity(name, expectedIncarnationId, expectedGeneration, settlement, factory)
+            if (step.retiredSuperseded) retiredSuperseded = true
+            if (step.ready != null) return CertifiedPoolBuildResult(step.ready, retiredSuperseded)
         }
     }
+
+    private fun stepPoolForIdentity(
+        name: String,
+        expectedIncarnationId: UUID,
+        expectedGeneration: Long,
+        settlement: Settlement,
+        factory: () -> ConnectionPool,
+    ): IdentityStepResult {
+        val existing = pools[name]
+        if (existing != null && !matchesIdentity(existing.pool, expectedIncarnationId, expectedGeneration)) {
+            return IdentityStepResult(retiredSuperseded = retireMismatched(name, existing))
+        }
+        val live =
+            try {
+                pools.computeIfAbsent(name) {
+                    if (!admitBuild(name, settlement)) throw SettleFirst()
+                    buildProtectedWith(name, factory)
+                }
+            } catch (_: SettleFirst) {
+                settleIdleRetired(name, settlement)
+                return IdentityStepResult()
+            }
+        return when {
+            !matchesIdentity(live.pool, expectedIncarnationId, expectedGeneration) -> {
+                IdentityStepResult(retiredSuperseded = retireMismatched(name, live))
+            }
+
+            else -> {
+                val age = expiredAge(live)
+                if (age == null) {
+                    IdentityStepResult(ready = live.pool)
+                } else {
+                    retireExpired(name, live, age, TRIGGER_LEASE)
+                    IdentityStepResult()
+                }
+            }
+        }
+    }
+
+    private fun matchesIdentity(
+        pool: ConnectionPool,
+        expectedIncarnationId: UUID,
+        expectedGeneration: Long,
+    ): Boolean = pool.builtIncarnationId == expectedIncarnationId && pool.builtGeneration == expectedGeneration
+
+    private fun retireMismatched(
+        name: String,
+        target: LivePool,
+    ): Boolean = takeOut(name, PoolRetirementCause.REGISTRY_RECONCILE) { it === target } != null
+
+    private data class IdentityStepResult(
+        val ready: ConnectionPool? = null,
+        val retiredSuperseded: Boolean = false,
+    )
 
     /**
      * The pool for [datasource], created atomically on first call and cached thereafter, except that a
