@@ -500,49 +500,68 @@ class PagesDeliveryBrowserTest {
 
     private fun buildSelfSignedSslContext(): SSLContext {
         val dir = Files.createTempDirectory("dp-pages-tls-1353-")
+        val key = dir.resolve("server.key")
+        val cert = dir.resolve("server.crt")
         val p12 = dir.resolve("server.p12")
         val pass = "changeit".toCharArray()
-        val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
-        val proc =
-            ProcessBuilder(
-                keytool,
-                "-J-Djava.io.tmpdir=${dir.toAbsolutePath()}",
-                "-genkeypair",
-                "-alias",
-                "pages",
-                "-keyalg",
-                "RSA",
-                "-keysize",
-                "2048",
-                "-storetype",
-                "PKCS12",
-                "-keystore",
-                p12.toString(),
-                "-storepass",
-                String(pass),
-                "-dname",
-                "CN=localhost",
-                "-ext",
-                "SAN=DNS:site.localhost,DNS:preview.localhost,DNS:platform.localhost,IP:127.0.0.1",
-                "-validity",
-                "2",
-            ).redirectErrorStream(true)
-                .start()
+        try {
+            awaitOpenSsl(
+                ProcessBuilder(
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-keyout",
+                    key.toString(),
+                    "-out",
+                    cert.toString(),
+                    "-days",
+                    "2",
+                    "-subj",
+                    "/CN=localhost",
+                    "-addext",
+                    "subjectAltName=DNS:site.localhost,DNS:preview.localhost,DNS:platform.localhost,IP:127.0.0.1",
+                ).redirectErrorStream(true)
+                    .start(),
+            )
+            awaitOpenSsl(
+                ProcessBuilder(
+                    "openssl",
+                    "pkcs12",
+                    "-export",
+                    "-in",
+                    cert.toString(),
+                    "-inkey",
+                    key.toString(),
+                    "-out",
+                    p12.toString(),
+                    "-passout",
+                    "pass:${String(pass)}",
+                ).redirectErrorStream(true)
+                    .start(),
+            )
+            val ks = KeyStore.getInstance("PKCS12")
+            Files.newInputStream(p12).use { ks.load(it, pass) }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            kmf.init(ks, pass)
+            return SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
+        } finally {
+            Files.deleteIfExists(p12)
+            Files.deleteIfExists(cert)
+            Files.deleteIfExists(key)
+            Files.deleteIfExists(dir)
+        }
+    }
+
+    private fun awaitOpenSsl(proc: Process) {
         val out = ByteArrayOutputStream()
         proc.inputStream.copyTo(out)
         val done = proc.waitFor(30, TimeUnit.SECONDS)
         if (!done || proc.exitValue() != 0) {
-            error("keytool failed: ${out.toString(Charsets.UTF_8)}")
+            error("openssl failed: ${out.toString(Charsets.UTF_8)}")
         }
-        val ks = KeyStore.getInstance("PKCS12")
-        Files.newInputStream(p12).use { ks.load(it, pass) }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        kmf.init(ks, pass)
-        val ctx = SSLContext.getInstance("TLS")
-        ctx.init(kmf.keyManagers, null, null)
-        Files.deleteIfExists(p12)
-        Files.deleteIfExists(dir)
-        return ctx
     }
 
     private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))

@@ -59,6 +59,7 @@ import org.testcontainers.containers.BindMode
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -671,9 +672,24 @@ class PagesHostDispatchIntegrationTest {
             require(distRaw != null) { "dp.prepareMixed.dist must be set" }
             val stateDir = Files.createDirectories(fixtureDir.resolve("recovery-state"))
             val jvmTmp = Files.createTempDirectory(fixtureDir, "pm-rec-jvm-")
-            val pb =
+            val javaExe = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+            val classpath =
+                Files
+                    .list(Path.of(distRaw).resolve("lib"))
+                    .use { stream ->
+                        stream
+                            .filter { it.fileName.toString().endsWith(".jar") }
+                            .map { it.toAbsolutePath().toString() }
+                            .toList()
+                            .joinToString(java.io.File.pathSeparator)
+                    }
+            val proc =
                 ProcessBuilder(
-                    Path.of(distRaw).resolve("bin/prepare-mixed").toString(),
+                    javaExe,
+                    "-Djava.io.tmpdir=${jvmTmp.toAbsolutePath()}",
+                    "-cp",
+                    classpath,
+                    "co.datapipelines.pages.operator.PrepareMixedMain",
                     "--recover-preview",
                     "--installation-id",
                     INSTALLATION_ID.toString(),
@@ -689,11 +705,8 @@ class PagesHostDispatchIntegrationTest {
                     stateDir.toString(),
                     "--wait-ms",
                     "10",
-                )
-            pb.redirectErrorStream(true)
-            pb.environment()["DP_PAGES_PREPARE_MIXED_SKIP_LOCK"] = "1"
-            pb.environment()["DP_PAGES_PREPARE_MIXED_JVM_TMPDIR"] = jvmTmp.toString()
-            val proc = pb.start()
+                ).redirectErrorStream(true)
+                    .start()
             val out = ByteArrayOutputStream()
             proc.inputStream.copyTo(out)
             val done = proc.waitFor(30, TimeUnit.SECONDS)
