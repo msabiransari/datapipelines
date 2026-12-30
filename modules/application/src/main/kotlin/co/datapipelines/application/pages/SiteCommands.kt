@@ -2,6 +2,8 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.pages.AuthorityOperation
 import co.datapipelines.pages.DesignPin
+import co.datapipelines.pages.OriginVerificationPort
+import co.datapipelines.pages.OriginVerificationResult
 import co.datapipelines.pages.PagesChannel
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PolicyDecision
@@ -33,6 +35,7 @@ class SiteCommands(
     private val writer: DesignWriter,
     private val writerInventory: PagesWriterInventory,
     private val policyPort: PolicyPort = RefusingPolicyPort(),
+    private val originVerifier: OriginVerificationPort = DEFAULT_ORIGIN_VERIFIER,
 ) {
     fun createDisabled(
         workspaceId: UUID,
@@ -103,11 +106,18 @@ class SiteCommands(
         expectedRevision: Long,
         enabled: Boolean,
     ): Long =
-        writer.site(workspaceId, { db -> requireSiteRevision(db, workspaceId, siteId, expectedRevision) }) { db ->
+        writer.site(
+            workspaceId,
+            { db ->
+                requireSiteRevision(db, workspaceId, siteId, expectedRevision)
+                if (enabled) verifySiteOrigins(db, workspaceId, siteId)
+            },
+        ) { db ->
             val current = requireSiteRevision(db, workspaceId, siteId, expectedRevision)
             if (current.second == enabled) {
                 current.first
             } else {
+                if (enabled) verifySiteOrigins(db, workspaceId, siteId)
                 val nextRev = expectedRevision + 1L
                 db.prepareStatement("UPDATE sites SET enabled = ?, revision = ? WHERE workspace_id = ? AND id = ?").use { st ->
                     var i = 1
@@ -120,6 +130,40 @@ class SiteCommands(
                 nextRev
             }
         }
+
+    private fun verifySiteOrigins(
+        db: Connection,
+        workspaceId: UUID,
+        siteId: UUID,
+    ) {
+        val authorities =
+            db
+                .prepareStatement(
+                    "SELECT authority FROM site_origins WHERE workspace_id = ? AND site_id = ? ORDER BY authority",
+                ).use { st ->
+                    st.setObject(1, workspaceId)
+                    st.setObject(2, siteId)
+                    st.executeQuery().use { rs ->
+                        buildSet {
+                            while (rs.next()) add(rs.getString(1))
+                        }
+                    }
+                }
+        when (val check = originVerifier.verifyForEnable(workspaceId, siteId, authorities)) {
+            OriginVerificationResult.Verified -> {}
+
+            is OriginVerificationResult.Unverified -> {
+                throw DatapipelinesException(
+                    PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
+                    "Site origin verification required before enablement: ${check.reason}",
+                )
+            }
+
+            OriginVerificationResult.Unavailable -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Origin verification unavailable")
+            }
+        }
+    }
 
     private fun requireSiteRevision(
         db: Connection,
@@ -170,5 +214,13 @@ class SiteCommands(
 
     private companion object {
         const val FIRST_REVISION: Long = 1
+        val DEFAULT_ORIGIN_VERIFIER =
+            OriginVerificationPort { _, _, authorities ->
+                if (authorities.isEmpty()) {
+                    OriginVerificationResult.Verified
+                } else {
+                    OriginVerificationResult.Unverified("origin verification is not configured")
+                }
+            }
     }
 }
