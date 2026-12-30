@@ -109,7 +109,7 @@ class HeldSurvivorPostgresTest {
     /** A settled workspace with one site, held by the custodian with one recorded report. */
     private fun held(backend: CustodyBackend): UUID {
         enroll(backend)
-        site = SiteCommands(peer.writer()).createDisabled(rig.workspace, "held-site")
+        site = SiteCommands(peer.writer(), PagesWriterInventory.empty()).createDisabled(rig.workspace, "held-site")
         rig.custody.close(rig.custody.observe(rig.scope()))
         return report()
     }

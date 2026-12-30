@@ -7,7 +7,11 @@ import java.util.UUID
 /** The auth lifecycle port over [DesignWriter.lifecycle] (#1349 A2); lock contention answers workspace.write.busy. */
 class PagesWorkspaceLifecycleFence(
     private val writer: DesignWriter,
-) : WorkspaceLifecycleFence {
+    override val protocolVersion: Int = 1,
+) : WorkspaceLifecycleFence,
+    PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.WORKSPACE_LIFECYCLE
+
     override fun <T : Any> around(
         workspaceId: UUID,
         lifecycle: () -> T,

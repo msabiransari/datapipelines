@@ -60,7 +60,7 @@ class PagesBuildCapabilitiesParityTest {
         assertEquals(true, "CHECK (protocol = ${WitnessFrames.FORMAT})" in sql && "AND protocol = ${WitnessFrames.FORMAT}" in sql)
         assertEquals(WorkspaceJournal.WRITER, build.writers.getValue("workspace-continuity").single())
         assertEquals(ContentStoreContract.SCHEMA, build.schemas.getValue("content-store").single())
-        assertEquals(ContentStoreContract.WRITER, build.writers.getValue("content-session").single())
+        assertEquals(RecordService.WRITER_PROTOCOL_VERSION, build.writers.getValue("content-session").single())
         val contentSql = Files.readString(root.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"))
         for (table in ContentStoreContract.tables) {
             assertEquals(true, "CREATE TABLE \"\${contentSchema}\".$table" in contentSql)
@@ -68,6 +68,24 @@ class PagesBuildCapabilitiesParityTest {
         for (view in ContentStoreContract.views) {
             assertEquals(true, "CREATE VIEW \"\${contentSchema}\".$view" in contentSql)
         }
+    }
+
+    @Test
+    fun editorialRecordWriterProtocolParity() {
+        val writer = RecordService()
+        assertEquals(1, RecordService.WRITER_PROTOCOL_VERSION)
+        assertEquals("pages.editorial.record-writer", RecordService.WRITER_ADAPTER_ID)
+        assertEquals(0L, writer.counters.writes.get())
+        val decoded = PagesCapabilities.decode(resource)
+        val expected = RecordService.WRITER_PROTOCOL_VERSION..RecordService.WRITER_PROTOCOL_VERSION
+        val actual = decoded.writers["content-session"]
+        assertEquals(
+            expected,
+            actual,
+            "Packaged writers.content-session range $actual disagrees with ${RecordService.WRITER_ADAPTER_ID} ($expected)",
+        )
+        val verified = PagesCapabilities.verifyBuild(resource)
+        assertEquals(expected, verified.writers.getValue("content-session"))
     }
 
     @Test

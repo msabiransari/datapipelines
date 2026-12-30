@@ -1,11 +1,14 @@
 package co.datapipelines.browser
 
+import co.datapipelines.web.config.PagesEditorialBoundaryProbe
 import com.microsoft.playwright.Route
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
+import java.io.File
 import java.lang.reflect.Proxy
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
@@ -52,26 +55,211 @@ class PagesSelectionBrowserTest : BrowserSuite() {
                 if (method.name == "describe") counts.descriptions.incrementAndGet()
                 method.invoke(original, *args.orEmpty())
             }
+        val recordService = server.getBean("recordService")
+        val editorialCounters = EditorialBoundaryCounters(recordService)
+        val installSql = loadContentStoreInstallSql()
+        val workspaceId = UUID.fromString(detail.substringAfter("/pages-admin/").substringBefore("/pages/"))
+        val twoRowPage = seedTwoRowSamplePage(workspaceId)
+        val limitsField = compiler.javaClass.getDeclaredField("limits").apply { isAccessible = true }
+        val originalLimits = limitsField.get(compiler)
+        val probe =
+            PagesEditorialBoundaryProbe::class.java
+                .getMethod(
+                    "calibrateAndReset",
+                    recordService.javaClass,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                ).invoke(
+                    null,
+                    recordService,
+                    SharedBrowserE2e.jdbcUrl,
+                    SharedBrowserE2e.username,
+                    SharedBrowserE2e.password,
+                    installSql,
+                ) as PagesEditorialBoundaryProbe
         try {
             slot.set(compiler, observed)
             counts.calibrate(observed)
-            page.click("#nav-tree-pages a[href='$detail']")
-            assertMarker(2)
-            counts.descriptions.get() shouldBe 0
-            counts.assertQuiet()
-            page.click("#app-main a[href='$detail?version=1']")
-            assertMarker(1)
-            counts.assertQuiet()
-            page.reload()
-            assertMarker(1)
-            counts.assertQuiet()
-            val refusal = page.request().get("$baseUrl$detail/sample?version=1&hash=${"0".repeat(64)}")
-            refusal.status() shouldBe 409
-            counts.assertQuiet()
+            editorialCounters.assertQuiet()
+            verifySampleNavigationAndRefusals(detail, counts, editorialCounters)
+            verifyLoweredSampleLimitAndLiveContrast(
+                compiler,
+                limitsField,
+                originalLimits,
+                workspaceId,
+                twoRowPage,
+                counts,
+                editorialCounters,
+                probe,
+                recordService,
+            )
         } finally {
+            limitsField.set(compiler, originalLimits)
             slot.set(compiler, original)
+            probe.close()
         }
     }
+
+    private fun verifySampleNavigationAndRefusals(
+        detail: String,
+        counts: SampleBoundaries,
+        editorialCounters: EditorialBoundaryCounters,
+    ) {
+        page.click("#nav-tree-pages a[href='$detail']")
+        assertMarker(2)
+        counts.descriptions.get() shouldBe 0
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+        page.click("#app-main a[href='$detail?version=1']")
+        assertMarker(1)
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+        page.reload()
+        assertMarker(1)
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+        val refusal409 = page.request().get("$baseUrl$detail/sample?version=1&hash=${"0".repeat(64)}")
+        refusal409.status() shouldBe 409
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+        page.route("**$detail?version=2") { route ->
+            route.fulfill(Route.FulfillOptions().setStatus(503).setBody("Down"))
+        }
+        page.click("#app-main a[href='$detail?version=2']")
+        page.waitForSelector("#dp-navigation-notice")
+        page.unroute("**$detail?version=2")
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+    }
+
+    @Suppress("LongParameterList")
+    private fun verifyLoweredSampleLimitAndLiveContrast(
+        compiler: Any,
+        limitsField: java.lang.reflect.Field,
+        originalLimits: Any,
+        workspaceId: UUID,
+        twoRowPage: Pair<UUID, String>,
+        counts: SampleBoundaries,
+        editorialCounters: EditorialBoundaryCounters,
+        probe: PagesEditorialBoundaryProbe,
+        recordService: Any,
+    ) {
+        val copyLimits =
+            originalLimits.javaClass.getDeclaredMethod(
+                "copy",
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType,
+            )
+        val loweredLimits =
+            copyLimits.invoke(
+                originalLimits,
+                originalLimits.javaClass.getMethod("getMaxComponents").invoke(originalLimits),
+                originalLimits.javaClass.getMethod("getMaxBindings").invoke(originalLimits),
+                1L,
+                originalLimits.javaClass.getMethod("getMaxProjectedBytes").invoke(originalLimits),
+                originalLimits.javaClass.getMethod("getMaxDesignBytes").invoke(originalLimits),
+            )
+        limitsField.set(compiler, loweredLimits)
+        val sampleOver =
+            page.request().get(
+                "$baseUrl/pages-admin/$workspaceId/pages/${twoRowPage.first}/sample?version=1&hash=${twoRowPage.second}",
+            )
+        sampleOver.status() shouldBe 413
+        counts.assertQuiet()
+        editorialCounters.assertQuiet()
+
+        val readLiveMethod =
+            PagesEditorialBoundaryProbe::class.java.getMethod(
+                "readLivePublished",
+                recordService.javaClass,
+                Int::class.javaPrimitiveType,
+            )
+        val liveRowCount = readLiveMethod.invoke(probe, recordService, 1) as Int
+        liveRowCount shouldBe 1
+        editorialCounters.assertPublishedOnly(1L)
+    }
+
+    /** Observes the live Spring `recordService` bean's real write, working-read and published-read counters (B 511/514). */
+    private class EditorialBoundaryCounters(
+        recordService: Any,
+    ) {
+        private val countersObj = recordService.javaClass.getMethod("getCounters").invoke(recordService)
+        private val writes = countersObj.javaClass.getMethod("getWrites").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+        private val workingReads =
+            countersObj.javaClass.getMethod("getWorkingReads").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+        private val publishedReads =
+            countersObj.javaClass.getMethod("getPublishedReads").invoke(countersObj) as java.util.concurrent.atomic.AtomicLong
+
+        fun assertQuiet() {
+            writes.get() shouldBe 0L
+            workingReads.get() shouldBe 0L
+            publishedReads.get() shouldBe 0L
+        }
+
+        fun assertPublishedOnly(expectedPublished: Long) {
+            writes.get() shouldBe 0L
+            workingReads.get() shouldBe 0L
+            publishedReads.get() shouldBe expectedPublished
+        }
+    }
+
+    private fun loadContentStoreInstallSql(): String {
+        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+        while (dir != null && !File(dir, "settings.gradle.kts").exists()) dir = dir.parentFile
+        val root = checkNotNull(dir) { "Could not locate repository root" }.toPath()
+        return Files.readString(root.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"))
+    }
+
+    private fun seedTwoRowSamplePage(workspaceId: UUID): Pair<UUID, String> =
+        DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { db ->
+            db.autoCommit = false
+            val owner =
+                db.prepareStatement("SELECT user_id FROM workspace_members WHERE workspace_id = ? LIMIT 1").use { st ->
+                    st.setObject(1, workspaceId)
+                    st.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.getObject(1, UUID::class.java)
+                    }
+                }
+            val shapeDigest =
+                db
+                    .prepareStatement(
+                        "SELECT v.body_hash FROM shapes h JOIN shape_versions v ON h.id = v.object_id " +
+                            "WHERE h.workspace_id = ? AND h.name = 'SampleEntry' AND v.version = 1",
+                    ).use { st ->
+                        st.setObject(1, workspaceId)
+                        st.executeQuery().use { rs ->
+                            check(rs.next())
+                            rs.getString(1)
+                        }
+                    }
+            val pageId = UUID.randomUUID()
+            db.prepareStatement("INSERT INTO pages (id,workspace_id,name,next_version) VALUES (?,?,'TwoRowGuide',2)").use {
+                it.setObject(1, pageId)
+                it.setObject(2, workspaceId)
+                it.executeUpdate() shouldBe 1
+            }
+            val pins = """[{"family":"shape","name":"SampleEntry","version":1,"released":true,"digest":"$shapeDigest"}]"""
+            val body =
+                """{"access_policy":"public-directory","bindings":{"faq":{"cardinality":"many","records":"SampleEntry@1/public",""" +
+                    """"required":true,"type":"faq"}},"demo":{"inputs":{},"rows":{"faq":[{"answer":"A1","question":"Row 1"},""" +
+                    """{"answer":"A2","question":"Row 2"}]}},"layout":"single-column@1","metadata":{"description":"Two rows",""" +
+                    """"index":true},"name":"TwoRowGuide","parameters":{},"route":"/two-rows","site":"community","slots":{"main":[""" +
+                    """{"binding":"faq","component":"table@1","id":"entries","props":{"caption":"Two","columns":[{"field":"question",""" +
+                    """"label":"Question"}]}}]},"theme":{"preset":"light"},"title":"TwoRowGuide"}"""
+            insertVersion(db, workspaceId, pageId, owner, 1, StoredBody(body, "page", pins, 2))
+            db.prepareStatement("UPDATE pages SET current_version = 1 WHERE id = ?").use {
+                it.setObject(1, pageId)
+                it.executeUpdate() shouldBe 1
+            }
+            db.commit()
+            pageId to hash(body)
+        }
 
     private fun assertMarker(version: Int) {
         val child = "#app-main iframe"

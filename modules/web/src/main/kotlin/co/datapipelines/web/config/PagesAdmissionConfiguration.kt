@@ -9,22 +9,36 @@ import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
+import co.datapipelines.application.pages.EditorShapeMappingService
+import co.datapipelines.application.pages.EditorialRecordService
+import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.EnrolledStartup
 import co.datapipelines.application.pages.PageReleaseService
 import co.datapipelines.application.pages.PagesContentStorePools
+import co.datapipelines.application.pages.PagesWriterAdapter
+import co.datapipelines.application.pages.PagesWriterInventory
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
+import co.datapipelines.application.pages.SiteCommands
 import co.datapipelines.application.pages.SiteContentStoreService
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
+import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.MfaRepository
+import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.WorkspaceLifecycleFence
+import co.datapipelines.auth.WorkspaceRepository
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PolicyPort
 import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.pages.RecordService
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelinePageReferences
@@ -65,7 +79,112 @@ class PagesAdmissionConfiguration {
         compatibility: DesignCompatibility,
         guard: AuthoringGuard,
         selection: ProtectedSelectionPort,
-    ): DesignCommands = DesignCommands(writer, compilation, compatibility, guard.developmentPosture, selection)
+    ): DesignCommands = DesignCommands(writer, compilation, compatibility, guard.developmentPosture, selection, compatibility.contentStores)
+
+    @Bean
+    fun recordService(): RecordService = RecordService()
+
+    @Bean
+    fun editorialSessionAuthority(
+        userRepository: UserRepository,
+        workspaceRepository: WorkspaceRepository,
+        mfaRepository: MfaRepository,
+        authCache: AuthCache,
+    ): EditorialSessionAuthority = EditorialSessionAuthority(userRepository, workspaceRepository, mfaRepository, authCache)
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun pagesWriterInventory(
+        startup: PagesStartup,
+        compatibility: DesignCompatibility,
+        lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
+        grantFence: ObjectProvider<DatasourceGrantFence>,
+        pipelinePins: ObjectProvider<PipelinePageReferences>,
+        selectionService: ObjectProvider<SelectionService>,
+        editorShapeMappingService: ObjectProvider<EditorShapeMappingService>,
+        editorialRecordService: ObjectProvider<EditorialRecordService>,
+    ): PagesWriterInventory {
+        val installed =
+            listOfNotNull(
+                lifecycleFence.ifAvailable as? PagesWriterAdapter,
+                grantFence.ifAvailable as? PagesWriterAdapter,
+                pipelinePins.ifAvailable as? PagesWriterAdapter,
+                selectionService.ifAvailable,
+                compatibility.contentStores,
+                editorShapeMappingService.ifAvailable,
+                editorialRecordService.ifAvailable,
+            )
+        val inventory = PagesWriterInventory.fromAdapters(installed, compatibility.fleet)
+        if (startup.enrolled) inventory.verifyAllRequired(compatibility.fleet)
+        return inventory
+    }
+
+    @Bean
+    fun siteCommands(
+        writer: DesignWriter,
+        writerInventory: PagesWriterInventory,
+        policyPort: PolicyPort,
+    ): SiteCommands = SiteCommands(writer, writerInventory, policyPort)
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun editorialRecordService(
+        compatibility: DesignCompatibility,
+        metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
+        jdbc: NamedParameterJdbcTemplate,
+        sessionAuthority: EditorialSessionAuthority,
+        recordService: RecordService,
+        properties: PagesProperties,
+        requestLimits: ObjectProvider<RequestLimitsProperties>,
+        org: OrgContext,
+    ): EditorialRecordService? {
+        val continuity = compatibility.continuity
+        val witnessAuth = compatibility.authority
+        val stores = compatibility.contentStores
+        val txMgr = metadataTransactionManager.ifAvailable
+        val enrolledReady = continuity != null && witnessAuth != null && stores != null
+        if (!enrolledReady || txMgr == null) return null
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        val maxBytes = requestLimits.ifAvailable?.maxRequestBytes ?: co.datapipelines.pipeline.RequestLimits.DEFAULT_MAX_REQUEST_BYTES
+        return EditorialRecordService(
+            continuity = continuity,
+            authority = witnessAuth,
+            transaction = TransactionTemplate(txMgr),
+            jdbc = jdbc.jdbcOperations,
+            contentStores = stores,
+            sessionAuthority = sessionAuthority,
+            presentation = presentation,
+            recordService = recordService,
+            maxRequestBytes = maxBytes,
+            defaultDeadlineMs = properties.deadlineMs,
+        )
+    }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun editorShapeMappingService(
+        compatibility: DesignCompatibility,
+        sessionAuthority: EditorialSessionAuthority,
+        metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
+        jdbc: NamedParameterJdbcTemplate,
+        properties: PagesProperties,
+        org: OrgContext,
+    ): EditorShapeMappingService? {
+        val continuity = compatibility.continuity ?: return null
+        val witnessAuth = compatibility.authority ?: return null
+        val txMgr = metadataTransactionManager.ifAvailable ?: return null
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        return EditorShapeMappingService(
+            continuity = continuity,
+            authority = witnessAuth,
+            transaction = TransactionTemplate(txMgr),
+            jdbc = jdbc.jdbcOperations,
+            contentStores = compatibility.contentStores,
+            presentation = presentation,
+            sessionAuthority = sessionAuthority,
+            defaultDeadlineMs = properties.deadlineMs,
+        )
+    }
 
     @Bean
     fun pageReleaseService(commands: DesignCommands): PageReleaseService = PageReleaseService(commands)
@@ -135,7 +254,17 @@ class PagesAdmissionConfiguration {
             if (startup.enrolled) {
                 val pins = checkNotNull(properties.enrollment())
                 val enrolledStartup = EnrolledStartup(pins.installation, pins.target, pins.file)
-                val continuity = enrolledStartup.continuity(supported, jdbc.jdbcOperations, pools.asMarkerProbe())
+                var storesRef: SiteContentStoreService? = null
+                val lazyProbe =
+                    co.datapipelines.pages.ContentMarkerProbe { scope, bindingId ->
+                        val svc = storesRef
+                        if (svc != null) {
+                            svc.asLazyMarkerProbe().readMarker(scope, bindingId)
+                        } else {
+                            pools.asMarkerProbe().readMarker(scope, bindingId)
+                        }
+                    }
+                val continuity = enrolledStartup.continuity(supported, jdbc.jdbcOperations, lazyProbe)
                 val witnessAuth = enrolledStartup.authority()
                 val reconPort = enrolledStartup.reconciliationPort(supported)
                 val evidence = enrolledStartup.recoveryEvidence(supported)
@@ -155,11 +284,12 @@ class PagesAdmissionConfiguration {
                     } else {
                         null
                     }
+                storesRef = stores
                 val enrolled = DesignCompatibility(supported, continuity, witnessAuth, reconPort, evidence, stores)
                 enrolledStartup.verifyWithStores(
                     supported,
                     jdbc.jdbcOperations,
-                    stores?.let { pools.asMarkerProbe() },
+                    stores?.let { lazyProbe },
                     { stores?.verifyStartupBindings(supported) },
                     { enrolled.verifyRetained(jdbc.jdbcOperations, staged) },
                 )

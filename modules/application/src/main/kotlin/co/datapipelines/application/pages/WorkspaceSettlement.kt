@@ -1,6 +1,7 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.ParticipantMarkers
@@ -21,18 +22,20 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.Connection
 import java.util.UUID
 
-/** Metadata-only participant. The caller owns the ingress fence and has completed ordinary admission. */
+/** Metadata-owned participant settlement, coordinating the peer content marker when the workspace is bound. */
 class WorkspaceSettlement(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
     private val transaction: TransactionOperations,
     private val jdbc: JdbcOperations,
+    private val boundPeer: BoundPeerSettlement? = null,
+    private val defaultRecoveryDeadlineMs: Long = DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val local =
         object : LocalTransactions {
             override fun <T : Any> run(work: (Connection) -> T): T = local(work)
         }
-    private val confirmation = WriterConfirmation(continuity, authority, local, jdbc)
+    private val confirmation = WriterConfirmation(continuity, authority, local, jdbc, boundPeer)
 
     /**
      * A member reserves its next sequence. A nonmember's first use is recorded in the metadata under the workspace lock of
@@ -54,12 +57,14 @@ class WorkspaceSettlement(
         return reservation
     }
 
-    /** The next sequence of a metadata-only member. */
+    /** The next sequence of a metadata-owned write (unbound or bound with unchanged content epoch). */
     private fun next(member: WorkspacePrefix): ParticipantMarkers {
-        val marker = checkNotNull(member.markers).metadata
-        check(marker.store == null)
+        val before = checkNotNull(member.markers)
+        val marker = before.metadata
+        if (marker.store != null) check(boundPeer != null)
         val sequence = Math.incrementExact(marker.committedSequence)
-        return ParticipantMarkers(marker.copy(committedSequence = sequence, epoch = Math.incrementExact(marker.epoch)), null)
+        val nextContent = before.content?.copy(committedSequence = sequence)
+        return ParticipantMarkers(marker.copy(committedSequence = sequence, epoch = Math.incrementExact(marker.epoch)), nextContent)
     }
 
     /** Acquire the ordinary workspace guard before the marker. The effect must use the supplied connection. */
@@ -124,11 +129,19 @@ class WorkspaceSettlement(
     }
 
     /** Only an explicit recovery of this reservation may consume an absent outcome. Never run the effect here. */
-    fun recover(reservation: WorkspaceReservation): WorkspaceReceipt {
+    fun recover(
+        reservation: WorkspaceReservation,
+        deadlineNanos: Long =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(defaultRecoveryDeadlineMs),
+        requestedBudgetMs: Long = defaultRecoveryDeadlineMs,
+    ): WorkspaceReceipt {
         outside()
         val fence = pending(reservation).deployment.fence
-        val observed = local { db -> WorkspaceJournal(db).recover(reservation, fence) }
-        return finish(reservation, observed)
+        val observed =
+            localBounded(deadlineNanos, requestedBudgetMs) { db -> WorkspaceJournal(db).recover(reservation, fence) }
+        return finish(reservation, observed, deadlineNanos)
     }
 
     /**
@@ -287,7 +300,9 @@ class WorkspaceSettlement(
 
     private fun pending(reservation: WorkspaceReservation): WorkspacePrefix {
         val markers = reservation.target
-        check(markers.content == null && reservation.predecessor.markers.content == null)
+        if (boundPeer == null) {
+            check(markers.content == null && reservation.predecessor.markers.content == null)
+        }
         val current = continuity.observe(markers.metadata.scope)
         if (current.state == WorkspacePrefix.State.HELD) throw held()
         if (current.pending != reservation || current.state != WorkspacePrefix.State.PENDING) {
@@ -299,13 +314,61 @@ class WorkspaceSettlement(
     private fun finish(
         reservation: WorkspaceReservation,
         receipt: WorkspaceReceipt,
+        deadlineNanos: Long = Long.MAX_VALUE,
     ): WorkspaceReceipt {
         outside()
         val control = pending(reservation)
         local { db -> WorkspaceJournal(db).requireCommitted(reservation, receipt) }
-        val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, null))
+        val settledContent = settledContentMarker(reservation, receipt.outcome)
+        if (settledContent != null) {
+            checkNotNull(boundPeer).settlePeer(reservation, receipt.outcome, deadlineNanos)
+        }
+        val complete = authority.settle(control, receipt, ParticipantMarkers(receipt.metadata, settledContent))
         check(complete.state == WorkspacePrefix.State.READY && complete.markers?.metadata == receipt.metadata)
         return receipt
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        requestedBudgetMs: Long,
+        work: (Connection) -> T,
+    ): T =
+        try {
+            local { db ->
+                val left =
+                    java.util.concurrent.TimeUnit.NANOSECONDS
+                        .toMillis(deadlineNanos - System.nanoTime())
+                if (left <= 0L) throw unavailable()
+                val outerMs =
+                    (jdbc as? org.springframework.jdbc.core.JdbcTemplate)
+                        ?.queryTimeout
+                        ?.takeIf {
+                            it > 0
+                        }?.let {
+                            java.util.concurrent.TimeUnit.SECONDS
+                                .toMillis(it.toLong())
+                        }
+                val shortened = outerMs == null || requestedBudgetMs < outerMs
+                val spent = outerMs != null && requestedBudgetMs > outerMs && left < outerMs
+                if (shortened || spent) {
+                    EditorialSqlDeadlines.applyTransactionDeadlines(db, left)
+                }
+                work(db).also { if (System.nanoTime() >= deadlineNanos) throw unavailable() }
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) throw unavailable()
+            throw failure
+        }
+
+    private fun settledContentMarker(
+        reservation: WorkspaceReservation,
+        outcome: OperationOutcome,
+    ) = if (outcome == OperationOutcome.CANCELLED) {
+        reservation.predecessor.markers.content
+            ?.copy(committedSequence = reservation.target.metadata.committedSequence)
+    } else {
+        reservation.target.content
     }
 
     private fun <T : Any> local(work: (Connection) -> T): T =
@@ -329,5 +392,6 @@ class WorkspaceSettlement(
     companion object {
         /** How often one step reads a head that keeps moving under it: a first-use append and a writer's confirmation. */
         const val MAX_HEAD_ATTEMPTS = 3
+        const val DEFAULT_RECOVERY_DEADLINE_MS = 3_000L
     }
 }

@@ -114,24 +114,57 @@ class ContentStoreJournal(
      */
     fun recover(reservation: WorkspaceReservation): ContentOperationReceipt {
         check(!db.autoCommit)
-        val target = checkNotNull(reservation.target.content)
         val prior = checkNotNull(reservation.predecessor.markers.content)
-        val locked = lockState(target.scope, target.store) ?: throw ContinuityHold()
-        val occupant = findOccupant(reservation.operationId, target.committedSequence)
+        val targetSeq = reservation.target.metadata.committedSequence
+        val targetEpoch = reservation.target.content?.epoch ?: prior.epoch
+        val targetMarker = prior.copy(committedSequence = targetSeq, epoch = targetEpoch)
+        val locked = lockState(prior.scope, prior.store) ?: throw ContinuityHold()
+        val occupant = findOccupant(reservation.operationId, targetSeq)
         if (occupant != null) {
-            return verifyOccupant(occupant, reservation, prior, target, locked)
+            return verifyOccupant(occupant, reservation, prior, targetMarker, locked)
         }
         if (locked != prior) throw ContinuityHold()
         val tombstone =
             ContentOperationReceipt(
                 operationId = reservation.operationId,
-                reservedSequence = target.committedSequence,
+                reservedSequence = targetSeq,
                 committedEpoch = prior.epoch,
                 outcome = OperationOutcome.CANCELLED,
             )
         insertOperation(tombstone)
-        updateState(target.committedSequence, prior.epoch, expectedSequence = prior.committedSequence)
+        updateState(targetSeq, prior.epoch, expectedSequence = prior.committedSequence)
         return tombstone
+    }
+
+    /**
+     * Advances the peer content marker after a metadata-owned operation committed or cancelled on metadata
+     * (P5 P-10b: editor-shape mapping, SelectionService shape discard/purge, site settings, detach refusal).
+     */
+    fun settlePeer(
+        reservation: WorkspaceReservation,
+        outcome: OperationOutcome,
+    ): ContentOperationReceipt {
+        check(!db.autoCommit)
+        val prior = checkNotNull(reservation.predecessor.markers.content)
+        val targetSeq = reservation.target.metadata.committedSequence
+        val targetEpoch = if (outcome == OperationOutcome.CANCELLED) prior.epoch else (reservation.target.content?.epoch ?: prior.epoch)
+        val targetMarker = prior.copy(committedSequence = targetSeq, epoch = targetEpoch)
+        val locked = lockState(prior.scope, prior.store) ?: throw ContinuityHold()
+        val occupant = findOccupant(reservation.operationId, targetSeq)
+        if (occupant != null) {
+            return verifyOccupant(occupant, reservation, prior, targetMarker, locked)
+        }
+        if (locked != prior) throw ContinuityHold()
+        val receipt =
+            ContentOperationReceipt(
+                operationId = reservation.operationId,
+                reservedSequence = targetSeq,
+                committedEpoch = targetEpoch,
+                outcome = outcome,
+            )
+        insertOperation(receipt)
+        updateState(targetSeq, targetEpoch, expectedSequence = prior.committedSequence)
+        return receipt
     }
 
     /** Looks up a durable content operation receipt by original operation ID (works across peers). */

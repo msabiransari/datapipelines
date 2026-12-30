@@ -114,6 +114,7 @@ class SiteContentStoreServicePostgresTest {
                 DesignFleetFence(env.jdbc, 4),
                 DesignCompatibility(env.fleet, peer.continuity(), env.authority),
             ),
+            PagesWriterInventory.empty(),
         )
 
     private fun provisionAndRegisterStore(
@@ -243,7 +244,7 @@ class SiteContentStoreServicePostgresTest {
                 env.jdbc,
                 Duration.ofSeconds(30),
                 clock = { clock },
-                boundRecovery = { res -> service.recoverBound(res) },
+                boundRecovery = { res, deadline -> service.recoverBoundAt(res, deadline) },
             )
         sweep.tick().awaiting shouldBe 1
         clock += Duration.ofSeconds(35).toNanos()

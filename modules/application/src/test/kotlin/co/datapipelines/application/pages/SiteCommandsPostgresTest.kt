@@ -64,7 +64,8 @@ class SiteCommandsPostgresTest {
 
     @Test
     fun `a stock installation refuses site creation with enrollment required and writes nothing`() {
-        val stock = SiteCommands(DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4)))
+        val stock =
+            SiteCommands(DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4)), PagesWriterInventory.empty())
         val refusal = shouldThrow<DatapipelinesException> { stock.createDisabled(workspace, "community") }
         refusal.code shouldBe PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED
         PagesErrorCodes.ALL[refusal.code] shouldBe 409
@@ -128,7 +129,10 @@ class SiteCommandsPostgresTest {
 
     private fun enrolled(): SiteCommands {
         val rules = DesignCompatibility(PagesCapabilities.decode(build), continuity, peer)
-        return SiteCommands(DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules))
+        return SiteCommands(
+            DesignWriter(MetadataWriterGuard.NONE, transaction, jdbc, DesignFleetFence(jdbc, 4), rules),
+            PagesWriterInventory.empty(),
+        )
     }
 
     private fun sites(): Int =

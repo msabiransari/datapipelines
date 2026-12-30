@@ -7,6 +7,9 @@ import co.datapipelines.pages.ContentStoreBinding
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.ContentStoreJournal
 import co.datapipelines.pages.ContentStoreUnavailableException
+import co.datapipelines.pages.ContinuityScope
+import co.datapipelines.pages.EditorialRecordRepository
+import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.OperationOutcome
 import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
@@ -20,6 +23,7 @@ import co.datapipelines.pages.WorkspaceReceipt
 import co.datapipelines.pages.WorkspaceReservation
 import co.datapipelines.pages.witness.BindingTuple
 import co.datapipelines.pages.witness.EnrollmentRecord
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspaceAuthority
 import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
@@ -28,6 +32,7 @@ import org.springframework.transaction.support.TransactionOperations
 import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Authorized store-setting and bound-store settlement service (B §4 `store` setting, B 519/531/536, P4 A1, r3 H.2.1).
@@ -45,8 +50,73 @@ class SiteContentStoreService(
     private val credentials: ContentStoreCredentials,
     private val pools: PagesContentStorePools,
     private val registryReader: () -> EnrollmentRecord,
-) {
+    override val protocolVersion: Int = 1,
+) : PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.SITE_CONTENT_STORE
     private val repo = SiteContentStoreRepository(jdbc)
+    private val everAttached =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet<UUID>()
+
+    @Volatile
+    private var verifiedFleet: PagesCapabilities? = null
+
+    /** Active (non-retired) content store binding for [workspaceId], or null when unbound. */
+    fun activeBinding(workspaceId: UUID): ContentStoreBinding? =
+        repo.loadWorkspaceBinding(workspaceId)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
+
+    internal fun activeBindingAt(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): ContentStoreBinding? = bindingAt(workspaceId, deadlineNanos)?.takeIf { it.retiredAt == null }?.also { ensurePoolAttached(it) }
+
+    private fun bindingAt(
+        workspaceId: UUID,
+        deadlineNanos: Long,
+    ): ContentStoreBinding? = localBounded(deadlineNanos) { listOfNotNull(repo.loadWorkspaceBinding(workspaceId)) }.singleOrNull()
+
+    /** Exposes the managed instance pools for P5 editorial readers and writers. */
+    fun storePools(): PagesContentStorePools = pools
+
+    /**
+     * Lazy marker probe that opens pools on this peer when another peer has attached a new workspace binding,
+     * while never re-attaching a binding that was previously attached and disposed locally.
+     */
+    fun asLazyMarkerProbe(): co.datapipelines.pages.ContentMarkerProbe =
+        co.datapipelines.pages.ContentMarkerProbe { scope, bindingId ->
+            if (!pools.isAttached(bindingId)) {
+                repo
+                    .loadWorkspaceBinding(scope.workspaceId)
+                    ?.takeIf { it.retiredAt == null && it.bindingId == bindingId }
+                    ?.let { ensurePoolAttached(it) }
+            }
+            pools.asMarkerProbe().readMarker(scope, bindingId)
+        }
+
+    /** Peer-marker settlement callback for metadata-owned bound writes (P5 P-10b, bounded lock/statement timeout). */
+    fun asPeerSettlement(): BoundPeerSettlement =
+        BoundPeerSettlement { reservation, outcome, deadlineNanos ->
+            val scope = reservation.target.metadata.scope
+            val priorStore =
+                reservation.predecessor.markers.content
+                    ?.store ?: reservation.target.content?.store
+            val bindingId = checkNotNull(priorStore).bindingId
+            val effectiveDeadline =
+                if (deadlineNanos == Long.MAX_VALUE) {
+                    System.nanoTime() +
+                        java.util.concurrent.TimeUnit.MILLISECONDS
+                            .toNanos(pools.defaultDeadlineMs)
+                } else {
+                    deadlineNanos
+                }
+            val binding =
+                bindingAt(scope.workspaceId, effectiveDeadline)?.takeIf { it.bindingId == bindingId }
+                    ?: throw ContentStoreUnavailableException("Bound content store missing for peer settlement")
+            ensurePoolAttached(binding)
+            withBoundedContentTx(binding.bindingId, effectiveDeadline) { db ->
+                ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, outcome)
+            }
+        }
 
     /**
      * Startup admission probe for all retained active (`retired_at IS NULL`) content-store bindings (d2, d5).
@@ -55,32 +125,52 @@ class SiteContentStoreService(
      */
     fun verifyStartupBindings(fleet: PagesCapabilities) {
         outside()
+        verifiedFleet = fleet
         val record = registryReader()
         for (binding in repo.loadActiveBindings()) {
-            val tuple = findActiveTuple(record, binding.workspaceId, binding)
-            record.selection(tuple)
-            val reader =
-                credentials.decrypt(
-                    binding.workspaceId,
-                    binding.bindingId,
-                    binding.credentialGeneration,
-                    StoreRole.READER,
-                    binding.readerEnvelope,
-                )
-            val writer =
-                credentials.decrypt(
-                    binding.workspaceId,
-                    binding.bindingId,
-                    binding.credentialGeneration,
-                    StoreRole.WRITER,
-                    binding.writerEnvelope,
-                )
-            try {
-                pools.attach(tuple, binding.credentialGeneration, fleet, reader, writer)
-            } finally {
-                reader.close()
-                writer.close()
-            }
+            attachBindingIntoPools(binding, record, fleet)
+        }
+    }
+
+    private fun ensurePoolAttached(binding: ContentStoreBinding) {
+        val fleet = verifiedFleet ?: return
+        if (pools.isAttached(binding.bindingId) || binding.bindingId in everAttached) return
+        synchronized(everAttached) {
+            if (pools.isAttached(binding.bindingId) || binding.bindingId in everAttached) return
+            val record = registryReader()
+            attachBindingIntoPools(binding, record, fleet)
+        }
+    }
+
+    private fun attachBindingIntoPools(
+        binding: ContentStoreBinding,
+        record: EnrollmentRecord,
+        fleet: PagesCapabilities,
+    ) {
+        val tuple = findActiveTuple(record, binding.workspaceId, binding)
+        record.selection(tuple)
+        val reader =
+            credentials.decrypt(
+                binding.workspaceId,
+                binding.bindingId,
+                binding.credentialGeneration,
+                StoreRole.READER,
+                binding.readerEnvelope,
+            )
+        val writer =
+            credentials.decrypt(
+                binding.workspaceId,
+                binding.bindingId,
+                binding.credentialGeneration,
+                StoreRole.WRITER,
+                binding.writerEnvelope,
+            )
+        try {
+            pools.attach(tuple, binding.credentialGeneration, fleet, reader, writer)
+            everAttached.add(binding.bindingId)
+        } finally {
+            reader.close()
+            writer.close()
         }
     }
 
@@ -117,6 +207,7 @@ class SiteContentStoreService(
         var succeeded = false
         return try {
             val probe = pools.attach(tuple, credGen, fleet, reader, writer)
+            everAttached.add(request.bindingId)
             val revision =
                 if (isSibling) {
                     attachSibling(request, tuple, existing, probe.marker)
@@ -186,21 +277,19 @@ class SiteContentStoreService(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
+        deadlineMs: Long = DEFAULT_DETACH_DEADLINE_MS,
     ): Long {
         outside()
-        val pin = continuity.pin(workspaceId)
-        val before = continuity.observe(pin.scope)
+        val scope = ContinuityScope(continuity.installation, workspaceId)
+        val deadlineNanos =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(deadlineMs.coerceAtLeast(1L))
+        var before = waitForReadyDetach(scope, deadlineNanos)
         val currentStore = before.markers?.metadata?.store
         val binding = repo.loadWorkspaceBinding(workspaceId)
         if (currentStore == null || binding == null || binding.retiredAt != null) {
             return detachNoOp(workspaceId, siteId, expectedRevision)
-        }
-        val hasRecords =
-            pools.withConnection(binding.bindingId, StoreRole.WRITER) { db ->
-                ContentStoreJournal(db, binding.schemaName).hasRetainedRecords(siteId)
-            }
-        if (hasRecords) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Site retains content records")
         }
         val lastDetach = repo.countOtherBoundSites(workspaceId, siteId, binding.bindingId) == 0
         val beforeMarkers = checkNotNull(before.markers)
@@ -215,23 +304,115 @@ class SiteContentStoreService(
         val nextContent = if (lastDetach) null else checkNotNull(beforeMarkers.content).copy(committedSequence = nextSeq)
         val operationId = UUID.randomUUID()
         val reservation = authority.reserve(before, operationId, ParticipantMarkers(nextMeta, nextContent))
-        val control = continuity.observe(pin.scope)
+        val control = continuity.observe(scope)
         val newRevision =
-            local { db ->
-                repo.verifySiteDetachEligible(db, workspaceId, siteId, expectedRevision, binding.bindingId)
-                val receipt =
-                    WorkspaceJournal(db).write(reservation, control.deployment.fence) {
-                        repo.clearSiteBinding(db, workspaceId, siteId, expectedRevision, lastDetach)
-                    }
-                checkNotNull(receipt.resultingSiteRevision)
+            try {
+                verifyDetachContentUnderReservation(binding, siteId, beforeMeta.committedSequence)
+                local { db ->
+                    repo.verifySiteDetachEligible(db, workspaceId, siteId, expectedRevision, binding.bindingId)
+                    val receipt =
+                        WorkspaceJournal(db).write(reservation, control.deployment.fence) {
+                            repo.clearSiteBinding(db, workspaceId, siteId, expectedRevision, lastDetach)
+                        }
+                    checkNotNull(receipt.resultingSiteRevision)
+                }
+            } catch (refusal: DatapipelinesException) {
+                cancelDetachReservation(reservation, binding, control)
+                throw refusal
             }
         if (!lastDetach) {
-            withContentTx(binding.bindingId) { db -> ContentStoreJournal(db, binding.schemaName).write(reservation) { null to null } }
+            withContentTx(binding.bindingId) { db ->
+                ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, OperationOutcome.COMMITTED)
+            }
         }
         val finalReceipt = WorkspaceReceipt(operationId, nextMeta, OperationOutcome.COMMITTED, newRevision)
         authority.settle(control, finalReceipt, ParticipantMarkers(nextMeta, nextContent))
         if (lastDetach) pools.dispose(binding.bindingId)
         return newRevision
+    }
+
+    private fun waitForReadyDetach(
+        scope: ContinuityScope,
+        deadlineNanos: Long,
+    ): co.datapipelines.pages.witness.WorkspacePrefix {
+        while (true) {
+            tryReadyForDetach(scope, deadlineNanos)?.let { return it }
+        }
+    }
+
+    private fun tryReadyForDetach(
+        scope: ContinuityScope,
+        deadlineNanos: Long,
+    ): co.datapipelines.pages.witness.WorkspacePrefix? {
+        val observed =
+            try {
+                continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                sleepDetachOrThrow(deadlineNanos, "Workspace witness moving")
+                return null
+            }
+        return when (observed.state) {
+            co.datapipelines.pages.witness.WorkspacePrefix.State.HELD -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is held")
+            }
+
+            co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING -> {
+                sleepDetachOrThrow(deadlineNanos, "Pending workspace reservation at detach deadline")
+                null
+            }
+
+            else -> {
+                try {
+                    continuity.pin(scope.workspaceId)
+                    observed
+                } catch (_: WitnessHeadChangedException) {
+                    sleepDetachOrThrow(deadlineNanos, "Workspace witness moving")
+                    null
+                }
+            }
+        }
+    }
+
+    private fun sleepDetachOrThrow(
+        deadlineNanos: Long,
+        message: String,
+    ) {
+        val left =
+            java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(deadlineNanos - System.nanoTime())
+        if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, message)
+        Thread.sleep(minOf(DETACH_POLL_MS, left))
+    }
+
+    private fun verifyDetachContentUnderReservation(
+        binding: ContentStoreBinding,
+        siteId: UUID,
+        expectedSequence: Long,
+    ) {
+        val blocked =
+            pools.withConnection(binding.bindingId, StoreRole.WRITER) { db ->
+                val retained = ContentStoreJournal(db, binding.schemaName).hasRetainedRecords(siteId)
+                val unsettled = EditorialRecordRepository(db, binding.schemaName).hasUnsettledOperations(expectedSequence)
+                retained || unsettled
+            }
+        if (blocked) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Site retains content records or unsettled work")
+        }
+    }
+
+    private fun cancelDetachReservation(
+        reservation: WorkspaceReservation,
+        binding: ContentStoreBinding,
+        control: co.datapipelines.pages.witness.WorkspacePrefix,
+    ) {
+        val metaReceipt = local { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
+        withContentTx(binding.bindingId) { db ->
+            ContentStoreJournal(db, binding.schemaName).settlePeer(reservation, metaReceipt.outcome)
+        }
+        val cancelledContent =
+            checkNotNull(reservation.predecessor.markers.content)
+                .copy(committedSequence = reservation.target.metadata.committedSequence)
+        authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, cancelledContent))
     }
 
     /**
@@ -259,21 +440,48 @@ class SiteContentStoreService(
         return executeBoundReservation(reservation, binding, auditActor, effect)
     }
 
-    /** Recovers a pending bound-store reservation by competing on both participant marker locks and settling ready. */
-    fun recoverBound(reservation: WorkspaceReservation): ContentOperationReceipt {
+    /**
+     * Recovers a pending bound-store reservation by competing on the owning content marker lock first
+     * with bounded transaction-local PostgreSQL lock/statement deadlines, finishing metadata, and settling ready.
+     * Optional [afterContentCommit] supports restart tests (B 519).
+     */
+    fun recoverBound(
+        reservation: WorkspaceReservation,
+        afterContentCommit: (() -> Unit)? = null,
+        deadlineMs: Long = pools.defaultDeadlineMs,
+    ): ContentOperationReceipt =
+        recoverBoundAt(
+            reservation,
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L)),
+            afterContentCommit,
+        )
+
+    /** Propagate the sweep's original deadline through both participant transactions. */
+    fun recoverBoundAt(
+        reservation: WorkspaceReservation,
+        deadlineNanos: Long,
+        afterContentCommit: (() -> Unit)? = null,
+    ): ContentOperationReceipt {
         outside()
-        val targetContent = checkNotNull(reservation.target.content)
+        remainingDeadlineMs(deadlineNanos)
         val scope = reservation.target.metadata.scope
+        val storeParticipant =
+            reservation.target.content?.store
+                ?: reservation.predecessor.markers.content
+                    ?.store
+                ?: throw ContentStoreUnavailableException("No content store participant in reservation")
         val binding =
-            repo.loadWorkspaceBinding(scope.workspaceId)?.takeIf { it.bindingId == targetContent.store.bindingId }
+            bindingAt(scope.workspaceId, deadlineNanos)?.takeIf { it.bindingId == storeParticipant.bindingId }
                 ?: throw ContentStoreUnavailableException("Bound content store missing for recovery")
+        ensurePoolAttached(binding)
         val control = continuity.observe(scope)
         val contentReceipt =
-            withContentTx(binding.bindingId) { db ->
+            withBoundedContentTx(binding.bindingId, deadlineNanos) { db ->
                 ContentStoreJournal(db, binding.schemaName).recover(reservation)
             }
+        afterContentCommit?.invoke()
         val metaReceipt =
-            local { db ->
+            localBounded(deadlineNanos) { db ->
                 if (contentReceipt.outcome == OperationOutcome.COMMITTED) {
                     WorkspaceJournal(db).write(reservation, control.deployment.fence) { null }
                 } else {
@@ -282,12 +490,43 @@ class SiteContentStoreService(
             }
         val settledContent =
             if (contentReceipt.outcome == OperationOutcome.CANCELLED) {
-                checkNotNull(reservation.predecessor.markers.content).copy(committedSequence = targetContent.committedSequence)
+                reservation.predecessor.markers.content
+                    ?.copy(committedSequence = reservation.target.metadata.committedSequence)
             } else {
-                targetContent
+                reservation.target.content
             }
-        authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        settleBoundIfPending(reservation, metaReceipt, settledContent)
         return contentReceipt
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun settleBoundIfPending(
+        reservation: WorkspaceReservation,
+        metaReceipt: WorkspaceReceipt,
+        settledContent: ContentMarker?,
+    ) {
+        val scope = reservation.target.metadata.scope
+        val latest = observeStable(scope)
+        if (latest.state != co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING || latest.pending != reservation) return
+        try {
+            authority.settle(latest, metaReceipt, ParticipantMarkers(metaReceipt.metadata, settledContent))
+        } catch (failure: Exception) {
+            val after = observeStable(scope)
+            if (after.state == co.datapipelines.pages.witness.WorkspacePrefix.State.PENDING && after.pending == reservation) {
+                throw failure
+            }
+        }
+    }
+
+    private fun observeStable(scope: ContinuityScope): co.datapipelines.pages.witness.WorkspacePrefix {
+        repeat(WITNESS_RETRY_ATTEMPTS) {
+            try {
+                return continuity.observe(scope)
+            } catch (_: WitnessHeadChangedException) {
+                Thread.sleep(DETACH_POLL_MS)
+            }
+        }
+        return continuity.observe(scope)
     }
 
     private fun executeBoundReservation(
@@ -423,6 +662,53 @@ class SiteContentStoreService(
                 it.target.server.schema == binding.schemaName
         } ?: throw ContentStoreUnavailableException("Active content store reservation missing")
 
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T> withBoundedContentTx(
+        bindingId: UUID,
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T {
+        val checkoutMs = remainingDeadlineMs(deadlineNanos)
+        return try {
+            pools.withConnection(bindingId, StoreRole.WRITER, checkoutMs) { db ->
+                db.autoCommit = false
+                var committed = false
+                try {
+                    EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingDeadlineMs(deadlineNanos))
+                    val result = work(db)
+                    db.commit()
+                    committed = true
+                    result
+                } finally {
+                    if (!committed) runCatching { db.rollback() }
+                    db.autoCommit = true
+                }
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Content store lock or statement deadline exceeded")
+            }
+            throw failure
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun <T : Any> localBounded(
+        deadlineNanos: Long,
+        work: (Connection) -> T,
+    ): T =
+        try {
+            local { db ->
+                EditorialSqlDeadlines.applyTransactionDeadlines(db, remainingDeadlineMs(deadlineNanos))
+                work(db)
+            }
+        } catch (failure: Exception) {
+            if (EditorialSqlDeadlines.isPgTimeout(failure)) {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Metadata lock or statement deadline exceeded")
+            }
+            throw failure
+        }
+
     private fun <T> withContentTx(
         bindingId: UUID,
         work: (Connection) -> T,
@@ -444,8 +730,22 @@ class SiteContentStoreService(
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
 
-    private fun outside() {
-        check(!TransactionSynchronizationManager.isActualTransactionActive())
-        check(!TransactionSynchronizationManager.isSynchronizationActive())
+    private companion object {
+        const val DEFAULT_DETACH_DEADLINE_MS: Long = 500L
+        const val DETACH_POLL_MS: Long = 10L
+        const val WITNESS_RETRY_ATTEMPTS: Int = 5
     }
+}
+
+private fun remainingDeadlineMs(deadlineNanos: Long): Long {
+    val left =
+        java.util.concurrent.TimeUnit.NANOSECONDS
+            .toMillis(deadlineNanos - System.nanoTime())
+    if (left <= 0L) throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Recovery deadline exceeded")
+    return left
+}
+
+private fun outside() {
+    check(!TransactionSynchronizationManager.isActualTransactionActive())
+    check(!TransactionSynchronizationManager.isSynchronizationActive())
 }

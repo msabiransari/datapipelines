@@ -9,7 +9,11 @@ import java.util.UUID
 /** The datasources grant port over [DesignWriter.grant] (#1349 A2); lock contention keeps datasource.write.busy. */
 class PagesDatasourceGrantFence(
     private val writer: DesignWriter,
-) : DatasourceGrantFence {
+    override val protocolVersion: Int = 1,
+) : DatasourceGrantFence,
+    PagesWriterAdapter {
+    override val adapterId: String = PagesWriterInventory.DATASOURCE_GRANTS
+
     override fun <T : Any> around(
         datasourceName: String,
         workspaceId: UUID,

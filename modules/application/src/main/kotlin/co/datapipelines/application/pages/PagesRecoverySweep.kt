@@ -48,10 +48,21 @@ class PagesRecoverySweep(
     private val minimumAge: Duration,
     private val batch: Int = DEFAULT_BATCH,
     private val clock: () -> Long = System::nanoTime,
-    private val boundRecovery: ((WorkspaceReservation) -> Unit)? = null,
+    private val boundRecovery: ((WorkspaceReservation, Long) -> Unit)? = null,
+    private val recoveryDeadlineMs: Long = WorkspaceSettlement.DEFAULT_RECOVERY_DEADLINE_MS,
 ) {
     private val continuity: WorkspaceContinuity? = compatibility.continuity
-    private val settlement = continuity?.let { WorkspaceSettlement(it, checkNotNull(compatibility.authority), transaction, jdbc) }
+    private val settlement =
+        continuity?.let {
+            WorkspaceSettlement(
+                it,
+                checkNotNull(compatibility.authority),
+                transaction,
+                jdbc,
+                compatibility.contentStores?.asPeerSettlement(),
+                recoveryDeadlineMs,
+            )
+        }
     private var seen: Map<UUID, Sighting> = emptyMap()
     private var cursor: UUID? = null
 
@@ -95,6 +106,36 @@ class PagesRecoverySweep(
             Visit.Deferred
         }
 
+    /**
+     * Explicit immediate recovery of one pending [reservation] (B 396–398, 519; P5 P-10b): acquires the
+     * reservation's owning marker lock first (content for record/attach/detach, metadata for mapping/selection/site)
+     * bounded by [deadlineMs].
+     */
+    fun recoverReservation(
+        reservation: WorkspaceReservation,
+        deadlineMs: Long = recoveryDeadlineMs,
+    ) {
+        val coordinator = checkNotNull(settlement) { "Recovery sweep requires an enrolled installation" }
+        recoverAt(coordinator, reservation, deadlineMs)
+    }
+
+    private fun recoverAt(
+        coordinator: WorkspaceSettlement,
+        reservation: WorkspaceReservation,
+        budgetMs: Long,
+    ) {
+        val deadline =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(budgetMs.coerceAtLeast(1L))
+        val recoverBound = boundRecovery
+        if (recoverBound != null && isContentOwned(reservation)) {
+            recoverBound(reservation, deadline)
+        } else {
+            coordinator.recover(reservation, deadline, budgetMs)
+        }
+    }
+
     private fun visit(
         reader: WorkspaceContinuity,
         coordinator: WorkspaceSettlement,
@@ -106,13 +147,8 @@ class PagesRecoverySweep(
         return when (prefix.state) {
             WorkspacePrefix.State.PENDING -> {
                 val pending = checkNotNull(reservation)
-                val recoverBound = boundRecovery
                 aged(workspace, Sight.Pending(pending.pendingHead), now) {
-                    if (recoverBound != null && (pending.target.content != null || pending.predecessor.markers.content != null)) {
-                        recoverBound(pending)
-                    } else {
-                        coordinator.recover(pending)
-                    }
+                    recoverAt(coordinator, pending, recoveryDeadlineMs)
                 }
             }
 
@@ -159,6 +195,19 @@ class PagesRecoverySweep(
             }.map { checkNotNull(it) }
         cursor = if (rows.size < batch) null else rows.last()
         return rows
+    }
+
+    /**
+     * Owning marker selection (P5 P-10b): record writes advance content epoch (content-owned); attach/detach
+     * change content store membership (handled by bound recovery); mapping, selection and site writes on a bound
+     * workspace keep content epoch equal and advance metadata epoch only (metadata-owned).
+     */
+    private fun isContentOwned(reservation: WorkspaceReservation): Boolean {
+        val prior = reservation.predecessor.markers.content
+        val target = reservation.target.content
+        val membershipChanged = (prior == null) != (target == null)
+        val contentEpochAdvanced = prior != null && target != null && target.epoch > prior.epoch
+        return membershipChanged || contentEpochAdvanced
     }
 
     private sealed interface Visit {
