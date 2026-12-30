@@ -213,6 +213,9 @@ class DashboardErrorReferenceCoverageTest {
             "PromotionServerKeyFilter" to "only the promotion prefix (isPromotionRoute)",
             "McpAuthFilter" to "only the MCP servlet — another surface",
             "PagesSampleDispatchFilter" to "marks only private sample GETs and writes only their internal error dispatches",
+            "PagesHostClassifierFilter" to
+                "mixed-routing Pages host classifier (loaded only when DP_PAGES_INGRESS_FILE is set); isolates customer, " +
+                "preview and probe hosts with empty 404/414 or HTML faults and passes platform requests straight through",
             "FontErrorCacheFilter" to "only font files (SecurityHeaders.isFontFile); it adds headers, refuses nothing",
             "EndpointKeyBudgetFilter" to "only published serve paths, and only an api_caller key (shouldNotFilter)",
             "UiExceptionHandler" to "the UI controllers' advice (basePackageClasses) — HTML pages, not REST",

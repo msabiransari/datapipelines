@@ -171,6 +171,10 @@ object PrepareMixedMain {
     }
 
     private fun runVerify(flags: Map<String, List<String>>): Int {
+        val peerListeners =
+            opt(flags, "--peer-listeners")?.let { raw ->
+                parseListeners(raw.split(';').map(String::trim).filter(String::isNotEmpty))
+            }
         val (ok, reason) =
             MixedDeploymentPreparer.verify(
                 MixedDeploymentPreparer.VerifyRequest(
@@ -181,6 +185,12 @@ object PrepareMixedMain {
                     redisAclFile = opt(flags, "--redis-acl-file")?.let(Path::of),
                     handoffPasswordFile = opt(flags, "--handoff-password-file")?.let(Path::of),
                     recoveryPasswordFile = opt(flags, "--recovery-password-file")?.let(Path::of),
+                    kubectlBin = opt(flags, "--kubectl-bin")?.let(Path::of),
+                    configMapName = opt(flags, "--configmap-name"),
+                    configMapNamespace = opt(flags, "--configmap-namespace"),
+                    caddyLiveConfigFile = opt(flags, "--caddy-live-config-file")?.let(Path::of),
+                    allowedBackends = flags["--allowed-backend"].orEmpty(),
+                    peerListeners = peerListeners,
                 ),
             )
         emitJson(mapOf("verified" to ok, "reason" to reason))

@@ -92,6 +92,30 @@ data class PagesIngressConfig(
             else -> PagesHostClass.UNKNOWN
         }
 
+    /**
+     * Classifies a raw incoming HTTP `Host` header against each configured origin using that origin's
+     * own declared scheme (B S1: never trusts arbitrary `X-Forwarded-Proto` headers).
+     */
+    @Suppress("ReturnCount")
+    fun classifyHostHeader(rawHostHeader: String?): Pair<PagesHostClass, String?> {
+        if (rawHostHeader.isNullOrBlank()) return PagesHostClass.UNKNOWN to null
+        val platformCandidate = NormalizedOrigin.normalizeAuthority(rawHostHeader, platformOrigin.scheme)
+        if (platformCandidate == platformOrigin.authority) {
+            return PagesHostClass.PLATFORM to platformCandidate
+        }
+        val previewCandidate = NormalizedOrigin.normalizeAuthority(rawHostHeader, previewOrigin.scheme)
+        if (previewCandidate == previewOrigin.authority) {
+            return PagesHostClass.PREVIEW to previewCandidate
+        }
+        for (entry in customerOrigins) {
+            val customerCandidate = NormalizedOrigin.normalizeAuthority(rawHostHeader, entry.origin.scheme)
+            if (customerCandidate == entry.origin.authority) {
+                return PagesHostClass.CUSTOMER to customerCandidate
+            }
+        }
+        return PagesHostClass.UNKNOWN to null
+    }
+
     /** All active external Host authorities (platform + preview + customer) in canonical sorted order. */
     fun activeAuthorities(): List<String> =
         (listOf(platformOrigin.authority, previewOrigin.authority) + customerOrigins.map { it.origin.authority }).sorted()

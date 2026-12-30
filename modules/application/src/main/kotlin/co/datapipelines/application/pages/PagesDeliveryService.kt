@@ -103,6 +103,7 @@ class PagesDeliveryService(
     private val readLimits: PagesReadLimits,
     private val continuity: WorkspaceContinuity? = compatibility.continuity,
     private val nanoClock: () -> Long = System::nanoTime,
+    private val editorialRecords: EditorialRecordService? = null,
 ) {
     /** Current opaque deployment fragment fingerprint (`PagesPresentationFingerprint`). */
     val currentFingerprint: String get() = fingerprint.fingerprint(presentation)
@@ -241,7 +242,11 @@ class PagesDeliveryService(
             pageId = routeMatch.pageId.toString(),
             version = routeMatch.version,
             path = routeMatch.resolvedPath,
-            query = rawQuery.entries.associate { (k, v) -> k to v.firstOrNull().orEmpty() },
+            query =
+                rawQuery
+                    .filterKeys { !it.startsWith("p_") }
+                    .entries
+                    .associate { (k, v) -> k to v.firstOrNull().orEmpty() },
             positions = validQuery.pages,
             assetBase = PageNavigation.DEFAULT_ASSET_BASE,
             canonicalUrl = origin.url + routeMatch.resolvedPath,
@@ -278,7 +283,11 @@ class PagesDeliveryService(
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
         val scope = snapshot.scopePath
-        val flatQuery = rawQuery.entries.associate { (k, v) -> k to v.firstOrNull().orEmpty() }
+        val flatQuery =
+            rawQuery
+                .filterKeys { !it.startsWith("p_") }
+                .entries
+                .associate { (k, v) -> k to v.firstOrNull().orEmpty() }
         val nav =
             PageNavigation(
                 pageId = snapshot.pageId.toString(),
@@ -319,7 +328,7 @@ class PagesDeliveryService(
             },
         ) == true
 
-    /** Loads a live-referenced immutable site asset (`/_pages/css|logo|runtime/...`). */
+    /** Loads a live-referenced immutable site asset (`/_pages/css|logo|runtime/...`) or the bundled default logo. */
     fun loadSiteAsset(
         siteId: UUID,
         assetHash: String,
@@ -342,10 +351,16 @@ class PagesDeliveryService(
                     st.setObject(1, siteId)
                     st.setString(2, assetHash)
                     st.executeQuery().use { rs ->
-                        if (!rs.next()) return@ConnectionCallback null
-                        VerifiedSiteAsset(rs.getString(COL_FIRST), rs.getBytes(COL_SECOND), rs.getString(COL_THIRD))
+                        if (rs.next()) {
+                            return@ConnectionCallback VerifiedSiteAsset(
+                                rs.getString(COL_FIRST),
+                                rs.getBytes(COL_SECOND),
+                                rs.getString(COL_THIRD),
+                            )
+                        }
                     }
                 }
+                PagesDeliveryServiceSupport.loadBundledLogoIfActive(db, siteId, assetHash)
             },
         )
 
@@ -584,7 +599,7 @@ class PagesDeliveryService(
         ) : BindingLoad
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "ReturnCount")
     private fun loadBindingValues(
         workspaceId: UUID,
         siteId: UUID,
@@ -593,6 +608,7 @@ class PagesDeliveryService(
         purpose: ReadPurpose,
         fragmentBindingId: String?,
     ): BindingLoad {
+        val approvedSources = PagesDeliveryServiceSupport.loadApprovedPipelineSources(jdbc, workspaceId, siteId)
         val result =
             coordinator.read(
                 PagesLiveReadRequest(
@@ -601,37 +617,46 @@ class PagesDeliveryService(
                     purpose = purpose,
                     compiled = compiled,
                     presentation = presentation,
-                    approvedSources = emptyMap(),
+                    approvedSources = approvedSources,
                     parameterValues = validQuery.parameters,
                     pageNumbers = validQuery.pages,
                     fragmentBindingId = fragmentBindingId,
                     limits = readLimits,
                 ),
             )
-        return when (result) {
-            is PagesCoordinatorReadResult.Refused -> {
-                BindingLoad.Failed(
-                    PagesDeliveryOutcome.Refused(
-                        status = result.status,
-                        code = result.code,
-                        retryAfterSeconds = result.retryAfterSeconds,
-                        correlationId = result.correlationId,
-                    ),
-                )
-            }
-
-            is PagesCoordinatorReadResult.Success -> {
-                val mapped =
-                    result.bindings.mapValues { (_, outcome) ->
-                        when (outcome) {
-                            is PagesBindingReadOutcome.Rows -> BindingValues.Rows(outcome.rows, outcome.hasNextPage)
-                            is PagesBindingReadOutcome.OptionalUnavailable -> BindingValues.Unavailable
-                            is PagesBindingReadOutcome.MissingDetail -> BindingValues.Rows(emptyList(), false)
-                        }
-                    }
-                BindingLoad.Loaded(mapped)
-            }
+        if (result is PagesCoordinatorReadResult.Refused) {
+            return BindingLoad.Failed(
+                PagesDeliveryOutcome.Refused(
+                    status = result.status,
+                    code = result.code,
+                    retryAfterSeconds = result.retryAfterSeconds,
+                    correlationId = result.correlationId,
+                ),
+            )
         }
+        val merged = linkedMapOf<String, BindingValues>()
+        for ((bindingId, outcome) in (result as PagesCoordinatorReadResult.Success).bindings) {
+            merged[bindingId] =
+                when (outcome) {
+                    is PagesBindingReadOutcome.Rows -> BindingValues.Rows(outcome.rows, outcome.hasNextPage)
+                    is PagesBindingReadOutcome.OptionalUnavailable -> BindingValues.Unavailable
+                    is PagesBindingReadOutcome.MissingDetail -> BindingValues.Rows(emptyList(), false)
+                }
+        }
+        val recordFailure =
+            PagesDeliveryServiceSupport.loadRecordBindingValues(
+                jdbc = jdbc,
+                editorialRecords = editorialRecords,
+                readLimits = readLimits,
+                workspaceId = workspaceId,
+                siteId = siteId,
+                compiled = compiled,
+                validQuery = validQuery,
+                purpose = purpose,
+                fragmentBindingId = fragmentBindingId,
+                out = merged,
+            )
+        return if (recordFailure != null) BindingLoad.Failed(recordFailure) else BindingLoad.Loaded(merged)
     }
 
     private fun bindingForInstance(

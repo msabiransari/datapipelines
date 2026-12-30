@@ -2,12 +2,13 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
+import co.datapipelines.application.pages.EditorialRecordService
+import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.application.pages.PagesExecutionAdmission
 import co.datapipelines.application.pages.PagesReadCoordinator
 import co.datapipelines.auth.SecurityHeaders
 import co.datapipelines.pages.LivePreviewAuthorizationPort
-import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.OriginVerificationPort
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesBuildDigest
@@ -18,6 +19,7 @@ import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.RefusingLivePreviewAuthorizationPort
+import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.web.ui.PagesHtmxRuntime
 import co.datapipelines.web.ui.pages.PagesMixedHandlers
@@ -131,6 +133,7 @@ class PagesHostDispatchConfiguration {
         fingerprint: PagesPresentationFingerprint,
         properties: PagesProperties,
         org: OrgContext,
+        editorialRecords: ObjectProvider<EditorialRecordService>,
     ): PagesDeliveryService {
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
         return PagesDeliveryService(
@@ -144,6 +147,32 @@ class PagesHostDispatchConfiguration {
             runtimeAsset = PagesHtmxRuntime().runtime(),
             maxResponseBytes = properties.maxResponseBytes,
             readLimits = properties.readLimits(),
+            editorialRecords = editorialRecords.ifAvailable,
+        )
+    }
+
+    @Bean
+    fun livePreviewCommand(
+        jdbc: NamedParameterJdbcTemplate,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        ingress: PagesIngressConfig,
+        org: OrgContext,
+        guard: AuthoringGuard,
+        handoff: ObjectProvider<PreviewHandoffPort>,
+        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
+    ): LivePreviewCommand {
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        return LivePreviewCommand(
+            jdbc = jdbc.jdbcOperations,
+            compilation = compilation,
+            compatibility = compatibility,
+            presentation = presentation,
+            authoringEnabled = guard.developmentPosture,
+            installationId = ingress.installationId,
+            previewOrigin = ingress.previewOrigin,
+            handoffPort = handoff.ifAvailable,
+            authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
         )
     }
 
@@ -183,11 +212,22 @@ class PagesHostDispatchConfiguration {
         }
 
     @Bean
+    fun pagesListenerMatcher(
+        ingress: PagesIngressConfig,
+        properties: PagesProperties,
+        environment: Environment,
+    ): PagesListenerMatcher {
+        val configured = properties.parsedIngressListeners().ifEmpty { ingress.listeners }
+        return PagesListenerMatcher.from(configured, environment.getProperty(PagesListenerMatcher.POD_IP_ENV))
+    }
+
+    @Bean
     fun pagesHostClassifierFilter(
         ingress: PagesIngressConfig,
         handlers: PagesMixedHandlers,
+        listenerMatcher: PagesListenerMatcher,
     ): FilterRegistrationBean<Filter> =
-        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers)).apply {
+        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers, listenerMatcher)).apply {
             order = Ordered.HIGHEST_PRECEDENCE
             setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR)
         }
@@ -319,6 +359,7 @@ class PagesHostDispatchConfiguration {
 class PagesHostClassifierFilter(
     private val ingress: PagesIngressConfig,
     private val handlers: PagesMixedHandlers,
+    private val listenerMatcher: PagesListenerMatcher = PagesListenerMatcher.from(ingress.listeners, null),
 ) : Filter {
     @Suppress("ReturnCount")
     override fun doFilter(
@@ -367,33 +408,18 @@ class PagesHostClassifierFilter(
         chain.doFilter(request, response)
     }
 
+    @Suppress("ReturnCount")
     private fun classify(request: HttpServletRequest): Pair<PagesHostClass, String?> {
-        val path = request.requestURI.orEmpty()
         val hostHeader = request.getHeader("Host")
-        if (isProbeRequest(request, path, hostHeader)) {
-            return PagesHostClass.PROBE to null
+        when (listenerMatcher.classifyProbe(request, hostHeader)) {
+            PagesListenerMatcher.ProbeDecision.ADMIT_PROBE -> return PagesHostClass.PROBE to null
+            PagesListenerMatcher.ProbeDecision.REFUSE_PROBE -> return PagesHostClass.UNKNOWN to null
+            PagesListenerMatcher.ProbeDecision.NOT_PROBE -> Unit
         }
-        val scheme = resolveScheme(request)
-        val normalized = hostHeader?.let { NormalizedOrigin.normalizeAuthority(it, scheme) }
-        return ingress.classifyAuthority(normalized) to normalized
-    }
-
-    private fun isProbeRequest(
-        request: HttpServletRequest,
-        path: String,
-        hostHeader: String?,
-    ): Boolean {
-        if (path !in PROBE_PATHS) return false
-        val remote = request.remoteAddr.orEmpty()
-        val isLoopback = remote == "127.0.0.1" || remote == "::1" || remote == "0:0:0:0:0:0:0:1"
-        if (!isLoopback) return false
-        val normalized = hostHeader?.let { NormalizedOrigin.normalizeAuthority(it, resolveScheme(request)) }
-        return normalized == null || ingress.classifyAuthority(normalized) == PagesHostClass.UNKNOWN
-    }
-
-    private fun resolveScheme(request: HttpServletRequest): String {
-        val forwarded = request.getHeader("X-Forwarded-Proto")?.lowercase()
-        return if (forwarded == "https" || forwarded == "http") forwarded else request.scheme.lowercase()
+        if (!listenerMatcher.isTrustedExternalPeer(request.remoteAddr)) {
+            return PagesHostClass.UNKNOWN to null
+        }
+        return ingress.classifyHostHeader(hostHeader)
     }
 
     private fun encodedTargetLength(request: HttpServletRequest): Int {
@@ -410,6 +436,5 @@ class PagesHostClassifierFilter(
 
     private companion object {
         const val HTTP_URI_TOO_LONG = 414
-        val PROBE_PATHS = setOf("/health", "/ready", "/info")
     }
 }

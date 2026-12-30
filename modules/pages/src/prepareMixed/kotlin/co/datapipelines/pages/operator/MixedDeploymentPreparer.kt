@@ -45,6 +45,12 @@ object MixedDeploymentPreparer {
         val redisAclFile: Path? = null,
         val handoffPasswordFile: Path? = null,
         val recoveryPasswordFile: Path? = null,
+        val kubectlBin: Path? = null,
+        val configMapName: String? = null,
+        val configMapNamespace: String? = null,
+        val caddyLiveConfigFile: Path? = null,
+        val allowedBackends: List<String> = emptyList(),
+        val peerListeners: List<IngressListener>? = null,
     )
 
     data class PrepareResult(
@@ -89,18 +95,34 @@ object MixedDeploymentPreparer {
         return PrepareResult(config, ingressFile, caddyFile, aclFile)
     }
 
-    @Suppress("ReturnCount")
+    @Suppress("ReturnCount", "CyclomaticComplexMethod")
     fun verify(request: VerifyRequest): Pair<Boolean, String> {
         val config =
             runCatching { PagesIngressCodec.decode(Files.readAllBytes(request.ingressFile)) }.getOrElse {
                 return false to "invalid_ingress_config"
             }
+        verifyEnrollmentAndRecovery(config, request)?.let { return it }
+        verifyEdgeAndPeers(config, request)?.let { return it }
+        if (request.redisAclFile != null && request.handoffPasswordFile != null && request.recoveryPasswordFile != null) {
+            val expected = renderRedisAclFile(request.handoffPasswordFile, request.recoveryPasswordFile)
+            val actual = Files.readString(request.redisAclFile, Charsets.UTF_8)
+            if (actual != expected) return false to "redis_acl_mismatch"
+        }
+        return true to "verified"
+    }
+
+    @Suppress("ReturnCount")
+    private fun verifyEnrollmentAndRecovery(
+        config: PagesIngressConfig,
+        request: VerifyRequest,
+    ): Pair<Boolean, String>? {
         request.enrollmentFile?.let { path ->
             val record =
                 runCatching { RegistryCodec.decode(Files.readAllBytes(path)) }.getOrElse {
                     return false to "invalid_enrollment"
                 }
             if (record.installation != config.installationId) return false to "installation_id_mismatch"
+            if (!record.mixedRouting) return false to "enrollment_mixed_routing_disabled"
         }
         request.previewRecoveryFile?.let { path ->
             val rec =
@@ -109,20 +131,31 @@ object MixedDeploymentPreparer {
                 }
             if (rec.installationId != config.installationId) return false to "recovery_installation_mismatch"
         }
+        return null
+    }
+
+    @Suppress("ReturnCount")
+    private fun verifyEdgeAndPeers(
+        config: PagesIngressConfig,
+        request: VerifyRequest,
+    ): Pair<Boolean, String>? {
+        if (request.kubectlBin != null && request.configMapName != null) {
+            val cm = MixedVerifyChecks.verifyConfigMap(config, request.kubectlBin, request.configMapName, request.configMapNamespace)
+            if (!cm.first) return cm
+        }
         request.caddyHostsFile?.let { path ->
-            if (!Files.isRegularFile(path)) return false to "missing_caddy_hosts"
-            val text = Files.readString(path, Charsets.UTF_8)
-            for (authority in config.activeAuthorities()) {
-                val host = authority.substringBefore(':')
-                if (!text.contains(host)) return false to "caddy_host_missing:$host"
-            }
+            val hosts = MixedVerifyChecks.verifyCaddyHosts(config, path, request.allowedBackends)
+            if (!hosts.first) return hosts
         }
-        if (request.redisAclFile != null && request.handoffPasswordFile != null && request.recoveryPasswordFile != null) {
-            val expected = renderRedisAclFile(request.handoffPasswordFile, request.recoveryPasswordFile)
-            val actual = Files.readString(request.redisAclFile, Charsets.UTF_8)
-            if (actual != expected) return false to "redis_acl_mismatch"
+        request.caddyLiveConfigFile?.let { path ->
+            val live = MixedVerifyChecks.verifyLiveCaddyConfig(config, path, request.allowedBackends)
+            if (!live.first) return live
         }
-        return true to "verified"
+        request.peerListeners?.let { listeners ->
+            val peer = MixedVerifyChecks.verifyPeerListeners(config, listeners)
+            if (!peer.first) return peer
+        }
+        return null
     }
 
     /**
@@ -165,8 +198,9 @@ object MixedDeploymentPreparer {
                 appendLine("$host {")
                 appendLine("    tls internal")
                 appendLine("    reverse_proxy $upstreamAddress {")
-                appendLine("        header_up Host {http.request.host}")
-                appendLine("        header_up X-Forwarded-Proto {http.request.scheme}")
+                appendLine("        header_up Host {http.request.hostport}")
+                appendLine("        header_up -X-Forwarded-Host")
+                appendLine("        header_up -Forwarded")
                 appendLine("    }")
                 appendLine("}")
             }

@@ -134,7 +134,110 @@ class PrepareMixedPackagingTest {
                 recoveryPw.toString(),
             )
         assertEquals(0, PrepareMixedMain.run(verifyArgs))
+        val caddyConf = Files.readString(outDir.resolve("caddy-hosts.conf"))
+        assertTrue(caddyConf.contains("header_up Host {http.request.hostport}"))
+        assertTrue(caddyConf.contains("header_up -X-Forwarded-Host"))
+        assertTrue(caddyConf.contains("header_up -Forwarded"))
+        assertFalse(caddyConf.contains("X-Forwarded-Proto"))
     }
+
+    @Test
+    fun `verify enforces Caddy marker, unlisted backend, live Caddy JSON, peer listeners, and bundled logo lookup`(
+        @TempDir dir: Path,
+    ) {
+        val enrollmentFile = writeActiveEnrollment(dir, UUID.randomUUID())
+        val outDir = dir.resolve("out")
+        val prepArgs = prepareMixedVerifyArgs(enrollmentFile, outDir)
+        assertEquals(0, PrepareMixedMain.run(prepArgs))
+
+        val ingressFile = outDir.resolve("pages-ingress.json")
+        val caddyFile = outDir.resolve("caddy-hosts.conf")
+        val liveJson = dir.resolve("live-caddy.json")
+        Files.writeString(
+            liveJson,
+            """{"apps":{"http":{"servers":{"srv0":{"routes":[""" +
+                """{"match":[{"host":["app.example.test","preview.example.test","customer.example.test"]}],""" +
+                """"handle":[{"upstreams":[{"dial":"10.0.0.5:8080"}]}]}]}}}}}""",
+        )
+        val listenersSpec = "probe|probe|\$(DP_PAGES_POD_IP)|8080|10.244.0.0/16;external|external|0.0.0.0|8080|10.96.0.0/16"
+
+        assertEquals(
+            0,
+            runVerify(ingressFile, enrollmentFile, caddyFile, liveJson, "10.0.0.5:8080", listenersSpec),
+        )
+        assertEquals(
+            1,
+            runVerify(ingressFile, enrollmentFile, caddyFile, null, "10.0.0.99:8080", null),
+        )
+        assertEquals(
+            1,
+            runVerify(ingressFile, enrollmentFile, null, null, null, "probe|probe|127.0.0.1|8080|127.0.0.1/32"),
+        )
+        assertEquals(null, Pages.bundledLogoPng("0".repeat(64)))
+        assertTrue(Pages.bundledLogoPng(co.datapipelines.components.BundledLogo.png.sha256Hex) != null)
+    }
+
+    @Suppress("LongParameterList")
+    private fun runVerify(
+        ingressFile: Path,
+        enrollmentFile: Path,
+        caddyFile: Path?,
+        liveJson: Path?,
+        allowedBackend: String?,
+        peerListeners: String?,
+    ): Int {
+        val args =
+            buildList {
+                add("--verify")
+                add("--ingress-file")
+                add(ingressFile.toString())
+                add("--enrollment-file")
+                add(enrollmentFile.toString())
+                if (caddyFile != null) {
+                    add("--caddy-hosts-file")
+                    add(caddyFile.toString())
+                }
+                if (liveJson != null) {
+                    add("--caddy-live-config-file")
+                    add(liveJson.toString())
+                }
+                if (allowedBackend != null) {
+                    add("--allowed-backend")
+                    add(allowedBackend)
+                }
+                if (peerListeners != null) {
+                    add("--peer-listeners")
+                    add(peerListeners)
+                }
+            }
+        return PrepareMixedMain.run(args.toTypedArray())
+    }
+
+    private fun prepareMixedVerifyArgs(
+        enrollmentFile: Path,
+        outDir: Path,
+    ): Array<String> =
+        arrayOf(
+            "prepare",
+            "--enrollment-file",
+            enrollmentFile.toString(),
+            "--generation",
+            "1",
+            "--platform-origin",
+            "https://app.example.test",
+            "--preview-origin",
+            "https://preview.example.test",
+            "--customer",
+            "${UUID.randomUUID()}|${UUID.randomUUID()}|https://customer.example.test",
+            "--listener",
+            "probe|probe|\$(DP_PAGES_POD_IP)|8080|10.244.0.0/16",
+            "--listener",
+            "external|external|0.0.0.0|8080|10.96.0.0/16",
+            "--upstream",
+            "10.0.0.5:8080",
+            "--output-dir",
+            outDir.toString(),
+        )
 
     @Test
     fun `recover-preview enforces Redis 7 ACL separation, SCRIPT LOAD parity, and resumable generation`(

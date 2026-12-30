@@ -577,4 +577,141 @@ class PagesDeliveryServicePostgresTest {
         jdbc.update("UPDATE pages SET current_version = 1 WHERE id = ?", pageId)
         return compiled.design.digest
     }
+
+    @Test
+    fun `loadSiteAsset serves bundled logo on active site, refuses suspended workspace, and loads exposure grants`() {
+        val svc = deliveryService()
+        co.datapipelines.pages.Pages
+            .bundledLogoPng("0".repeat(64)) shouldBe null
+
+        val probeClass = Class.forName("co.datapipelines.components.BundledLogo")
+        val png = probeClass.getMethod("getPng").invoke(probeClass.getField("INSTANCE").get(null))
+        val sha = png.javaClass.getMethod("getSha256Hex").invoke(png) as String
+
+        val active = svc.loadSiteAsset(siteId, sha)
+        (active != null && active.mediaType == "image/png" && active.bytes.isNotEmpty()) shouldBe true
+
+        val dsIdObj = UUID.randomUUID()
+        val dsIdArr = UUID.randomUUID()
+        val shapeId = seedReleasedShape("grant-shape")
+        jdbc.update(
+            """
+            INSERT INTO site_exposure_grants(
+                workspace_id, site_id, grant_id, sources_json, binding_id,
+                shape_id, shape_version, fields_json, pipeline_pin_json,
+                predicate_json, audience, enabled, revision
+            ) VALUES
+                (?, ?, ?, ?::jsonb, NULL, ?, 1, '["name"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1),
+                (?, ?, ?, ?::jsonb, NULL, ?, 1, '["name"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1)
+            """.trimIndent(),
+            workspaceId,
+            siteId,
+            UUID.randomUUID(),
+            """{"primary_db":"$dsIdObj"}""",
+            shapeId,
+            workspaceId,
+            siteId,
+            UUID.randomUUID(),
+            """[{"name":"secondary_db","incarnation_id":"$dsIdArr"}]""",
+            shapeId,
+        )
+        val approved = PagesDeliveryServiceSupport.loadApprovedPipelineSources(jdbc, workspaceId, siteId)
+        approved["primary_db"] shouldBe dsIdObj
+        approved["secondary_db"] shouldBe dsIdArr
+
+        jdbc.update("UPDATE workspaces SET deactivated_at = now() WHERE id = ?", workspaceId)
+        try {
+            svc.loadSiteAsset(siteId, sha) shouldBe null
+        } finally {
+            jdbc.update("UPDATE workspaces SET deactivated_at = NULL WHERE id = ?", workspaceId)
+        }
+    }
+
+    private fun seedReleasedShape(name: String): UUID {
+        val shapeId = UUID.randomUUID()
+        val actorId = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, ?, NULL, 1, 2)",
+            shapeId,
+            workspaceId,
+            name,
+        )
+        jdbc.update(
+            """
+            INSERT INTO shape_versions(
+                workspace_id, object_id, version, status, schema_format,
+                body_json, body_hash, pins_json, requirements_json,
+                created_by, created_at, released_at, released_by
+            ) VALUES (?, ?, 1, 'RELEASED', 1, '{}'::jsonb, ?, '[]'::jsonb, '[]'::jsonb, ?, now(), now(), ?)
+            """.trimIndent(),
+            workspaceId,
+            shapeId,
+            "c".repeat(64),
+            actorId,
+            actorId,
+        )
+        jdbc.update("UPDATE shapes SET current_version = 1 WHERE id = ?", shapeId)
+        return shapeId
+    }
+
+    @Test
+    fun `readSingleRecordBinding maps rows, optional failures, missing shapes, and exceptions`() {
+        seedReleasedShape("article-shape")
+        val desc = sampleRecordBinding("article-shape")
+        val query =
+            co.datapipelines.pages.LiveQueryValidationResult
+                .Valid(emptyMap(), mapOf("articles" to 1))
+        val editorial = mockk<EditorialRecordService>()
+        val row =
+            co.datapipelines.pages.RecordBindingRow(
+                UUID.randomUUID(),
+                "hello",
+                mapOf(
+                    "title" to
+                        co.datapipelines.pages.PagesValue
+                            .Text("Hello"),
+                ),
+            )
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any()) } returnsMany
+            listOf(
+                co.datapipelines.pages.RecordBindingResult(listOf(row), true, 10L, 10L),
+                co.datapipelines.pages.RecordBindingResult(emptyList(), false, 0L, 0L, optionalBindingFailed = true),
+            )
+        val out = linkedMapOf<String, co.datapipelines.pages.BindingValues>()
+        val call = { d: co.datapipelines.pages.RecordBindingDescriptor ->
+            PagesDeliveryServiceSupport.readSingleRecordBinding(
+                jdbc,
+                editorial,
+                PagesReadLimits(),
+                workspaceId,
+                siteId,
+                d,
+                query,
+                co.datapipelines.pages.ReadPurpose.SITE_READ,
+                out,
+            )
+        }
+        call(desc) shouldBe null
+        (out["articles"] as co.datapipelines.pages.BindingValues.Rows).hasNext shouldBe true
+        call(desc) shouldBe null
+        out["articles"] shouldBe co.datapipelines.pages.BindingValues.Unavailable
+        call(sampleRecordBinding("missing-shape"))?.status shouldBe 404
+
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any()) } throws
+            co.datapipelines.typesystem.DatapipelinesException(co.datapipelines.pages.PagesErrorCodes.PAGE_UNAVAILABLE, "busy")
+        call(desc)?.status shouldBe 503
+    }
+
+    private fun sampleRecordBinding(shapeName: String): co.datapipelines.pages.RecordBindingDescriptor =
+        co.datapipelines.pages.RecordBindingDescriptor(
+            id = "articles",
+            recordType = "article",
+            shapePin = co.datapipelines.pages.DesignPin("shape", shapeName, 1, true, "c".repeat(64)),
+            publicFields =
+                listOf(co.datapipelines.pages.PagesField("title", "Title", co.datapipelines.pages.PagesType.STRING, nullable = false)),
+            many = true,
+            required = true,
+            pageSize = 5,
+            slugParameter = null,
+        )
 }
