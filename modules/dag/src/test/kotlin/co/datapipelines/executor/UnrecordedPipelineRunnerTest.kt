@@ -893,47 +893,23 @@ private suspend fun verifyRecordedDatasourceUnchanged(
     }
 }
 
+private fun tempdbNode(
+    id: String,
+    type: NodeType,
+    output: NodeOutput?,
+    dml: DmlSpec? = null,
+): ExecutableNode = ExecutableNode(id, id, type, NodeSource.Tempdb, TemplateRef("t", 1), output, emptySet(), null, null, dml = dml)
+
 private fun tempdbBoundaryCases(): Pair<ExecutableNode, List<Pair<ExecutableNode, String>>> {
-    val cursorNode =
-        ExecutableNode("t_cur", "cur", NodeType.DQL, NodeSource.Tempdb, TemplateRef("t", 1), NodeOutput.Caller, emptySet(), null, null)
-    val ctasNode =
-        ExecutableNode(
-            "t_ctas",
-            "ctas",
-            NodeType.DQL,
-            NodeSource.Tempdb,
-            TemplateRef("t", 1),
-            NodeOutput.Tempdb("staged_t"),
-            emptySet(),
-            null,
-            null,
-        )
-    val ddlNode =
-        ExecutableNode("t_ddl", "ddl", NodeType.DDL, NodeSource.Tempdb, TemplateRef("t", 1), null, emptySet(), null, null)
-    val updNode =
-        ExecutableNode(
-            id = "t_upd",
-            description = "upd",
-            type = NodeType.DML,
-            source = NodeSource.Tempdb,
-            template = TemplateRef("t", 1),
-            output = NodeOutput.Discard,
-            dependsOn = emptySet(),
-            pipeline = null,
-            parameters = null,
-            dml = DmlSpec(operation = DmlOperation.UPDATE, key = null, input = null),
-        )
+    val cursorNode = tempdbNode("t_cur", NodeType.DQL, NodeOutput.Caller)
+    val ctasNode = tempdbNode("t_ctas", NodeType.DQL, NodeOutput.Tempdb("staged_t"))
+    val ddlNode = tempdbNode("t_ddl", NodeType.DDL, null)
+    val updNode = tempdbNode("t_upd", NodeType.DML, NodeOutput.Discard, DmlSpec(DmlOperation.UPDATE, null, null))
     val insNode =
-        ExecutableNode(
+        tempdbNode(
             id = "t_ins",
-            description = "ins",
             type = NodeType.DML,
-            source = NodeSource.Tempdb,
-            template = TemplateRef("t", 1),
             output = NodeOutput.Discard,
-            dependsOn = emptySet(),
-            pipeline = null,
-            parameters = null,
             dml =
                 DmlSpec(
                     operation = DmlOperation.INSERT,
