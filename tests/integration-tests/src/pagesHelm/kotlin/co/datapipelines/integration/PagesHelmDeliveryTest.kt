@@ -264,36 +264,189 @@ class PagesHelmDeliveryTest {
                 outDir.toString(),
             )
         prep.exitCode shouldBe 0
-        val ok =
+        val ingressPath = outDir.resolve("pages-ingress.json")
+        val caddyHostsPath = outDir.resolve("caddy-hosts.conf")
+        val preparedBytes = Files.readAllBytes(ingressPath)
+        val preparedConfig = PagesIngressCodec.decode(preparedBytes)
+        val collectedAfterMs = System.currentTimeMillis()
+        val backend = "datapipelines:8080"
+        val liveCaddyJson = writeCase3LiveCaddyFixture(tempDir.resolve("case3-live-caddy.json"), preparedConfig, backend, collectedAfterMs)
+        val peerDir = Files.createDirectories(tempDir.resolve("case3-peers"))
+        writeCase3PeerFixture(peerDir, "dp-datapipelines-0", preparedConfig, backend, collectedAfterMs)
+        val matchingKubectl = writeCase3KubectlStandIn(tempDir.resolve("kubectl-ok"), preparedBytes.toString(Charsets.UTF_8))
+
+        // Negative control: original incomplete local-only --verify arguments MUST fail closed.
+        val incompleteLocalOnly =
             runPrepareMixed(
                 distDir,
                 tempDir,
                 "--verify",
                 "--ingress-file",
-                outDir.resolve("pages-ingress.json").toString(),
+                ingressPath.toString(),
                 "--enrollment-file",
                 enrollmentFile.toString(),
                 "--caddy-hosts-file",
-                outDir.resolve("caddy-hosts.conf").toString(),
+                caddyHostsPath.toString(),
             )
+        incompleteLocalOnly.exitCode shouldBe 1
+
+        val fullVerifyArgs =
+            arrayOf(
+                "--verify",
+                "--ingress-file",
+                ingressPath.toString(),
+                "--enrollment-file",
+                enrollmentFile.toString(),
+                "--kubectl-bin",
+                matchingKubectl.toString(),
+                "--configmap-name",
+                "dp-datapipelines-pages-ingress",
+                "--caddy-hosts-file",
+                caddyHostsPath.toString(),
+                "--caddy-live-config-file",
+                liveCaddyJson.toString(),
+                "--allowed-backend",
+                backend,
+                "--peer-evidence-dir",
+                peerDir.toString(),
+                "--expected-peer",
+                "dp-datapipelines-0",
+                "--collected-after-ms",
+                collectedAfterMs.toString(),
+            )
+        val ok = runPrepareMixed(distDir, tempDir, *fullVerifyArgs)
         ok.exitCode shouldBe 0
 
-        // Tamper Caddy allowlist (stale edge allowlist) -> --verify refuses before reopening.
-        Files.writeString(outDir.resolve("caddy-hosts.conf"), "# missing site host\n")
-        val staleEdge =
+        // Negative control: ConfigMap drift against rendered Helm ConfigMap MUST fail closed.
+        val driftedKubectl = writeCase3KubectlStandIn(tempDir.resolve("kubectl-drift"), renderedJson.trim())
+        val driftedCm =
             runPrepareMixed(
                 distDir,
                 tempDir,
-                "--verify",
-                "--ingress-file",
-                outDir.resolve("pages-ingress.json").toString(),
-                "--enrollment-file",
-                enrollmentFile.toString(),
-                "--caddy-hosts-file",
-                outDir.resolve("caddy-hosts.conf").toString(),
+                *fullVerifyArgs.map { if (it == matchingKubectl.toString()) driftedKubectl.toString() else it }.toTypedArray(),
             )
+        driftedCm.exitCode shouldBe 1
+        driftedCm.combinedOutput shouldContain "configmap_ingress_mismatch"
+
+        // Tamper Caddy allowlist (stale edge allowlist) with complete peer/live-edge/ConfigMap baseline -> refuses specifically on staged drift.
+        Files.writeString(caddyHostsPath, "# missing site host\n")
+        val staleEdge = runPrepareMixed(distDir, tempDir, *fullVerifyArgs)
         staleEdge.exitCode shouldBe 1
+        staleEdge.combinedOutput shouldContain "caddy_marker_mismatch"
         renderedJson shouldContain "site.example.test"
+    }
+
+    private fun writeCase3LiveCaddyFixture(
+        target: Path,
+        config: co.datapipelines.pages.PagesIngressConfig,
+        upstream: String,
+        collectedAtMs: Long,
+    ): Path {
+        val marker = "generation=${config.generation};digest=${config.digest}"
+        val routes =
+            config
+                .activeAuthorities()
+                .map { it.substringBefore(':') }
+                .distinct()
+                .sorted()
+                .joinToString(",") { host ->
+                    """{"match":[{"host":["$host"]}],"handle":[{"handler":"vars","dp_pages_marker":"$marker"},""" +
+                        """{"handler":"reverse_proxy","upstreams":[{"dial":"$upstream"}]}]}"""
+                }
+        Files.writeString(
+            target,
+            """{"collected_at_ms":$collectedAtMs,"config":{"apps":{"http":{"servers":{"srv0":{"routes":[$routes]}}}}}}""",
+        )
+        return target
+    }
+
+    private fun writeCase3PeerFixture(
+        dir: Path,
+        peerId: String,
+        config: co.datapipelines.pages.PagesIngressConfig,
+        destination: String,
+        collectedAtMs: Long,
+    ) {
+        val instanceId = UUID.randomUUID().toString()
+        val listenersJson =
+            config.listeners.joinToString(",", "[", "]") { l ->
+                val peers = l.trustedPeers.joinToString(",", "[", "]") { """"$it"""" }
+                """{"name":"${l.name}","role":"${l.role.wire}","bind":"${l.bind}","port":${l.port},"trusted_peers":$peers}"""
+            }
+        val customers =
+            config.customerOrigins
+                .map { it.origin.url }
+                .sorted()
+                .joinToString(",", "[", "]") { """"$it"""" }
+        Files.writeString(
+            dir.resolve("$peerId.json"),
+            """
+            {
+              "format": 1,
+              "peer_id": "$peerId",
+              "collected_at_ms": $collectedAtMs,
+              "startup": {
+                "format": 1,
+                "instance_id": "$instanceId",
+                "started_at_ms": ${collectedAtMs - 100L},
+                "installation_id": "${config.installationId}",
+                "ingress_generation": ${config.generation},
+                "ingress_digest": "${config.digest}",
+                "platform_origin": "${config.platformOrigin.url}",
+                "preview_origin": "${config.previewOrigin.url}",
+                "customer_origins": $customers,
+                "configured_listeners": $listenersJson,
+                "resolved_listeners": $listenersJson,
+                "pod_ip": null,
+                "bound_port": 8080,
+                "limits": {
+                  "max_components": 32,
+                  "max_bindings": 4,
+                  "max_rows": 100,
+                  "max_design_bytes": 262144,
+                  "max_source_bytes": 2097152,
+                  "max_projected_bytes": 1048576,
+                  "max_response_bytes": 524288,
+                  "deadline_ms": 3000,
+                  "parallel_bindings": 2
+                }
+              },
+              "observed": {
+                "process_instance_id": "$instanceId",
+                "ready": true,
+                "destination": "$destination"
+              }
+            }
+            """.trimIndent(),
+        )
+    }
+
+    private fun writeCase3KubectlStandIn(
+        baseDir: Path,
+        ingressJson: String,
+    ): Path {
+        Files.createDirectories(baseDir)
+        val cmFile = baseDir.resolve("cm.json")
+        val escaped = ingressJson.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "")
+        Files.writeString(
+            cmFile,
+            """{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"dp-datapipelines-pages-ingress",""" +
+                """"annotations":{"datapipelines.co/pages-mixed-routing":"true"}},"data":{"pages-ingress.json":"$escaped"}}""",
+        )
+        val script = baseDir.resolve("kubectl")
+        val d = '$'
+        Files.writeString(
+            script,
+            """#!/bin/sh
+if [ "${d}1" = "get" ] && [ "${d}2" = "configmap" ] && [ "${d}3" = "dp-datapipelines-pages-ingress" ]; then
+  cat "${cmFile.toAbsolutePath()}"
+  exit 0
+fi
+exit 1
+""",
+        )
+        script.toFile().setExecutable(true)
+        return script
     }
 
     @Test

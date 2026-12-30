@@ -1,6 +1,5 @@
 package co.datapipelines.pages.operator
 
-import co.datapipelines.pages.IngressListener
 import co.datapipelines.pages.PagesIngressCodec
 import co.datapipelines.pages.PagesIngressConfig
 import com.fasterxml.jackson.databind.JsonNode
@@ -121,65 +120,136 @@ internal object MixedVerifyChecks {
         config: PagesIngressConfig,
         liveConfigFile: Path,
         allowedBackends: List<String>,
+        collectedAfterMs: Long,
     ): Pair<Boolean, String> {
         if (!Files.isRegularFile(liveConfigFile)) return false to "missing_caddy_live_config"
-        val root =
+        val parsed =
             runCatching { JSON_MAPPER.readTree(Files.readAllBytes(liveConfigFile)) }.getOrElse {
                 return false to "invalid_caddy_live_config"
             }
-        if (!root.isObject) return false to "invalid_caddy_live_config"
-        val liveHosts = linkedSetOf<String>()
-        val liveDials = linkedSetOf<String>()
-        collectLiveCaddyFacts(root, liveHosts, liveDials)
-        for (authority in config.activeAuthorities()) {
-            val host = authority.substringBefore(':')
-            if (host !in liveHosts) return false to "edge_live_host_missing:$host"
+        if (!parsed.isObject) return false to "invalid_caddy_live_config"
+        val (fresh, root) = unwrapLiveCaddyDocument(parsed, liveConfigFile, collectedAfterMs)
+        if (!fresh) return false to "edge_live_evidence_stale"
+        if (root == null || !root.isObject) return false to "invalid_caddy_live_config"
+        return evaluateLiveCaddyTree(config, root, allowedBackends)
+    }
+
+    private fun unwrapLiveCaddyDocument(
+        parsed: JsonNode,
+        liveConfigFile: Path,
+        collectedAfterMs: Long,
+    ): Pair<Boolean, JsonNode?> {
+        val collectedNode = parsed.get("collected_at_ms")
+        val configNode = parsed.get("config")
+        if (collectedNode != null && configNode != null) {
+            val collectedAt = collectedNode.takeIf { it.isIntegralNumber }?.asLong() ?: return false to null
+            return (collectedAt >= collectedAfterMs) to configNode
         }
-        if (allowedBackends.isNotEmpty()) {
-            val allowed = allowedBackends.toSet()
-            if (liveDials.isEmpty()) return false to "edge_live_backend_missing"
-            val unlisted = liveDials.firstOrNull { it !in allowed }
-            if (unlisted != null) return false to "edge_live_backend_unlisted:$unlisted"
-        }
+        val mtimeMs = runCatching { Files.getLastModifiedTime(liveConfigFile).toMillis() }.getOrDefault(-1L)
+        return (mtimeMs >= collectedAfterMs) to parsed
+    }
+
+    @Suppress("ReturnCount")
+    private fun evaluateLiveCaddyTree(
+        config: PagesIngressConfig,
+        root: JsonNode,
+        allowedBackends: List<String>,
+    ): Pair<Boolean, String> {
+        val expectedHosts = config.activeAuthorities().map { it.substringBefore(':') }.toSet()
+        val expectedMarker = "generation=${config.generation};digest=${config.digest}"
+        val facts = LiveCaddyFacts()
+        collectLiveCaddyFacts(root, facts)
+
+        expectedHosts.firstOrNull { it !in facts.hosts }?.let { return false to "edge_live_host_missing:$it" }
+        facts.hosts.firstOrNull { it !in expectedHosts }?.let { return false to "edge_live_host_unexpected:$it" }
+        val allExpectedMarked =
+            expectedHosts.all { host ->
+                val markers = facts.markersByHost[host].orEmpty()
+                markers.isNotEmpty() && markers.all { it == expectedMarker }
+            }
+        val noForeignMarker = facts.allMarkers.all { it == expectedMarker }
+        if (!allExpectedMarked || !noForeignMarker) return false to "edge_live_marker_mismatch"
+
+        val allowed = allowedBackends.toSet()
+        if (facts.dials.isEmpty()) return false to "edge_live_backend_missing"
+        facts.dials.firstOrNull { it !in allowed }?.let { return false to "edge_live_backend_unlisted:$it" }
         return true to "verified"
     }
 
-    fun verifyPeerListeners(
-        config: PagesIngressConfig,
-        peerListeners: List<IngressListener>,
-    ): Pair<Boolean, String> {
-        val expected = config.listeners.sortedBy { it.name }
-        val actual = peerListeners.sortedBy { it.name }
-        return if (expected == actual) true to "verified" else false to "peer_listener_mismatch"
+    private class LiveCaddyFacts {
+        val hosts = linkedSetOf<String>()
+        val dials = linkedSetOf<String>()
+        val allMarkers = linkedSetOf<String>()
+        val markersByHost = linkedMapOf<String, MutableSet<String>>()
     }
 
     private fun collectLiveCaddyFacts(
         node: JsonNode,
-        hosts: MutableSet<String>,
-        dials: MutableSet<String>,
+        facts: LiveCaddyFacts,
     ) {
-        when {
-            node.isObject -> collectLiveCaddyObject(node, hosts, dials)
-            node.isArray -> node.forEach { collectLiveCaddyFacts(it, hosts, dials) }
-            else -> Unit
+        if (node.isObject) {
+            collectLiveCaddyObject(node, facts)
+        } else if (node.isArray) {
+            node.forEach { collectLiveCaddyFacts(it, facts) }
         }
     }
 
     private fun collectLiveCaddyObject(
         obj: JsonNode,
-        hosts: MutableSet<String>,
-        dials: MutableSet<String>,
+        facts: LiveCaddyFacts,
     ) {
-        val hostNode = obj.get("host")
-        if (hostNode != null && hostNode.isArray) {
-            hostNode.forEach { h -> if (h.isTextual && h.asText().isNotBlank()) hosts += h.asText() }
+        val routeHosts = extractRouteMatchHosts(obj)
+        if (routeHosts.isNotEmpty()) {
+            facts.hosts.addAll(routeHosts)
+            val routeMarkers = linkedSetOf<String>()
+            collectMarkersInSubtree(obj.path("handle"), routeMarkers)
+            for (h in routeHosts) {
+                facts.markersByHost.computeIfAbsent(h) { linkedSetOf() }.addAll(routeMarkers)
+            }
         }
+        val markerVal = extractVarsMarker(obj)
+        if (markerVal != null) facts.allMarkers += markerVal
         val dialNode = obj.get("dial")
         if (dialNode != null && dialNode.isTextual && dialNode.asText().isNotBlank()) {
-            dials += dialNode.asText()
+            facts.dials += dialNode.asText()
         }
         for ((_, value) in obj.properties()) {
-            collectLiveCaddyFacts(value, hosts, dials)
+            collectLiveCaddyFacts(value, facts)
         }
+    }
+
+    private fun extractRouteMatchHosts(obj: JsonNode): Set<String> {
+        val matchNode = obj.get("match") ?: return emptySet()
+        if (!matchNode.isArray) return emptySet()
+        val found = linkedSetOf<String>()
+        for (matcher in matchNode) {
+            val hostArr = matcher.get("host")?.takeIf { it.isArray } ?: continue
+            hostArr
+                .asSequence()
+                .filter { it.isTextual && it.asText().isNotBlank() }
+                .mapTo(found) { it.asText() }
+        }
+        return found
+    }
+
+    private fun collectMarkersInSubtree(
+        node: JsonNode,
+        out: MutableSet<String>,
+    ) {
+        if (node.isObject) {
+            extractVarsMarker(node)?.let { out += it }
+            for ((_, value) in node.properties()) collectMarkersInSubtree(value, out)
+        } else if (node.isArray) {
+            node.forEach { collectMarkersInSubtree(it, out) }
+        }
+    }
+
+    private fun extractVarsMarker(obj: JsonNode): String? {
+        if (obj.path("handler").asText("") != "vars") return null
+        return obj
+            .get("dp_pages_marker")
+            ?.takeIf { it.isTextual }
+            ?.asText()
+            ?.takeIf { it.isNotBlank() }
     }
 }

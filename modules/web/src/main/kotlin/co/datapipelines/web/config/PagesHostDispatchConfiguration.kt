@@ -36,7 +36,9 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.tomcat.TomcatConnectorCustomizer
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory
 import org.springframework.boot.web.server.WebServerFactoryCustomizer
+import org.springframework.boot.web.server.servlet.context.ServletWebServerInitializedEvent
 import org.springframework.boot.web.servlet.FilterRegistrationBean
+import org.springframework.context.ApplicationListener
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Primary
@@ -186,7 +188,6 @@ class PagesHostDispatchConfiguration {
         previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
         admission: ObjectProvider<RedisPagesExecutionAdmission>,
     ): PagesMixedHandlers {
-        logStartupSummary(ingress, properties)
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
         return PagesMixedHandlers(
             delivery = delivery,
@@ -200,6 +201,33 @@ class PagesHostDispatchConfiguration {
             admission = admission.ifAvailable,
         )
     }
+
+    @Bean
+    fun pagesStartupRecordListener(
+        ingress: PagesIngressConfig,
+        properties: PagesProperties,
+        listenerMatcher: PagesListenerMatcher,
+        environment: Environment,
+    ): ApplicationListener<ServletWebServerInitializedEvent> =
+        ApplicationListener { event ->
+            if (event.applicationContext.serverNamespace != null) return@ApplicationListener
+            val configured = properties.parsedIngressListeners().ifEmpty { ingress.listeners }
+            val podIp = environment.getProperty(PagesListenerMatcher.POD_IP_ENV)
+            val boundPort = event.webServer.port
+            val startedAtMs = System.currentTimeMillis()
+            PagesStartupRecordWriter.writeIfConfigured(
+                targetPath = environment.getProperty(STARTUP_LOG_FILE_ENV),
+                instanceId = instanceId,
+                startedAtMs = startedAtMs,
+                ingress = ingress,
+                configuredListeners = configured,
+                resolvedListeners = listenerMatcher.resolvedListeners,
+                podIp = podIp,
+                boundPort = boundPort,
+                properties = properties,
+            )
+            logStartupSummary(ingress, configured, listenerMatcher.resolvedListeners, podIp, boundPort, properties)
+        }
 
     @Bean
     fun pagesMixedConnectorCustomizer(): WebServerFactoryCustomizer<TomcatServletWebServerFactory> =
@@ -294,22 +322,34 @@ class PagesHostDispatchConfiguration {
     private fun hostClassMatcher(target: PagesHostClass): RequestMatcher =
         RequestMatcher { request -> request.getAttribute(ATTR_HOST_CLASS) == target }
 
+    @Suppress("LongParameterList")
     private fun logStartupSummary(
         ingress: PagesIngressConfig,
+        configuredListeners: List<co.datapipelines.pages.IngressListener>,
+        resolvedListeners: List<co.datapipelines.pages.IngressListener>,
+        podIp: String?,
+        boundPort: Int,
         properties: PagesProperties,
     ) {
         log.info(
-            "event=pages.delivery.startup instance_id={} platform_origin={} preview_origin={} " +
-                "customer_origins={} listeners={} max_components={} max_bindings={} max_rows={} " +
+            "event=pages.delivery.startup instance_id={} installation_id={} ingress_generation={} ingress_digest={} " +
+                "platform_origin={} preview_origin={} customer_origins={} pod_ip={} bound_port={} " +
+                "listeners={} resolved_listeners={} max_components={} max_bindings={} max_rows={} " +
                 "max_design_bytes={} max_source_bytes={} max_projected_bytes={} max_response_bytes={} " +
                 "deadline_ms={} parallel_bindings={} client_reads_per_minute={} site_reads_per_minute={} " +
                 "site_concurrency={} installation_concurrency={} sitemap_max_urls={} sitemap_max_bytes={} " +
                 "sitemap_deadline_ms={}",
             instanceId,
+            ingress.installationId,
+            ingress.generation,
+            ingress.digest,
             ingress.platformOrigin.url,
             ingress.previewOrigin.url,
             ingress.customerOrigins.size,
-            ingress.listeners.joinToString(",") { "${it.name}:${it.role.wire}:${it.port}" },
+            podIp.orEmpty(),
+            boundPort,
+            PagesStartupRecordWriter.formatListenersForLog(configuredListeners),
+            PagesStartupRecordWriter.formatListenersForLog(resolvedListeners),
             properties.maxComponents,
             properties.maxBindings,
             properties.maxRows,
@@ -331,6 +371,7 @@ class PagesHostDispatchConfiguration {
 
     companion object {
         const val INGRESS_FILE_ENV = "DP_PAGES_INGRESS_FILE"
+        const val STARTUP_LOG_FILE_ENV = "DP_PAGES_STARTUP_LOG_FILE"
         const val HANDOFF_PASSWORD_FILE_ENV = "DP_PAGES_HANDOFF_PASSWORD_FILE"
         const val PREVIEW_RECOVERY_FILE_ENV = "DP_PAGES_PREVIEW_RECOVERY_FILE"
         const val ATTR_HOST_CLASS = "co.datapipelines.pages.hostClass"

@@ -5,10 +5,6 @@ import co.datapipelines.pages.operator.MixedDeploymentPreparer
 import co.datapipelines.pages.operator.PrepareMixedMain
 import co.datapipelines.pages.operator.PreviewRecoveryOperator
 import co.datapipelines.pages.operator.RespRedisClient
-import co.datapipelines.pages.witness.EnrollmentPhase
-import co.datapipelines.pages.witness.EnrollmentRecord
-import co.datapipelines.pages.witness.RegistryCodec
-import co.datapipelines.pages.witness.WitnessLocation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -90,7 +86,7 @@ class PrepareMixedPackagingTest {
     fun `prepare and verify produce canonical ingress, Caddy host allowlist, and hash-only Redis ACLs`(
         @TempDir dir: Path,
     ) {
-        val enrollmentFile = writeActiveEnrollment(dir, UUID.randomUUID())
+        val enrollmentFile = PrepareMixedTestFixtures.writeActiveEnrollment(dir, UUID.randomUUID())
         val handoffPw = dir.resolve("handoff.pw").also { Files.writeString(it, "handoff-secret-p7-test") }
         val recoveryPw = dir.resolve("recovery.pw").also { Files.writeString(it, "recovery-secret-p7-test") }
         val outDir = dir.resolve("out")
@@ -117,7 +113,25 @@ class PrepareMixedPackagingTest {
         assertEquals(0, PrepareMixedMain.run(prepArgs))
         assertAclHasNoPlaintext(outDir.resolve("pages-users.acl"), "handoff-secret-p7-test", "recovery-secret-p7-test")
 
-        val verifyArgs =
+        val caddyConf = Files.readString(outDir.resolve("caddy-hosts.conf"))
+        assertTrue(caddyConf.contains("vars dp_pages_marker"))
+        assertTrue(caddyConf.contains("header_up Host {http.request.hostport}"))
+        assertTrue(caddyConf.contains("header_up -X-Forwarded-Host"))
+        assertTrue(caddyConf.contains("header_up -Forwarded"))
+        assertFalse(caddyConf.contains("X-Forwarded-Proto"))
+
+        // Negative control: original local-only --verify inputs (omitting live Caddy & peer evidence) MUST fail closed.
+        assertLocalOnlyRefusedThenFullVerifyPasses(dir, outDir, enrollmentFile, handoffPw, recoveryPw)
+    }
+
+    private fun assertLocalOnlyRefusedThenFullVerifyPasses(
+        dir: Path,
+        outDir: Path,
+        enrollmentFile: Path,
+        handoffPw: Path,
+        recoveryPw: Path,
+    ) {
+        val legacyLocalOnlyArgs =
             arrayOf(
                 "--verify",
                 "--ingress-file",
@@ -133,111 +147,219 @@ class PrepareMixedPackagingTest {
                 "--recovery-password-file",
                 recoveryPw.toString(),
             )
+        assertEquals(1, PrepareMixedMain.run(legacyLocalOnlyArgs))
+        val config = PagesIngressCodec.decode(Files.readAllBytes(outDir.resolve("pages-ingress.json")))
+        val collectedAfterMs = System.currentTimeMillis()
+        val liveCaddy =
+            PrepareMixedTestFixtures.writeLiveCaddyFixture(
+                dir.resolve("live-caddy-t3.json"),
+                config,
+                "datapipelines:8080",
+                collectedAfterMs,
+                includeMarker = true,
+            )
+        val peerDir = Files.createDirectories(dir.resolve("peers-t3"))
+        PrepareMixedTestFixtures.writePeerEvidenceFixture(
+            peerDir,
+            "dp-datapipelines-0",
+            config,
+            "datapipelines:8080",
+            null,
+            collectedAfterMs,
+        )
+        val verifyArgs =
+            legacyLocalOnlyArgs +
+                arrayOf(
+                    "--caddy-live-config-file",
+                    liveCaddy.toString(),
+                    "--allowed-backend",
+                    "datapipelines:8080",
+                    "--peer-evidence-dir",
+                    peerDir.toString(),
+                    "--expected-peer",
+                    "dp-datapipelines-0",
+                    "--collected-after-ms",
+                    collectedAfterMs.toString(),
+                )
         assertEquals(0, PrepareMixedMain.run(verifyArgs))
-        val caddyConf = Files.readString(outDir.resolve("caddy-hosts.conf"))
-        assertTrue(caddyConf.contains("header_up Host {http.request.hostport}"))
-        assertTrue(caddyConf.contains("header_up -X-Forwarded-Host"))
-        assertTrue(caddyConf.contains("header_up -Forwarded"))
-        assertFalse(caddyConf.contains("X-Forwarded-Proto"))
     }
 
     @Test
     fun `verify enforces Caddy marker, unlisted backend, live Caddy JSON, peer listeners, and bundled logo lookup`(
         @TempDir dir: Path,
     ) {
-        val enrollmentFile = writeActiveEnrollment(dir, UUID.randomUUID())
+        val enrollmentFile = PrepareMixedTestFixtures.writeActiveEnrollment(dir, UUID.randomUUID())
         val outDir = dir.resolve("out")
-        val prepArgs = prepareMixedVerifyArgs(enrollmentFile, outDir)
+        val prepArgs = PrepareMixedTestFixtures.prepareMixedVerifyArgs(enrollmentFile, outDir)
         assertEquals(0, PrepareMixedMain.run(prepArgs))
 
         val ingressFile = outDir.resolve("pages-ingress.json")
         val caddyFile = outDir.resolve("caddy-hosts.conf")
-        val liveJson = dir.resolve("live-caddy.json")
-        Files.writeString(
-            liveJson,
-            """{"apps":{"http":{"servers":{"srv0":{"routes":[""" +
-                """{"match":[{"host":["app.example.test","preview.example.test","customer.example.test"]}],""" +
-                """"handle":[{"upstreams":[{"dial":"10.0.0.5:8080"}]}]}]}}}}}""",
+        val config = PagesIngressCodec.decode(Files.readAllBytes(ingressFile))
+        val collectedAfterMs = System.currentTimeMillis()
+        val liveJson =
+            PrepareMixedTestFixtures.writeLiveCaddyFixture(
+                dir.resolve("live-caddy.json"),
+                config,
+                "10.0.0.5:8080",
+                collectedAfterMs,
+                includeMarker = true,
+            )
+        val validPeerDir = Files.createDirectories(dir.resolve("peers-valid"))
+        PrepareMixedTestFixtures.writePeerEvidenceFixture(
+            validPeerDir,
+            "dp-datapipelines-0",
+            config,
+            "10.0.0.5:8080",
+            "10.0.0.5",
+            collectedAfterMs,
         )
-        val listenersSpec = "probe|probe|\$(DP_PAGES_POD_IP)|8080|10.244.0.0/16;external|external|0.0.0.0|8080|10.96.0.0/16"
 
         assertEquals(
             0,
-            runVerify(ingressFile, enrollmentFile, caddyFile, liveJson, "10.0.0.5:8080", listenersSpec),
+            PrepareMixedTestFixtures.runVerify(
+                ingressFile,
+                enrollmentFile,
+                caddyFile,
+                liveJson,
+                "10.0.0.5:8080",
+                validPeerDir,
+                "dp-datapipelines-0",
+                collectedAfterMs,
+            ),
         )
         assertEquals(
             1,
-            runVerify(ingressFile, enrollmentFile, caddyFile, null, "10.0.0.99:8080", null),
+            PrepareMixedTestFixtures.runVerify(
+                ingressFile,
+                enrollmentFile,
+                caddyFile,
+                liveJson,
+                "10.0.0.99:8080",
+                validPeerDir,
+                "dp-datapipelines-0",
+                collectedAfterMs,
+            ),
         )
-        assertEquals(
-            1,
-            runVerify(ingressFile, enrollmentFile, null, null, null, "probe|probe|127.0.0.1|8080|127.0.0.1/32"),
-        )
+        assertPeerMismatchAndMarkerlessRefusals(dir, ingressFile, enrollmentFile, caddyFile, validPeerDir, config, collectedAfterMs)
+        assertVerifyNegativeControls(dir, ingressFile, enrollmentFile, caddyFile, liveJson, validPeerDir, config, collectedAfterMs)
         assertEquals(null, Pages.bundledLogoPng("0".repeat(64)))
         assertTrue(Pages.bundledLogoPng(co.datapipelines.components.BundledLogo.png.sha256Hex) != null)
     }
 
     @Suppress("LongParameterList")
-    private fun runVerify(
+    private fun assertPeerMismatchAndMarkerlessRefusals(
+        dir: Path,
         ingressFile: Path,
         enrollmentFile: Path,
-        caddyFile: Path?,
-        liveJson: Path?,
-        allowedBackend: String?,
-        peerListeners: String?,
-    ): Int {
-        val args =
-            buildList {
-                add("--verify")
-                add("--ingress-file")
-                add(ingressFile.toString())
-                add("--enrollment-file")
-                add(enrollmentFile.toString())
-                if (caddyFile != null) {
-                    add("--caddy-hosts-file")
-                    add(caddyFile.toString())
-                }
-                if (liveJson != null) {
-                    add("--caddy-live-config-file")
-                    add(liveJson.toString())
-                }
-                if (allowedBackend != null) {
-                    add("--allowed-backend")
-                    add(allowedBackend)
-                }
-                if (peerListeners != null) {
-                    add("--peer-listeners")
-                    add(peerListeners)
-                }
-            }
-        return PrepareMixedMain.run(args.toTypedArray())
+        caddyFile: Path,
+        validPeerDir: Path,
+        config: PagesIngressConfig,
+        collectedAfterMs: Long,
+    ) {
+        val liveJson = dir.resolve("live-caddy.json")
+        val verify = { live: Path, pDir: Path ->
+            PrepareMixedTestFixtures.runVerify(
+                ingressFile,
+                enrollmentFile,
+                caddyFile,
+                live,
+                "10.0.0.5:8080",
+                pDir,
+                "dp-datapipelines-0",
+                collectedAfterMs,
+            )
+        }
+        val badPeerDir = Files.createDirectories(dir.resolve("peers-mismatch"))
+        val badListeners = listOf(IngressListener("probe", IngressListener.ListenerRole.PROBE, "127.0.0.1", 8080, listOf("127.0.0.1/32")))
+        PrepareMixedTestFixtures.writePeerEvidenceFixture(
+            badPeerDir,
+            "dp-datapipelines-0",
+            config,
+            "10.0.0.5:8080",
+            "10.0.0.5",
+            collectedAfterMs,
+            overrideConfiguredListeners = badListeners,
+            overrideResolvedListeners = badListeners,
+        )
+        assertEquals(1, verify(liveJson, badPeerDir))
+        val markerless =
+            PrepareMixedTestFixtures.writeLiveCaddyFixture(
+                dir.resolve("live-caddy-markerless.json"),
+                config,
+                "10.0.0.5:8080",
+                collectedAfterMs,
+                includeMarker = false,
+            )
+        assertEquals(1, verify(markerless, validPeerDir))
+        val legacyFlag =
+            arrayOf(
+                "--verify",
+                "--ingress-file",
+                ingressFile.toString(),
+                "--enrollment-file",
+                enrollmentFile.toString(),
+                "--peer-listeners",
+                "probe|probe|127.0.0.1|8080|127.0.0.1/32",
+            )
+        assertEquals(1, PrepareMixedMain.run(legacyFlag))
     }
 
-    private fun prepareMixedVerifyArgs(
+    @Suppress("LongParameterList")
+    private fun assertVerifyNegativeControls(
+        dir: Path,
+        ingressFile: Path,
         enrollmentFile: Path,
-        outDir: Path,
-    ): Array<String> =
-        arrayOf(
-            "prepare",
-            "--enrollment-file",
-            enrollmentFile.toString(),
-            "--generation",
-            "1",
-            "--platform-origin",
-            "https://app.example.test",
-            "--preview-origin",
-            "https://preview.example.test",
-            "--customer",
-            "${UUID.randomUUID()}|${UUID.randomUUID()}|https://customer.example.test",
-            "--listener",
-            "probe|probe|\$(DP_PAGES_POD_IP)|8080|10.244.0.0/16",
-            "--listener",
-            "external|external|0.0.0.0|8080|10.96.0.0/16",
-            "--upstream",
+        caddyFile: Path,
+        liveJson: Path,
+        validPeerDir: Path,
+        config: PagesIngressConfig,
+        collectedAfterMs: Long,
+    ) {
+        val verify = { pDir: Path, after: Long ->
+            PrepareMixedTestFixtures.runVerify(
+                ingressFile,
+                enrollmentFile,
+                caddyFile,
+                liveJson,
+                "10.0.0.5:8080",
+                pDir,
+                "dp-datapipelines-0",
+                after,
+            )
+        }
+        assertEquals(1, verify(validPeerDir, collectedAfterMs + 60_000L))
+        val oversizedDir = Files.createDirectories(dir.resolve("peers-oversized"))
+        Files.writeString(oversizedDir.resolve("dp-datapipelines-0.json"), " ".repeat(16_385))
+        assertEquals(1, verify(oversizedDir, collectedAfterMs))
+        val unreadyDir = Files.createDirectories(dir.resolve("peers-unready"))
+        PrepareMixedTestFixtures.writePeerEvidenceFixture(
+            unreadyDir,
+            "dp-datapipelines-0",
+            config,
             "10.0.0.5:8080",
-            "--output-dir",
-            outDir.toString(),
+            "10.0.0.5",
+            collectedAfterMs,
+            ready = false,
         )
+        assertEquals(1, verify(unreadyDir, collectedAfterMs))
+        val halfKubectl =
+            MixedDeploymentPreparer.verify(
+                MixedDeploymentPreparer.VerifyRequest(
+                    ingressFile = ingressFile,
+                    enrollmentFile = enrollmentFile,
+                    caddyHostsFile = caddyFile,
+                    kubectlBin = dir.resolve("kubectl"),
+                    caddyLiveConfigFile = liveJson,
+                    allowedBackends = listOf("10.0.0.5:8080"),
+                    peerEvidenceDir = validPeerDir,
+                    expectedPeers = listOf("dp-datapipelines-0"),
+                    collectedAfterMs = collectedAfterMs,
+                ),
+            )
+        assertFalse(halfKubectl.first)
+        assertEquals("incomplete_configmap_options", halfKubectl.second)
+    }
 
     @Test
     fun `recover-preview enforces Redis 7 ACL separation, SCRIPT LOAD parity, and resumable generation`(
@@ -369,26 +491,6 @@ class PrepareMixedPackagingTest {
                 outputFile = output,
             ),
         )
-
-    private fun writeActiveEnrollment(
-        dir: Path,
-        inst: UUID,
-    ): Path {
-        val witnessDir = dir.resolve("witness").also { Files.createDirectories(it) }
-        val file = dir.resolve("enrollment.json")
-        val record =
-            EnrollmentRecord(
-                generation = 1L,
-                installation = inst,
-                phase = EnrollmentPhase.ACTIVE,
-                mixedRouting = true,
-                witness = WitnessLocation.Directory(witnessDir),
-                reservations = emptyMap(),
-                retirements = emptyList(),
-            )
-        Files.write(file, RegistryCodec.encode(record))
-        return file
-    }
 
     private fun assertAclHasNoPlaintext(
         aclFile: Path,

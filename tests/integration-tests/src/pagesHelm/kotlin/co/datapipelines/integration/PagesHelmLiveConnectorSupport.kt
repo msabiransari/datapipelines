@@ -11,6 +11,7 @@ import co.datapipelines.pages.PagesIngressCodec
 import co.datapipelines.pages.PagesIngressConfig
 import co.datapipelines.web.config.PagesHostDispatchConfiguration
 import co.datapipelines.web.config.PagesListenerMatcher
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
@@ -41,21 +42,44 @@ import javax.sql.DataSource
 
 /**
  * Real-connector live verification for `PagesHelmDeliveryTest` (#1353-r3.2):
- * feeds the freshly rendered Helm `ConfigMap` (`pages-ingress.json`) and `Deployment`
- * (`DATAPIPELINES_PAGES_INGRESS_LISTENERS` + Downward `DP_PAGES_POD_IP`) into a real booted
- * `DatapipelinesApplication` connector on an isolated Testcontainers Docker bridge network with
- * three distinct non-loopback peer containers (`nodeIp`, `cniProbeIp`, `edgeIp`), then exercises
- * edge refusal, peer refusal, and repaired reopen behind the deployment fence via packaged `prepare-mixed --verify`.
+ * holds the rendered Helm `ConfigMap` (`pages-ingress.json`) + `kubectl` stand-in fixed, boots a real
+ * running peer (`dp-datapipelines-0`) first with mismatched listeners behind the fence, proves fail-closed
+ * `--verify` refusals for missing observations, live stale/missing Caddy marker, live unlisted Caddy backend
+ * destination (independently of staged `caddy-hosts.conf`), and real running-peer listener mismatch with
+ * ZERO external Redis admissions (`0L`), closes and reboots the peer with repaired `liveListenersEnv`, proves
+ * stale pre-restart peer observation refusal (`0L`), reloads live Caddy and collects fresh peer + live-edge
+ * evidence, passes `prepare-mixed --verify` (`0L`), proves the first HTTPS `200` (`0L -> 1L`), and verifies
+ * distinct non-loopback single-port peer controls (`1L -> 2L`).
  */
 @Suppress("TooManyFunctions")
 internal object PagesHelmLiveConnectorSupport {
     private const val RENDERED_PROBE_CIDR = "10.244.0.0/16"
     private const val RENDERED_EXTERNAL_CIDR = "10.96.0.0/16"
+    private const val PEER_ID = "dp-datapipelines-0"
+    private val JSON_MAPPER = ObjectMapper()
 
     data class RenderedMixedInputs(
         val ingressJson: String,
         val ingressListenersEnv: String,
         val renderedConfig: PagesIngressConfig,
+    )
+
+    private data class LiveHarness(
+        val tempDir: Path,
+        val distDir: Path,
+        val ingressDir: Path,
+        val ingressFile: Path,
+        val caddyHostsFile: Path,
+        val enrollmentFile: Path,
+        val kubectlStub: Path,
+        val liveConfig: PagesIngressConfig,
+        val liveListenersEnv: String,
+        val replicaIp: String,
+        val cniProbePeer: GenericContainer<*>,
+        val nodePeer: GenericContainer<*>,
+        val edgeCaddy: GenericContainer<*>,
+        val redis: GenericContainer<*>,
+        val runPrepareMixed: (Path, Path, Array<String>) -> Pair<Int, String>,
     )
 
     @Suppress("LongMethod")
@@ -66,7 +90,6 @@ internal object PagesHelmLiveConnectorSupport {
         rendered: RenderedMixedInputs,
         runPrepareMixed: (Path, Path, Array<String>) -> Pair<Int, String>,
     ) {
-        // 1. Fail-closed proof: rendered listener with $(DP_PAGES_POD_IP) refuses when DP_PAGES_POD_IP is unset.
         val missingPodIpError = runCatching { PagesListenerMatcher.from(rendered.renderedConfig.listeners, null) }.exceptionOrNull()
         missingPodIpError shouldNotBe null
 
@@ -85,14 +108,8 @@ internal object PagesHelmLiveConnectorSupport {
                 .withPassword("datapipelines")
         val redis = GenericContainer(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379)
         val caddyImage = ImageFromDockerfile("dp1353-helm-caddy", true).withFileFromPath(".", caddyDir)
-        val nodePeer =
-            GenericContainer(caddyImage).withNetwork(network).withCreateContainerCmdModifier {
-                it.withEntrypoint("sh", "-c", "sleep 600")
-            }
-        val cniProbePeer =
-            GenericContainer(caddyImage).withNetwork(network).withCreateContainerCmdModifier {
-                it.withEntrypoint("sh", "-c", "sleep 600")
-            }
+        val nodePeer = sleepContainer(caddyImage, network)
+        val cniProbePeer = sleepContainer(caddyImage, network)
         val edgeCaddy =
             GenericContainer(caddyImage)
                 .withNetwork(network)
@@ -112,11 +129,8 @@ internal object PagesHelmLiveConnectorSupport {
             val cniProbeIp = containerIp(cniProbePeer)
             val edgeIp = containerIp(edgeCaddy)
             val replicaIp = containerGateway(edgeCaddy)
-
             assertDistinctNonLoopbackPeers(replicaIp, nodeIp, cniProbeIp, edgeIp)
 
-            // Substitute ONLY the test bridge peer CIDRs into the rendered ConfigMap JSON & Deployment env,
-            // keeping the exact $(DP_PAGES_POD_IP) placeholder intact for runtime substitution by the connector.
             val liveIngressJson =
                 rendered.ingressJson
                     .replace(RENDERED_PROBE_CIDR, "$cniProbeIp/32")
@@ -133,42 +147,55 @@ internal object PagesHelmLiveConnectorSupport {
             Files.write(ingressFile, liveIngressJson.toByteArray(Charsets.UTF_8))
             setMode(ingressFile, "rw-r--r--")
 
-            appContext =
-                bootLiveConnector(
-                    postgres = postgres,
-                    redis = redis,
-                    replicaIp = replicaIp,
+            val enrollmentFile = writeActiveEnrollment(tempDir, liveConfig)
+            val kubectlStub = writeKubectlStandIn(tempDir, liveIngressJson)
+            val harness =
+                LiveHarness(
+                    tempDir = tempDir,
+                    distDir = distDir,
+                    ingressDir = ingressDir,
                     ingressFile = ingressFile,
-                    listenersEnv = liveListenersEnv,
+                    caddyHostsFile = caddyHostsFile,
+                    enrollmentFile = enrollmentFile,
+                    kubectlStub = kubectlStub,
+                    liveConfig = liveConfig,
+                    liveListenersEnv = liveListenersEnv,
+                    replicaIp = replicaIp,
+                    cniProbePeer = cniProbePeer,
+                    nodePeer = nodePeer,
+                    edgeCaddy = edgeCaddy,
+                    redis = redis,
+                    runPrepareMixed = runPrepareMixed,
                 )
-            val appPort = requireNotNull(appContext.webServer).port
+
+            // Phase 1: Boot running peer dp-datapipelines-0 with MISMATCHED external listener peer behind fence.
+            val mismatchedListenersEnv = liveListenersEnv.replace("$edgeIp/32", "192.0.2.10/32")
+            val startupLog1 = tempDir.resolve("startup-peer-mismatched.json")
+            appContext =
+                bootLiveConnector(postgres, redis, replicaIp, ingressFile, mismatchedListenersEnv, startupLog1)
+            val mismatchedPort = requireNotNull(appContext.webServer).port
+            siteAdmissionCount(redis) shouldBe 0L
+
+            // External traffic from edgeCaddy is refused on mismatched peer; 0 external admissions.
+            httpFromContainer(edgeCaddy, replicaIp, mismatchedPort, "GET", "/about", "site.example.test").first shouldBe 404
+            siteAdmissionCount(redis) shouldBe 0L
+
+            // Prove all pre-reopen refusals behind the fence with siteAdmissionCount == 0L throughout.
+            val preRestartEvidence = verifyPreRepairRefusals(harness, startupLog1, mismatchedPort)
+
+            // Close mismatched peer context BEFORE booting repaired peer so heap stays <= 1 GiB.
+            appContext.close()
+            appContext = null
+
+            // Phase 2: Boot repaired dp-datapipelines-0 with rendered liveListenersEnv, refuse stale observation,
+            // reload live Caddy + collect fresh evidence, pass --verify, then prove first HTTPS 200 (0 -> 1) and
+            // distinct non-loopback single-port peer controls (1 -> 2).
+            val startupLog2 = tempDir.resolve("startup-peer-repaired.json")
+            appContext =
+                bootLiveConnector(postgres, redis, replicaIp, ingressFile, liveListenersEnv, startupLog2)
+            val repairedPort = requireNotNull(appContext.webServer).port
             seedCustomerSite(appContext, liveConfig)
-
-            // 2. Live connector single-port peer checks with distinct non-loopback peers.
-            assertSinglePortPeerEnforcement(
-                replicaIp = replicaIp,
-                appPort = appPort,
-                cniProbePeer = cniProbePeer,
-                nodePeer = nodePeer,
-                edgeCaddy = edgeCaddy,
-            )
-
-            // 3. Edge refusal, peer refusal, and repaired reopen behind the fence via packaged prepare-mixed --verify.
-            assertEdgeAndPeerVerifyThenReopen(
-                tempDir = tempDir,
-                distDir = distDir,
-                ingressDir = ingressDir,
-                ingressFile = ingressFile,
-                caddyHostsFile = caddyHostsFile,
-                liveConfig = liveConfig,
-                liveIngressJson = liveIngressJson,
-                liveListenersEnv = liveListenersEnv,
-                replicaIp = replicaIp,
-                appPort = appPort,
-                edgeCaddy = edgeCaddy,
-                redis = redis,
-                runPrepareMixed = runPrepareMixed,
-            )
+            verifyRepairAndReopen(harness, startupLog2, repairedPort, preRestartEvidence)
         } finally {
             runCatching { appContext?.close() }
             runCatching { edgeCaddy.stop() }
@@ -178,6 +205,307 @@ internal object PagesHelmLiveConnectorSupport {
             runCatching { postgres.stop() }
             runCatching { network.close() }
         }
+    }
+
+    private data class PreRestartEvidence(
+        val peerDir: Path,
+        val instanceId: String,
+    )
+
+    @Suppress("LongMethod")
+    private fun verifyPreRepairRefusals(
+        h: LiveHarness,
+        startupLog1: Path,
+        mismatchedPort: Int,
+    ): PreRestartEvidence {
+        val mismatchedBackend = "${h.replicaIp}:$mismatchedPort"
+        val liveCaddyFile = h.tempDir.resolve("caddy-live-config.json")
+        val emptyPeerDir = Files.createDirectories(h.tempDir.resolve("peers-empty"))
+        val t0 = System.currentTimeMillis()
+
+        // Prepare valid staged caddy-hosts.conf first (WITHOUT reloading Caddy) so staged checks pass
+        // while live-edge checks are exercised below.
+        runPrepareForBackend(h, mismatchedBackend)
+
+        // (a1) Missing live-edge observation -> missing_caddy_live_config, 0 external admissions.
+        val missingLive =
+            runVerifyCommand(h, null, mismatchedBackend, emptyPeerDir, t0)
+        missingLive.first shouldBe 1
+        missingLive.second shouldContain "missing_caddy_live_config"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // (b1) Live Caddy has not loaded any active host yet -> edge_live_host_missing, 0 external admissions.
+        captureCaddyLiveConfig(h.edgeCaddy, liveCaddyFile, System.currentTimeMillis())
+        val missingLiveHost = runVerifyCommand(h, liveCaddyFile, mismatchedBackend, emptyPeerDir, t0)
+        missingLiveHost.first shouldBe 1
+        missingLiveHost.second shouldContain "edge_live_host_missing"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // (b2) Live Caddy serves all hosts with a STALE generation marker (while staged file has the current marker)
+        // -> edge_live_marker_mismatch, 0 external admissions.
+        val staleMarker = "generation=0;digest=${"0".repeat(64)}"
+        val staleMarkerConf =
+            """
+            # stale live marker
+            platform.example.test {
+                tls internal
+                vars dp_pages_marker "$staleMarker"
+                reverse_proxy $mismatchedBackend
+            }
+            preview.example.test {
+                tls internal
+                vars dp_pages_marker "$staleMarker"
+                reverse_proxy $mismatchedBackend
+            }
+            site.example.test {
+                tls internal
+                vars dp_pages_marker "$staleMarker"
+                reverse_proxy $mismatchedBackend
+            }
+            """.trimIndent() + "\n"
+        Files.writeString(h.caddyHostsFile, staleMarkerConf)
+        setMode(h.caddyHostsFile, "rw-r--r--")
+        reloadCaddy(h.edgeCaddy)
+        runPrepareForBackend(h, mismatchedBackend)
+        captureCaddyLiveConfig(h.edgeCaddy, liveCaddyFile, System.currentTimeMillis())
+        val staleLiveMarker = runVerifyCommand(h, liveCaddyFile, mismatchedBackend, emptyPeerDir, t0)
+        staleLiveMarker.first shouldBe 1
+        staleLiveMarker.second shouldContain "edge_live_marker_mismatch"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // (c) Live unlisted backend destination: load 192.0.2.99:9999 into LIVE Caddy via caddy reload,
+        // then restore staged caddy-hosts.conf to mismatchedBackend WITHOUT reloading Caddy.
+        val marker = "generation=${h.liveConfig.generation};digest=${h.liveConfig.digest}"
+        val unlistedConf =
+            """
+            # Generated by prepare-mixed (generation=${h.liveConfig.generation} digest=${h.liveConfig.digest})
+            platform.example.test {
+                tls internal
+                vars dp_pages_marker "$marker"
+                reverse_proxy $mismatchedBackend
+            }
+            preview.example.test {
+                tls internal
+                vars dp_pages_marker "$marker"
+                reverse_proxy $mismatchedBackend
+            }
+            site.example.test {
+                tls internal
+                vars dp_pages_marker "$marker"
+                reverse_proxy 192.0.2.99:9999
+            }
+            """.trimIndent() + "\n"
+        Files.writeString(h.caddyHostsFile, unlistedConf)
+        setMode(h.caddyHostsFile, "rw-r--r--")
+        reloadCaddy(h.edgeCaddy)
+        captureCaddyLiveConfig(h.edgeCaddy, liveCaddyFile, System.currentTimeMillis())
+        // Restore staged caddy-hosts.conf so staged check passes while live Caddy still serves 192.0.2.99:9999!
+        runPrepareForBackend(h, mismatchedBackend)
+        val unlistedLive = runVerifyCommand(h, liveCaddyFile, mismatchedBackend, emptyPeerDir, t0)
+        unlistedLive.first shouldBe 1
+        unlistedLive.second shouldContain "edge_live_backend_unlisted:192.0.2.99:9999"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // Reload Caddy cleanly to mismatchedBackend so live Caddy passes and peer checks are isolated.
+        reloadCaddy(h.edgeCaddy)
+        val tPeer = System.currentTimeMillis()
+        captureCaddyLiveConfig(h.edgeCaddy, liveCaddyFile, tPeer)
+
+        // (a2) Missing peer observation -> peer_evidence_missing:dp-datapipelines-0, 0 external admissions.
+        val missingPeer = runVerifyCommand(h, liveCaddyFile, mismatchedBackend, emptyPeerDir, tPeer)
+        missingPeer.first shouldBe 1
+        missingPeer.second shouldContain "peer_evidence_missing:$PEER_ID"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // (d) Running-peer listener mismatch collected directly from running dp-datapipelines-0 -> peer_listener_mismatch:dp-datapipelines-0.
+        val mismatchedPeerDir = Files.createDirectories(h.tempDir.resolve("peers-mismatched"))
+        val mismatchedInstanceId =
+            collectPeerEvidence(h, startupLog1, mismatchedPort, mismatchedPeerDir, System.currentTimeMillis())
+        val peerMismatch = runVerifyCommand(h, liveCaddyFile, mismatchedBackend, mismatchedPeerDir, tPeer)
+        peerMismatch.first shouldBe 1
+        peerMismatch.second shouldContain "peer_listener_mismatch:$PEER_ID"
+        siteAdmissionCount(h.redis) shouldBe 0L
+        return PreRestartEvidence(mismatchedPeerDir, mismatchedInstanceId)
+    }
+
+    private fun verifyRepairAndReopen(
+        h: LiveHarness,
+        startupLog2: Path,
+        repairedPort: Int,
+        preRestart: PreRestartEvidence,
+    ) {
+        val repairedBackend = "${h.replicaIp}:$repairedPort"
+        val liveCaddyFile = h.tempDir.resolve("caddy-live-repaired.json")
+        runPrepareForBackend(h, repairedBackend)
+        reloadCaddy(h.edgeCaddy)
+        Thread.sleep(20)
+        val tRepaired = System.currentTimeMillis()
+        captureCaddyLiveConfig(h.edgeCaddy, liveCaddyFile, tRepaired)
+
+        // Stale pre-restart peer observation MUST be refused with peer_evidence_stale:dp-datapipelines-0 and 0 external admissions.
+        val stalePeer = runVerifyCommand(h, liveCaddyFile, repairedBackend, preRestart.peerDir, tRepaired)
+        stalePeer.first shouldBe 1
+        stalePeer.second shouldContain "peer_evidence_stale:$PEER_ID"
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // Collect fresh peer evidence from repaired running dp-datapipelines-0 and confirm distinct instance_id + scratch cleanup.
+        val freshPeerDir = Files.createDirectories(h.tempDir.resolve("peers-repaired"))
+        val repairedInstanceId = collectPeerEvidence(h, startupLog2, repairedPort, freshPeerDir, System.currentTimeMillis())
+        repairedInstanceId shouldNotBe preRestart.instanceId
+        Files.list(freshPeerDir).use { stream ->
+            stream.map { it.fileName.toString() }.toList() shouldBe listOf("$PEER_ID.json")
+        }
+
+        // Repaired prepare-mixed --verify exits 0 with 0 external admissions prior to reopen.
+        val verified = runVerifyCommand(h, liveCaddyFile, repairedBackend, freshPeerDir, tRepaired)
+        check(verified.first == 0) { "Repaired prepare-mixed --verify failed (${verified.first}): ${verified.second}" }
+        verified.second shouldContain """"verified":true"""
+        siteAdmissionCount(h.redis) shouldBe 0L
+
+        // FIRST external HTTPS request through live Caddy edge -> 200 and siteAdmissionCount 0L -> 1L!
+        val firstReopened = httpsRequestWithSni("127.0.0.1", h.edgeCaddy.getMappedPort(8443), "site.example.test", "/about")
+        firstReopened.first shouldBe 200
+        firstReopened.second shouldContain "Welcome Mixed Delivery"
+        siteAdmissionCount(h.redis) shouldBe 1L
+
+        // Distinct non-loopback single-port peer controls (cniProbeIp, nodeIp, edgeIp) -> siteAdmissionCount 1L -> 2L!
+        assertSinglePortPeerEnforcement(h.replicaIp, repairedPort, h.cniProbePeer, h.nodePeer, h.edgeCaddy)
+        siteAdmissionCount(h.redis) shouldBe 2L
+    }
+
+    private fun runPrepareForBackend(
+        h: LiveHarness,
+        backend: String,
+    ) {
+        val customer = h.liveConfig.customerOrigins.single()
+        val prepArgs =
+            buildList {
+                add("prepare")
+                add("--enrollment-file")
+                add(h.enrollmentFile.toString())
+                add("--generation")
+                add(h.liveConfig.generation.toString())
+                add("--platform-origin")
+                add(h.liveConfig.platformOrigin.url)
+                add("--preview-origin")
+                add(h.liveConfig.previewOrigin.url)
+                add("--customer")
+                add("${customer.workspaceId}|${customer.siteId}|${customer.origin.url}")
+                for (l in h.liveConfig.listeners) {
+                    add("--listener")
+                    add("${l.name}|${l.role.wire}|${l.bind}|${l.port}|${l.trustedPeers.joinToString(",")}")
+                }
+                add("--upstream")
+                add(backend)
+                add("--output-dir")
+                add(h.ingressDir.toString())
+            }
+        val res = h.runPrepareMixed(h.distDir, h.tempDir, prepArgs.toTypedArray())
+        res.first shouldBe 0
+        setMode(h.ingressFile, "rw-r--r--")
+        setMode(h.caddyHostsFile, "rw-r--r--")
+    }
+
+    private fun runVerifyCommand(
+        h: LiveHarness,
+        liveCaddyFile: Path?,
+        allowedBackend: String,
+        peerDir: Path,
+        collectedAfterMs: Long,
+    ): Pair<Int, String> {
+        val args =
+            buildList {
+                add("--verify")
+                add("--ingress-file")
+                add(h.ingressFile.toString())
+                add("--enrollment-file")
+                add(h.enrollmentFile.toString())
+                add("--kubectl-bin")
+                add(h.kubectlStub.toString())
+                add("--configmap-name")
+                add("dp-datapipelines-pages-ingress")
+                add("--caddy-hosts-file")
+                add(h.caddyHostsFile.toString())
+                if (liveCaddyFile != null) {
+                    add("--caddy-live-config-file")
+                    add(liveCaddyFile.toString())
+                }
+                add("--allowed-backend")
+                add(allowedBackend)
+                add("--peer-evidence-dir")
+                add(peerDir.toString())
+                add("--expected-peer")
+                add(PEER_ID)
+                add("--collected-after-ms")
+                add(collectedAfterMs.toString())
+            }
+        return h.runPrepareMixed(h.distDir, h.tempDir, args.toTypedArray())
+    }
+
+    private fun collectPeerEvidence(
+        h: LiveHarness,
+        startupLogFile: Path,
+        appPort: Int,
+        peerDir: Path,
+        collectedAtMs: Long,
+    ): String {
+        Files.isRegularFile(startupLogFile) shouldBe true
+        val startupTree = JSON_MAPPER.readTree(Files.readAllBytes(startupLogFile))
+        val instanceId = startupTree.path("instance_id").asText()
+        instanceId.isNotBlank() shouldBe true
+        startupTree.path("bound_port").asInt() shouldBe appPort
+
+        val readyRes = httpFromContainer(h.cniProbePeer, h.replicaIp, appPort, "GET", "/ready", "${h.replicaIp}:$appPort")
+        val isReady = readyRes.first == 200
+        val record =
+            linkedMapOf<String, Any?>(
+                "format" to 1,
+                "peer_id" to PEER_ID,
+                "collected_at_ms" to collectedAtMs,
+                "startup" to startupTree,
+                "observed" to
+                    linkedMapOf(
+                        "process_instance_id" to instanceId,
+                        "ready" to isReady,
+                        "destination" to "${h.replicaIp}:$appPort",
+                    ),
+            )
+        val scratch = Files.createTempFile(peerDir, ".collect-", ".tmp")
+        try {
+            Files.write(scratch, JSON_MAPPER.writeValueAsBytes(record))
+            Files.move(scratch, peerDir.resolve("$PEER_ID.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(scratch)
+        }
+        return instanceId
+    }
+
+    private fun reloadCaddy(edgeCaddy: GenericContainer<*>) {
+        val reloadRes = edgeCaddy.execInContainer("caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+        reloadRes.exitCode shouldBe 0
+    }
+
+    private fun sleepContainer(
+        image: ImageFromDockerfile,
+        network: Network,
+    ): GenericContainer<*> =
+        GenericContainer(image).withNetwork(network).withCreateContainerCmdModifier {
+            it.withEntrypoint("sh", "-c", "sleep 600")
+        }
+
+    private fun writeActiveEnrollment(
+        tempDir: Path,
+        liveConfig: PagesIngressConfig,
+    ): Path {
+        val witnessDir = Files.createDirectories(tempDir.resolve("live-witness"))
+        val enrollmentFile = tempDir.resolve("live-enrollment.json")
+        Files.writeString(
+            enrollmentFile,
+            """{"format":2,"generation":1,"installation_id":"${liveConfig.installationId}","mixed_routing":true,""" +
+                """"reservations":[],"retirements":[],"state":"active","witness_target":{"kind":"directory",""" +
+                """"path":"${witnessDir.toAbsolutePath()}"}}""",
+        )
+        return enrollmentFile
     }
 
     private fun assertDistinctNonLoopbackPeers(
@@ -193,12 +521,14 @@ internal object PagesHelmLiveConnectorSupport {
         }
     }
 
+    @Suppress("LongParameterList")
     private fun bootLiveConnector(
         postgres: PostgreSQLContainer,
         redis: GenericContainer<*>,
         replicaIp: String,
         ingressFile: Path,
         listenersEnv: String,
+        startupLogFile: Path,
     ): ServletWebServerApplicationContext =
         SpringApplicationBuilder(DatapipelinesApplication::class.java)
             .properties(
@@ -232,6 +562,7 @@ internal object PagesHelmLiveConnectorSupport {
                     "datapipelines.pages.preview-origin" to "https://preview.example.test",
                     "datapipelines.pages.ingress-listeners" to listenersEnv,
                     PagesHostDispatchConfiguration.INGRESS_FILE_ENV to ingressFile.toAbsolutePath().toString(),
+                    PagesHostDispatchConfiguration.STARTUP_LOG_FILE_ENV to startupLogFile.toAbsolutePath().toString(),
                     PagesListenerMatcher.POD_IP_ENV to replicaIp,
                 ),
             ).run(
@@ -338,222 +669,16 @@ internal object PagesHelmLiveConnectorSupport {
         edgeCaddy: GenericContainer<*>,
     ) {
         val probeAuthority = "$replicaIp:$appPort"
-
-        // Allowed non-loopback CNI probe peer (distinct from nodeIp): /health and /ready -> 200.
-        val healthOk = httpFromContainer(cniProbePeer, replicaIp, appPort, "GET", "/health", probeAuthority)
-        healthOk.first shouldBe 200
-        val readyOk = httpFromContainer(cniProbePeer, replicaIp, appPort, "GET", "/ready", probeAuthority)
-        readyOk.first shouldBe 200
-
-        // Allowed probe peer sending external customer request -> 404 (not in external trustedPeers).
+        httpFromContainer(cniProbePeer, replicaIp, appPort, "GET", "/health", probeAuthority).first shouldBe 200
+        httpFromContainer(cniProbePeer, replicaIp, appPort, "GET", "/ready", probeAuthority).first shouldBe 200
         httpFromContainer(cniProbePeer, replicaIp, appPort, "GET", "/about", "site.example.test").first shouldBe 404
-
-        // Denied non-loopback node peer on the same port -> 404 for both /health and /ready.
         httpFromContainer(nodePeer, replicaIp, appPort, "GET", "/health", probeAuthority).first shouldBe 404
         httpFromContainer(nodePeer, replicaIp, appPort, "GET", "/ready", probeAuthority).first shouldBe 404
-
-        // Denied probe peer (edgeIp) on the SAME port: /health and /ready -> 404; allowed external Host -> 200!
         httpFromContainer(edgeCaddy, replicaIp, appPort, "GET", "/health", probeAuthority).first shouldBe 404
         httpFromContainer(edgeCaddy, replicaIp, appPort, "GET", "/ready", probeAuthority).first shouldBe 404
         val appOk = httpFromContainer(edgeCaddy, replicaIp, appPort, "GET", "/about", "site.example.test")
         appOk.first shouldBe 200
         appOk.second shouldContain "Welcome Mixed Delivery"
-    }
-
-    @Suppress("LongMethod", "LongParameterList")
-    private fun assertEdgeAndPeerVerifyThenReopen(
-        tempDir: Path,
-        distDir: Path,
-        ingressDir: Path,
-        ingressFile: Path,
-        caddyHostsFile: Path,
-        liveConfig: PagesIngressConfig,
-        liveIngressJson: String,
-        liveListenersEnv: String,
-        replicaIp: String,
-        appPort: Int,
-        edgeCaddy: GenericContainer<*>,
-        redis: GenericContainer<*>,
-        runPrepareMixed: (Path, Path, Array<String>) -> Pair<Int, String>,
-    ) {
-        val witnessDir = Files.createDirectories(tempDir.resolve("live-witness"))
-        val enrollmentFile = tempDir.resolve("live-enrollment.json")
-        Files.writeString(
-            enrollmentFile,
-            """{"format":2,"generation":1,"installation_id":"${liveConfig.installationId}","mixed_routing":true,""" +
-                """"reservations":[],"retirements":[],"state":"active","witness_target":{"kind":"directory",""" +
-                """"path":"${witnessDir.toAbsolutePath()}"}}""",
-        )
-        val kubectlStub = writeKubectlStandIn(tempDir, liveIngressJson)
-        val liveCaddyJsonFile = tempDir.resolve("caddy-live-config.json")
-        val expectedBackend = "$replicaIp:$appPort"
-        val customer = liveConfig.customerOrigins.single()
-
-        // Capture live Caddy config while edge still has no allowlist (# pending).
-        captureCaddyLiveConfig(edgeCaddy, liveCaddyJsonFile)
-        val callsBeforeRefusals = siteAdmissionCount(redis)
-        callsBeforeRefusals shouldBe 1L
-
-        // Arm A: Stale/missing edge allowlist & marker behind the fence -> --verify refuses; 0 external calls.
-        val edgeRefused =
-            runPrepareMixed(
-                distDir,
-                tempDir,
-                arrayOf(
-                    "--verify",
-                    "--ingress-file",
-                    ingressFile.toString(),
-                    "--enrollment-file",
-                    enrollmentFile.toString(),
-                    "--kubectl-bin",
-                    kubectlStub.toString(),
-                    "--configmap-name",
-                    "dp-datapipelines-pages-ingress",
-                    "--caddy-hosts-file",
-                    caddyHostsFile.toString(),
-                    "--caddy-live-config-file",
-                    liveCaddyJsonFile.toString(),
-                    "--allowed-backend",
-                    expectedBackend,
-                    "--peer-listeners",
-                    liveListenersEnv,
-                ),
-            )
-        edgeRefused.first shouldBe 1
-        edgeRefused.second shouldContain "caddy_marker_mismatch"
-        siteAdmissionCount(redis) shouldBe callsBeforeRefusals
-
-        // Arm B1: Unlisted extra backend destination behind the fence -> --verify refuses; 0 external calls.
-        val unlistedConf =
-            """
-            # Generated by prepare-mixed (generation=${liveConfig.generation} digest=${liveConfig.digest})
-            platform.example.test {
-                tls internal
-                reverse_proxy $expectedBackend
-            }
-            preview.example.test {
-                tls internal
-                reverse_proxy $expectedBackend
-            }
-            site.example.test {
-                tls internal
-                reverse_proxy 192.0.2.99:9999
-            }
-            """.trimIndent() + "\n"
-        Files.writeString(caddyHostsFile, unlistedConf)
-        val backendRefused =
-            runPrepareMixed(
-                distDir,
-                tempDir,
-                arrayOf(
-                    "--verify",
-                    "--ingress-file",
-                    ingressFile.toString(),
-                    "--enrollment-file",
-                    enrollmentFile.toString(),
-                    "--kubectl-bin",
-                    kubectlStub.toString(),
-                    "--configmap-name",
-                    "dp-datapipelines-pages-ingress",
-                    "--caddy-hosts-file",
-                    caddyHostsFile.toString(),
-                    "--allowed-backend",
-                    expectedBackend,
-                    "--peer-listeners",
-                    liveListenersEnv,
-                ),
-            )
-        backendRefused.first shouldBe 1
-        backendRefused.second shouldContain "unlisted_backend_destination:192.0.2.99:9999"
-        siteAdmissionCount(redis) shouldBe callsBeforeRefusals
-
-        // Arm B2: Mismatched peer listener behind the fence -> --verify refuses; 0 external calls.
-        val peerRefused =
-            runPrepareMixed(
-                distDir,
-                tempDir,
-                arrayOf(
-                    "--verify",
-                    "--ingress-file",
-                    ingressFile.toString(),
-                    "--enrollment-file",
-                    enrollmentFile.toString(),
-                    "--kubectl-bin",
-                    kubectlStub.toString(),
-                    "--configmap-name",
-                    "dp-datapipelines-pages-ingress",
-                    "--peer-listeners",
-                    "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|127.0.0.1/32",
-                ),
-            )
-        peerRefused.first shouldBe 1
-        peerRefused.second shouldContain "peer_listener_mismatch"
-        siteAdmissionCount(redis) shouldBe callsBeforeRefusals
-
-        // Arm C: Repair configuration behind the fence -> prepare + caddy reload + --verify exits 0 -> reopen & observe 200!
-        val prepArgs =
-            buildList {
-                add("prepare")
-                add("--enrollment-file")
-                add(enrollmentFile.toString())
-                add("--generation")
-                add(liveConfig.generation.toString())
-                add("--platform-origin")
-                add(liveConfig.platformOrigin.url)
-                add("--preview-origin")
-                add(liveConfig.previewOrigin.url)
-                add("--customer")
-                add("${customer.workspaceId}|${customer.siteId}|${customer.origin.url}")
-                for (l in liveConfig.listeners) {
-                    add("--listener")
-                    add("${l.name}|${l.role.wire}|${l.bind}|${l.port}|${l.trustedPeers.joinToString(",")}")
-                }
-                add("--upstream")
-                add(expectedBackend)
-                add("--output-dir")
-                add(ingressDir.toString())
-            }
-        val repaired = runPrepareMixed(distDir, tempDir, prepArgs.toTypedArray())
-        repaired.first shouldBe 0
-        setMode(ingressFile, "rw-r--r--")
-        setMode(caddyHostsFile, "rw-r--r--")
-
-        val reloadRes = edgeCaddy.execInContainer("caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
-        reloadRes.exitCode shouldBe 0
-        captureCaddyLiveConfig(edgeCaddy, liveCaddyJsonFile)
-
-        val verified =
-            runPrepareMixed(
-                distDir,
-                tempDir,
-                arrayOf(
-                    "--verify",
-                    "--ingress-file",
-                    ingressFile.toString(),
-                    "--enrollment-file",
-                    enrollmentFile.toString(),
-                    "--kubectl-bin",
-                    kubectlStub.toString(),
-                    "--configmap-name",
-                    "dp-datapipelines-pages-ingress",
-                    "--caddy-hosts-file",
-                    caddyHostsFile.toString(),
-                    "--caddy-live-config-file",
-                    liveCaddyJsonFile.toString(),
-                    "--allowed-backend",
-                    expectedBackend,
-                    "--peer-listeners",
-                    liveListenersEnv,
-                ),
-            )
-        check(verified.first == 0) { "Repaired prepare-mixed --verify failed (${verified.first}): ${verified.second}" }
-        verified.second shouldContain """"verified":true"""
-
-        // Reopen routing: real TLS request through live Caddy edge to live connector returns 200!
-        val reopened = httpsRequestWithSni("127.0.0.1", edgeCaddy.getMappedPort(8443), "site.example.test", "/about")
-        reopened.first shouldBe 200
-        reopened.second shouldContain "Welcome Mixed Delivery"
-        siteAdmissionCount(redis) shouldBe callsBeforeRefusals + 1L
     }
 
     private fun siteAdmissionCount(redis: GenericContainer<*>): Long {
@@ -606,10 +731,17 @@ exit 1
     private fun captureCaddyLiveConfig(
         edgeCaddy: GenericContainer<*>,
         target: Path,
+        collectedAtMs: Long,
     ) {
         val res = edgeCaddy.execInContainer("wget", "-qO-", "http://127.0.0.1:2019/config/")
         res.exitCode shouldBe 0
-        Files.writeString(target, res.stdout)
+        val configNode = JSON_MAPPER.readTree(res.stdout)
+        val wrapped =
+            linkedMapOf<String, Any?>(
+                "collected_at_ms" to collectedAtMs,
+                "config" to configNode,
+            )
+        Files.write(target, JSON_MAPPER.writeValueAsBytes(wrapped))
     }
 
     private fun httpFromContainer(

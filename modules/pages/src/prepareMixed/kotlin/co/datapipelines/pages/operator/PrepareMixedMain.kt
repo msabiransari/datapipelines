@@ -171,9 +171,16 @@ object PrepareMixedMain {
     }
 
     private fun runVerify(flags: Map<String, List<String>>): Int {
-        val peerListeners =
-            opt(flags, "--peer-listeners")?.let { raw ->
-                parseListeners(raw.split(';').map(String::trim).filter(String::isNotEmpty))
+        if ("--peer-listeners" in flags) {
+            emitJson(mapOf("verified" to false, "reason" to "unsupported_option:--peer-listeners"))
+            return 1
+        }
+        val collectedAfterMs =
+            opt(flags, "--collected-after-ms")?.let { raw ->
+                raw.toLongOrNull() ?: run {
+                    emitJson(mapOf("verified" to false, "reason" to "invalid_collected_after_ms"))
+                    return 1
+                }
             }
         val (ok, reason) =
             MixedDeploymentPreparer.verify(
@@ -190,7 +197,10 @@ object PrepareMixedMain {
                     configMapNamespace = opt(flags, "--configmap-namespace"),
                     caddyLiveConfigFile = opt(flags, "--caddy-live-config-file")?.let(Path::of),
                     allowedBackends = flags["--allowed-backend"].orEmpty(),
-                    peerListeners = peerListeners,
+                    peerEvidenceDir = opt(flags, "--peer-evidence-dir")?.let(Path::of),
+                    expectedPeers = flags["--expected-peer"].orEmpty(),
+                    collectedAfterMs = collectedAfterMs,
+                    expectedLimitsFile = opt(flags, "--expected-limits-file")?.let(Path::of),
                 ),
             )
         emitJson(mapOf("verified" to ok, "reason" to reason))
