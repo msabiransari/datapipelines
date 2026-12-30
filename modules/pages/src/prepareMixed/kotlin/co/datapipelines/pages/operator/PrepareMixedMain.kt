@@ -200,6 +200,7 @@ object PrepareMixedMain {
                     peerEvidenceDir = opt(flags, "--peer-evidence-dir")?.let(Path::of),
                     expectedPeers = flags["--expected-peer"].orEmpty(),
                     collectedAfterMs = collectedAfterMs,
+                    peerRecheckCmd = flags["--peer-recheck-cmd"]?.single()?.let(Path::of),
                     expectedLimitsFile = opt(flags, "--expected-limits-file")?.let(Path::of),
                 ),
             )

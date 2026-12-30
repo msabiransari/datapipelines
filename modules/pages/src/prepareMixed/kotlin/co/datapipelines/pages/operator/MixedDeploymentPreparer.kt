@@ -55,6 +55,7 @@ object MixedDeploymentPreparer {
         val expectedPeers: List<String> = emptyList(),
         val collectedAfterMs: Long? = null,
         val expectedLimitsFile: Path? = null,
+        val peerRecheckCmd: Path? = null,
     )
 
     data class PrepareResult(
@@ -106,7 +107,8 @@ object MixedDeploymentPreparer {
                 return false to "invalid_ingress_config"
             }
         verifyEnrollmentAndRecovery(config, request)?.let { return it }
-        verifyEdgeAndPeers(config, request)?.let { return it }
+        val peers = linkedMapOf<String, RunningPeer>()
+        verifyEdgeAndPeers(config, request, peers)?.let { return it }
         if (request.redisAclFile != null) {
             if (request.handoffPasswordFile == null || request.recoveryPasswordFile == null) {
                 return false to "missing_redis_password_files"
@@ -115,6 +117,7 @@ object MixedDeploymentPreparer {
             val actual = Files.readString(request.redisAclFile, Charsets.UTF_8)
             if (actual != expected) return false to "redis_acl_mismatch"
         }
+        request.peerRecheckCmd?.let { return MixedPeerVerifyChecks.recheck(it, peers) }
         return true to "verified"
     }
 
@@ -145,6 +148,7 @@ object MixedDeploymentPreparer {
     private fun verifyEdgeAndPeers(
         config: PagesIngressConfig,
         request: VerifyRequest,
+        admitted: MutableMap<String, RunningPeer>,
     ): Pair<Boolean, String>? {
         if ((request.kubectlBin == null) != (request.configMapName == null)) {
             return false to "incomplete_configmap_options"
@@ -157,12 +161,13 @@ object MixedDeploymentPreparer {
             return false to "missing_allowed_backend"
         }
         val collectedAfterMs = request.collectedAfterMs?.takeIf { it > 0L } ?: return false to "missing_collected_after_ms"
+        val pending = mutableListOf<String>()
         request.caddyHostsFile?.let { path ->
-            val hosts = MixedVerifyChecks.verifyCaddyHosts(config, path, request.allowedBackends)
+            val hosts = MixedVerifyChecks.verifyCaddyHosts(config, path, request.allowedBackends, pending)
             if (!hosts.first) return hosts
         }
         val livePath = request.caddyLiveConfigFile ?: return false to "missing_caddy_live_config"
-        val live = MixedVerifyChecks.verifyLiveCaddyConfig(config, livePath, request.allowedBackends, collectedAfterMs)
+        val live = MixedVerifyChecks.verifyLiveCaddyConfig(config, livePath, request.allowedBackends, collectedAfterMs, pending)
         if (!live.first) return live
         val peers =
             MixedPeerVerifyChecks.verifyPeerEvidence(
@@ -172,9 +177,10 @@ object MixedDeploymentPreparer {
                 allowedBackends = request.allowedBackends,
                 collectedAfterMs = collectedAfterMs,
                 expectedLimitsFile = request.expectedLimitsFile,
+                admitted = admitted,
             )
         if (!peers.first) return peers
-        return null
+        return pending.firstOrNull()?.let { false to it }
     }
 
     /**

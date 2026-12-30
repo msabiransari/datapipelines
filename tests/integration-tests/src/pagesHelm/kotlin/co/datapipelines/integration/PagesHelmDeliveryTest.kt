@@ -290,6 +290,9 @@ class PagesHelmDeliveryTest {
             )
         incompleteLocalOnly.exitCode shouldBe 1
 
+        val intended = tempDir.resolve("case3-limits.json")
+        val evidence = Files.readString(peerDir.resolve("dp-datapipelines-0.json"))
+        Files.writeString(intended, evidence.substringAfter("\"limits\": ").substringBefore("}") + "}")
         val fullVerifyArgs =
             arrayOf(
                 "--verify",
@@ -311,6 +314,8 @@ class PagesHelmDeliveryTest {
                 peerDir.toString(),
                 "--expected-peer",
                 "dp-datapipelines-0",
+                "--expected-limits-file",
+                intended.toString(),
                 "--collected-after-ms",
                 collectedAfterMs.toString(),
             )
@@ -411,6 +416,12 @@ class PagesHelmDeliveryTest {
                   "parallel_bindings": 2
                 }
               },
+              "rechecked": {
+                "rechecked_at_ms": $collectedAtMs,
+                "process_instance_id": "$instanceId",
+                "ready": true,
+                "destination": "$destination"
+              },
               "observed": {
                 "process_instance_id": "$instanceId",
                 "ready": true,
@@ -480,11 +491,35 @@ exit 1
         val envs = (app["env"] as List<Map<String, Any?>>).associateBy { it["name"] as String }
         val listenersEnv = envs.getValue("DATAPIPELINES_PAGES_INGRESS_LISTENERS")["value"] as String
 
+        val limits =
+            linkedMapOf(
+                "max_components" to 32L,
+                "max_bindings" to 4L,
+                "max_rows" to 100L,
+                "max_design_bytes" to 262144L,
+                "max_source_bytes" to 2097152L,
+                "max_projected_bytes" to 1048576L,
+                "max_response_bytes" to 1048576L,
+                "deadline_ms" to 3000L,
+                "parallel_bindings" to 2L,
+            )
+        limits.keys.forEach { key ->
+            envs["DATAPIPELINES_PAGES_${key.uppercase()}"]?.let {
+                limits[key] =
+                    it
+                        .getValue("value")
+                        .toString()
+                        .toBigDecimal()
+                        .longValueExact()
+            }
+        }
+        limits.getValue("max_source_bytes") shouldBe 1048576L
+        limits.getValue("parallel_bindings") shouldBe 2L
         PagesHelmLiveConnectorSupport.verifyLiveConnectorAndEdgeReopen(
             tempDir = tempDir,
             distDir = distDir,
             caddyDir = caddyDir,
-            rendered = PagesHelmLiveConnectorSupport.RenderedMixedInputs(ingressJson, listenersEnv, renderedConfig),
+            rendered = PagesHelmLiveConnectorSupport.RenderedMixedInputs(ingressJson, listenersEnv, renderedConfig, limits),
         ) { dist, parent, args ->
             val res = runPrepareMixed(dist, parent, *args)
             res.exitCode to res.combinedOutput

@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  */
 internal object MixedVerifyChecks {
     private const val KUBECTL_TIMEOUT_SECONDS = 30L
-    private val REVERSE_PROXY_REGEX = Regex("""^\s*reverse_proxy\s+(\S+)""")
+    private val REVERSE_PROXY_REGEX = Regex("""^\s*reverse_proxy\s+([^{]+)""")
     private val JSON_MAPPER = JsonMapper.builder().build()
 
     @Suppress("ReturnCount")
@@ -90,6 +90,7 @@ internal object MixedVerifyChecks {
         config: PagesIngressConfig,
         caddyHostsFile: Path,
         allowedBackends: List<String>,
+        pending: MutableList<String>,
     ): Pair<Boolean, String> {
         if (!Files.isRegularFile(caddyHostsFile)) return false to "missing_caddy_hosts"
         val text = Files.readString(caddyHostsFile, Charsets.UTF_8)
@@ -97,20 +98,22 @@ internal object MixedVerifyChecks {
         if (!text.lineSequence().any { it.trim() == expectedMarker }) {
             return false to "caddy_marker_mismatch"
         }
+        val allowed = allowedBackends.toSet()
+        val header = Regex("""(?m)^([^\s{}]+)\s*\{\s*$""")
+        val blocks = header.split(text)
+        val names = header.findAll(text).map { it.groupValues[1] }.toList()
         for (authority in config.activeAuthorities()) {
             val host = authority.substringBefore(':')
-            if (!text.contains(host)) return false to "caddy_host_missing:$host"
-        }
-        if (allowedBackends.isNotEmpty()) {
-            val allowed = allowedBackends.toSet()
-            val foundBackends =
-                text
+            val index = names.indexOf(host)
+            if (index < 0) return false to "caddy_host_missing:$host"
+            val dials =
+                blocks[index + 1]
                     .lineSequence()
-                    .mapNotNull { line -> REVERSE_PROXY_REGEX.find(line)?.groupValues?.get(1) }
-                    .toList()
-            if (foundBackends.isEmpty()) return false to "caddy_backend_missing"
-            val unlisted = foundBackends.firstOrNull { it !in allowed }
-            if (unlisted != null) return false to "unlisted_backend_destination:$unlisted"
+                    .mapNotNull { REVERSE_PROXY_REGEX.find(it)?.groupValues?.get(1) }
+                    .flatMap { it.trim().split(Regex("""\s+""")) }
+                    .toSet()
+            dials.firstOrNull { it !in allowed }?.let { return false to "unlisted_backend_destination:$it" }
+            if (dials != allowed || names.lastIndexOf(host) != index) pending += "caddy_backend_unreconciled:$host"
         }
         return true to "verified"
     }
@@ -121,6 +124,7 @@ internal object MixedVerifyChecks {
         liveConfigFile: Path,
         allowedBackends: List<String>,
         collectedAfterMs: Long,
+        pending: MutableList<String>,
     ): Pair<Boolean, String> {
         if (!Files.isRegularFile(liveConfigFile)) return false to "missing_caddy_live_config"
         val parsed =
@@ -131,7 +135,7 @@ internal object MixedVerifyChecks {
         val (fresh, root) = unwrapLiveCaddyDocument(parsed, liveConfigFile, collectedAfterMs)
         if (!fresh) return false to "edge_live_evidence_stale"
         if (root == null || !root.isObject) return false to "invalid_caddy_live_config"
-        return evaluateLiveCaddyTree(config, root, allowedBackends)
+        return evaluateLiveCaddyTree(config, root, allowedBackends, pending)
     }
 
     private fun unwrapLiveCaddyDocument(
@@ -154,68 +158,44 @@ internal object MixedVerifyChecks {
         config: PagesIngressConfig,
         root: JsonNode,
         allowedBackends: List<String>,
+        pending: MutableList<String>,
     ): Pair<Boolean, String> {
-        val expectedHosts = config.activeAuthorities().map { it.substringBefore(':') }.toSet()
-        val expectedMarker = "generation=${config.generation};digest=${config.digest}"
-        val facts = LiveCaddyFacts()
-        collectLiveCaddyFacts(root, facts)
-
-        expectedHosts.firstOrNull { it !in facts.hosts }?.let { return false to "edge_live_host_missing:$it" }
-        facts.hosts.firstOrNull { it !in expectedHosts }?.let { return false to "edge_live_host_unexpected:$it" }
-        val allExpectedMarked =
-            expectedHosts.all { host ->
-                val markers = facts.markersByHost[host].orEmpty()
-                markers.isNotEmpty() && markers.all { it == expectedMarker }
-            }
-        val noForeignMarker = facts.allMarkers.all { it == expectedMarker }
-        if (!allExpectedMarked || !noForeignMarker) return false to "edge_live_marker_mismatch"
-
+        val expected = config.activeAuthorities().map { it.substringBefore(':') }.toSet()
+        val marker = "generation=${config.generation};digest=${config.digest}"
+        val loaded = mutableSetOf<String>()
         val allowed = allowedBackends.toSet()
-        if (facts.dials.isEmpty()) return false to "edge_live_backend_missing"
-        facts.dials.firstOrNull { it !in allowed }?.let { return false to "edge_live_backend_unlisted:$it" }
+        for (server in root.path("apps").path("http").path("servers")) {
+            for (route in server.path("routes")) {
+                val hosts = extractRouteMatchHosts(route)
+                if (hosts.isEmpty()) return false to "edge_live_unmatched_route"
+                hosts.firstOrNull { it !in expected }?.let { return false to "edge_live_host_unexpected:$it" }
+                loaded.addAll(hosts)
+                routeFailure(route.path("handle"), hosts.first(), marker, allowed, pending)?.let { return false to it }
+            }
+        }
+        expected.firstOrNull { it !in loaded }?.let { return false to "edge_live_host_missing:$it" }
         return true to "verified"
     }
 
-    private class LiveCaddyFacts {
-        val hosts = linkedSetOf<String>()
-        val dials = linkedSetOf<String>()
-        val allMarkers = linkedSetOf<String>()
-        val markersByHost = linkedMapOf<String, MutableSet<String>>()
-    }
-
-    private fun collectLiveCaddyFacts(
-        node: JsonNode,
-        facts: LiveCaddyFacts,
-    ) {
-        if (node.isObject) {
-            collectLiveCaddyObject(node, facts)
-        } else if (node.isArray) {
-            node.forEach { collectLiveCaddyFacts(it, facts) }
+    private fun routeFailure(
+        handlers: JsonNode,
+        host: String,
+        marker: String,
+        allowed: Set<String>,
+        pending: MutableList<String>,
+    ): String? {
+        val markers = linkedSetOf<String>()
+        collectMarkersInSubtree(handlers, markers)
+        if (markers != setOf(marker)) return "edge_live_marker_mismatch"
+        val proxies = handlers.findParents("handler").filter { it.path("handler").asText() == "reverse_proxy" }
+        for (proxy in proxies) {
+            val dials = proxy.path("upstreams").map { it.path("dial").asText() }.toSet()
+            if (dials.isEmpty() || "" in dials) return "edge_live_backend_missing:$host"
+            val foreign = dials - allowed
+            if (foreign.isNotEmpty()) return "edge_live_backend_unlisted:${foreign.first()}"
+            if (dials != allowed) pending += "edge_live_backend_unreconciled:$host"
         }
-    }
-
-    private fun collectLiveCaddyObject(
-        obj: JsonNode,
-        facts: LiveCaddyFacts,
-    ) {
-        val routeHosts = extractRouteMatchHosts(obj)
-        if (routeHosts.isNotEmpty()) {
-            facts.hosts.addAll(routeHosts)
-            val routeMarkers = linkedSetOf<String>()
-            collectMarkersInSubtree(obj.path("handle"), routeMarkers)
-            for (h in routeHosts) {
-                facts.markersByHost.computeIfAbsent(h) { linkedSetOf() }.addAll(routeMarkers)
-            }
-        }
-        val markerVal = extractVarsMarker(obj)
-        if (markerVal != null) facts.allMarkers += markerVal
-        val dialNode = obj.get("dial")
-        if (dialNode != null && dialNode.isTextual && dialNode.asText().isNotBlank()) {
-            facts.dials += dialNode.asText()
-        }
-        for ((_, value) in obj.properties()) {
-            collectLiveCaddyFacts(value, facts)
-        }
+        return if (proxies.isEmpty()) "edge_live_backend_missing:$host" else null
     }
 
     private fun extractRouteMatchHosts(obj: JsonNode): Set<String> {
@@ -223,7 +203,7 @@ internal object MixedVerifyChecks {
         if (!matchNode.isArray) return emptySet()
         val found = linkedSetOf<String>()
         for (matcher in matchNode) {
-            val hostArr = matcher.get("host")?.takeIf { it.isArray } ?: continue
+            val hostArr = matcher.get("host")?.takeIf { it.isArray && !it.isEmpty } ?: return emptySet()
             hostArr
                 .asSequence()
                 .filter { it.isTextual && it.asText().isNotBlank() }

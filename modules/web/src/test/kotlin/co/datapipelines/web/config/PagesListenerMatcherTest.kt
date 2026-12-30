@@ -152,6 +152,50 @@ class PagesListenerMatcherTest {
         assertEquals(PagesHostClass.UNKNOWN to null, config.classifyHostHeader(null))
     }
 
+    @Test
+    fun `only the admitted probe learns the running identity`() {
+        val config =
+            PagesIngressCodec.create(
+                installationId = UUID.randomUUID(),
+                generation = 1L,
+                platformOrigin = NormalizedOrigin.parse("https://app.localhost"),
+                previewOrigin = NormalizedOrigin.parse("https://preview.localhost"),
+                customerOrigins =
+                    listOf(
+                        CustomerOriginEntry(UUID.randomUUID(), UUID.randomUUID(), NormalizedOrigin.parse("https://site.localhost")),
+                    ),
+                listeners =
+                    listOf(
+                        IngressListener("external", IngressListener.ListenerRole.EXTERNAL, "0.0.0.0", 8080, listOf("172.20.0.4/32")),
+                        IngressListener("probe", IngressListener.ListenerRole.PROBE, "172.20.0.1", 8080, listOf("172.20.0.3/32")),
+                    ),
+            )
+        val filter = PagesHostClassifierFilter(config, io.mockk.mockk(relaxed = true))
+        val header = "X-DP-Pages-Instance-Id"
+
+        fun observe(
+            host: String,
+            peer: String,
+            path: String,
+        ): String? {
+            val req = mockReq("GET", path, peer, "172.20.0.1", 8080)
+            req.addHeader("Host", host)
+            val response =
+                org.springframework.mock.web
+                    .MockHttpServletResponse()
+            filter.doFilter(req, response) { _, _ -> }
+            return response.getHeader(header)
+        }
+        val probeId = observe("172.20.0.1:8080", "172.20.0.3", "/ready")
+        assertTrue(!probeId.isNullOrBlank())
+        assertEquals(probeId, UUID.fromString(probeId).toString())
+        assertEquals(probeId, observe("172.20.0.1:8080", "172.20.0.3", "/health"))
+        for (peer in listOf("172.20.0.2", "172.20.0.4")) assertEquals(null, observe("172.20.0.1:8080", peer, "/ready"))
+        for (host in listOf("app.localhost", "site.localhost", "preview.localhost", "unknown.localhost")) {
+            assertEquals(null, observe(host, "172.20.0.4", "/about"))
+        }
+    }
+
     private fun mockReq(
         method: String,
         uri: String,

@@ -255,7 +255,7 @@ class PagesHostDispatchConfiguration {
         handlers: PagesMixedHandlers,
         listenerMatcher: PagesListenerMatcher,
     ): FilterRegistrationBean<Filter> =
-        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers, listenerMatcher)).apply {
+        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers, listenerMatcher, instanceId)).apply {
             order = Ordered.HIGHEST_PRECEDENCE
             setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR)
         }
@@ -401,6 +401,7 @@ class PagesHostClassifierFilter(
     private val ingress: PagesIngressConfig,
     private val handlers: PagesMixedHandlers,
     private val listenerMatcher: PagesListenerMatcher = PagesListenerMatcher.from(ingress.listeners, null),
+    private val instanceId: UUID = UUID.randomUUID(),
 ) : Filter {
     @Suppress("ReturnCount")
     override fun doFilter(
@@ -431,6 +432,7 @@ class PagesHostClassifierFilter(
         }
 
         val (hostClass, authority) = classify(http)
+        if (hostClass == PagesHostClass.PROBE) reply.setHeader("X-DP-Pages-Instance-Id", instanceId.toString())
         http.setAttribute(PagesHostDispatchConfiguration.ATTR_HOST_CLASS, hostClass)
         authority?.let { http.setAttribute(PagesHostDispatchConfiguration.ATTR_AUTHORITY, it) }
 

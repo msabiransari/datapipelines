@@ -27,6 +27,8 @@ internal object PrepareMixedTestFixtures {
         val args =
             buildList {
                 add("--verify")
+                add("--expected-limits-file")
+                add(expectedLimits(ingressFile.parent).toString())
                 add("--ingress-file")
                 add(ingressFile.toString())
                 add("--enrollment-file")
@@ -124,10 +126,16 @@ internal object PrepareMixedTestFixtures {
                 "configured_listeners": ${encodeListeners(configured)},
                 "resolved_listeners": ${encodeListeners(resolved)},
                 "pod_ip": $podIpJson,
-                "bound_port": 8080,
+                "bound_port": ${destination.substringAfterLast(':')},
                 "limits": ${defaultLimitsJson()}
               },
               "observed": {
+                "process_instance_id": "$instanceId",
+                "ready": $ready,
+                "destination": "$destination"
+              },
+              "rechecked": {
+                "rechecked_at_ms": $collectedAtMs,
                 "process_instance_id": "$instanceId",
                 "ready": $ready,
                 "destination": "$destination"
@@ -156,6 +164,8 @@ internal object PrepareMixedTestFixtures {
             val peers = l.trustedPeers.joinToString(",", "[", "]") { """"$it"""" }
             """{"name":"${l.name}","role":"${l.role.wire}","bind":"${l.bind}","port":${l.port},"trusted_peers":$peers}"""
         }
+
+    fun expectedLimits(directory: Path): Path = Files.writeString(directory.resolve("intended-limits.json"), defaultLimitsJson())
 
     private fun defaultLimitsJson(): String =
         """

@@ -170,6 +170,8 @@ class PrepareMixedPackagingTest {
         val verifyArgs =
             legacyLocalOnlyArgs +
                 arrayOf(
+                    "--expected-limits-file",
+                    PrepareMixedTestFixtures.expectedLimits(dir).toString(),
                     "--caddy-live-config-file",
                     liveCaddy.toString(),
                     "--allowed-backend",
@@ -205,16 +207,7 @@ class PrepareMixedPackagingTest {
                 collectedAfterMs,
                 includeMarker = true,
             )
-        val validPeerDir = Files.createDirectories(dir.resolve("peers-valid"))
-        PrepareMixedTestFixtures.writePeerEvidenceFixture(
-            validPeerDir,
-            "dp-datapipelines-0",
-            config,
-            "10.0.0.5:8080",
-            "10.0.0.5",
-            collectedAfterMs,
-        )
-
+        val validPeerDir = validPeers(dir, config, collectedAfterMs)
         assertEquals(
             0,
             PrepareMixedTestFixtures.runVerify(
@@ -241,10 +234,54 @@ class PrepareMixedPackagingTest {
                 collectedAfterMs,
             ),
         )
+        val request = verificationRequest(dir, enrollmentFile, validPeerDir, collectedAfterMs)
+        MixedVerifierControls.assertPeerChanges(dir, config, request)
         assertPeerMismatchAndMarkerlessRefusals(dir, ingressFile, enrollmentFile, caddyFile, validPeerDir, config, collectedAfterMs)
         assertVerifyNegativeControls(dir, ingressFile, enrollmentFile, caddyFile, liveJson, validPeerDir, config, collectedAfterMs)
         assertEquals(null, Pages.bundledLogoPng("0".repeat(64)))
         assertTrue(Pages.bundledLogoPng(co.datapipelines.components.BundledLogo.png.sha256Hex) != null)
+    }
+
+    private fun verificationRequest(
+        dir: Path,
+        enrollmentFile: Path,
+        validPeerDir: Path,
+        collectedAfterMs: Long,
+    ): MixedDeploymentPreparer.VerifyRequest {
+        val ingressFile = dir.resolve("out/pages-ingress.json")
+        val caddyFile = dir.resolve("out/caddy-hosts.conf")
+        val liveJson = dir.resolve("live-caddy.json")
+        val request =
+            MixedDeploymentPreparer.VerifyRequest(
+                ingressFile = ingressFile,
+                enrollmentFile = enrollmentFile,
+                caddyHostsFile = caddyFile,
+                caddyLiveConfigFile = liveJson,
+                allowedBackends = listOf("10.0.0.5:8080"),
+                peerEvidenceDir = validPeerDir,
+                expectedPeers = listOf("dp-datapipelines-0"),
+                collectedAfterMs = collectedAfterMs,
+                expectedLimitsFile = PrepareMixedTestFixtures.expectedLimits(dir),
+            )
+        return request
+    }
+
+    private fun validPeers(
+        dir: Path,
+        config: PagesIngressConfig,
+        collectedAfterMs: Long,
+    ): Path {
+        val validPeerDir = Files.createDirectories(dir.resolve("peers-valid"))
+        PrepareMixedTestFixtures.writePeerEvidenceFixture(
+            validPeerDir,
+            "dp-datapipelines-0",
+            config,
+            "10.0.0.5:8080",
+            "10.0.0.5",
+            collectedAfterMs,
+        )
+
+        return validPeerDir
     }
 
     @Suppress("LongParameterList")
@@ -503,5 +540,174 @@ class PrepareMixedPackagingTest {
         assertTrue(aclText.contains("user pages-handoff on #"))
         assertTrue(aclText.contains("user pages-recovery on #"))
         assertTrue(aclText.contains("+evalsha") && !aclText.contains("+eval "))
+    }
+}
+
+private object MixedVerifierControls {
+    private const val PEER = "dp-datapipelines-0"
+    private const val DEST = "10.0.0.5:8080"
+    private const val OTHER = "10.0.0.6:8080"
+
+    fun assertPeerChanges(
+        dir: Path,
+        config: co.datapipelines.pages.PagesIngressConfig,
+        request: MixedDeploymentPreparer.VerifyRequest,
+    ) {
+        val results = mutableMapOf<String, String>()
+        val file = requireNotNull(request.peerEvidenceDir).resolve("$PEER.json")
+        val baseline = Files.readString(file)
+        val live = requireNotNull(request.caddyLiveConfigFile)
+        val original = Files.readString(live)
+
+        fun expect(
+            reason: String,
+            candidate: MixedDeploymentPreparer.VerifyRequest = request,
+        ) {
+            val actual = MixedDeploymentPreparer.verify(candidate)
+            if (actual != (false to reason)) results[reason] = actual.second
+            println("operator control expected=$reason observed=${actual.second}")
+        }
+        assertEquals(true to "verified", MixedDeploymentPreparer.verify(request))
+        expect("missing_expected_limits", request.copy(expectedLimitsFile = null))
+        val bad = Files.writeString(dir.resolve("invalid.json"), "{}")
+        expect("invalid_expected_limits", request.copy(expectedLimitsFile = bad))
+        val oversized = requireNotNull(request.expectedLimitsFile)
+        val beyond = Files.readString(oversized).replace("2097152", "2097153")
+        expect("invalid_expected_limits", request.copy(expectedLimitsFile = Files.writeString(bad, beyond)))
+        val second = "peer-b"
+        val all = request.copy(expectedPeers = listOf(PEER, second), allowedBackends = listOf(DEST, OTHER))
+        expect("allowed_backend_unverified:$OTHER", request.copy(allowedBackends = listOf(DEST, OTHER)))
+        val duplicate = PrepareMixedTestFixtures.writePeerEvidenceFixture(file.parent, second, config, DEST, "10.0.0.5", 100L)
+        expect("peer_destination_duplicate:$DEST", all.copy(collectedAfterMs = 1L, caddyLiveConfigFile = live))
+        compareAdmittedRoutes(config, all.copy(collectedAfterMs = 1L), duplicate, original)
+        Files.delete(duplicate)
+        comparePeerFields(dir, file, baseline, request, results)
+        compareRoutes(config, request, original, results)
+        Files.writeString(file, baseline)
+        Files.writeString(live, original)
+        assertEquals(true to "verified", MixedDeploymentPreparer.verify(request))
+        assertEquals(emptyMap<String, String>(), results)
+    }
+
+    private fun compareAdmittedRoutes(
+        config: co.datapipelines.pages.PagesIngressConfig,
+        request: MixedDeploymentPreparer.VerifyRequest,
+        duplicate: Path,
+        original: String,
+    ) {
+        val live = requireNotNull(request.caddyLiveConfigFile)
+        val staged = requireNotNull(request.caddyHostsFile)
+        val text = Files.readString(staged)
+        val host =
+            config
+                .activeAuthorities()
+                .map { it.substringBefore(':') }
+                .sorted()
+                .first()
+        val peer = Files.readString(duplicate).replace(DEST, OTHER).replace("10.0.0.5", "10.0.0.6")
+        Files.writeString(duplicate, peer)
+        val dial = """{"dial":"$DEST"}"""
+        val both = """$dial,{"dial":"$OTHER"}"""
+        val expanded = original.replace(dial, both)
+        Files.writeString(staged, text.replace("reverse_proxy $DEST", "reverse_proxy $DEST $OTHER"))
+        Files.writeString(live, expanded.replaceFirst(both, dial))
+        assertEquals(false to "edge_live_backend_unreconciled:$host", MixedDeploymentPreparer.verify(request))
+        Files.writeString(live, expanded)
+        Files.writeString(staged, text)
+        assertEquals(false to "caddy_backend_unreconciled:$host", MixedDeploymentPreparer.verify(request))
+        Files.writeString(staged, text.replace("reverse_proxy $DEST", "reverse_proxy $DEST $OTHER"))
+        assertEquals(true to "verified", MixedDeploymentPreparer.verify(request))
+        Files.writeString(staged, text)
+        Files.writeString(live, original)
+    }
+
+    private fun comparePeerFields(
+        dir: Path,
+        file: Path,
+        baseline: String,
+        request: MixedDeploymentPreparer.VerifyRequest,
+        failures: MutableMap<String, String>,
+    ) {
+        val instance = baseline.substringAfter("\"instance_id\": \"").substringBefore('"')
+        val wrong = UUID.randomUUID().toString()
+        val observed = baseline.indexOf("\"observed\":")
+        val recheck = baseline.indexOf("\"rechecked\":")
+        val variants =
+            listOf(
+                "peer_instance_mismatch" to baseline.replaceFirst(instance, wrong),
+                "peer_instance_mismatch" to baseline.take(observed) + baseline.drop(observed).replaceFirst(instance, wrong),
+                "peer_instance_mismatch" to baseline.take(recheck) + baseline.drop(recheck).replace(instance, wrong),
+                "peer_evidence_stale" to baseline.replace(Regex(""""rechecked_at_ms": [0-9]+"""), """"rechecked_at_ms": 1"""),
+                "peer_not_ready" to baseline.take(recheck) + baseline.drop(recheck).replace("true", "false"),
+                "peer_destination_mismatch" to baseline.replace("bound_port\": 8080", "bound_port\": 8081"),
+                "peer_destination_mismatch" to baseline.replaceFirst("pod_ip\": \"10.0.0.5", "pod_ip\": \"10.0.0.6"),
+                "peer_limits_mismatch" to baseline.replace("2097152", "1048576"),
+            )
+        for ((reason, bytes) in variants) {
+            check(bytes != baseline)
+            Files.writeString(file, bytes)
+            val actual = MixedDeploymentPreparer.verify(request)
+            println("peer variant expected=$reason:$PEER observed=${actual.second}")
+            if (actual != (false to "$reason:$PEER")) failures[reason] = actual.second
+        }
+        Files.writeString(file, baseline)
+        val hook = dir.resolve("recheck")
+        Files.writeString(hook, "#!/bin/sh\necho '{\"ready\":true,\"process_instance_id\":\"$wrong\"}'\n")
+        check(hook.toFile().setExecutable(true))
+        val cli =
+            arrayOf(
+                "--verify",
+                "--ingress-file",
+                request.ingressFile.toString(),
+                "--enrollment-file",
+                requireNotNull(request.enrollmentFile).toString(),
+                "--peer-evidence-dir",
+                file.parent.toString(),
+                "--expected-peer",
+                PEER,
+                "--allowed-backend",
+                DEST,
+                "--caddy-live-config-file",
+                requireNotNull(request.caddyLiveConfigFile).toString(),
+                "--collected-after-ms",
+                request.collectedAfterMs.toString(),
+                "--expected-limits-file",
+                requireNotNull(request.expectedLimitsFile).toString(),
+                "--peer-recheck-cmd",
+                hook.toString(),
+            )
+        if (PrepareMixedMain.run(cli) != 1) failures["live-recheck"] = "accepted stale peer"
+        Files.writeString(hook, "#!/bin/sh\necho '{\"ready\":true,\"process_instance_id\":\"$instance\"}'\n")
+        assertEquals(0, PrepareMixedMain.run(cli))
+    }
+
+    private fun compareRoutes(
+        config: co.datapipelines.pages.PagesIngressConfig,
+        request: MixedDeploymentPreparer.VerifyRequest,
+        original: String,
+        failures: MutableMap<String, String>,
+    ) {
+        val file = requireNotNull(request.caddyLiveConfigFile)
+        val host =
+            config
+                .activeAuthorities()
+                .map { it.substringBefore(':') }
+                .sorted()
+                .first()
+        val noHost = original.replaceFirst(""""match":[{"host":["$host"]}],""", "")
+        val noDial = original.replaceFirst(""""upstreams":[{"dial":"$DEST"}]""", """"upstreams":[]""")
+        val unlisted = original.replaceFirst(DEST, OTHER)
+        for ((expected, bytes) in listOf(
+            "edge_live_unmatched_route" to noHost,
+            "edge_live_backend_missing:$host" to noDial,
+            "edge_live_backend_unlisted:$OTHER" to unlisted,
+        )) {
+            check(bytes != original)
+            Files.writeString(file, bytes)
+            val result = MixedDeploymentPreparer.verify(request)
+            println("edge variant expected=$expected observed=${result.second}")
+            if (result != (false to expected)) failures[expected] = result.second
+        }
+        Files.writeString(file, original)
     }
 }
