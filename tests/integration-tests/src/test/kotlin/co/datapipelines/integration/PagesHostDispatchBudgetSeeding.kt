@@ -29,6 +29,11 @@ import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessIdentity
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.NewPipeline
+import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.WriteSurface
+import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcOperations
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
@@ -39,6 +44,7 @@ import java.sql.DriverManager
 import java.util.HexFormat
 import java.util.UUID
 import javax.sql.DataSource
+import kotlin.reflect.full.primaryConstructor
 
 /**
  * Witness, PostgreSQL content-store, shape, grant, and page seeding helpers for
@@ -320,7 +326,16 @@ internal object PagesHostDispatchBudgetSeeding {
         bindingId: UUID,
         shapeId: UUID,
     ) {
-        for (recType in listOf("alpha", "beta-fit", "beta-over")) {
+        for (recType in listOf(
+            "alpha",
+            "beta-fit",
+            "beta-over",
+            "alpha-over",
+            "prefix-bytes-fit",
+            "prefix-bytes-over",
+            "prefix-rows-fit",
+            "prefix-rows-over",
+        )) {
             jdbc.update(
                 """
                 INSERT INTO site_editor_shapes (workspace_id, site_id, editor_type, shape_id, shape_version)
@@ -383,8 +398,14 @@ internal object PagesHostDispatchBudgetSeeding {
         name: String,
         route: String,
         secondRecordType: String,
+        pipelineFirst: Boolean? = null,
     ): Pair<UUID, String> {
-        val pageJson = twoRecPageJson(name, route, secondRecordType)
+        val pageJson =
+            if (pipelineFirst == null) {
+                twoRecPageJson(name, route, secondRecordType)
+            } else {
+                mixedPageJson(name, route, secondRecordType, pipelineFirst)
+            }
         val pageId = UUID.randomUUID()
         val actorId = UUID.randomUUID()
         val compiled =
@@ -450,6 +471,27 @@ internal object PagesHostDispatchBudgetSeeding {
             route,
             route,
         )
+    }
+
+    private fun mixedPageJson(
+        name: String,
+        route: String,
+        source: String,
+        pipelineFirst: Boolean,
+    ): String {
+        val pipeline =
+            """"pipeline":"budget/items@1","shape":"HttpItem@1/public","cardinality":"many","required":false,""" +
+                """"inputs":{},"fields":{"title":"title_col"},""" +
+                """"paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}"""
+        val record =
+            if (pipelineFirst) {
+                """"type":"$source","records":"HttpItem@1/public","cardinality":"many","required":false,"paging":{"size":1}"""
+            } else {
+                """"type":"$source","records":"HttpItem@1/public","cardinality":"many","required":false"""
+            }
+        val a = if (pipelineFirst) pipeline else record
+        val b = if (pipelineFirst) record else pipeline
+        return twoRecPageJson(name, route, source).substringBeforeLast("\"a_rec\":{") + """"a_rec":{$a},"b_rec":{$b}}}"""
     }
 
     private fun twoRecPageJson(
@@ -520,4 +562,179 @@ internal object PagesHostDispatchBudgetSeeding {
         }
 
     fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+}
+
+internal object HttpBudgetSource {
+    fun createTable(
+        postgres: PostgreSQLContainer,
+        budgetDb: String,
+        alpha: String,
+    ) {
+        val itemUrl = "jdbc:postgresql://${postgres.host}:${postgres.firstMappedPort}/${budgetDb}_items"
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { db ->
+            db.createStatement().use { it.execute("""CREATE DATABASE "${budgetDb}_items"""") }
+        }
+        DriverManager.getConnection(itemUrl, postgres.username, postgres.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE budget_items(item_id INT PRIMARY KEY, title_col TEXT NOT NULL)")
+                st.execute("INSERT INTO budget_items VALUES (1, '$alpha')")
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    fun seedMixedSource(
+        context: ApplicationContext,
+        jdbc: JdbcOperations,
+        workspaceId: UUID,
+        siteId: UUID,
+        shapeId: UUID,
+        postgres: PostgreSQLContainer,
+        customerUrl: String,
+    ) {
+        val actorId = UUID.randomUUID()
+        val dsName = "http_pg_" + actorId.toString().take(8)
+        jdbc.update(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                "VALUES (?, ?, 'Budget Reader', 'test', ?, true, true)",
+            actorId,
+            "budget-${actorId.toString().take(8)}@example.invalid",
+            actorId.toString(),
+        )
+
+        val incarnation = registerSource(context, jdbc, workspaceId, actorId, dsName, postgres, customerUrl)
+        seedReleasedPipeline(context, jdbc, workspaceId, actorId, dsName)
+        jdbc.update(
+            """
+            INSERT INTO site_exposure_grants(
+                workspace_id, site_id, grant_id, sources_json, binding_id,
+                shape_id, shape_version, fields_json, pipeline_pin_json,
+                predicate_json, audience, enabled, revision
+            ) VALUES (?, ?, ?, ?::jsonb, NULL, ?, 1, '["title"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1)
+            """.trimIndent(),
+            workspaceId,
+            siteId,
+            UUID.randomUUID(),
+            """{"$dsName":"$incarnation"}""",
+            shapeId,
+        )
+    }
+
+    // Match PagesSourceTestRig's runtime-only datasource boundary without introducing a module edge.
+    @Suppress("LongParameterList")
+    private fun registerSource(
+        context: ApplicationContext,
+        jdbc: JdbcOperations,
+        workspaceId: UUID,
+        actorId: UUID,
+        dsName: String,
+        postgres: PostgreSQLContainer,
+        customerUrl: String,
+    ): UUID {
+        val type = Class.forName("co.datapipelines.datasources.Datasource")
+        val constructor = requireNotNull(type.kotlin.primaryConstructor)
+        val dialect = Class.forName("co.datapipelines.typesystem.Dialect").enumConstants.single { (it as Enum<*>).name == "POSTGRES" }
+        val args =
+            mapOf(
+                "name" to dsName,
+                "displayName" to "HTTP budget",
+                "dialect" to dialect,
+                "jdbcUrl" to customerUrl,
+                "username" to postgres.username,
+                "secret" to postgres.password,
+                "isReadonly" to true,
+                "ownerWorkspaceId" to workspaceId,
+            )
+        val datasource = constructor.callBy(constructor.parameters.filter { it.name in args }.associateWith { args[it.name] })
+        val api = Class.forName("co.datapipelines.datasources.DatasourceRegistry")
+        api.getMethod("save", type, UUID::class.java).invoke(context.getBean(api), datasource, actorId)
+        jdbc.update(
+            "INSERT INTO datasource_workspaces (datasource_name, workspace_id, granted_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            dsName,
+            workspaceId,
+            actorId,
+        )
+        val facts = jdbc.queryForMap("SELECT incarnation_id, generation FROM datasources WHERE name = ?", dsName)
+        val owner =
+            org.springframework.jdbc.core.JdbcTemplate(
+                org.springframework.jdbc.datasource.DriverManagerDataSource(
+                    customerUrl.removeSuffix("_items"),
+                    postgres.username,
+                    postgres.password,
+                ),
+            )
+        owner.update(
+            "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
+            facts["incarnation_id"],
+            facts["generation"],
+            "budget-http",
+        )
+        return facts["incarnation_id"] as UUID
+    }
+
+    private fun seedReleasedPipeline(
+        context: ApplicationContext,
+        jdbc: JdbcOperations,
+        workspaceId: UUID,
+        actorId: UUID,
+        dsName: String,
+    ) {
+        val tplId = "budget/items-query"
+        val id = UUID.randomUUID()
+        val sql = "SELECT item_id, title_col FROM budget_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows"
+        jdbc.update(
+            "INSERT INTO templates (id, name, display_name, description, current_version, workspace_id, created_by) " +
+                "VALUES (?, ?, 'Items', '', 1, ?, ?)",
+            id,
+            tplId,
+            workspaceId,
+            actorId,
+        )
+        jdbc.update(
+            """
+            INSERT INTO template_versions (template_id, version, engine, dialect, is_library, imports_json,
+                body, body_hash, status, created_by, released_by, released_at)
+            VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())
+            """.trimIndent(),
+            id,
+            sql,
+            PagesHostDispatchBudgetSeeding.sha256Hex(sql.toByteArray()),
+            actorId,
+            actorId,
+        )
+        val pipeName = "budget/items"
+        val pipeBodyJson =
+            """
+            {
+              "schema_version": 1,
+              "name": "$pipeName",
+              "display_name": "Items Paged",
+              "description": "Items paged query",
+              "settings": {},
+              "parameters": {
+                "start_row": {"type": "INTEGER", "required": true},
+                "fetch_rows": {"type": "INTEGER", "required": true}
+              },
+              "nodes": [
+                {
+                  "id": "q",
+                  "type": "DQL",
+                  "description": "Read items",
+                  "source": "$dsName",
+                  "template": {"id": "$tplId", "version": 1},
+                  "depends_on": [],
+                  "output": {"target": "caller"}
+                }
+              ]
+            }
+            """.trimIndent()
+        context.getBean(PipelineRepository::class.java).create(
+            workspaceId = workspaceId,
+            pipeline = NewPipeline(UUID.randomUUID(), pipeName, "Items Paged", "Items paged", actorId),
+            bodyJson = pipeBodyJson,
+            createdBy = actorId,
+            lifecycle = CreateLifecycle.RELEASED,
+            via = WriteSurface.SESSION,
+        )
+    }
 }

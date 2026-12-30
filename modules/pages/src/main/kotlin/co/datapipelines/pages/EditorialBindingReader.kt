@@ -4,7 +4,6 @@ import co.datapipelines.typesystem.DatapipelinesException
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.sql.Connection
-import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -70,13 +69,13 @@ class EditorialBindingReader(
     ): Set<Pair<UUID, Int>> {
         val sql = "SELECT rev.shape_id, rev.shape_version " + workingSource(query)
         return db.prepareStatement(sql).use { st ->
-            configureStatementTimeout(st, deadlineNanos)
             var index = 1
             st.setObject(index++, query.siteId)
             st.setString(index++, query.recordType)
             if (!query.many) st.setString(index++, requireNotNull(query.slug))
             st.setInt(index++, fetchLimit(query))
             st.setLong(index, (query.page - 1L) * (query.pageSize ?: 0))
+            configureStatementTimeout(deadlineNanos)
             st.executeQuery().use { rs ->
                 buildSet {
                     while (rs.next()) add(rs.getObject(1, UUID::class.java) to rs.getInt(2))
@@ -127,12 +126,12 @@ class EditorialBindingReader(
                 "WHERE site_id = ? AND record_type = ? ORDER BY published_slug ASC, record_id ASC LIMIT ?"
         return try {
             db.prepareStatement(sql).use { st ->
-                configureStatementTimeout(st, deadlineNanos)
                 st.fetchSize = minOf(sqlLimit, STREAM_FETCH_SIZE)
                 var i = 1
                 st.setObject(i++, siteId)
                 st.setString(i++, recordType)
                 st.setInt(i, sqlLimit)
+                configureStatementTimeout(deadlineNanos)
                 st.executeQuery().use { rs ->
                     drainSitemapRows(rs, pathPrefix, literalPaths, maxUrls, maxBytes, deadlineNanos)
                 }
@@ -187,7 +186,6 @@ class EditorialBindingReader(
         checkReadDeadline(ctx.deadlineNanos)
         return try {
             db.prepareStatement(sql).use { st ->
-                configureStatementTimeout(st, ctx.deadlineNanos)
                 val rawCap = 2L * ctx.query.maxSourceBytes.coerceAtMost(Int.MAX_VALUE / 2L)
                 val batch = maxOf(1L, FETCH_BYTES / maxOf(1L, rawCap)).toInt()
                 st.fetchSize = minOf(limit, STREAM_FETCH_SIZE, batch)
@@ -199,6 +197,7 @@ class EditorialBindingReader(
                 if (!ctx.query.many) st.setString(i++, requireNotNull(ctx.query.slug) { "Detail read requires slug" })
                 st.setInt(i++, limit)
                 st.setLong(i, offset)
+                configureStatementTimeout(ctx.deadlineNanos)
                 st.executeQuery().use { rs -> drainBindingRows(rs, ctx) }
             }
         } catch (failure: java.sql.SQLException) {
@@ -219,18 +218,23 @@ class EditorialBindingReader(
         while (rs.next()) {
             checkReadDeadline(ctx.deadlineNanos)
             count++
-            checkRowCardinality(query, count)
-            verifyWorkingRowShapePin(rs, ctx)
-            val remainingSource = query.maxSourceBytes - sourceBytes
-            if (rs.getBoolean("payload_over_cap")) {
-                return handleSourceBudgetExceeded(query, query.maxSourceBytes + 1L)
-            }
-            val streamed = readCompactJsonWithinBudget(rs.getBinaryStream("payload"), remainingSource)
-            if (streamed == null) {
-                return handleSourceBudgetExceeded(query, sourceBytes + remainingSource + 1L)
-            }
-            sourceBytes += streamed.compactBytes
-            val projected = decodeAndProjectCompact(streamed.compactJson, query, ctx.presentation)
+            val projected =
+                try {
+                    checkRowCardinality(query, count)
+                    verifyWorkingRowShapePin(rs, ctx)
+                    val remainingSource = query.maxSourceBytes - sourceBytes
+                    if (rs.getBoolean("payload_over_cap")) {
+                        return handleSourceBudgetExceeded(query, query.maxSourceBytes + 1L, projectedBytes)
+                    }
+                    val streamed = readCompactJsonWithinBudget(rs.getBinaryStream("payload"), remainingSource)
+                    if (streamed == null) {
+                        return handleSourceBudgetExceeded(query, sourceBytes + remainingSource + 1L, projectedBytes)
+                    }
+                    sourceBytes += streamed.compactBytes
+                    decodeAndProjectCompact(streamed.compactJson, query, ctx.presentation)
+                } catch (failure: DatapipelinesException) {
+                    throw withProjectedPrefix(failure, projectedBytes)
+                }
             projectedBytes += EditorialValidation.canonicalRowBytes(projected)
             if (projectedBytes > query.maxProjectedBytes) {
                 projectedLimitExceeded(query.maxProjectedBytes)
@@ -247,6 +251,15 @@ class EditorialBindingReader(
         val pageSize = query.pageSize
         val hasNext = query.many && pageSize != null && count > pageSize
         return RecordBindingResult(validated, hasNext, sourceBytes, projectedBytes)
+    }
+
+    private fun withProjectedPrefix(
+        failure: DatapipelinesException,
+        projectedBytes: Long,
+    ): DatapipelinesException {
+        if (failure.code != PagesErrorCodes.PAGE_BINDING_INVALID || projectedBytes == 0L) return failure
+        val details = failure.details + ("projected_bytes" to projectedBytes)
+        return DatapipelinesException(failure.code, "Invalid record binding", details, failure)
     }
 
     private fun verifyWorkingRowShapePin(
@@ -280,13 +293,14 @@ class EditorialBindingReader(
     private fun handleSourceBudgetExceeded(
         query: RecordBindingQuery,
         observedSourceBytes: Long,
+        projectedBytes: Long,
     ): RecordBindingResult {
         if (!query.required) {
             return RecordBindingResult(
                 rows = emptyList(),
                 hasNext = false,
                 sourceBytes = observedSourceBytes,
-                projectedBytes = 0L,
+                projectedBytes = projectedBytes,
                 optionalBindingFailed = true,
                 optionalFailureCode = PagesErrorCodes.PAGE_BINDING_INVALID,
             )
@@ -380,20 +394,14 @@ class EditorialBindingReader(
             else -> query.maxRows + 1
         }
 
-    private fun configureStatementTimeout(
-        st: PreparedStatement,
-        deadlineNanos: Long,
-    ) {
+    private fun configureStatementTimeout(deadlineNanos: Long) {
         if (deadlineNanos == Long.MAX_VALUE) return
         val leftNanos = deadlineNanos - nanoClock()
         if (leftNanos <= 0L) readUnavailable()
-        val leftMs = ((leftNanos + NANOS_ROUNDING_PAD) / NANOS_PER_MILLI).coerceAtLeast(1L)
-        val secs =
-            ((leftMs + MILLIS_ROUNDING_PAD) / MILLIS_PER_SECOND)
-                .coerceAtLeast(1L)
-                .coerceAtMost(Int.MAX_VALUE.toLong())
-                .toInt()
-        st.queryTimeout = secs
+        if (!db.autoCommit) {
+            EditorialSqlDeadlines.tighten(db, (leftNanos - 1L) / NANOS_PER_MILLI + 1L)
+            checkReadDeadline(deadlineNanos)
+        }
     }
 
     private fun checkReadDeadline(deadlineNanos: Long) {
@@ -418,9 +426,6 @@ class EditorialBindingReader(
         const val FETCH_BYTES = 65_536L
         const val STREAM_FETCH_SIZE = 32
         const val STREAM_BUFFER_SIZE = 4_096
-        const val NANOS_ROUNDING_PAD = 999_999L
         const val NANOS_PER_MILLI = 1_000_000L
-        const val MILLIS_ROUNDING_PAD = 999L
-        const val MILLIS_PER_SECOND = 1_000L
     }
 }

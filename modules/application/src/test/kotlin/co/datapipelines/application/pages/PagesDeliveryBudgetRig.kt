@@ -2,47 +2,53 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.TestRepoFiles
+import co.datapipelines.application.endpoints.ReadOnlyPipelineRule
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.datasources.Datasource
+import co.datapipelines.datasources.DatasourceGrantRepository
+import co.datapipelines.datasources.DatasourceProperties
+import co.datapipelines.datasources.DatasourceRepository
+import co.datapipelines.datasources.DefaultDatasourceRegistry
 import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.DataKey
 import co.datapipelines.datasources.crypto.KeyProvider
+import co.datapipelines.events.EventEmitter
+import co.datapipelines.executor.CancellationFlags
+import co.datapipelines.executor.CancellationRegistry
+import co.datapipelines.executor.ExecutionProgress
+import co.datapipelines.executor.ExecutionSlots
+import co.datapipelines.executor.ExecutorConfig
+import co.datapipelines.executor.ExecutorDispatcher
+import co.datapipelines.executor.PipelineExecutor
+import co.datapipelines.executor.ResultStore
+import co.datapipelines.executor.ResultUrlFactory
+import co.datapipelines.executor.UnrecordedPipelineRunner
+import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.pages.BodyOrigin
-import co.datapipelines.pages.CallerKind
-import co.datapipelines.pages.ColumnFact
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.ContentStoreAttachRequest
-import co.datapipelines.pages.DescribeOutcome
-import co.datapipelines.pages.DescribeRequest
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignLimits
 import co.datapipelines.pages.DesignOperation
 import co.datapipelines.pages.EditorialCapability
-import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesChannel
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
-import co.datapipelines.pages.PagesSourceDescriptors
-import co.datapipelines.pages.PagesType
 import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PreviewSnapshot
-import co.datapipelines.pages.ProjectedRows
-import co.datapipelines.pages.ReadOutcome
-import co.datapipelines.pages.ReadRequest
 import co.datapipelines.pages.RecordCommand
 import co.datapipelines.pages.RecordService
 import co.datapipelines.pages.RecordShapePin
 import co.datapipelines.pages.RuntimeAsset
 import co.datapipelines.pages.ScopedActor
-import co.datapipelines.pages.SourceReader
 import co.datapipelines.pages.StoreLogin
-import co.datapipelines.pages.TemporaryReason
 import co.datapipelines.pages.WorkspaceContinuity
 import co.datapipelines.pages.witness.BindingTuple
 import co.datapipelines.pages.witness.EnrollmentRecord
@@ -51,11 +57,21 @@ import co.datapipelines.pages.witness.SettlementPackage
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.pages.witness.WitnessTarget
+import co.datapipelines.pipeline.CreateLifecycle
+import co.datapipelines.pipeline.NewPipeline
 import co.datapipelines.pipeline.PipelineRepository
+import co.datapipelines.pipeline.PipelineResolver
+import co.datapipelines.pipeline.WriteSurface
+import co.datapipelines.templates.TemplateDraft
+import co.datapipelines.templates.TemplateDryRendererImpl
+import co.datapipelines.templates.TemplateRepository
+import co.datapipelines.templates.WorkspaceTemplateEngines
+import co.datapipelines.typesystem.Dialect
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import io.mockk.every
 import io.mockk.mockk
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -63,12 +79,12 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.util.HexFormat
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.reflect.jvm.kotlinFunction
 
 /**
- * Real PostgreSQL content-store + controllable pipeline [SourceReader] rig for `PagesDeliveryServicePostgresTest`
+ * Real PostgreSQL content-store and DQL pipeline rig for `PagesDeliveryServicePostgresTest`
  * proving `1353-r4.1` shared monotonic deadline cancellation, cumulative projected-byte budgeting (incl. lookahead
  * and optional bindings), and fragment target isolation across customer and preview delivery.
  */
@@ -97,9 +113,39 @@ internal class PagesDeliveryBudgetRig(
     val compilation: DesignCompilation
     val compatibility: DesignCompatibility
     val pipelineCalls = AtomicInteger(0)
-    val pipelineRowsByBinding = linkedMapOf<String, List<Map<String, PagesValue?>>>()
-    var pipelineDelayMs: Long = 0L
-    var pipelineRowSqlSleepSeconds: Double = 0.0
+    private val customerDb = "budget_" + UUID.randomUUID().toString().replace("-", "")
+    private val customerUrl = SharedPostgres.postgres.jdbcUrl.substringBeforeLast('/') + "/$customerDb"
+    private val customerUser = SharedPostgres.postgres.username
+    private val customerPassword = SharedPostgres.postgres.password
+
+    // Match the application's pooled metadata checkout across both halves of the partial-deadline controls.
+    private val deliveryPool =
+        com.zaxxer.hikari.HikariDataSource(
+            com.zaxxer.hikari.HikariConfig().apply {
+                dataSource = env.metadata
+                maximumPoolSize = 8
+                minimumIdle = 0
+            },
+        )
+    private val deliveryJdbc = JdbcTemplate(deliveryPool)
+    private val deliveryTransactions =
+        org.springframework.transaction.support.TransactionTemplate(
+            org.springframework.jdbc.datasource
+                .DataSourceTransactionManager(deliveryPool),
+        )
+    private val namedJdbc = NamedParameterJdbcTemplate(deliveryPool)
+    private val datasourceRepo = DatasourceRepository(namedJdbc)
+    private val grantRepo = DatasourceGrantRepository(namedJdbc)
+    private val registry = DefaultDatasourceRegistry(repository = datasourceRepo, encryptor = testEncryptor())
+    private val pipelineRepo = PipelineRepository(namedJdbc)
+    private val templateRepo = TemplateRepository(namedJdbc)
+    private val engines = WorkspaceTemplateEngines(templateRepo, cacheSize = 32, renderTimeoutMs = 2000L, maxOutputChars = 65536L)
+    private val config = ExecutorConfig(maxParallelNodes = 2, executionTimeoutSeconds = 30)
+    private val dispatcher = ExecutorDispatcher.forConfig(config, maxThreads = 2)
+    private val admission = admittingHandle()
+    private val reader: PagesSourceReader
+    private val actorId = UUID.randomUUID()
+    private val dsName = "budget_pg_" + actorId.toString().take(8)
     val clockOverride = AtomicLong(0L)
 
     init {
@@ -113,7 +159,7 @@ internal class PagesDeliveryBudgetRig(
         writeSecret(mountDir, "w1", writerLogin)
         val creds = ContentStoreCredentialAdapter(testEncryptor(), mountDir)
         val startup = EnrolledStartup(env.identity.installation, WitnessTarget(env.location, null), peer.registry)
-        continuity = startup.continuity(env.fleet, env.jdbc, pools.asMarkerProbe())
+        continuity = startup.continuity(env.fleet, deliveryJdbc, pools.asMarkerProbe())
         val stores =
             SiteContentStoreService(continuity, env.authority, env.transactions, env.jdbc, creds, pools, startup::verifiedRegistry)
         compatibility = DesignCompatibility(env.fleet, continuity, env.authority, contentStores = stores)
@@ -143,30 +189,27 @@ internal class PagesDeliveryBudgetRig(
             2L
         }
 
-        val pipeId = UUID.randomUUID()
-        val pipeRecord =
-            mockk<co.datapipelines.pipeline.PipelineRecord>(relaxed = true).also {
-                every { it.id } returns pipeId
-                every { it.name } returns "team/items"
-            }
-        val pipeVersion =
-            mockk<co.datapipelines.pipeline.PipelineVersionDetail>(relaxed = true).also {
-                every { it.status } returns co.datapipelines.pipeline.PipelineVersionStatus.RELEASED
-                every { it.version } returns 1
-                every { it.bodyHash } returns "e".repeat(64)
-            }
-        val pipelinesRepo =
-            mockk<PipelineRepository>(relaxed = true).also {
-                every { it.findByName(workspaceId, "team/items") } returns pipeRecord
-                every { it.findVersionDetail(workspaceId, pipeId, 1) } returns pipeVersion
-            }
-        compilation = DesignCompilation(Pages.compiler(), pipelinesRepo, stubPipelineSourceReader(), DesignLimits(), presentation)
+        seedPipeline()
+        reader =
+            BudgetPipelineEngine.reader(
+                pipelineRepo,
+                templateRepo,
+                datasourceRepo,
+                engines,
+                registry,
+                dispatcher,
+                config,
+                admission,
+                pipelineCalls,
+            )
+        val coordinator = PagesReadCoordinator(reader, admission)
+        compilation = DesignCompilation(Pages.compiler(), pipelineRepo, reader, DesignLimits(), presentation, coordinator)
         editorialService =
             EditorialRecordService(
                 continuity = continuity,
                 authority = env.authority,
-                transaction = env.transactions,
-                jdbc = env.jdbc,
+                transaction = deliveryTransactions,
+                jdbc = deliveryJdbc,
                 contentStores = stores,
                 sessionAuthority = stubSessionAuthority(),
                 presentation = presentation,
@@ -176,6 +219,21 @@ internal class PagesDeliveryBudgetRig(
         val (sid, sdig) = seedItemShape()
         shapeId = sid
         shapeDigest = sdig
+        val facts = datasourceRepo.findVisibleGraphFacts(setOf(dsName), workspaceId).single()
+        env.jdbc.update(
+            """
+            INSERT INTO site_exposure_grants(
+                workspace_id, site_id, grant_id, sources_json, binding_id,
+                shape_id, shape_version, fields_json, pipeline_pin_json,
+                predicate_json, audience, enabled, revision
+            ) VALUES (?, ?, ?, ?::jsonb, NULL, ?, 1, '["title"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1)
+            """.trimIndent(),
+            workspaceId,
+            siteId,
+            UUID.randomUUID(),
+            """{"$dsName":"${facts.incarnationId}"}""",
+            shapeId,
+        )
     }
 
     fun nowNanos(): Long = clockOverride.get().takeIf { it > 0L } ?: System.nanoTime()
@@ -184,23 +242,25 @@ internal class PagesDeliveryBudgetRig(
         maxProjectedBytes: Long,
         deadlineMs: Long = 3_000L,
         maxResponseBytes: Long = 1_048_576L,
+        maxSourceBytes: Long = 1_048_576L,
+        maxRows: Int = 100,
     ): PagesDeliveryService {
         val limits =
             PagesReadLimits(
-                maxSourceBytes = 1_048_576L,
+                maxSourceBytes = maxSourceBytes,
                 maxProjectedBytes = maxProjectedBytes,
-                maxRows = 100,
+                maxRows = maxRows,
                 parallelBindings = 1,
                 deadlineMs = deadlineMs,
             )
         val coordinator =
             PagesReadCoordinator(
-                reader = stubPipelineSourceReader(),
-                admission = admittingHandle(),
+                reader = reader,
+                admission = admission,
                 nanoClock = ::nowNanos,
             )
         return PagesDeliveryService(
-            jdbc = env.jdbc,
+            jdbc = deliveryJdbc,
             compilation = compilation,
             compatibility = compatibility,
             coordinator = coordinator,
@@ -323,6 +383,18 @@ internal class PagesDeliveryBudgetRig(
 
     fun canonicalRowBytes(title: String): Long = EditorialValidation.canonicalRowBytes(mapOf("title" to PagesValue.Text(title)))
 
+    fun holdMetadataLock(table: String): Connection =
+        requireNotNull(env.owner.dataSource).connection.apply {
+            autoCommit = false
+            createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+        }
+
+    fun holdMarkerLock(): Connection =
+        DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, customerUser, customerPassword).apply {
+            autoCommit = false
+            createStatement().use { it.execute("""LOCK TABLE "$contentSchema".content_store_state IN ACCESS EXCLUSIVE MODE""") }
+        }
+
     fun holdContentTableLock(): Connection {
         val conn =
             DriverManager.getConnection(
@@ -336,6 +408,11 @@ internal class PagesDeliveryBudgetRig(
     }
 
     override fun close() {
+        dispatcher.close()
+        engines.close()
+        registry.shutdown()
+        deliveryPool.close()
+        SharedPostgres.ownerJdbc.execute("""DROP DATABASE IF EXISTS "$customerDb" WITH (FORCE)""")
         runCatching { pools.close() }
         runCatching { env.drop() }
         val admin = SharedPostgres.ownerJdbc
@@ -346,85 +423,60 @@ internal class PagesDeliveryBudgetRig(
         }
     }
 
-    private fun stubPipelineSourceReader(): SourceReader =
-        object : SourceReader {
-            override fun describe(request: DescribeRequest): DescribeOutcome =
-                DescribeOutcome.Described(
-                    callerKind = CallerKind.SQL,
-                    parameters = emptyList(),
-                    evidence = emptySet(),
-                    columns = listOf(ColumnFact("title_col", PagesType.STRING, nullable = false)),
-                )
-
-            override fun read(request: ReadRequest): ReadOutcome {
-                pipelineCalls.incrementAndGet()
-                val ctx = PagesActiveReadContext.currentContext()
-                val bid = PagesActiveReadContext.currentBindingId() ?: "pipe"
-                if (pipelineRowSqlSleepSeconds > 0.0) {
-                    val timeoutOutcome = runSleepQuery(request.deadlineNanos, ctx)
-                    if (timeoutOutcome != null) return timeoutOutcome
-                }
-                if (pipelineDelayMs > 0L) Thread.sleep(pipelineDelayMs)
-                if (request.cancellation.cancelled() || nowNanos() >= request.deadlineNanos) {
-                    ctx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
-                    return ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "Deadline expired")
-                }
-                val iter = pipelineRowsByBinding[bid].orEmpty().iterator()
-                return ReadOutcome.Rows(
-                    schema = listOf(ColumnFact("title_col", PagesType.STRING, nullable = false)),
-                    rows =
-                        object : ProjectedRows {
-                            override fun next(): Map<String, PagesValue?>? {
-                                if (!iter.hasNext()) return null
-                                val row = iter.next()
-                                val bytes = PagesSourceDescriptors.canonicalProjectedRowBytes(row)
-                                if (ctx != null && !ctx.chargeProjectedBytes(bytes, bid)) {
-                                    throw PagesStreamFailureException(
-                                        ReadOutcome.ProjectedBytesExceeded("Projected bytes exceeded"),
-                                        PagesWholeReadFailure.ProjectedBytesExceeded(bid),
-                                    )
-                                }
-                                return row
-                            }
-
-                            override fun close() = Unit
-                        },
-                )
-            }
-        }
-
-    private fun runSleepQuery(
-        deadlineNanos: Long,
-        ctx: PagesReadContext?,
-    ): ReadOutcome? {
-        val remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nowNanos()).coerceAtLeast(1L)
-        return try {
-            executeSleepStatement(remMs)
-            null
-        } catch (ex: java.sql.SQLException) {
-            if (EditorialSqlDeadlines.isPgTimeout(ex)) {
-                ctx?.recordWholeFailureAndCancel(PagesWholeReadFailure.DeadlineExpired)
-                ReadOutcome.Temporary(TemporaryReason.BINDING_LOCAL, "SQL timeout")
-            } else {
-                throw ex
+    fun replacePipelineTitle(title: String) {
+        DriverManager.getConnection(customerUrl, customerUser, customerPassword).use { db ->
+            db.prepareStatement("UPDATE budget_items SET title_col = ? WHERE item_id = 1").use { st ->
+                st.setString(1, title)
+                check(st.executeUpdate() == 1)
             }
         }
     }
 
-    private fun executeSleepStatement(remMs: Long) {
-        env.metadata.connection.use { conn ->
-            conn.autoCommit = false
-            try {
-                conn.createStatement().use { st ->
-                    st.execute("SELECT set_config('statement_timeout', '${remMs}ms', true)")
-                    st.execute("SELECT pg_sleep($pipelineRowSqlSleepSeconds)")
-                }
-                conn.rollback()
-            } finally {
-                runCatching { conn.rollback() }
-                runCatching { conn.autoCommit = true }
+    fun holdPipelineLock(): Connection =
+        DriverManager.getConnection(customerUrl, customerUser, customerPassword).apply {
+            autoCommit = false
+            createStatement().use { it.execute("LOCK TABLE budget_items IN ACCESS EXCLUSIVE MODE") }
+        }
+
+    private fun seedPipeline() {
+        SharedPostgres.ownerJdbc.execute("""CREATE DATABASE "$customerDb"""")
+        DriverManager.getConnection(customerUrl, customerUser, customerPassword).use { db ->
+            db.createStatement().use { statement ->
+                statement.execute("CREATE TABLE budget_items(item_id INT PRIMARY KEY, title_col TEXT NOT NULL)")
+                statement.execute("INSERT INTO budget_items VALUES (1, 'PipelineItemValue12')")
             }
         }
+        env.jdbc.update(
+            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                "VALUES (?, ?, 'Budget Reader', 'test', ?, true, true)",
+            actorId,
+            "budget-${actorId.toString().take(8)}@example.invalid",
+            actorId.toString(),
+        )
+
+        registry.save(
+            Datasource(
+                name = dsName,
+                displayName = "Budget Reader PG",
+                dialect = Dialect.POSTGRES,
+                jdbcUrl = customerUrl,
+                username = customerUser,
+                secret = customerPassword,
+                isReadonly = true,
+                ownerWorkspaceId = workspaceId,
+                properties = DatasourceProperties(hikari = mapOf("maximumPoolSize" to 2, "connectionTimeout" to 1000)),
+            ),
+            actorId,
+        )
+        grantRepo.grant(dsName, workspaceId, actorId)
+        val dsFacts = datasourceRepo.findVisibleGraphFacts(setOf(dsName), workspaceId).single()
+        env.owner.update(
+            "INSERT INTO public.pages_source_certifications (incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
+            dsFacts.incarnationId,
+            dsFacts.generation,
+            "budget-reader-cert",
+        )
+        BudgetPipelineEngine.releasePipeline(workspaceId, actorId, dsName, templateRepo, pipelineRepo)
     }
 
     private fun admittingHandle(): PagesExecutionAdmission =
@@ -652,4 +704,145 @@ internal class PagesDeliveryBudgetRig(
             superAdmin = false,
             mfaEpoch = 1,
         )
+}
+
+private object BudgetPipelineEngine {
+    fun releasePipeline(
+        workspaceId: UUID,
+        actorId: UUID,
+        dsName: String,
+        templateRepo: TemplateRepository,
+        pipelineRepo: PipelineRepository,
+    ) {
+        val tplId = "team/items-query"
+        templateRepo.create(
+            workspaceId = workspaceId,
+            draft =
+                TemplateDraft(
+                    id = tplId,
+                    displayName = "Items",
+                    description = "Items query",
+                    dialect = Dialect.POSTGRES,
+                    body = "SELECT item_id, title_col FROM budget_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows",
+                ),
+            createdBy = actorId,
+            lifecycle = CreateLifecycle.RELEASED,
+            via = WriteSurface.SESSION,
+        )
+        val pipeName = "team/items"
+        val pipeBodyJson =
+            """
+            {
+              "schema_version": 1,
+              "name": "$pipeName",
+              "display_name": "Items Paged",
+              "description": "Items paged query",
+              "settings": {},
+              "parameters": {
+                "start_row": {"type": "INTEGER", "required": true},
+                "fetch_rows": {"type": "INTEGER", "required": true}
+              },
+              "nodes": [
+                {
+                  "id": "q",
+                  "type": "DQL",
+                  "description": "Read items",
+                  "source": "$dsName",
+                  "template": {"id": "$tplId", "version": 1},
+                  "depends_on": [],
+                  "output": {"target": "caller"}
+                }
+              ]
+            }
+            """.trimIndent()
+        pipelineRepo.create(
+            workspaceId = workspaceId,
+            pipeline = NewPipeline(UUID.randomUUID(), pipeName, "Items Paged", "Items paged", actorId),
+            bodyJson = pipeBodyJson,
+            createdBy = actorId,
+            lifecycle = CreateLifecycle.RELEASED,
+            via = WriteSurface.SESSION,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    fun reader(
+        pipelineRepo: PipelineRepository,
+        templateRepo: TemplateRepository,
+        datasourceRepo: DatasourceRepository,
+        engines: WorkspaceTemplateEngines,
+        registry: DefaultDatasourceRegistry,
+        dispatcher: ExecutorDispatcher,
+        config: ExecutorConfig,
+        admission: PagesExecutionAdmission,
+        pipelineCalls: AtomicInteger,
+    ): PagesSourceReader {
+        val dryRenderer = TemplateDryRendererImpl(engines)
+        val resolver = PipelineResolver { _, _, _ -> null }
+        val graphAdmission =
+            PagesGraphAdmission(
+                pipelines = pipelineRepo,
+                templates = templateRepo,
+                datasources = datasourceRepo,
+                dryRenderer = dryRenderer,
+                readOnlyRule = ReadOnlyPipelineRule(resolver, maxCompositionDepth = 5),
+                maxCompositionDepth = 5,
+            )
+        val stagingCls = Class.forName("co.datapipelines.staging.Staging")
+        val noopStaging =
+            java.lang.reflect.Proxy.newProxyInstance(stagingCls.classLoader, arrayOf(stagingCls)) { _, m, _ ->
+                when (m.name) {
+                    "close" -> Unit
+                    "toString" -> "NoopStaging"
+                    else -> null
+                }
+            }
+        val stagingFactoryCls = Class.forName("co.datapipelines.staging.StagingFactory")
+        val stagingFactory =
+            java.lang.reflect.Proxy.newProxyInstance(stagingFactoryCls.classLoader, arrayOf(stagingFactoryCls)) { _, m, _ ->
+                if (m.name == "create") noopStaging else null
+            }
+        val slots = ExecutionSlots(maxPerUser = 4, maxPerInstance = 4)
+        val resultStore = mockk<ResultStore>(relaxed = true)
+        val writeback = mockk<WritebackRunner>(relaxed = true)
+        val cancelReg = mockk<CancellationRegistry>(relaxed = true)
+        val cancelFlags = mockk<CancellationFlags>(relaxed = true)
+        val urls = ResultUrlFactory { "/r/$it" }
+        val factoryFn =
+            Class
+                .forName("co.datapipelines.executor.PipelineExecutorKt")
+                .methods
+                .first { it.name == "pipelineExecutor" && !it.name.contains("default") }
+                .kotlinFunction!!
+        lateinit var subRunner: UnrecordedPipelineRunner
+
+        fun execFor(ws: UUID): PipelineExecutor =
+            factoryFn.callBy(
+                mapOf(
+                    factoryFn.parameters.first { it.name == "templateEngine" } to engines.engineFor(ws),
+                    factoryFn.parameters.first { it.name == "datasourceRegistry" } to registry,
+                    factoryFn.parameters.first { it.name == "stagingFactory" } to stagingFactory,
+                    factoryFn.parameters.first { it.name == "writebackRunner" } to writeback,
+                    factoryFn.parameters.first { it.name == "resultStore" } to resultStore,
+                    factoryFn.parameters.first { it.name == "eventEmitter" } to EventEmitter.NONE,
+                    factoryFn.parameters.first { it.name == "cancellationRegistry" } to cancelReg,
+                    factoryFn.parameters.first { it.name == "cancellationFlags" } to cancelFlags,
+                    factoryFn.parameters.first { it.name == "executionSlots" } to slots,
+                    factoryFn.parameters.first { it.name == "dispatcher" } to dispatcher,
+                    factoryFn.parameters.first { it.name == "config" } to config,
+                    factoryFn.parameters.first { it.name == "resultUrls" } to urls,
+                    factoryFn.parameters.first { it.name == "progress" } to ExecutionProgress.NONE,
+                    factoryFn.parameters.first { it.name == "unrecordedSubPipelineRunner" } to subRunner,
+                ),
+            ) as PipelineExecutor
+        subRunner = UnrecordedPipelineRunner(pipelineRepo, maxCompositionDepth = 5, executorFactory = ::execFor)
+        return PagesSourceReader(
+            graphAdmission = graphAdmission,
+            executorFactory = ::execFor,
+            subPipelineRunner = subRunner,
+            admission = admission,
+            datasourceRegistry = registry,
+            onExecutionStarted = { pipelineCalls.incrementAndGet() },
+        )
+    }
 }

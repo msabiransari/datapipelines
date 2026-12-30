@@ -128,6 +128,24 @@ internal object PagesDeliveryServiceSupport {
         return if (encoded.isEmpty()) path else "$path?$encoded"
     }
 
+    internal fun renderSitemapXml(
+        urls: List<String>,
+        maxBytes: Long,
+    ): ByteArray? {
+        val header = """<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"""
+        val footer = "</urlset>"
+        val sb = StringBuilder(header)
+        for (url in urls) {
+            val escaped = escapeXml(url)
+            val entry = "<url><loc>$escaped</loc></url>"
+            if ((sb.length + entry.length + footer.length).toLong() > maxBytes) return null
+            sb.append(entry)
+        }
+        sb.append(footer)
+        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+        return if (bytes.size.toLong() <= maxBytes) bytes else null
+    }
+
     internal fun escapeXml(raw: String): String =
         raw
             .replace("&", "&amp;")
@@ -203,8 +221,10 @@ internal object PagesDeliveryServiceSupport {
         siteId: UUID,
         pageId: UUID,
         version: Int,
+        metadata: PagesMetadataRead,
     ): Boolean =
-        jdbc.execute(
+        metadata.execute(
+            jdbc,
             ConnectionCallback { db ->
                 db
                     .prepareStatement(
@@ -307,9 +327,11 @@ internal object PagesDeliveryServiceSupport {
         jdbc: JdbcOperations,
         workspaceId: UUID,
         siteId: UUID,
+        metadata: PagesMetadataRead = PagesMetadataRead(Long.MAX_VALUE, System::nanoTime),
     ): Map<String, UUID> =
-        jdbc
+        metadata
             .execute(
+                jdbc,
                 ConnectionCallback { db ->
                     val sql =
                         """
@@ -425,7 +447,7 @@ internal object PagesDeliveryServiceSupport {
             return projectedBudgetExceeded()
         }
         val shapeId =
-            resolveShapeId(jdbc, workspaceId, binding.shapePin.name)
+            resolveShapeId(jdbc, workspaceId, binding.shapePin.name, PagesMetadataRead(deadlineNanos, nanoClock))
                 ?: return PagesDeliveryOutcome.Refused(HTTP_NOT_FOUND, PagesErrorCodes.PAGE_NOT_FOUND)
         val query = buildRecordBindingQuery(shapeId, siteId, binding, validQuery, readLimits, remainingBudget)
         return executeRecordBindingRead(
@@ -533,6 +555,13 @@ internal object PagesDeliveryServiceSupport {
             out[binding.id] = BindingValues.Rows(emptyList(), false)
             return null
         }
+        val consumed =
+            if (ex.code == PagesErrorCodes.PAGE_BINDING_INVALID) {
+                (ex.details["projected_bytes"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            } else {
+                0L
+            }
+        if (remainingProjectedBytes.addAndGet(-consumed) < 0L) return projectedBudgetExceeded()
         val canDegradeOptional =
             !binding.required &&
                 ex.code == PagesErrorCodes.PAGE_BINDING_INVALID &&
@@ -556,8 +585,10 @@ internal object PagesDeliveryServiceSupport {
         jdbc: JdbcOperations,
         workspaceId: UUID,
         shapeName: String,
+        metadata: PagesMetadataRead,
     ): UUID? =
-        jdbc.execute(
+        metadata.execute(
+            jdbc,
             ConnectionCallback { db ->
                 db.prepareStatement("SELECT id FROM shapes WHERE workspace_id = ? AND name = ?").use { st ->
                     st.setObject(1, workspaceId)

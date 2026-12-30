@@ -536,7 +536,10 @@ internal class EditorialReadCoordinator(
         db.isReadOnly = true
         db.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
         try {
-            EditorialSqlDeadlines.applyStatementTimeout(db, remainingMs(deadlineNanos))
+            if (deadlineNanos != Long.MAX_VALUE) {
+                EditorialSqlDeadlines.tighten(db, remainingMs(deadlineNanos))
+                checkNotExpired(deadlineNanos)
+            }
             val marker = ContentStoreJournal(db, binding.schemaName).observeMarker(scope, expected.store)
             val value = work(db)
             db.rollback()
@@ -598,7 +601,7 @@ internal class EditorialReadCoordinator(
     private fun remainingMs(deadlineNanos: Long): Long {
         val leftNanos = deadlineNanos - nanoClock()
         if (leftNanos <= 0L) unavailable()
-        return ((leftNanos + NANOS_ROUNDING_PAD) / NANOS_PER_MILLI).coerceAtLeast(1L)
+        return (leftNanos - 1L) / NANOS_PER_MILLI + 1L
     }
 
     private fun checkNotExpired(deadlineNanos: Long) {

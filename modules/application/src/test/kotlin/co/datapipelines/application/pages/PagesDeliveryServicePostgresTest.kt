@@ -164,6 +164,15 @@ class PagesDeliveryServicePostgresTest {
     }
 
     @Test
+    fun `customer and preview cancel blocked route metadata before the lock is released`() {
+        val service = deliveryService(deadlineMs = 600L)
+        val snapshot = sampleSnapshot(literalPageId, 1, literalDigest)
+        val customer = { service.renderCustomer(workspaceId, siteId, customerOrigin, "/about", emptyMap()) }
+        val preview = { service.renderPreview(snapshot, emptyMap()) }
+        PagesDeliveryBudgetAssertions.verifyRouteLockExpiry(source, customer, preview)
+    }
+
+    @Test
     fun `renderCustomer enforces response overflow, deadline expiry, and coordinator busy refusals`() {
         val overflow = deliveryService(maxResponseBytes = 8L).renderCustomer(workspaceId, siteId, customerOrigin, "/about", emptyMap())
         (overflow as PagesDeliveryOutcome.Refused).status shouldBe 413
@@ -374,6 +383,7 @@ class PagesDeliveryServicePostgresTest {
         nanoClock: () -> Long = System::nanoTime,
         renderer: PageRenderer = Pages.renderer(),
         useContinuity: Boolean = false,
+        deadlineMs: Long = 3_000L,
     ): PagesDeliveryService =
         PagesDeliveryService(
             jdbc = jdbc,
@@ -387,7 +397,7 @@ class PagesDeliveryServicePostgresTest {
             maxResponseBytes = maxResponseBytes,
             readLimits =
                 PagesReadLimits(
-                    deadlineMs = 3_000L,
+                    deadlineMs = deadlineMs,
                     maxProjectedBytes = 1_048_576L,
                     maxSourceBytes = 1_048_576L,
                     parallelBindings = 2,
@@ -723,6 +733,11 @@ class PagesDeliveryServicePostgresTest {
     @Test
     fun `mixed pipeline and record bindings share cumulative projected-byte budget in both orders`() {
         PagesDeliveryBudgetAssertions.verifyMixedPipelineAndRecordBudget(root)
+    }
+
+    @Test
+    fun `optional record prefix is charged before a pipeline sibling on source and cardinality failures`() {
+        PagesDeliveryBudgetAssertions.verifyOptionalPrefix(root)
     }
 
     @Test

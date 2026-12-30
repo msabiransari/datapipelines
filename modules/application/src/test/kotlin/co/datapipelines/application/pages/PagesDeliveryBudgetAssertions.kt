@@ -2,7 +2,6 @@ package co.datapipelines.application.pages
 
 import co.datapipelines.pages.LimitSetting
 import co.datapipelines.pages.PagesErrorCodes
-import co.datapipelines.pages.PagesValue
 import co.datapipelines.pages.PreviewSnapshot
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -36,8 +35,6 @@ internal object PagesDeliveryBudgetAssertions {
             val recBytes = rig.canonicalRowBytes("RecordGammaValue123")
             val pipeTitle = "PipelineItemValue12"
             val exactTotal = recBytes + rig.canonicalRowBytes(pipeTitle)
-            rig.pipelineRowsByBinding["a_pipe"] = listOf(mapOf("title" to PagesValue.Text(pipeTitle)))
-            rig.pipelineRowsByBinding["b_pipe"] = listOf(mapOf("title" to PagesValue.Text(pipeTitle)))
 
             val (pfId, pfDig) = rig.seedPage("PipeFirst", "/pipe-first", mixedPipeFirstPageJson())
             assertMixedExactAndOver(rig, pfId, pfDig, "/pipe-first", exactTotal)
@@ -50,13 +47,14 @@ internal object PagesDeliveryBudgetAssertions {
     fun verifyDeadlineCancellationAndRecovery(root: Path) {
         PagesDeliveryBudgetRig(root.resolve("r41-deadline")).use { rig ->
             rig.seedPublishedRecord("slowrec", "s-1", "SlowRecordTitle")
-            rig.pipelineRowsByBinding["a_pipe"] = listOf(mapOf("title" to PagesValue.Text("PipeOkTitle")))
-            rig.pipelineRowsByBinding["b_pipe"] = listOf(mapOf("title" to PagesValue.Text("PipeSecondTitle")))
-            val shortSvc = rig.deliveryService(maxProjectedBytes = 10_000L, deadlineMs = 200L)
+            val shortSvc = rig.deliveryService(maxProjectedBytes = 10_000L, deadlineMs = 600L)
             val recoverySvc = rig.deliveryService(maxProjectedBytes = 10_000L, deadlineMs = 3_000L)
 
+            rig.replacePipelineTitle("PipeOkTitle")
             assertSlowPipelineDeadlineCancelsRecord(rig, shortSvc, recoverySvc)
+            rig.replacePipelineTitle("PipeSecondTitle")
             assertLockedRecordDeadlineCancelsPipeline(rig, shortSvc, recoverySvc)
+            assertMetadataAndPartialDeadline(rig, shortSvc, recoverySvc)
         }
     }
 
@@ -223,6 +221,207 @@ internal object PagesDeliveryBudgetAssertions {
         overPrev.setting shouldBe LimitSetting.MAX_PROJECTED_BYTES.key
     }
 
+    fun verifyRouteLockExpiry(
+        source: javax.sql.DataSource,
+        customer: () -> PagesDeliveryOutcome,
+        preview: () -> PagesDeliveryOutcome,
+    ) {
+        val failures = mutableListOf<Int>()
+        for ((table, request) in listOf("site_routes" to customer, "workspaces" to preview)) {
+            source.connection.use { locker ->
+                locker.autoCommit = false
+                locker.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
+                val task =
+                    java.util.concurrent.CompletableFuture
+                        .supplyAsync(request)
+                try {
+                    val outcome = task.get(850, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    failures += (outcome as PagesDeliveryOutcome.Refused).status
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    failures += 0
+                } finally {
+                    locker.rollback()
+                    task.join()
+                }
+            }
+            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+        }
+        failures shouldBe listOf(503, 503)
+    }
+
+    fun verifyOptionalPrefix(root: Path) {
+        PagesDeliveryBudgetRig(root.resolve("optional-prefix")).use { rig ->
+            val first = "FirstVisible"
+            rig.seedPublishedRecord("slowrec", "a", first)
+            rig.seedPublishedRecord("slowrec", "b", "X".repeat(512))
+            val (id, digest) = rig.seedPage("LockedRec", "/locked-rec", lockedRecPageJson())
+            val snapshot = rig.previewSnapshot(id, digest)
+            val total = rig.canonicalRowBytes(first) + rig.canonicalRowBytes("PipelineItemValue12")
+            for (sourceCap in listOf(120L, 1_048_576L)) {
+                val rowCap = if (sourceCap == 120L) 100 else 1
+                val exact = rig.deliveryService(total, maxSourceBytes = sourceCap, maxRows = rowCap)
+                val over = rig.deliveryService(total - 1L, maxSourceBytes = sourceCap, maxRows = rowCap)
+                assertOptionalPrefix(rig, snapshot, first, exact, over)
+            }
+        }
+    }
+
+    private fun assertOptionalPrefix(
+        rig: PagesDeliveryBudgetRig,
+        snapshot: PreviewSnapshot,
+        first: String,
+        exact: PagesDeliveryService,
+        over: PagesDeliveryService,
+    ) {
+        for (preview in listOf(false, true)) {
+            fun read(service: PagesDeliveryService): PagesDeliveryOutcome =
+                if (preview) {
+                    service.renderPreview(snapshot, emptyMap())
+                } else {
+                    service.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/locked-rec", emptyMap())
+                }
+            val calls = rig.pipelineCalls.get()
+            val fit = read(exact) as PagesDeliveryOutcome.Html
+            rig.pipelineCalls.get() - calls shouldBe 1
+            val html = fit.body.toString(Charsets.UTF_8)
+            html shouldContain "PipelineItemValue12"
+            check(first !in html)
+            val overflow = read(over) as PagesDeliveryOutcome.Refused
+            overflow.status shouldBe 413
+            overflow.setting shouldBe LimitSetting.MAX_PROJECTED_BYTES.key
+        }
+    }
+
+    private fun assertMetadataAndPartialDeadline(
+        rig: PagesDeliveryBudgetRig,
+        shortSvc: PagesDeliveryService,
+        recoverySvc: PagesDeliveryService,
+    ) {
+        val pipeDesign = slowPipePageJson().replace("SlowPipe", "PartialPipe").replace("/slow-pipe", "/partial-pipe")
+        val (slowPageId, slowPageHash) = rig.seedPage("PartialPipe", "/partial-pipe", pipeDesign)
+        val recordDesign = lockedRecPageJson().replace("LockedRec", "Partial").replace("/locked-rec", "/partial")
+        val (id, digest) = rig.seedPage("Partial", "/partial", recordDesign)
+        val preview = rig.previewSnapshot(id, digest)
+        val customer = { shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/partial", emptyMap()) }
+        val requests = listOf(customer, { shortSvc.renderPreview(preview, emptyMap()) })
+        for (request in requests) {
+            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+            for (table in listOf("shapes", "site_exposure_grants")) {
+                rig.holdMetadataLock(table).use { lock ->
+                    blockedRead(lock, request)
+                    lock.rollback()
+                }
+            }
+            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+            rig.holdMarkerLock().use { marker ->
+                rig.holdContentTableLock().use { rows ->
+                    blockedRead(rows, request, marker)
+                    rows.rollback()
+                }
+            }
+            rig.holdContentTableLock().use { first ->
+                rig.holdPipelineLock().use { second ->
+                    blockedRead(second, request, first)
+                    second.rollback()
+                }
+            }
+            rig.holdPipelineLock().use { first ->
+                rig.holdContentTableLock().use { second ->
+                    val pipelineFirst = rig.previewSnapshot(slowPageId, slowPageHash)
+                    blockedRead(second, {
+                        if (request === customer) {
+                            shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/partial-pipe", emptyMap())
+                        } else {
+                            shortSvc.renderPreview(pipelineFirst, emptyMap())
+                        }
+                    }, first)
+                    second.rollback()
+                }
+            }
+        }
+        (recoverySvc.renderPreview(preview, emptyMap()) as PagesDeliveryOutcome.Html).status shouldBe 200
+    }
+
+    private fun blockedRead(
+        lock: java.sql.Connection,
+        request: () -> PagesDeliveryOutcome,
+        first: java.sql.Connection? = null,
+    ): PagesDeliveryOutcome.Refused {
+        val start = System.nanoTime()
+        val task =
+            java.util.concurrent.CompletableFuture
+                .supplyAsync(request)
+        if (first != null) {
+            val firstPid = awaitBlockedBackend(first, task, start)
+            val entered =
+                java.util.concurrent.TimeUnit.NANOSECONDS
+                    .toMillis(System.nanoTime() - start)
+            println("First lock entered at ${entered}ms")
+            println("Partial budget phase entered by backend=$firstPid")
+            val delay =
+                350L -
+                    java.util.concurrent.TimeUnit.NANOSECONDS
+                        .toMillis(System.nanoTime() - start)
+            if (delay > 0) Thread.sleep(delay)
+            first.rollback()
+            println("First lock released at ${java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)}ms")
+        }
+        val pid = awaitBlockedBackend(lock, task, start)
+        val result = task.get(850L, java.util.concurrent.TimeUnit.MILLISECONDS) as PagesDeliveryOutcome.Refused
+        result.status shouldBe 503
+        result.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        lock.createStatement().use { st ->
+            var active: Int
+            do {
+                st.execute("SELECT pg_stat_clear_snapshot()")
+                active =
+                    st
+                        .executeQuery(
+                            "SELECT count(*) FROM pg_stat_activity WHERE pid = $pid AND (state = 'active' OR xact_start IS NOT NULL)",
+                        ).use { rs ->
+                            check(rs.next())
+                            rs.getInt(1)
+                        }
+                if (active > 0) Thread.sleep(5)
+            } while (active > 0 && System.nanoTime() - start < 850_000_000L)
+            active shouldBe 0
+        }
+        check(System.nanoTime() - start < 850_000_000L) { "Read exceeded original deadline window" }
+        val elapsedMs =
+            java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(System.nanoTime() - start)
+        println("SQL lock witness backend=$pid status=${result.status} elapsedMs=$elapsedMs activeOrInTransaction=0")
+        return result
+    }
+
+    private fun awaitBlockedBackend(
+        lock: java.sql.Connection,
+        task: java.util.concurrent.CompletableFuture<PagesDeliveryOutcome>,
+        start: Long,
+    ): Int {
+        val stop = start + 800_000_000L
+        lock.createStatement().use { st ->
+            while (System.nanoTime() < stop && !task.isDone) {
+                st.execute("SELECT pg_stat_clear_snapshot()")
+                val pid = blockedPid(st)
+                if (pid != null) return pid
+                Thread.sleep(5)
+            }
+        }
+        val outcome = task.getNow(null)
+        val spentMs =
+            java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(System.nanoTime() - start)
+        val code = (outcome as? PagesDeliveryOutcome.Refused)?.code
+        error("Expected lock wait after ${spentMs}ms, got ${outcome?.javaClass?.simpleName} code=$code")
+    }
+
+    private fun blockedPid(statement: java.sql.Statement): Int? =
+        statement
+            .executeQuery(
+                "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'",
+            ).use { rs -> if (rs.next()) rs.getInt(1) else null }
+
     private fun assertSlowPipelineDeadlineCancelsRecord(
         rig: PagesDeliveryBudgetRig,
         shortSvc: PagesDeliveryService,
@@ -230,23 +429,24 @@ internal object PagesDeliveryBudgetAssertions {
     ) {
         val (pfId, pfDig) = rig.seedPage("SlowPipe", "/slow-pipe", slowPipePageJson())
         val pfSnap = rig.previewSnapshot(pfId, pfDig)
-        rig.pipelineRowSqlSleepSeconds = 2.0
+        (recoverySvc.renderPreview(pfSnap, emptyMap()) as PagesDeliveryOutcome.Html).status shouldBe 200
         val readsBefore =
             rig.recordService.counters.publishedReads
                 .get()
-        try {
+        rig.holdPipelineLock().use { lockConn ->
             val c503 =
-                shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/slow-pipe", emptyMap())
-                    as PagesDeliveryOutcome.Refused
+                blockedRead(
+                    lockConn,
+                    { shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/slow-pipe", emptyMap()) },
+                )
             c503.status shouldBe 503
             c503.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-            val p503 = shortSvc.renderPreview(pfSnap, emptyMap()) as PagesDeliveryOutcome.Refused
+            val p503 = blockedRead(lockConn, { shortSvc.renderPreview(pfSnap, emptyMap()) })
             p503.status shouldBe 503
             p503.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
             rig.recordService.counters.publishedReads
                 .get() shouldBe readsBefore
-        } finally {
-            rig.pipelineRowSqlSleepSeconds = 0.0
+            lockConn.rollback()
         }
         val ok =
             recoverySvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/slow-pipe", emptyMap())
@@ -264,11 +464,13 @@ internal object PagesDeliveryBudgetAssertions {
         val pipesBefore = rig.pipelineCalls.get()
         rig.holdContentTableLock().use { lockConn ->
             val c503 =
-                shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/locked-rec", emptyMap())
-                    as PagesDeliveryOutcome.Refused
+                blockedRead(
+                    lockConn,
+                    { shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/locked-rec", emptyMap()) },
+                )
             c503.status shouldBe 503
             c503.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-            val p503 = shortSvc.renderPreview(rfSnap, emptyMap()) as PagesDeliveryOutcome.Refused
+            val p503 = blockedRead(lockConn, { shortSvc.renderPreview(rfSnap, emptyMap()) })
             p503.status shouldBe 503
             p503.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
             rig.pipelineCalls.get() shouldBe pipesBefore
@@ -313,7 +515,8 @@ internal object PagesDeliveryBudgetAssertions {
          "parameters":{},
          "bindings":{
            "a_pipe":{"pipeline":"team/items@1","shape":"ItemShape@1/public","cardinality":"many",
-                     "required":true,"inputs":{},"fields":{"title":"title_col"}},
+                     "required":true,"inputs":{},"fields":{"title":"title_col"},
+                     "paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}},
            "b_rec":{"type":"gamma","records":"ItemShape@1/public","cardinality":"many","required":false}}}
         """.trimIndent()
 
@@ -331,7 +534,8 @@ internal object PagesDeliveryBudgetAssertions {
          "bindings":{
            "a_rec":{"type":"gamma","records":"ItemShape@1/public","cardinality":"many","required":true},
            "b_pipe":{"pipeline":"team/items@1","shape":"ItemShape@1/public","cardinality":"many",
-                     "required":false,"inputs":{},"fields":{"title":"title_col"}}}}
+                     "required":false,"inputs":{},"fields":{"title":"title_col"},
+                     "paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}}}}
         """.trimIndent()
 
     private fun slowPipePageJson(): String =
@@ -347,7 +551,8 @@ internal object PagesDeliveryBudgetAssertions {
          "parameters":{},
          "bindings":{
            "a_pipe":{"pipeline":"team/items@1","shape":"ItemShape@1/public","cardinality":"many",
-                     "required":false,"inputs":{},"fields":{"title":"title_col"}},
+                     "required":false,"inputs":{},"fields":{"title":"title_col"},
+                     "paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}},
            "b_rec":{"type":"slowrec","records":"ItemShape@1/public","cardinality":"many","required":true}}}
         """.trimIndent()
 
@@ -365,6 +570,7 @@ internal object PagesDeliveryBudgetAssertions {
          "bindings":{
            "a_rec":{"type":"slowrec","records":"ItemShape@1/public","cardinality":"many","required":false},
            "b_pipe":{"pipeline":"team/items@1","shape":"ItemShape@1/public","cardinality":"many",
-                     "required":true,"inputs":{},"fields":{"title":"title_col"}}}}
+                     "required":true,"inputs":{},"fields":{"title":"title_col"},
+                     "paging":{"size":1,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}}}}
         """.trimIndent()
 }

@@ -345,6 +345,22 @@ object EditorialSqlDeadlines {
     private const val PG_LOCK_NOT_AVAILABLE = "55P03"
     private const val PG_QUERY_CANCELED = "57014"
 
+    /** Tighten transaction-local timeouts without widening an existing connection or caller limit. */
+    fun tighten(
+        db: java.sql.Connection,
+        remainingMs: Long,
+    ) {
+        val sql =
+            """
+            SELECT set_config(name, LEAST(NULLIF(setting::bigint, 0), ?)::text, true)
+            FROM pg_settings WHERE name IN ('lock_timeout', 'statement_timeout')
+            """.trimIndent()
+        db.prepareStatement(sql).use { statement ->
+            statement.setLong(1, remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()))
+            statement.executeQuery().use { result -> check(result.next() && result.next()) }
+        }
+    }
+
     /** Sets transaction-local PostgreSQL `lock_timeout` and `statement_timeout` from remaining request/recovery time. */
     fun applyTransactionDeadlines(
         db: java.sql.Connection,
