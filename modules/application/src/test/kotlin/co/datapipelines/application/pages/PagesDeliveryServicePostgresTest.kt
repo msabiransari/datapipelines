@@ -672,7 +672,7 @@ class PagesDeliveryServicePostgresTest {
                             .Text("Hello"),
                 ),
             )
-        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any()) } returnsMany
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any(), any()) } returnsMany
             listOf(
                 co.datapipelines.pages.RecordBindingResult(listOf(row), true, 10L, 10L),
                 co.datapipelines.pages.RecordBindingResult(emptyList(), false, 0L, 0L, optionalBindingFailed = true),
@@ -697,9 +697,22 @@ class PagesDeliveryServicePostgresTest {
         out["articles"] shouldBe co.datapipelines.pages.BindingValues.Unavailable
         call(sampleRecordBinding("missing-shape"))?.status shouldBe 404
 
-        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any()) } throws
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any(), any()) } throws
             co.datapipelines.typesystem.DatapipelinesException(co.datapipelines.pages.PagesErrorCodes.PAGE_UNAVAILABLE, "busy")
         call(desc)?.status shouldBe 503
+
+        // ContentStoreBusyException preserves 429 + retryAfterSeconds=1;
+        // optional PAGE_BINDING_INVALID degrades only with budget/time remaining.
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any(), any()) } throws
+            co.datapipelines.pages.ContentStoreBusyException(1L, "pool saturated")
+        val busyRefusal = call(desc)
+        busyRefusal?.status shouldBe 429
+        busyRefusal?.retryAfterSeconds shouldBe 1
+
+        io.mockk.every { editorial.readPublicBinding(any(), any(), any(), any(), any(), any()) } throws
+            co.datapipelines.typesystem.DatapipelinesException(co.datapipelines.pages.PagesErrorCodes.PAGE_BINDING_INVALID, "bad row")
+        call(desc.copy(required = false)) shouldBe null
+        out["articles"] shouldBe co.datapipelines.pages.BindingValues.Unavailable
     }
 
     private fun sampleRecordBinding(shapeName: String): co.datapipelines.pages.RecordBindingDescriptor =

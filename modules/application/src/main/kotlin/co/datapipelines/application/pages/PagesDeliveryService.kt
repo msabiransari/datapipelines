@@ -6,6 +6,7 @@ import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.LimitSetting
 import co.datapipelines.pages.LiveQueryValidationResult
 import co.datapipelines.pages.LiveQueryValidator
 import co.datapipelines.pages.MeasureResult
@@ -16,12 +17,12 @@ import co.datapipelines.pages.PageRenderer
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentationFingerprint
+import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.ReadPurpose
 import co.datapipelines.pages.RenderAssets
 import co.datapipelines.pages.RenderRequest
-import co.datapipelines.pages.RenderResult
 import co.datapipelines.pages.RenderVariant
 import co.datapipelines.pages.RuntimeAsset
 import co.datapipelines.pages.StaticSelection
@@ -34,6 +35,7 @@ import org.springframework.jdbc.core.JdbcOperations
 import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** Delivery outcome for customer or preview full-page / fragment requests (P7 A1/A2/A3). */
 sealed interface PagesDeliveryOutcome {
@@ -163,7 +165,9 @@ class PagesDeliveryService(
         }
         val ready = compiled as CompileResult.Compiled
         if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
-            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(snapshot.scopePath, rawQuery))
+            return PagesDeliveryOutcome.StaleFragmentRedirect(
+                PagesDeliveryServiceSupport.buildCanonicalPath(snapshot.scopePath, rawQuery),
+            )
         }
         return renderCompiledPreview(snapshot, ready, rawQuery, fragmentInstance, deadline, pin)
     }
@@ -193,8 +197,10 @@ class PagesDeliveryService(
             return notFound()
         }
         if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
-            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(requestPath, rawQuery))
+            return PagesDeliveryOutcome.StaleFragmentRedirect(PagesDeliveryServiceSupport.buildCanonicalPath(requestPath, rawQuery))
         }
+        val fragmentTarget = PagesDeliveryServiceSupport.resolveFragmentTarget(ready, fragmentInstance)
+        if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.UnknownComponent) return notFound()
         val queryCheck = LiveQueryValidator.validate(ready, rawQuery)
         if (queryCheck is LiveQueryValidationResult.Invalid) {
             return refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_REQUEST)
@@ -207,7 +213,8 @@ class PagesDeliveryService(
                 ready,
                 validQuery,
                 ReadPurpose.SITE_READ,
-                fragmentInstance?.let { bindingForInstance(ready, it) },
+                fragmentTarget,
+                deadline,
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
@@ -226,10 +233,9 @@ class PagesDeliveryService(
                     limit = maxResponseBytes,
                 ),
             )
-        if (nanoClock() >= deadline || !revalidateCustomerDisclosure(workspaceId, siteId, routeMatch, pin)) {
-            return notFound()
-        }
-        return mapRenderResult(rendered)
+        if (nanoClock() >= deadline) return unavailable()
+        if (!revalidateCustomerDisclosure(workspaceId, siteId, routeMatch, pin)) return notFound()
+        return PagesDeliveryServiceSupport.mapRenderResult(rendered)
     }
 
     private fun customerNavigation(
@@ -266,6 +272,8 @@ class PagesDeliveryService(
         if (presentation.unmetRequirements(plan).isNotEmpty()) {
             return refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING)
         }
+        val fragmentTarget = PagesDeliveryServiceSupport.resolveFragmentTarget(ready, fragmentInstance)
+        if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.UnknownComponent) return notFound()
         val queryCheck = LiveQueryValidator.validate(ready, rawQuery)
         if (queryCheck is LiveQueryValidationResult.Invalid) {
             return refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_REQUEST)
@@ -278,28 +286,13 @@ class PagesDeliveryService(
                 ready,
                 validQuery,
                 ReadPurpose.PREVIEW,
-                fragmentInstance?.let { bindingForInstance(ready, it) },
+                fragmentTarget,
+                deadline,
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
-        val scope = snapshot.scopePath
-        val flatQuery =
-            rawQuery
-                .filterKeys { !it.startsWith("p_") }
-                .entries
-                .associate { (k, v) -> k to v.firstOrNull().orEmpty() }
-        val nav =
-            PageNavigation(
-                pageId = snapshot.pageId.toString(),
-                version = snapshot.pageVersion,
-                path = scope,
-                query = flatQuery,
-                positions = validQuery.pages,
-                assetBase = scope,
-                canonicalUrl = null,
-                detail = snapshot.detail,
-            )
-        val assets = RenderAssets(null, null, runtimeAsset.previewPath(scope))
+        val nav = PagesDeliveryServiceSupport.previewNavigation(snapshot, rawQuery, validQuery)
+        val assets = RenderAssets(null, null, runtimeAsset.previewPath(snapshot.scopePath))
         val rendered =
             renderer.render(
                 RenderRequest(
@@ -314,8 +307,9 @@ class PagesDeliveryService(
                     limit = maxResponseBytes,
                 ),
             )
-        if (nanoClock() >= deadline || !revalidatePin(pin) || !isWorkspaceActive(snapshot.workspaceId)) return notFound()
-        return mapRenderResult(rendered)
+        if (nanoClock() >= deadline) return unavailable()
+        if (!revalidatePin(pin) || !isWorkspaceActive(snapshot.workspaceId)) return notFound()
+        return PagesDeliveryServiceSupport.mapRenderResult(rendered)
     }
 
     private fun isWorkspaceActive(workspaceId: UUID): Boolean =
@@ -429,7 +423,7 @@ class PagesDeliveryService(
         val footer = "</urlset>"
         val sb = StringBuilder(header)
         for (url in urls) {
-            val escaped = escapeXml(url)
+            val escaped = PagesDeliveryServiceSupport.escapeXml(url)
             val entry = "<url><loc>$escaped</loc></url>"
             if ((sb.length + entry.length + footer.length).toLong() > maxBytes) return null
             sb.append(entry)
@@ -606,84 +600,113 @@ class PagesDeliveryService(
         compiled: CompileResult.Compiled,
         validQuery: LiveQueryValidationResult.Valid,
         purpose: ReadPurpose,
-        fragmentBindingId: String?,
+        fragmentTarget: PagesDeliveryServiceSupport.FragmentTarget,
+        deadline: Long,
     ): BindingLoad {
-        val approvedSources = PagesDeliveryServiceSupport.loadApprovedPipelineSources(jdbc, workspaceId, siteId)
-        val result =
-            coordinator.read(
-                PagesLiveReadRequest(
-                    workspaceId = workspaceId,
-                    site = siteId.toString(),
-                    purpose = purpose,
-                    compiled = compiled,
-                    presentation = presentation,
-                    approvedSources = approvedSources,
-                    parameterValues = validQuery.parameters,
-                    pageNumbers = validQuery.pages,
-                    fragmentBindingId = fragmentBindingId,
-                    limits = readLimits,
-                ),
-            )
-        if (result is PagesCoordinatorReadResult.Refused) {
-            return BindingLoad.Failed(
-                PagesDeliveryOutcome.Refused(
-                    status = result.status,
-                    code = result.code,
-                    retryAfterSeconds = result.retryAfterSeconds,
-                    correlationId = result.correlationId,
-                ),
-            )
-        }
+        if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.StaticComponent) return BindingLoad.Loaded(emptyMap())
+        if (nanoClock() >= deadline) return BindingLoad.Failed(unavailable())
+        val fragmentBindingId = (fragmentTarget as? PagesDeliveryServiceSupport.FragmentTarget.BoundComponent)?.bindingId
+        val remainingProjectedBytes = AtomicLong(readLimits.maxProjectedBytes)
+        val batches = PagesDeliveryServiceSupport.planBindingBatches(PagesSourceDescriptors.from(compiled), fragmentBindingId)
         val merged = linkedMapOf<String, BindingValues>()
-        for ((bindingId, outcome) in (result as PagesCoordinatorReadResult.Success).bindings) {
-            merged[bindingId] =
-                when (outcome) {
-                    is PagesBindingReadOutcome.Rows -> BindingValues.Rows(outcome.rows, outcome.hasNextPage)
-                    is PagesBindingReadOutcome.OptionalUnavailable -> BindingValues.Unavailable
-                    is PagesBindingReadOutcome.MissingDetail -> BindingValues.Rows(emptyList(), false)
-                }
+        if (batches.isEmpty()) {
+            val emptyCheck =
+                PagesDeliveryServiceSupport.readPipelineBatch(
+                    coordinator,
+                    presentation,
+                    readLimits,
+                    workspaceId,
+                    siteId,
+                    compiled,
+                    validQuery,
+                    purpose,
+                    fragmentBindingId,
+                    null,
+                    deadline,
+                    remainingProjectedBytes,
+                    merged,
+                    PagesDeliveryServiceSupport.loadApprovedPipelineSources(jdbc, workspaceId, siteId),
+                )
+            return if (emptyCheck != null) BindingLoad.Failed(emptyCheck) else BindingLoad.Loaded(merged)
         }
-        val recordFailure =
-            PagesDeliveryServiceSupport.loadRecordBindingValues(
-                jdbc = jdbc,
-                editorialRecords = editorialRecords,
-                readLimits = readLimits,
-                workspaceId = workspaceId,
-                siteId = siteId,
-                compiled = compiled,
-                validQuery = validQuery,
-                purpose = purpose,
-                fragmentBindingId = fragmentBindingId,
-                out = merged,
-            )
-        return if (recordFailure != null) BindingLoad.Failed(recordFailure) else BindingLoad.Loaded(merged)
+        val approvedSources by lazy { PagesDeliveryServiceSupport.loadApprovedPipelineSources(jdbc, workspaceId, siteId) }
+        for (batch in batches) {
+            if (nanoClock() >= deadline) return BindingLoad.Failed(unavailable())
+            if (remainingProjectedBytes.get() < 0L) {
+                return BindingLoad.Failed(
+                    refused(HTTP_CONTENT_TOO_LARGE, PagesErrorCodes.PAGE_LIMIT_EXCEEDED, setting = LimitSetting.MAX_PROJECTED_BYTES.key),
+                )
+            }
+            val failure =
+                executeBindingBatch(
+                    batch,
+                    workspaceId,
+                    siteId,
+                    compiled,
+                    validQuery,
+                    purpose,
+                    fragmentBindingId,
+                    deadline,
+                    remainingProjectedBytes,
+                    merged,
+                    approvedSources,
+                )
+            if (failure != null) return BindingLoad.Failed(failure)
+        }
+        return BindingLoad.Loaded(merged)
     }
 
-    private fun bindingForInstance(
+    @Suppress("LongParameterList")
+    private fun executeBindingBatch(
+        batch: PagesDeliveryServiceSupport.BindingBatch,
+        workspaceId: UUID,
+        siteId: UUID,
         compiled: CompileResult.Compiled,
-        instanceId: String,
-    ): String? =
-        compiled.plan
-            ?.components
-            ?.firstOrNull { it.instanceId == instanceId }
-            ?.bindingId
-
-    private fun mapRenderResult(result: RenderResult): PagesDeliveryOutcome =
-        when (result) {
-            is RenderResult.Html -> {
-                PagesDeliveryOutcome.Html(result.body, result.metadata.contentType, result.metadata.cacheControl)
+        validQuery: LiveQueryValidationResult.Valid,
+        purpose: ReadPurpose,
+        fragmentBindingId: String?,
+        deadline: Long,
+        remainingProjectedBytes: AtomicLong,
+        merged: MutableMap<String, BindingValues>,
+        approvedSources: Map<String, UUID>,
+    ): PagesDeliveryOutcome.Refused? =
+        when (batch) {
+            is PagesDeliveryServiceSupport.BindingBatch.Pipelines -> {
+                PagesDeliveryServiceSupport.readPipelineBatch(
+                    coordinator,
+                    presentation,
+                    readLimits,
+                    workspaceId,
+                    siteId,
+                    compiled,
+                    validQuery,
+                    purpose,
+                    fragmentBindingId,
+                    batch.ids,
+                    deadline,
+                    remainingProjectedBytes,
+                    merged,
+                    approvedSources,
+                )
             }
 
-            RenderResult.Overflow -> {
-                refused(HTTP_CONTENT_TOO_LARGE, PagesErrorCodes.PAGE_LIMIT_EXCEEDED, setting = RenderResult.Overflow.setting)
-            }
-
-            is RenderResult.InvalidAsset -> {
-                refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_ASSET)
-            }
-
-            is RenderResult.ValueRejected -> {
-                refused(HTTP_INTERNAL_SERVER_ERROR, PagesErrorCodes.PAGE_BINDING_INVALID)
+            is PagesDeliveryServiceSupport.BindingBatch.Records -> {
+                PagesDeliveryServiceSupport.loadRecordBindingValues(
+                    jdbc = jdbc,
+                    editorialRecords = editorialRecords,
+                    readLimits = readLimits,
+                    workspaceId = workspaceId,
+                    siteId = siteId,
+                    compiled = compiled,
+                    validQuery = validQuery,
+                    purpose = purpose,
+                    fragmentBindingId = fragmentBindingId,
+                    out = merged,
+                    deadlineNanos = deadline,
+                    remainingProjectedBytes = remainingProjectedBytes,
+                    nanoClock = nanoClock,
+                    selectedTargets = batch.descriptors,
+                )
             }
         }
 
@@ -692,31 +715,14 @@ class PagesDeliveryService(
         siteId: UUID,
         route: ResolvedRoute,
         pin: WorkspaceReadPin?,
-    ): Boolean {
-        val active =
-            jdbc.execute(
-                ConnectionCallback { db ->
-                    db
-                        .prepareStatement(
-                            """
-                            SELECT 1 FROM site_routes r
-                              JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
-                              JOIN workspaces w ON w.id = s.workspace_id
-                             WHERE r.workspace_id = ? AND r.site_id = ? AND r.page_id = ?
-                               AND r.exposed_version = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
-                            """.trimIndent(),
-                        ).use { st ->
-                            var idx = 1
-                            st.setObject(idx++, workspaceId)
-                            st.setObject(idx++, siteId)
-                            st.setObject(idx++, route.pageId)
-                            st.setInt(idx, route.version)
-                            st.executeQuery().use { it.next() }
-                        }
-                },
-            ) == true
-        return active && revalidatePin(pin)
-    }
+    ): Boolean =
+        PagesDeliveryServiceSupport.isCustomerRouteDisclosureActive(
+            jdbc,
+            workspaceId,
+            siteId,
+            route.pageId,
+            route.version,
+        ) && revalidatePin(pin)
 
     private sealed interface PinState {
         data object Unpinned : PinState
@@ -740,27 +746,6 @@ class PagesDeliveryService(
         return runCatching { c.revalidate(pin) }.isSuccess
     }
 
-    private fun buildCanonicalPath(
-        path: String,
-        query: Map<String, List<String>>,
-    ): String {
-        if (query.isEmpty()) return path
-        val encoded =
-            query.entries
-                .sortedBy { it.key }
-                .flatMap { (k, vals) -> vals.map { "$k=$it" } }
-                .joinToString("&")
-        return if (encoded.isEmpty()) path else "$path?$encoded"
-    }
-
-    private fun escapeXml(raw: String): String =
-        raw
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
-
     private fun notFound() = refused(HTTP_NOT_FOUND, PagesErrorCodes.PAGE_NOT_FOUND)
 
     private fun unavailable() = refused(HTTP_SERVICE_UNAVAILABLE, PagesErrorCodes.PAGE_UNAVAILABLE)
@@ -779,7 +764,6 @@ class PagesDeliveryService(
         const val HTTP_NOT_FOUND = 404
         const val HTTP_CONFLICT = 409
         const val HTTP_CONTENT_TOO_LARGE = 413
-        const val HTTP_INTERNAL_SERVER_ERROR = 500
         const val HTTP_SERVICE_UNAVAILABLE = 503
         val SLUG_PATTERN = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     }

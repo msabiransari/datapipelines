@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 class EditorialBindingReader(
     private val db: Connection,
     private val schema: String,
+    private val nanoClock: () -> Long = System::nanoTime,
 ) {
     private val recordsTable = ContentStoreContract.qualified(schema, "content_records")
     private val revisionsTable = ContentStoreContract.qualified(schema, "content_record_revisions")
@@ -384,8 +385,9 @@ class EditorialBindingReader(
         deadlineNanos: Long,
     ) {
         if (deadlineNanos == Long.MAX_VALUE) return
-        val leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-        if (leftMs <= 0L) readUnavailable()
+        val leftNanos = deadlineNanos - nanoClock()
+        if (leftNanos <= 0L) readUnavailable()
+        val leftMs = ((leftNanos + NANOS_ROUNDING_PAD) / NANOS_PER_MILLI).coerceAtLeast(1L)
         val secs =
             ((leftMs + MILLIS_ROUNDING_PAD) / MILLIS_PER_SECOND)
                 .coerceAtLeast(1L)
@@ -395,7 +397,7 @@ class EditorialBindingReader(
     }
 
     private fun checkReadDeadline(deadlineNanos: Long) {
-        if (deadlineNanos != Long.MAX_VALUE && System.nanoTime() > deadlineNanos) {
+        if (deadlineNanos != Long.MAX_VALUE && nanoClock() >= deadlineNanos) {
             readUnavailable()
         }
     }
@@ -416,6 +418,8 @@ class EditorialBindingReader(
         const val FETCH_BYTES = 65_536L
         const val STREAM_FETCH_SIZE = 32
         const val STREAM_BUFFER_SIZE = 4_096
+        const val NANOS_ROUNDING_PAD = 999_999L
+        const val NANOS_PER_MILLI = 1_000_000L
         const val MILLIS_ROUNDING_PAD = 999L
         const val MILLIS_PER_SECOND = 1_000L
     }

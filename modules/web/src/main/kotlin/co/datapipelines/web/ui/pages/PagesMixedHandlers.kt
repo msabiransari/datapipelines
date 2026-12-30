@@ -511,7 +511,7 @@ class PagesMixedHandlers(
                 log.warn("event=pages.delivery.refused status={} code={}", outcome.status, outcome.code)
                 outcome.retryAfterSeconds?.let { response.setHeader("Retry-After", it.toString()) }
                 val key = statusKeyFor(outcome.status)
-                writeStatus(response, outcome.status, key, isPreview, outcome.setting)
+                writeStatus(response, outcome.status, key, isPreview, if (isPreview) outcome.setting else null)
             }
         }
     }

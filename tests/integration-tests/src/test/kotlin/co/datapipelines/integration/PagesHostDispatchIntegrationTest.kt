@@ -539,6 +539,17 @@ class PagesHostDispatchIntegrationTest {
         refresh.tick().attempted shouldBe 0
     }
 
+    @Test
+    fun `customer and exchanged preview HTTP handlers enforce shared projected-byte budget, fragment isolation, and Postgres timeout`() {
+        PagesHostDispatchBudgetSupport.verifyHttpCustomerAndPreviewBudgetAndDeadline(
+            postgres = postgres,
+            redis = redis,
+            handoffPwFile = handoffPwFile,
+            recoveryFile = recoveryFile,
+            installationId = INSTALLATION_ID,
+        )
+    }
+
     private fun assertOriginProofStates() {
         originPort.invalidateSite(SITE_ID)
         (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true

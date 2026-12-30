@@ -278,7 +278,7 @@ data class RecordBindingQuery(
         require(fields.isNotEmpty() && fields.toSet().size == fields.size)
         require(maxRows in 1..EditorialLimits.MAX_ROWS)
         require(page in 1..EditorialLimits.MAX_PAGE)
-        require(maxSourceBytes > 0 && maxProjectedBytes > 0)
+        require(maxSourceBytes > 0 && maxProjectedBytes >= 0)
         if (pageSize != null) require(many && pageSize in 1..minOf(EditorialLimits.MAX_ROWS, maxRows))
     }
 }

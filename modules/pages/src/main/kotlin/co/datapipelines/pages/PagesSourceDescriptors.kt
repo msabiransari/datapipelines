@@ -58,6 +58,7 @@ data class PageBindingCatalog(
     val pipelineBindings: List<PipelineBindingDescriptor>,
     val componentBindings: Map<String, String>,
     val recordBindings: List<RecordBindingDescriptor> = emptyList(),
+    val bindingOrder: List<String> = pipelineBindings.map { it.id } + recordBindings.map { it.id },
 ) {
     val isStatic: Boolean get() = pipelineBindings.isEmpty() && recordBindings.isEmpty()
 
@@ -147,6 +148,7 @@ object PagesSourceDescriptors {
             pipelineBindings = pipelines,
             componentBindings = componentBindings,
             recordBindings = records,
+            bindingOrder = page.bindings.keys.toList(),
         )
     }
 

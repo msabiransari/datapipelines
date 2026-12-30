@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Bounded live-execution settings carried by P6 coordinator and bound by P7 (#1352 A3). */
 data class PagesReadLimits(
@@ -120,6 +121,9 @@ data class PagesLiveReadRequest(
     val limits: PagesReadLimits = PagesReadLimits(),
     val externalCancelled: () -> Boolean = { false },
     val preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
+    val deadlineNanos: Long? = null,
+    val remainingProjectedBytes: AtomicLong? = null,
+    val selectedBindingIds: Set<String>? = null,
 )
 
 /** Request for an A2 selection probe across all pageable bindings of a compiled page. */
@@ -179,14 +183,22 @@ class PagesReadCoordinator(
     @Suppress("ReturnCount")
     fun read(request: PagesLiveReadRequest): PagesCoordinatorReadResult {
         val catalog = PagesSourceDescriptors.from(request.compiled)
-        val targets = selectTargetBindings(catalog?.pipelineBindings.orEmpty(), request.fragmentBindingId)
+        val targets = selectTargetBindings(catalog?.pipelineBindings.orEmpty(), request.fragmentBindingId, request.selectedBindingIds)
         if (targets.isEmpty()) {
             return PagesCoordinatorReadResult.Success(emptyMap())
         }
 
         val deadlineNanos =
-            request.preAcquiredAdmission?.deadlineNanos
+            request.deadlineNanos
+                ?: request.preAcquiredAdmission?.deadlineNanos
                 ?: (nanoClock() + TimeUnit.MILLISECONDS.toNanos(request.limits.deadlineMs))
+        if (deadlineNanos - nanoClock() <= 0L) {
+            return mapWholeFailureForLive(PagesWholeReadFailure.DeadlineExpired)
+        }
+        val remainingProjected = request.remainingProjectedBytes ?: AtomicLong(request.limits.maxProjectedBytes)
+        if (remainingProjected.get() < 0L) {
+            return mapWholeFailureForLive(PagesWholeReadFailure.ProjectedBytesExceeded(targets.first().id))
+        }
         val acquiredHandle =
             request.preAcquiredAdmission ?: when (val acq = acquireAdmission(request, deadlineNanos)) {
                 is AdmissionStep.Admitted -> acq.handle
@@ -205,6 +217,7 @@ class PagesReadCoordinator(
                 expectedPins = request.compiled.pins,
                 nanoClock = nanoClock,
                 externalCancelled = request.externalCancelled,
+                remainingProjectedBytes = remainingProjected,
             )
         return try {
             executeBindings(request, ctx, targets)
@@ -604,7 +617,13 @@ class PagesReadCoordinator(
     private fun selectTargetBindings(
         all: List<PipelineBindingDescriptor>,
         fragmentBindingId: String?,
-    ): List<PipelineBindingDescriptor> = if (fragmentBindingId == null) all else all.filter { it.id == fragmentBindingId }
+        selectedBindingIds: Set<String>?,
+    ): List<PipelineBindingDescriptor> =
+        when {
+            fragmentBindingId != null -> all.filter { it.id == fragmentBindingId }
+            selectedBindingIds != null -> all.filter { it.id in selectedBindingIds }
+            else -> all
+        }
 
     private data class ExecutionKey(
         val bindingId: String,
