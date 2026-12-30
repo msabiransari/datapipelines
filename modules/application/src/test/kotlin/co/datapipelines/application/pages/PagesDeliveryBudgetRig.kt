@@ -35,6 +35,7 @@ import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignLimits
 import co.datapipelines.pages.DesignOperation
 import co.datapipelines.pages.EditorialCapability
+import co.datapipelines.pages.EditorialShape
 import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.Pages
@@ -106,6 +107,7 @@ internal class PagesDeliveryBudgetRig(
     private val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 3_000L)
     val contentSchema: String
     val bindingId: UUID
+    val itemShape: EditorialShape
     val shapeId: UUID
     val shapeDigest: String
     val continuity: WorkspaceContinuity
@@ -216,9 +218,9 @@ internal class PagesDeliveryBudgetRig(
                 recordService = recordService,
                 nanoClock = ::nowNanos,
             )
-        val (sid, sdig) = seedItemShape()
-        shapeId = sid
-        shapeDigest = sdig
+        itemShape = seedItemShape()
+        shapeId = itemShape.pin.shapeId
+        shapeDigest = itemShape.pin.digest
         val facts = datasourceRepo.findVisibleGraphFacts(setOf(dsName), workspaceId).single()
         env.jdbc.update(
             """
@@ -389,6 +391,8 @@ internal class PagesDeliveryBudgetRig(
             createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
         }
 
+    fun openContentReader(): Connection = DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, customerUser, customerPassword)
+
     fun holdMarkerLock(): Connection =
         DriverManager.getConnection(SharedPostgres.postgres.jdbcUrl, customerUser, customerPassword).apply {
             autoCommit = false
@@ -516,7 +520,7 @@ internal class PagesDeliveryBudgetRig(
         }
     }
 
-    private fun seedItemShape(): Pair<UUID, String> {
+    private fun seedItemShape(): EditorialShape {
         val sid = UUID.randomUUID()
         val actorId = UUID.randomUUID()
         val raw =
@@ -555,7 +559,8 @@ internal class PagesDeliveryBudgetRig(
             actorId,
         )
         env.jdbc.update("UPDATE shapes SET current_version = 1 WHERE id = ?", sid)
-        return sid to compiled.design.digest
+        val pin = RecordShapePin(sid, 1, "ItemShape", compiled.design.digest)
+        return EditorialValidation.decodeShape(pin, compiled.design.canonical, presentation)
     }
 
     private fun ensureEditorMappingAndPublicGrant(recordType: String) {

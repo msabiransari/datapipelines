@@ -713,10 +713,6 @@ class EditorialRecordRepositoryPostgresTest {
                 maxProjectedBytes = paged.projectedBytes,
             )
         service.readPublished(db, schema, exactQuery, presentation).rows shouldHaveSize 1
-        val optional = exactQuery.copy(required = false, maxSourceBytes = paged.sourceBytes - 1)
-        val degraded = service.readPublished(db, schema, optional, presentation)
-        degraded.optionalBindingFailed shouldBe true
-        degraded.projectedBytes shouldBe EditorialValidation.canonicalRowBytes(paged.rows.first().values)
         shouldThrow<DatapipelinesException> {
             service.readPublished(db, schema, exactQuery.copy(maxSourceBytes = paged.sourceBytes - 1), presentation)
         }.code shouldBe PagesErrorCodes.PAGE_BINDING_INVALID

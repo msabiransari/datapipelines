@@ -1,8 +1,10 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.pages.EditorialValidation
 import co.datapipelines.pages.LimitSetting
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PreviewSnapshot
+import co.datapipelines.pages.RecordBindingQuery
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import java.nio.file.Path
@@ -254,6 +256,7 @@ internal object PagesDeliveryBudgetAssertions {
             val first = "FirstVisible"
             rig.seedPublishedRecord("slowrec", "a", first)
             rig.seedPublishedRecord("slowrec", "b", "X".repeat(512))
+            assertOptionalLookahead(rig, first)
             val (id, digest) = rig.seedPage("LockedRec", "/locked-rec", lockedRecPageJson())
             val snapshot = rig.previewSnapshot(id, digest)
             val total = rig.canonicalRowBytes(first) + rig.canonicalRowBytes("PipelineItemValue12")
@@ -263,6 +266,23 @@ internal object PagesDeliveryBudgetAssertions {
                 val over = rig.deliveryService(total - 1L, maxSourceBytes = sourceCap, maxRows = rowCap)
                 assertOptionalPrefix(rig, snapshot, first, exact, over)
             }
+        }
+    }
+
+    private fun assertOptionalLookahead(
+        rig: PagesDeliveryBudgetRig,
+        first: String,
+    ) {
+        val query =
+            RecordBindingQuery(rig.siteId, "slowrec", rig.itemShape, listOf("title"), many = true, required = true, pageSize = 1)
+        rig.openContentReader().use { db ->
+            val paged = rig.recordService.readPublished(db, rig.contentSchema, query, rig.presentation)
+            paged.rows.size shouldBe 1
+            val optional = query.copy(required = false, maxSourceBytes = paged.sourceBytes - 1)
+            val degraded = rig.recordService.readPublished(db, rig.contentSchema, optional, rig.presentation)
+            degraded.optionalBindingFailed shouldBe true
+            degraded.projectedBytes shouldBe EditorialValidation.canonicalRowBytes(paged.rows.first().values)
+            degraded.projectedBytes shouldBe rig.canonicalRowBytes(first)
         }
     }
 
