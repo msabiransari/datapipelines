@@ -364,7 +364,7 @@ class LivePreviewCommand(
                 """
                 SELECT 1 FROM sites s
                   JOIN workspaces w ON w.id = s.workspace_id
-                 WHERE s.workspace_id = ? AND s.id = ? AND w.active
+                 WHERE s.workspace_id = ? AND s.id = ? AND NOT w.is_deleted AND w.deactivated_at IS NULL
                 """.trimIndent(),
             ).use { st ->
                 st.setObject(1, workspaceId)

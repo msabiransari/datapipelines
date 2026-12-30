@@ -120,9 +120,6 @@ class PagesDeliveryService(
         fragmentPageId: UUID? = null,
         fragmentVersion: Int? = null,
     ): PagesDeliveryOutcome {
-        if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
-            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(requestPath, rawQuery))
-        }
         val deadline = nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs)
         val pinState = pinWorkspace(workspaceId)
         if (pinState is PinState.Failed) return unavailable()
@@ -130,7 +127,18 @@ class PagesDeliveryService(
         val routeMatch =
             resolveCustomerRoute(workspaceId, siteId, requestPath, fragmentPageId, fragmentVersion)
                 ?: return notFound()
-        return renderResolvedCustomer(workspaceId, siteId, origin, rawQuery, routeMatch, fragmentInstance, deadline, pin)
+        return renderResolvedCustomer(
+            workspaceId,
+            siteId,
+            origin,
+            requestPath,
+            rawQuery,
+            routeMatch,
+            fragmentInstance,
+            fragmentFingerprint,
+            deadline,
+            pin,
+        )
     }
 
     /** Renders an authorized preview full page or fragment under `/preview/{pageId}/{bodyHash}`. */
@@ -141,10 +149,8 @@ class PagesDeliveryService(
         fragmentInstance: String? = null,
         fragmentFingerprint: String? = null,
     ): PagesDeliveryOutcome {
-        if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
-            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(snapshot.scopePath, rawQuery))
-        }
         val deadline = nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs)
+        if (!isWorkspaceActive(snapshot.workspaceId)) return notFound()
         val pinState = pinWorkspace(snapshot.workspaceId)
         if (pinState is PinState.Failed) return unavailable()
         val pin = (pinState as? PinState.Pinned)?.pin
@@ -155,6 +161,9 @@ class PagesDeliveryService(
             return refused(HTTP_CONTENT_TOO_LARGE, PagesErrorCodes.PAGE_LIMIT_EXCEEDED, setting = compiled.setting.key)
         }
         val ready = compiled as CompileResult.Compiled
+        if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
+            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(snapshot.scopePath, rawQuery))
+        }
         return renderCompiledPreview(snapshot, ready, rawQuery, fragmentInstance, deadline, pin)
     }
 
@@ -163,9 +172,11 @@ class PagesDeliveryService(
         workspaceId: UUID,
         siteId: UUID,
         origin: NormalizedOrigin,
+        requestPath: String,
         rawQuery: Map<String, List<String>>,
         routeMatch: ResolvedRoute,
         fragmentInstance: String?,
+        fragmentFingerprint: String?,
         deadline: Long,
         pin: WorkspaceReadPin?,
     ): PagesDeliveryOutcome {
@@ -178,7 +189,10 @@ class PagesDeliveryService(
         val ready = compiled as CompileResult.Compiled
         val plan = requireNotNull(ready.plan)
         if (presentation.unmetRequirements(plan).isNotEmpty()) {
-            return refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING)
+            return notFound()
+        }
+        if (fragmentInstance != null && fragmentFingerprint != currentFingerprint) {
+            return PagesDeliveryOutcome.StaleFragmentRedirect(buildCanonicalPath(requestPath, rawQuery))
         }
         val queryCheck = LiveQueryValidator.validate(ready, rawQuery)
         if (queryCheck is LiveQueryValidationResult.Invalid) {
@@ -291,9 +305,19 @@ class PagesDeliveryService(
                     limit = maxResponseBytes,
                 ),
             )
-        if (nanoClock() >= deadline || !revalidatePin(pin)) return unavailable()
+        if (nanoClock() >= deadline || !revalidatePin(pin) || !isWorkspaceActive(snapshot.workspaceId)) return notFound()
         return mapRenderResult(rendered)
     }
+
+    private fun isWorkspaceActive(workspaceId: UUID): Boolean =
+        jdbc.execute(
+            ConnectionCallback { db ->
+                db.prepareStatement("SELECT NOT is_deleted AND deactivated_at IS NULL FROM workspaces WHERE id = ?").use { st ->
+                    st.setObject(1, workspaceId)
+                    st.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
+                }
+            },
+        ) == true
 
     /** Loads a live-referenced immutable site asset (`/_pages/css|logo|runtime/...`). */
     fun loadSiteAsset(
@@ -308,7 +332,7 @@ class PagesDeliveryService(
                       FROM site_assets a
                       JOIN sites s ON s.id = a.site_id
                       JOIN workspaces w ON w.id = s.workspace_id
-                     WHERE a.site_id = ? AND a.asset_hash = ? AND s.enabled AND w.active
+                     WHERE a.site_id = ? AND a.asset_hash = ? AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
                        AND EXISTS (
                            SELECT 1 FROM site_release_assets ra
                             WHERE ra.site_id = a.site_id AND ra.asset_hash = a.asset_hash
@@ -415,7 +439,7 @@ class PagesDeliveryService(
                           FROM site_routes r
                           JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
                           JOIN workspaces w ON w.id = s.workspace_id
-                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND w.active
+                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
                            AND r.route NOT LIKE '%{%'
                          ORDER BY r.route COLLATE "C"
                         """.trimIndent()
@@ -494,7 +518,7 @@ class PagesDeliveryService(
                       FROM site_routes r
                       JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
                       JOIN workspaces w ON w.id = s.workspace_id
-                     WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND w.active
+                     WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
                      ORDER BY r.route COLLATE "C"
                     """.trimIndent()
                 db.prepareStatement(sql).use { st ->
@@ -654,7 +678,7 @@ class PagesDeliveryService(
                               JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
                               JOIN workspaces w ON w.id = s.workspace_id
                              WHERE r.workspace_id = ? AND r.site_id = ? AND r.page_id = ?
-                               AND r.exposed_version = ? AND r.active AND s.enabled AND w.active
+                               AND r.exposed_version = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
                             """.trimIndent(),
                         ).use { st ->
                             var idx = 1

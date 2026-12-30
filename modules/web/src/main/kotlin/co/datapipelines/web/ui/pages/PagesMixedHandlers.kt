@@ -40,6 +40,7 @@ class PagesMixedHandlers(
     private val presentation: PagesPresentation,
     private val runtimeAsset: RuntimeAsset,
     private val previewOrigin: NormalizedOrigin,
+    private val platformOrigin: NormalizedOrigin = previewOrigin,
     private val sitemapLimits: SitemapLimits,
     private val handoffPort: PreviewHandoffPort?,
     private val previewAuth: LivePreviewAuthorizationPort,
@@ -48,6 +49,7 @@ class PagesMixedHandlers(
 ) {
     private val boundedJsonMapper: ObjectMapper =
         ObjectMapper().apply {
+            enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             factory.setStreamReadConstraints(
                 StreamReadConstraints
                     .builder()
@@ -220,41 +222,49 @@ class PagesMixedHandlers(
         response: HttpServletResponse,
     ) {
         applyPreviewBaseHeaders(response)
+        val isJson = request.contentType.orEmpty().substringBefore(';').trim().equals("application/json", ignoreCase = true)
         val declaredLen = request.contentLengthLong
         if (declaredLen > EXCHANGE_MAX_BYTES) {
             log.warn("event=pages.preview.exchange_refused reason=content_length_exceeded")
-            writePreviewStatus(response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, PagesTextKey.STATUS_LIMIT_EXCEEDED)
+            writeExchangeRefusal(response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "page.limit_exceeded", null, isJson)
             return
         }
         val body = readBoundedBody(request, EXCHANGE_MAX_BYTES)
         if (body == null) {
             log.warn("event=pages.preview.exchange_refused reason=wire_limit_exceeded")
-            writePreviewStatus(response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, PagesTextKey.STATUS_LIMIT_EXCEEDED)
+            writeExchangeRefusal(response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "page.limit_exceeded", null, isJson)
             return
         }
-        val token = extractExchangeToken(request.contentType.orEmpty(), body)
-        if (token == null) {
-            log.warn("event=pages.preview.exchange_refused reason=malformed_body")
-            writePreviewStatus(response, HttpServletResponse.SC_BAD_REQUEST, PagesTextKey.STATUS_BAD_REQUEST)
-            return
-        }
+        val token =
+            when (val parsed = parseExchangeToken(request.contentType.orEmpty(), body)) {
+                is ExchangeParseResult.Valid -> {
+                    parsed.handoff
+                }
+
+                is ExchangeParseResult.Invalid -> {
+                    log.warn("event=pages.preview.exchange_refused reason=malformed_body")
+                    writeExchangeRefusal(response, HttpServletResponse.SC_BAD_REQUEST, "page.invalid_request", parsed.reason, isJson)
+                    return
+                }
+            }
         val store = handoffPort
         if (store == null) {
-            writePreviewStatus(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, PagesTextKey.STATUS_UNAVAILABLE)
+            writeExchangeRefusal(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, "page.unavailable", null, isJson)
             return
         }
-        when (val consumed = store.consume(token, nowEpochSeconds(), PREVIEW_COOKIE_TTL_SECONDS)) {
+        val now = nowEpochSeconds()
+        when (val consumed = store.consume(token, now, PREVIEW_COOKIE_TTL_SECONDS)) {
             is PreviewConsumeResult.Consumed -> {
-                finishExchange(consumed.snapshot, consumed.cookieToken, request, response)
+                finishExchange(consumed.snapshot, consumed.cookieToken, now, request, response, isJson)
             }
 
             PreviewConsumeResult.InvalidOrExpired -> {
                 log.warn("event=pages.preview.exchange_refused reason=invalid_or_replayed")
-                writePreviewStatus(response, HttpServletResponse.SC_UNAUTHORIZED, PagesTextKey.STATUS_UNAUTHORIZED)
+                writeExchangeRefusal(response, HttpServletResponse.SC_NOT_FOUND, "page.not_found", null, isJson)
             }
 
             PreviewConsumeResult.Unavailable -> {
-                writePreviewStatus(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, PagesTextKey.STATUS_UNAVAILABLE)
+                writeExchangeRefusal(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, "page.unavailable", null, isJson)
             }
         }
     }
@@ -262,8 +272,10 @@ class PagesMixedHandlers(
     private fun finishExchange(
         snapshot: PreviewSnapshot,
         cookieToken: String,
+        issuedAtEpochSeconds: Long,
         request: HttpServletRequest,
         response: HttpServletResponse,
+        isJson: Boolean,
     ) {
         val authCheck =
             previewAuth.authorize(
@@ -275,13 +287,15 @@ class PagesMixedHandlers(
             )
         if (authCheck !is LivePreviewAuthResult.Admitted) {
             log.warn("event=pages.preview.exchange_refused reason=post_exchange_revoked")
-            writePreviewStatus(response, HttpServletResponse.SC_FORBIDDEN, PagesTextKey.STATUS_FORBIDDEN)
+            writeExchangeRefusal(response, HttpServletResponse.SC_NOT_FOUND, "page.not_found", null, isJson)
             return
         }
-        val cookieHeader = buildPreviewCookieHeader(cookieToken, snapshot.scopePath)
+        val remaining = (snapshot.expiresAtEpochSeconds - issuedAtEpochSeconds).coerceIn(0L, PREVIEW_COOKIE_TTL_SECONDS)
+        val cookieHeader = buildPreviewCookieHeader(cookieToken, remaining)
         response.addHeader("Set-Cookie", cookieHeader)
         val location = snapshot.scopePath
-        val isCrossSiteLoopback = previewOrigin.scheme == "http" && previewOrigin.isLoopback && request.getHeader("Origin") != null
+        val isCrossSiteLoopback =
+            !isJson && previewOrigin.scheme == "http" && previewOrigin.isLoopback && request.getHeader("Origin") != null
         if (isCrossSiteLoopback) {
             val fallbackText = presentation.text(PagesTextKey.EXCHANGE_FALLBACK)
             val html =
@@ -303,10 +317,14 @@ class PagesMixedHandlers(
         response: HttpServletResponse,
     ) {
         applyPreviewBaseHeaders(response)
-        val cookie = extractPreviewCookie(request)
         val store = handoffPort
-        if (cookie == null || store == null) {
-            writePreviewStatus(response, HttpServletResponse.SC_UNAUTHORIZED, PagesTextKey.STATUS_UNAUTHORIZED)
+        if (store == null) {
+            writePreviewStatus(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, PagesTextKey.STATUS_UNAVAILABLE)
+            return
+        }
+        val cookie = extractPreviewCookie(request)
+        if (cookie == null) {
+            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
             return
         }
         val snapshot =
@@ -316,7 +334,7 @@ class PagesMixedHandlers(
                 }
 
                 PreviewCookieResult.InvalidOrExpired -> {
-                    writePreviewStatus(response, HttpServletResponse.SC_UNAUTHORIZED, PagesTextKey.STATUS_UNAUTHORIZED)
+                    writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
                     return
                 }
 
@@ -332,7 +350,7 @@ class PagesMixedHandlers(
         }
         val auth = previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
         if (auth !is LivePreviewAuthResult.Admitted) {
-            writePreviewStatus(response, HttpServletResponse.SC_FORBIDDEN, PagesTextKey.STATUS_FORBIDDEN)
+            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
             return
         }
         dispatchPreviewScope(snapshot, path.removePrefix(scope), request, response)
@@ -350,7 +368,7 @@ class PagesMixedHandlers(
             val recheck =
                 previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
             if (recheck !is LivePreviewAuthResult.Admitted) {
-                writePreviewStatus(response, HttpServletResponse.SC_FORBIDDEN, PagesTextKey.STATUS_FORBIDDEN)
+                writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
                 return
             }
             writeDeliveryOutcome(response, outcome, isPreview = true)
@@ -450,7 +468,7 @@ class PagesMixedHandlers(
         response.status = HttpServletResponse.SC_OK
         response.setHeader("X-Content-Type-Options", "nosniff")
         response.setHeader("Cache-Control", if (isPreview) "private, no-store" else "public, max-age=31536000, immutable")
-        if (isPreview) response.setHeader("X-Robots-Tag", "noindex")
+        if (isPreview) response.setHeader("X-Robots-Tag", "noindex, nofollow")
         response.contentType = contentType
         response.setContentLength(bytes.size)
         response.outputStream.write(bytes)
@@ -466,7 +484,7 @@ class PagesMixedHandlers(
             is PagesDeliveryOutcome.Html -> {
                 if (isPreview) applyPreviewBaseHeaders(response) else applyCustomerBaseHeaders(response)
                 response.setHeader("Cache-Control", if (isPreview) "private, no-store" else outcome.cacheControl)
-                response.setHeader("Content-Security-Policy", if (isPreview) PREVIEW_CSP else CUSTOMER_CSP)
+                response.setHeader("Content-Security-Policy", if (isPreview) previewCsp() else CUSTOMER_CSP)
                 writeHtmlBytes(response, outcome.status, outcome.body)
             }
 
@@ -496,9 +514,38 @@ class PagesMixedHandlers(
     ) {
         if (isPreview) applyPreviewBaseHeaders(response) else applyCustomerBaseHeaders(response)
         val doc = Pages.statusDocuments().render(status, key, key, setting, presentation)
-        response.setHeader("Content-Security-Policy", doc.contentSecurityPolicy)
+        response.setHeader("Content-Security-Policy", if (isPreview) previewCsp() else doc.contentSecurityPolicy)
         writeHtmlBytes(response, status, doc.body)
     }
+
+    private fun writeExchangeRefusal(
+        response: HttpServletResponse,
+        status: Int,
+        code: String,
+        reason: String?,
+        isJson: Boolean,
+    ) {
+        applyPreviewBaseHeaders(response)
+        if (isJson) {
+            val payload =
+                buildMap<String, Any> {
+                    put("code", code)
+                    if (reason != null) put("reason", reason)
+                }
+            val bytes = boundedJsonMapper.writeValueAsBytes(payload)
+            response.status = status
+            response.contentType = "application/json; charset=utf-8"
+            response.setContentLength(bytes.size)
+            response.outputStream.write(bytes)
+            response.flushBuffer()
+        } else {
+            writePreviewStatus(response, status, statusKeyFor(status))
+        }
+    }
+
+    private fun previewCsp(): String =
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+            "frame-ancestors ${platformOrigin.url}; base-uri 'self'; form-action 'self'; object-src 'none'"
 
     private fun writeCustomerStatus(
         response: HttpServletResponse,
@@ -523,8 +570,8 @@ class PagesMixedHandlers(
         response.setHeader("Cache-Control", "private, no-store")
         response.setHeader("X-Content-Type-Options", "nosniff")
         response.setHeader("Referrer-Policy", "no-referrer")
-        response.setHeader("X-Robots-Tag", "noindex")
-        response.setHeader("X-Frame-Options", "SAMEORIGIN")
+        response.setHeader("X-Robots-Tag", "noindex, nofollow")
+        response.setHeader("Content-Security-Policy", previewCsp())
     }
 
     private fun writeHtmlBytes(
@@ -557,13 +604,13 @@ class PagesMixedHandlers(
 
     private fun buildPreviewCookieHeader(
         cookieToken: String,
-        scopePath: String,
+        maxAgeSeconds: Long,
     ): String =
         if (previewOrigin.scheme == "https") {
-            "$PREVIEW_COOKIE_NAME=$cookieToken; Path=$scopePath; Max-Age=$PREVIEW_COOKIE_TTL_SECONDS; " +
+            "$PREVIEW_COOKIE_NAME=$cookieToken; Path=/preview; Max-Age=$maxAgeSeconds; " +
                 "HttpOnly; Secure; SameSite=None; Partitioned"
         } else {
-            "$PREVIEW_COOKIE_NAME=$cookieToken; Path=$scopePath; Max-Age=$PREVIEW_COOKIE_TTL_SECONDS; HttpOnly; SameSite=Lax"
+            "$PREVIEW_COOKIE_NAME=$cookieToken; Path=/preview; Max-Age=$maxAgeSeconds; HttpOnly; SameSite=Lax"
         }
 
     private fun extractPreviewCookie(request: HttpServletRequest): String? =
@@ -591,34 +638,53 @@ class PagesMixedHandlers(
         return out.toByteArray()
     }
 
+    private sealed interface ExchangeParseResult {
+        data class Valid(
+            val handoff: String,
+        ) : ExchangeParseResult
+
+        data class Invalid(
+            val reason: String,
+        ) : ExchangeParseResult
+    }
+
     @Suppress("TooGenericExceptionCaught", "ReturnCount")
-    private fun extractExchangeToken(
+    private fun parseExchangeToken(
         contentType: String,
         body: ByteArray,
-    ): String? {
+    ): ExchangeParseResult {
         val lower = contentType.substringBefore(';').trim().lowercase()
         return when (lower) {
             "application/json" -> {
-                try {
-                    val tree = boundedJsonMapper.readTree(body)
-                    val tokenNode = if (tree.isObject && tree.size() == 1) tree.get("token") else null
-                    tokenNode?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
-                } catch (_: Exception) {
-                    null
+                val tree =
+                    try {
+                        boundedJsonMapper.readTree(body)
+                    } catch (_: Exception) {
+                        return ExchangeParseResult.Invalid("malformed_json")
+                    }
+                if (tree == null || !tree.isObject || tree.size() != 1) {
+                    return ExchangeParseResult.Invalid("invalid_schema")
                 }
+                val node = tree.get(HANDOFF_FIELD)
+                if (node == null || !node.isTextual || node.asText().isBlank()) {
+                    return ExchangeParseResult.Invalid("invalid_schema")
+                }
+                ExchangeParseResult.Valid(node.asText())
             }
 
             "application/x-www-form-urlencoded" -> {
                 val text = body.toString(Charsets.UTF_8)
-                val pairs = text.split('&').filter { it.isNotEmpty() }
-                if (pairs.size != 1) return null
-                val kv = pairs.single().split('=', limit = 2)
-                if (kv.size != 2 || kv[0] != "token") return null
-                runCatching { URLDecoder.decode(kv[1], Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+                val pairs = text.split('&')
+                if (pairs.size != 1 || pairs[0].isEmpty()) return ExchangeParseResult.Invalid("invalid_form")
+                val kv = pairs[0].split('=', limit = 2)
+                if (kv.size != 2 || kv[0] != HANDOFF_FIELD || kv[1].isEmpty()) return ExchangeParseResult.Invalid("invalid_form")
+                val decoded = runCatching { URLDecoder.decode(kv[1], Charsets.UTF_8) }.getOrNull()
+                if (decoded.isNullOrBlank()) return ExchangeParseResult.Invalid("invalid_form")
+                ExchangeParseResult.Valid(decoded)
             }
 
             else -> {
-                null
+                ExchangeParseResult.Invalid("unsupported_media_type")
             }
         }
     }
@@ -648,16 +714,17 @@ class PagesMixedHandlers(
 
     companion object {
         const val EXCHANGE_MAX_BYTES = 4_096
+        const val HANDOFF_FIELD = "handoff"
         const val PREVIEW_COOKIE_NAME = "dp_pages_preview"
-        const val PREVIEW_COOKIE_TTL_SECONDS = 900L
+        const val PREVIEW_COOKIE_TTL_SECONDS = 300L
         const val HTTP_TOO_MANY_REQUESTS = 429
         private const val MILLIS_PER_SECOND = 1_000L
         private const val BODY_CHUNK_SIZE = 1_024
         const val CUSTOMER_CSP =
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
                 "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
         const val PREVIEW_CSP =
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
                 "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
         private val RUNTIME_ASSET_PATTERN = Regex("/_pages/runtime/([0-9a-f]{64})\\.js")

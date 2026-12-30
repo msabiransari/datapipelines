@@ -973,7 +973,7 @@ pages:
   sitemapMaxBytes: 524288
   sitemapDeadlineMs: 2500
   previewOrigin: "https://preview.example.test"
-  ingressListeners: "probe|127.0.0.1|8080|127.0.0.1/32;external|0.0.0.0|8080|10.0.0.0/8"
+  ingressListeners: "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|10.0.0.0/8"
   previewHandoffSecret: "pages-preview-handoff"
   previewRecoveryConfigMap: "pages-preview-recovery"
 pagesIngress:

@@ -1,11 +1,35 @@
 // module-structure.md §5.11 — test-only edges: app (full context), log-capture, authorization (System inventory), and the
 // modules whose types a contract suite composes directly.
+import java.time.Duration
+
 plugins { id("datapipelines.common-conventions") }
 
 val pagesStoreDist by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
     isTransitive = false
+}
+
+val pagesPrepareMixedDist =
+    configurations.create("pagesPrepareMixedDist") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }
+
+val pagesHelmSourceSet =
+    sourceSets.create("pagesHelm") {
+        java.srcDir("src/pagesHelm/kotlin")
+        resources.srcDir("src/test/resources")
+        compileClasspath += sourceSets["main"].output + sourceSets["test"].output
+        runtimeClasspath += output + compileClasspath
+    }
+
+configurations.named(pagesHelmSourceSet.implementationConfigurationName) {
+    extendsFrom(configurations["testImplementation"])
+}
+configurations.named(pagesHelmSourceSet.runtimeOnlyConfigurationName) {
+    extendsFrom(configurations["testRuntimeOnly"])
 }
 
 val pagesStoreHelmSourceSet =
@@ -25,6 +49,7 @@ configurations.named(pagesStoreHelmSourceSet.runtimeOnlyConfigurationName) {
 
 dependencies {
     pagesStoreDist(project(path = ":modules:pages-store", configuration = "pagesStoreDistribution"))
+    pagesPrepareMixedDist(project(path = ":modules:pages", configuration = "pagesPrepareMixedDist"))
     testImplementation(project(":modules:app"))
     // #756 — the shared snapshot log capture (module-structure §5.23); test-only, testImplementation alone.
     testImplementation(project(":modules:log-capture"))
@@ -183,9 +208,10 @@ tasks.named<Test>("test") {
     // #1290 (P01a): pass the built bootJar path so PromotionFamilyExtensionIntegrationTest verifies test-module exclusion
     // without walking up to the repository root.
     systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
-    inputs.files(pagesStoreDist)
+    inputs.files(pagesStoreDist, pagesPrepareMixedDist)
     doFirst {
         systemProperty("dp.pagesStore.distDir", pagesStoreDist.singleFile.absolutePath)
+        systemProperty("dp.prepareMixed.dist", pagesPrepareMixedDist.singleFile.absolutePath)
     }
 }
 
@@ -202,16 +228,37 @@ tasks.register<Test>("pagesStoreHelmTest") {
     }
 }
 
+// #1353: dedicated Helm verification task invoked by scripts/helm-check.sh in its packaged-renderer leg.
+tasks.register<Test>("pagesHelmTest") {
+    group = "verification"
+    description = "Rendered Helm release verification for DP Pages mixed delivery and fleet admission (#1353)."
+    dependsOn(":modules:app:bootJar")
+    testClassesDirs = pagesHelmSourceSet.output.classesDirs
+    classpath = pagesHelmSourceSet.runtimeClasspath
+    outputs.upToDateWhen { false }
+    maxHeapSize = "1g"
+    maxParallelForks = 1
+    timeout.set(Duration.ofMinutes(5))
+    inputs.files(pagesPrepareMixedDist)
+    providers.gradleProperty("dp.pages.helmRender").orNull?.let { systemProperty("dp.pages.helmRender", it) }
+    systemProperty("dp.bootJar.path", rootProject.layout.projectDirectory.file("modules/app/build/libs/datapipelines-app.jar").asFile.absolutePath)
+    doFirst {
+        systemProperty("dp.prepareMixed.dist", pagesPrepareMixedDist.singleFile.absolutePath)
+    }
+}
+
 kover {
     currentProject {
         instrumentation {
             disabledForTestTasks.add("pagesStoreHelmTest")
+            disabledForTestTasks.add("pagesHelmTest")
         }
     }
 }
 
 tasks.named("check") {
     dependsOn(tasks.named(pagesStoreHelmSourceSet.classesTaskName))
+    dependsOn(tasks.named(pagesHelmSourceSet.classesTaskName))
 }
 
 // #345 — the gate's security-assurance classes run in THEIR OWN task, never as a filtered

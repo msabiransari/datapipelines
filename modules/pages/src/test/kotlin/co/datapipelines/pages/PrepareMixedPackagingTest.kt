@@ -64,22 +64,26 @@ class PrepareMixedPackagingTest {
         val enrolledHistory = dir.resolve("enrolled-history.json").also { Files.writeString(it, """{"enrolled_history":true}""") }
         val virginHistory = dir.resolve("virgin-history.json").also { Files.writeString(it, """{"enrolled_history":false}""") }
 
-        val virginAbsent = fleetRequest(pagesJar, null, false, virginHistory, output = fleetOut)
+        val virginAbsent = fleetRequest(listOf(pagesJar), null, false, virginHistory, output = fleetOut)
         assertTrue(virginAbsent.admitted, "Virgin control under absent mode must admit: $virginAbsent")
         val validSha = requireNotNull(virginAbsent.intersectionSha256)
 
-        assertTrue(fleetRequest(pagesJar, "stock", false, virginHistory, fleetOut, validSha).admitted)
+        val multiNoPair = fleetRequest(listOf(pagesJar, pagesJar), null, false, virginHistory)
+        assertFalse(multiNoPair.admitted)
+        assertEquals("multi_build_requires_fleet_pair", multiNoPair.reason)
+
+        assertTrue(fleetRequest(listOf(pagesJar, pagesJar), "stock", false, virginHistory, fleetOut, validSha).admitted)
 
         // P2 4th replacement case: valid fleet pair + pre-enrollment history + omitted pins/mount refuses under absent and stock.
         for (mode in listOf(null, "stock")) {
-            val refused = fleetRequest(pagesJar, mode, false, enrolledHistory, fleetOut, validSha)
+            val refused = fleetRequest(listOf(pagesJar, pagesJar), mode, false, enrolledHistory, fleetOut, validSha)
             assertFalse(refused.admitted, "Enrolled history with valid pair must refuse under mode=$mode")
             assertEquals("enrolled_history_refuses_stock", refused.reason)
             assertTrue(refused.historyEnrolled)
             assertEquals("accepted residual", refused.dualLossNote)
         }
 
-        assertTrue(fleetRequest(pagesJar, "enrolled", true, enrolledHistory, fleetOut, validSha).admitted)
+        assertTrue(fleetRequest(listOf(pagesJar, pagesJar), "enrolled", true, enrolledHistory, fleetOut, validSha).admitted)
     }
 
     @Test
@@ -242,7 +246,7 @@ class PrepareMixedPackagingTest {
     }
 
     private fun fleetRequest(
-        jar: Path,
+        archives: List<Path>,
         mode: String?,
         enrolledInputs: Boolean,
         history: Path,
@@ -252,7 +256,7 @@ class PrepareMixedPackagingTest {
     ): FleetVerifier.FleetResult =
         FleetVerifier.verify(
             FleetVerifier.FleetRequest(
-                archives = listOf(jar, jar),
+                archives = archives,
                 admissionMode = mode,
                 hasEnrollmentPins = enrolledInputs,
                 hasEnrollmentMount = enrolledInputs,

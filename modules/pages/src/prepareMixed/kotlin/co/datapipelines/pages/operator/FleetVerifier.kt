@@ -75,7 +75,15 @@ object FleetVerifier {
                 return FleetResult(false, "history_unavailable")
             }
 
-        val policyRefusal = checkAdmissionPolicy(mode, request.hasEnrollmentPins, request.hasEnrollmentMount, historyEnrolled)
+        val policyRefusal =
+            checkAdmissionPolicy(
+                mode = mode,
+                archiveCount = request.archives.size,
+                hasFleetPair = request.expectedCapabilitiesFile != null && request.expectedCapabilitiesSha256 != null,
+                hasPins = request.hasEnrollmentPins,
+                hasMount = request.hasEnrollmentMount,
+                historyEnrolled = historyEnrolled,
+            )
         if (policyRefusal != null) {
             return FleetResult(
                 admitted = false,
@@ -98,8 +106,11 @@ object FleetVerifier {
         )
     }
 
+    @Suppress("LongParameterList")
     private fun checkAdmissionPolicy(
         mode: String?,
+        archiveCount: Int,
+        hasFleetPair: Boolean,
         hasPins: Boolean,
         hasMount: Boolean,
         historyEnrolled: Boolean,
@@ -108,6 +119,8 @@ object FleetVerifier {
             mode != "enrolled" && historyEnrolled -> "enrolled_history_refuses_stock"
             mode != "enrolled" && (hasPins || hasMount) -> "stock_conflicts_with_enrollment_inputs"
             mode == "enrolled" && (!hasPins || !hasMount) -> "enrolled_requires_pins_and_mount"
+            mode == "enrolled" && !hasFleetPair -> "enrolled_requires_fleet_pair"
+            archiveCount > 1 && !hasFleetPair -> "multi_build_requires_fleet_pair"
             else -> null
         }
 

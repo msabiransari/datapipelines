@@ -37,6 +37,7 @@ import org.springframework.boot.web.server.WebServerFactoryCustomizer
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Primary
 import org.springframework.core.Ordered
 import org.springframework.core.annotation.Order
 import org.springframework.core.env.Environment
@@ -81,7 +82,8 @@ class PagesHostDispatchConfiguration {
     }
 
     @Bean
-    fun pagesExecutionAdmission(
+    @Primary
+    fun redisPagesExecutionAdmission(
         redis: StringRedisTemplate,
         ingress: PagesIngressConfig,
         properties: PagesProperties,
@@ -162,6 +164,7 @@ class PagesHostDispatchConfiguration {
             presentation = presentation,
             runtimeAsset = PagesHtmxRuntime().runtime(),
             previewOrigin = ingress.previewOrigin,
+            platformOrigin = ingress.platformOrigin,
             sitemapLimits = properties.sitemapLimits(),
             handoffPort = handoff.ifAvailable,
             previewAuth = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
@@ -211,6 +214,7 @@ class PagesHostDispatchConfiguration {
         http
             .securityMatcher(hostClassMatcher(PagesHostClass.CUSTOMER))
             .csrf { it.disable() }
+            .headers { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests { it.anyRequest().permitAll() }
             .addFilterBefore(
@@ -237,6 +241,7 @@ class PagesHostDispatchConfiguration {
         http
             .securityMatcher(hostClassMatcher(PagesHostClass.PREVIEW))
             .csrf { it.disable() }
+            .headers { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests { it.anyRequest().permitAll() }
             .addFilterBefore(
@@ -257,7 +262,9 @@ class PagesHostDispatchConfiguration {
             "event=pages.delivery.startup instance_id={} platform_origin={} preview_origin={} " +
                 "customer_origins={} listeners={} max_components={} max_bindings={} max_rows={} " +
                 "max_design_bytes={} max_source_bytes={} max_projected_bytes={} max_response_bytes={} " +
-                "deadline_ms={} parallel_bindings={}",
+                "deadline_ms={} parallel_bindings={} client_reads_per_minute={} site_reads_per_minute={} " +
+                "site_concurrency={} installation_concurrency={} sitemap_max_urls={} sitemap_max_bytes={} " +
+                "sitemap_deadline_ms={}",
             instanceId,
             ingress.platformOrigin.url,
             ingress.previewOrigin.url,
@@ -272,6 +279,13 @@ class PagesHostDispatchConfiguration {
             properties.maxResponseBytes,
             properties.deadlineMs,
             properties.parallelBindings,
+            properties.clientReadsPerMinute,
+            properties.siteReadsPerMinute,
+            properties.siteConcurrency,
+            properties.installationConcurrency,
+            properties.sitemapMaxUrls,
+            properties.sitemapMaxBytes,
+            properties.sitemapDeadlineMs,
         )
     }
 
