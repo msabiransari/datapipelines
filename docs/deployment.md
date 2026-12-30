@@ -1545,6 +1545,8 @@ Apply this procedure for any deployment serving DP Pages certified persistent so
 
 This concerns only a deployment whose policy shares results (#1289); the shipped configuration shares none, and then there is nothing to do here.
 
+Deployments that serve certified Pages sources also follow [the metadata cutover and restore procedure](#certified-source-cutover-and-restore-1352) for PostgreSQL restores, regardless of result sharing.
+
 PostgreSQL and Redis each hold half of a shared result: who may read it, and its bytes. A restore of one of them alone is found by the application. The restore marker no longer matches, so it stops serving what was shared, starts a new restore epoch and serves only what is computed under it (`result.restore_quarantined`, then `result.restore_opened`, [Observability §3.4AC](observability.md#34ac-the-shared-result-events-1289)).
 
 **A restore of both, or a restore nobody can date, can match by accident.** A removal made after the backup is then missing from PostgreSQL while the removed bytes are back in Redis. So after any restore of PostgreSQL, before the first instance starts:
