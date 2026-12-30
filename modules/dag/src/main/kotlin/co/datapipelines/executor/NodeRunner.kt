@@ -198,6 +198,8 @@ data class NodeExecutionContext(
     val resultFill: ReusableFillWrite? = null,
     /** #1288: a reusable computation and its children read no clock: a script that asks for one is refused. */
     val withoutClock: Boolean = false,
+    /** #1352: non-null only on unrecorded Pages executions, propagated recursively into child runs. */
+    val unrecorded: UnrecordedNodeContext? = null,
 )
 
 /**
@@ -287,6 +289,8 @@ class NodeRunner(
      * test is a SCRIPT.
      */
     private val scripts: ScriptSupport? = null,
+    /** #1352: separate unrecorded composition runner for Pages executions; never shares recorded state. */
+    private val unrecordedSubPipelineRunner: UnrecordedSubPipelineRunner? = null,
 ) {
     /**
      * A CALCULATOR node dispatches to [CalculatorNodeRuns] — its own object for the reason
@@ -343,6 +347,16 @@ class NodeRunner(
         // BEFORE render/source dispatch (design §4.1): a PIPELINE node carries neither a
         // template nor a source, so it never enters the SQL paths below.
         if (node.type == NodeType.PIPELINE) {
+            val unrecorded = ctx.unrecorded
+            if (unrecorded != null) {
+                val runner =
+                    unrecorded.subPipelineRunner ?: unrecordedSubPipelineRunner
+                        ?: throw UnrecordedExecutionException.BindingDefect(
+                            PipelineErrorCodes.Node.CHILD_EXECUTION_FAILED,
+                            "Unrecorded pipeline composition is not wired in this runtime.",
+                        )
+                return runner.run(node, ctx)
+            }
             // 149: the child execution is the parent node's operation; the composition runner
             // reports the child id and the parent's own output write onto this tracker.
             ctx.operations.begin(node.id, OperationKind.CHILD, NodeOperations.destinationOf(node.output)).enter(OperationPhase.EXECUTING)
@@ -790,6 +804,10 @@ class NodeRunner(
         ctx: NodeExecutionContext,
         startedAt: Instant,
     ): NodeResult {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            return runUnrecordedOnDatasource(node, name, bound, ctx, unrecorded, startedAt)
+        }
         // Workspaces design §5.3 at EXECUTION time (025 A5): resolve through the
         // execution's workspace, not by bare name — the same visibility save-time
         // validation applied. A datasource re-bound away from this workspace after the
@@ -800,6 +818,106 @@ class NodeRunner(
                 datasourceRegistry.getVisible(name, ctx.workspaceId) ?: throw NodeRefusals.datasourceNotFound(name)
             }
         return withResolvedDatasource(node, datasource, bound, ctx, startedAt)
+    }
+
+    @Suppress("LongParameterList", "ThrowsCount", "TooGenericExceptionCaught")
+    private suspend fun runUnrecordedOnDatasource(
+        node: ExecutableNode,
+        name: String,
+        bound: SqlBindTranslator.BoundSql,
+        ctx: NodeExecutionContext,
+        unrecorded: UnrecordedNodeContext,
+        startedAt: Instant,
+    ): NodeResult {
+        if (node.type != NodeType.DQL || node.output is NodeOutput.Datasource) {
+            throw UnrecordedExecutionException.BindingDefect(
+                PipelineErrorCodes.Endpoint.PIPELINE_NOT_READONLY,
+                "Unrecorded Pages execution refuses write or datasource-output node '${node.id}'",
+            )
+        }
+        val expectedIncarnation =
+            unrecorded.approvedSources[name]
+                ?: throw UnrecordedExecutionException.AuthorityLost(co.datapipelines.datasources.AuthorityLossReason.STALE_OR_MISSING_SOURCE)
+        val leased =
+            when (
+                val outcome =
+                    datasourceRegistry.acquireCertifiedConnection(
+                        name = name,
+                        workspaceId = ctx.workspaceId,
+                        expectedIncarnationId = expectedIncarnation,
+                        deadlineNanos = unrecorded.deadlineNanos,
+                        admitted = unrecorded.admitted,
+                        cancelled = unrecorded.cancelled,
+                        nanoClock = unrecorded.nanoClock,
+                    )
+            ) {
+                is co.datapipelines.datasources.CertifiedLeaseOutcome.Leased -> outcome
+                is co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityLost -> {
+                    throw UnrecordedExecutionException.AuthorityLost(outcome.reason)
+                }
+
+                co.datapipelines.datasources.CertifiedLeaseOutcome.AuthorityUnavailable -> {
+                    throw UnrecordedExecutionException.AuthorityUnavailable()
+                }
+
+                co.datapipelines.datasources.CertifiedLeaseOutcome.AdmissionLost -> {
+                    throw UnrecordedExecutionException.AdmissionRefused()
+                }
+
+                co.datapipelines.datasources.CertifiedLeaseOutcome.DeadlineExpired -> {
+                    throw UnrecordedExecutionException.DeadlineExpired()
+                }
+
+                co.datapipelines.datasources.CertifiedLeaseOutcome.Cancelled -> {
+                    throw UnrecordedExecutionException.Cancelled()
+                }
+
+                is co.datapipelines.datasources.CertifiedLeaseOutcome.BindingLocalTemporary -> {
+                    throw UnrecordedExecutionException.BindingLocalTemporary(outcome.cause)
+                }
+            }
+        val remainingNanos = unrecorded.remainingNanos()
+        if (remainingNanos <= 0L) {
+            runCatching { leased.connection.close() }
+            throw UnrecordedExecutionException.DeadlineExpired()
+        }
+        val ceilingSeconds = ((remainingNanos + 999_999_999L) / 1_000_000_000L).coerceAtLeast(1L).toInt()
+        val resolvedTimeout = ResolvedQueryTimeout(ceilingSeconds, QueryTimeoutSource.NODE)
+        var discardOnExit = false
+        return try {
+            leased.connection.use { conn ->
+                try {
+                    co.datapipelines.datasources.ReadOnlyConnectionMode.within(
+                        connection = conn,
+                        dialect = leased.datasource.dialect,
+                        discard = { leased.pool.discard(it) },
+                        active = true,
+                        onEntryFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+                        onExitFailure = { UnrecordedExecutionException.BindingLocalTemporary(it) },
+                    ) { datasourceQuery(node, conn, bound, ctx, startedAt, resolvedTimeout, leased.datasource.dialect) }
+                } catch (e: Throwable) {
+                    if (e is CancellationException ||
+                        e is UnrecordedExecutionException.DeadlineExpired ||
+                        e is UnrecordedExecutionException.Cancelled ||
+                        unrecorded.isExpired() ||
+                        unrecorded.cancelled()
+                    ) {
+                        discardOnExit = true
+                        leased.pool.discard(conn)
+                    }
+                    throw e
+                }
+            }
+        } catch (e: UnrecordedExecutionException) {
+            throw e
+        } catch (e: CancellationException) {
+            if (!discardOnExit) runCatching { leased.pool.discard(leased.connection) }
+            throw e
+        } catch (e: Exception) {
+            if (unrecorded.isExpired()) throw UnrecordedExecutionException.DeadlineExpired()
+            if (unrecorded.cancelled()) throw UnrecordedExecutionException.Cancelled()
+            throw e
+        }
     }
 
     /**
@@ -1177,11 +1295,20 @@ class NodeRunner(
         sink: DirectResultSink,
     ): NodeResult {
         val schema = ResultRowReader.schemaOf(rs.metaData, dialect)
+        val maxSourceBytes = ctx.unrecorded?.maxSourceBytes
         var rowsOut = 0L
         val rows =
             sequence {
                 while (rs.next()) {
-                    yield(schema.columns.mapIndexed { index, column -> ResultRowReader.readValue(rs, index + 1, column) })
+                    yield(
+                        schema.columns.mapIndexed { index, column ->
+                            if (maxSourceBytes != null) {
+                                BoundedFieldReader.readValue(rs, index + 1, column, maxSourceBytes)
+                            } else {
+                                ResultRowReader.readValue(rs, index + 1, column)
+                            }
+                        },
+                    )
                     rowsOut++
                 }
             }
@@ -1308,6 +1435,7 @@ class NodeRunner(
     ): Exception =
         when (error) {
             is CancellationException -> error
+            is UnrecordedExecutionException -> error
             is NodeFailedSignal -> error
             else -> NodeFailedSignal(ErrorCodeMapper.map(error, phase, nodeId), error)
         }

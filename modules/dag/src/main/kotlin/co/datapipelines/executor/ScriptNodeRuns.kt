@@ -392,6 +392,7 @@ internal object ScriptNodeRuns {
         ) {
             throw when (e) {
                 is CancellationException -> e
+                is UnrecordedExecutionException -> e
                 is NodeFailedSignal -> e
                 else -> NodeFailedSignal(ErrorCodeMapper.map(e, phase, nodeId), e)
             }
@@ -953,8 +954,29 @@ internal class ScriptRun(
     // ---------------------------------------------------------------- evaluate + gate
 
     /** One pooled evaluation — the engine never runs on a `dag-executor` thread (record §4.3). */
-    private fun evaluate(inputObject: Map<String, Any?>): Any? =
-        try {
+    private fun evaluate(inputObject: Map<String, Any?>): Any? {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            return try {
+                UnrecordedScriptRunner.evaluate(
+                    unrecorded = unrecorded,
+                    pool = support.pool,
+                    baseLimits = limits,
+                    label = node.template.key,
+                    physicalWorker = ctx.physicalWorker,
+                    engine = engine,
+                    script = script,
+                    inputObject = inputObject,
+                )
+            } catch (e: UnrecordedExecutionException) {
+                throw e
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: Exception,
+            ) {
+                throw ScriptFailures.decorate(e, node)
+            }
+        }
+        return try {
             support.pool.run(limits, node.template.key) {
                 ctx.physicalWorker?.invoke().use { engine.evaluate(script, inputObject, limits) }
             }
@@ -963,6 +985,7 @@ internal class ScriptRun(
         ) {
             throw ScriptFailures.decorate(e, node)
         }
+    }
 
     /**
      * The engine's result shaped per the contract and gated row by row (§5.3, R1).
@@ -1311,6 +1334,8 @@ internal class ScriptInvariants(
             val verdict =
                 try {
                     evaluateInvariant(jsonata, invariant, invariantObject)
+                } catch (e: UnrecordedExecutionException) {
+                    throw e
                 } catch (
                     @Suppress("TooGenericExceptionCaught") e: Exception,
                 ) {
@@ -1331,10 +1356,24 @@ internal class ScriptInvariants(
         engine: ScriptEngine,
         invariant: ScriptInvariant,
         input: Map<String, Any?>,
-    ): Any? =
-        support.pool.run(limits, "${node.template.key} invariant '${invariant.name}'") {
+    ): Any? {
+        val unrecorded = ctx.unrecorded
+        if (unrecorded != null) {
+            return UnrecordedScriptRunner.evaluate(
+                unrecorded = unrecorded,
+                pool = support.pool,
+                baseLimits = limits,
+                label = "${node.template.key} invariant '${invariant.name}'",
+                physicalWorker = ctx.physicalWorker,
+                engine = engine,
+                script = engine.compile(invariant.expr),
+                inputObject = input,
+            )
+        }
+        return support.pool.run(limits, "${node.template.key} invariant '${invariant.name}'") {
             ctx.physicalWorker?.invoke().use { engine.evaluate(engine.compile(invariant.expr), input, limits) }
         }
+    }
 
     /** §5.4's second half: a non-empty rejects table with `strict: true` fails the node. */
     suspend fun checkStrict(
