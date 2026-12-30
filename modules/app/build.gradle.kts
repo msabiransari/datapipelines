@@ -1,8 +1,21 @@
+import org.gradle.api.DefaultTask
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 import org.springframework.boot.gradle.tasks.run.BootRun
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.HexFormat
+import java.util.zip.ZipFile
 
 // module-structure.md §5.10 — composition and startup validation (§4.2).
 // Contains main(), configuration, logback config and the Flyway migrations.
@@ -12,8 +25,25 @@ plugins {
     alias(libs.plugins.spring.boot)
 }
 
+val pagesComponentsArchive =
+    configurations.create("pagesComponentsArchive") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }
+
+val pagesModuleArchive =
+    configurations.create("pagesModuleArchive") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }
+
 dependencies {
     implementation(project(":modules:web"))
+    // #1353 A2: archive-only inputs for `generatePagesBuildDigest`; never placed on compile classpath.
+    pagesComponentsArchive(project(":modules:components"))
+    pagesModuleArchive(project(":modules:pages"))
     // #1135 r4 F3 — the log boundary's TurboFilter (co.datapipelines.logging.IdentityStatementLogFilter) reads the
     // lease's IdentityStatementScope; logging configuration only, no domain code (module-structure §5.10).
     implementation(project(":modules:datasources"))
@@ -129,8 +159,75 @@ val generateThirdPartyNotices = tasks.register<ThirdPartyNoticesTask>("generateT
     outputDirectory.set(layout.buildDirectory.dir("generated/third-party-notices"))
 }
 
+@CacheableTask
+abstract class PagesBuildDigestTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val componentsJar: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val pagesJar: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val entries = sortedMapOf<String, ByteArray>()
+        collectArchiveEntries("components", componentsJar.get().asFile, entries)
+        collectArchiveEntries("pages", pagesJar.get().asFile, entries)
+        check(entries.isNotEmpty()) { "Pages build digest archives yielded no entries" }
+
+        val md = MessageDigest.getInstance("SHA-256")
+        updateLengthPrefixed(md, "pages-build-digest-v1".toByteArray(Charsets.UTF_8))
+        for ((logicalName, bytes) in entries) {
+            updateLengthPrefixed(md, logicalName.toByteArray(Charsets.UTF_8))
+            md.update(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(bytes.size.toLong()).array())
+            md.update(bytes)
+        }
+        val hex = HexFormat.of().formatHex(md.digest())
+        val outFile = outputDirectory.file("co/datapipelines/pages/build-digest.txt").get().asFile
+        outFile.parentFile.mkdirs()
+        outFile.writeText("$hex\n", Charsets.UTF_8)
+    }
+
+    private fun collectArchiveEntries(
+        moduleName: String,
+        archive: java.io.File,
+        out: MutableMap<String, ByteArray>,
+    ) {
+        ZipFile(archive).use { zip ->
+            val seen = mutableSetOf<String>()
+            val enumeration = zip.entries()
+            while (enumeration.hasMoreElements()) {
+                val entry = enumeration.nextElement()
+                if (entry.isDirectory) continue
+                val logical = "$moduleName/${entry.name}"
+                check(seen.add(logical)) { "Duplicate entry in $moduleName archive: ${entry.name}" }
+                out[logical] = zip.getInputStream(entry).use { it.readBytes() }
+            }
+        }
+    }
+
+    private fun updateLengthPrefixed(
+        md: MessageDigest,
+        bytes: ByteArray,
+    ) {
+        md.update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())
+        md.update(bytes)
+    }
+}
+
+val generatePagesBuildDigest = tasks.register<PagesBuildDigestTask>("generatePagesBuildDigest") {
+    componentsJar.set(layout.file(pagesComponentsArchive.elements.map { it.single().asFile }))
+    pagesJar.set(layout.file(pagesModuleArchive.elements.map { it.single().asFile }))
+    outputDirectory.set(layout.buildDirectory.dir("generated/pages-build-digest"))
+}
+
 tasks.named<ProcessResources>("processResources") {
     from(generateThirdPartyNotices) { into("META-INF") }
+    from(generatePagesBuildDigest)
 }
 
 // §5.4.1 — `lib/` driver drop-in with no rebuild.

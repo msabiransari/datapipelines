@@ -223,7 +223,7 @@ layer 8
 
 layer 9
 ┌──────────────┐
-│     app      │  ← web, datasources, typesystem
+│     app      │  ← web, datasources, typesystem, components (archive digest only), pages (archive digest only)
 └──────────────┘
 
 layer 9 — deployment operator, outside the server
@@ -276,7 +276,7 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `application` | `pages`, `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `pages`, `log-capture`, `promotion-test-family` |
-| `app` | `web`, `datasources`, `typesystem`, `log-capture` |
+| `app` | `web`, `datasources`, `typesystem`, `components`, `pages`, `log-capture` |
 | `pages-store` | `pages`, `application` |
 | `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale`, `pages-store` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |

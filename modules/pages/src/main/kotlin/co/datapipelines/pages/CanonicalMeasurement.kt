@@ -124,6 +124,67 @@ class StaticSizes(
         return lookup(listOf(captured))[captured] == result
     }
 
+    /**
+     * Reclaims obsolete static-size cache rows for [siteId] whose `(pageId, version, digest)` is not in [keepKeys]
+     * (P3 handoff to P7: post-drain obsolete-key cleanup). Keeps both current and staged deployment keys while active.
+     */
+    fun reclaimObsolete(
+        siteId: UUID,
+        keepKeys: Set<StaticSizeKey>,
+    ): Int {
+        check(!db.autoCommit)
+        if (!lockAnySite(siteId)) return 0
+        val existing = listKeysForSite(siteId)
+        val obsolete = existing.filter { it !in keepKeys }
+        if (obsolete.isEmpty()) return 0
+        val sql =
+            """
+            DELETE FROM site_static_sizes
+             WHERE site_id = ? AND page_id = ? AND exposed_version = ? AND input_digest = ?
+            """.trimIndent()
+        var deleted = 0
+        db.prepareStatement(sql).use { st ->
+            for (key in obsolete) {
+                var idx = 1
+                st.setObject(idx++, key.siteId)
+                st.setObject(idx++, key.pageId)
+                st.setInt(idx++, key.version)
+                st.setString(idx, key.digest)
+                deleted += st.executeUpdate()
+            }
+        }
+        return deleted
+    }
+
+    /** Lists all persisted static-size keys currently stored for [siteId]. */
+    fun listKeysForSite(siteId: UUID): List<StaticSizeKey> =
+        db
+            .prepareStatement(
+                "SELECT site_id, page_id, exposed_version, input_digest FROM site_static_sizes WHERE site_id = ?",
+            ).use { st ->
+                st.setObject(1, siteId)
+                st.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            add(
+                                StaticSizeKey(
+                                    rs.getObject("site_id", UUID::class.java),
+                                    rs.getObject("page_id", UUID::class.java),
+                                    rs.getInt("exposed_version"),
+                                    rs.getString("input_digest"),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+    private fun lockAnySite(siteId: UUID): Boolean =
+        db.prepareStatement("SELECT id FROM sites WHERE id = ? FOR SHARE").use {
+            it.setObject(1, siteId)
+            it.executeQuery().use { rows -> rows.next() }
+        }
+
     private fun lockSite(siteId: UUID): Boolean =
         db.prepareStatement("SELECT id FROM sites WHERE id = ? AND enabled FOR SHARE").use {
             it.setObject(1, siteId)
