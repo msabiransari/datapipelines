@@ -106,7 +106,7 @@ class ObservabilityEventCatalogParityTest {
         val docText = File(repoRoot(), "docs/observability.md").readText()
         val heading =
             PAGES_HEADING.find(docText)?.value
-                ?: error("observability.md §3.4AE Pages delivery events heading not found")
+                ?: error("observability.md §3.4AF Pages delivery events heading not found")
         val documentedPairs =
             heading
                 .lineSequence()
@@ -133,7 +133,7 @@ class ObservabilityEventCatalogParityTest {
         val codeOnly = (emittedPairs - documentedPairs).sortedBy { "${it.second}:${it.first}" }
         val docOnly = (documentedPairs - emittedPairs).sortedBy { "${it.second}:${it.first}" }
         withClue(
-            "§3.4AE (level, event) pairs must exactly match emitted log.<level>(\"event=pages.*\") calls: " +
+            "§3.4AF (level, event) pairs must exactly match emitted log.<level>(\"event=pages.*\") calls: " +
                 "code-only=$codeOnly, doc-only=$docOnly",
         ) {
             codeOnly.shouldBeEmpty()
@@ -298,7 +298,7 @@ class ObservabilityEventCatalogParityTest {
             )
 
         val SECTION_34 = Regex("(?ms)^#### 3\\.4A\\b.*?(?=^### )")
-        val PAGES_HEADING = Regex("(?ms)^#### 3\\.4AE\\b.*?(?=^### )")
+        val PAGES_HEADING = Regex("(?ms)^#### 3\\.4AF\\b.*?(?=^### )")
         val LOG_LEVELS = setOf("TRACE", "DEBUG", "INFO", "WARN", "ERROR")
         val PAGES_LOG_CALL = Regex("""\blog\.(trace|debug|info|warn|error)\s*\(\s*"event=(pages\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)""")
         val BACKTICKED_NAME = Regex("`([a-z0-9_]+(?:\\.[a-z0-9_]+)+)`")

@@ -1418,7 +1418,7 @@ object PipelineErrorCodes {
         const val WRITE_BUSY = "workspace.write.busy"
     }
 
-    /** §13.28 — private page operations. */
+    /** §13.29 — private page operations. */
     object Page {
         const val INVALID_DESIGN = "page.invalid_design"
         const val RESERVED_SELECTOR = "page.reserved_selector"
@@ -1440,7 +1440,7 @@ object PipelineErrorCodes {
         const val RELEASE_METADATA_UNAVAILABLE = "page.release.metadata_unavailable"
     }
 
-    /** §13.29 — private shape operations. */
+    /** §13.30 — private shape operations. */
     object Shape {
         const val INVALID_DESIGN = "shape.invalid_design"
         const val AUTHORING_DISABLED = "shape.authoring_disabled"
@@ -1450,7 +1450,7 @@ object PipelineErrorCodes {
         const val RELEASE_METADATA_UNAVAILABLE = "shape.release.metadata_unavailable"
     }
 
-    /** §13.30 — private editorial content operations. */
+    /** §13.31 — private editorial content operations. */
     object Content {
         const val INVALID_RECORD = "content.invalid_record"
         const val NOT_FOUND = "content.not_found"

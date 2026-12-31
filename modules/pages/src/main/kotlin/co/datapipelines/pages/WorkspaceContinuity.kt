@@ -156,7 +156,7 @@ fun WorkspaceReservation.cancelledMarker(): MetadataMarker =
 
 /**
  * What the witness and the metadata say together about one workspace of an active installation: the rows S1 to S9 of the
- * continuity state table (metadata-db.md §4.94). [starts] admits a starting peer; it never means that the workspace serves.
+ * continuity state table (metadata-db.md §4.108). [starts] admits a starting peer; it never means that the workspace serves.
  */
 enum class ContinuityState(
     val starts: Boolean,

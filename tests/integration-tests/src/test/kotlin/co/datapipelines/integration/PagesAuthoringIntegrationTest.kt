@@ -1191,7 +1191,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         var dir = File(".").absoluteFile
         while (!File(dir, "settings.gradle.kts").isFile) dir = dir.parentFile ?: error("repo root not found")
         val doc = File(dir, "docs/rest-api.md").readText()
-        val section = doc.substringAfter("## 27. Pages authoring (System JSON)").substringBefore("## Appendix A:")
+        val section = doc.substringAfter("## 28. Pages authoring (System JSON)").substringBefore("## Appendix A:")
         section shouldContain
             "Use synthetic values. Anyone entitled to this design, including a promotion receiver, can read the saved samples."
         val json = section.substringAfter("```json").substringBefore("```").trim()

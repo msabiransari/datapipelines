@@ -3,7 +3,7 @@
 **Status:** v1.113
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
-**Last updated:** 2026-12-27
+**Last updated:** 2026-12-29
 
 ---
 
@@ -410,7 +410,7 @@ To return to V83, keep ingress fenced from the first step to the last:
    - There is no design draft if the target's effective `datapipelines.deployment.authoring-enabled` is `false`. That is
      also the default under `DATAPIPELINES_POSTURE=hardened`.
 3. Stop every V84 instance. Take a backup and run the guarded block of
-   [Metadata DB §4.94](metadata-db.md#494-pages-deployment-state-1349-v83) as `dp_migrator`.
+   [Metadata DB §4.108](metadata-db.md#4108-pages-deployment-state-1349-v83) as `dp_migrator`.
 4. Start the V83 replicas behind the fence. Reopen ingress only after every one of them has passed its own startup admission.
 
 If a V83 replica refuses to start, keep the fence and start V84 again. Its migration restores the two columns, and the
@@ -1482,7 +1482,7 @@ No sticky session affinity needed. Standard `ClusterIP` service with round-robin
 
 Keep the deployment enrollment record outside metadata, service data and backups. Establish the installation’s history before selecting the mode. Only an independently verified virgin stock deployment may omit `pages.admissionMode` and use stock. A stock start refuses any enrollment pin. Recover a lost record from the operator’s authoritative history before restarting. An enrolled start is held after migration until the participant verifier ships.
 
-Use the seven independent ceilings in configuration.md §3.38. The chart accepts `pages.maxComponents`, `maxBindings`, `maxRows`, `maxDesignBytes`, `maxProjectedBytes`, `maxResponseBytes` and `deadlineMs` under `pages`. Unset limits use the packaged defaults. For enrolled or multi-image deployments supply the intersection in an operator-created ConfigMap under `inventory.json`. Set `pages.fleetConfigMap`, an absolute `pages.fleetCapabilitiesFile` path and an independent `pages.fleetCapabilitiesSha256` in the release. The launcher mounts only that file read-only. With Compose, use the same absolute path on the host and container and run app.sh with the pair in configuration.md §10.2. The launcher selects deploy/compose.pages-fleet.yml for this mount.
+Use the seven independent ceilings in configuration.md §3.39. The chart accepts `pages.maxComponents`, `maxBindings`, `maxRows`, `maxDesignBytes`, `maxProjectedBytes`, `maxResponseBytes` and `deadlineMs` under `pages`. Unset limits use the packaged defaults. For enrolled or multi-image deployments supply the intersection in an operator-created ConfigMap under `inventory.json`. Set `pages.fleetConfigMap`, an absolute `pages.fleetCapabilitiesFile` path and an independent `pages.fleetCapabilitiesSha256` in the release. The launcher mounts only that file read-only. With Compose, use the same absolute path on the host and container and run app.sh with the pair in configuration.md §10.2. The launcher selects deploy/compose.pages-fleet.yml for this mount.
 
 Keep joins and writes closed during fleet changes. Hold the metadata session lock `pg_advisory_lock(4922522634014774066)` on PostgreSQL 16 or newer. Intersect the packaged catalogs and schema and writer ranges of all proposed images. Exclude empty ranges, compare with all retained and staged requirements, then stop every old process and verify its waiting transactions have exited. Install the read-only bytes and independently checked digest. Verify the effective pairs and retained data on each replacement outside service. While a replacement is rejected, keep admission closed through repair or rollback. Reopen only for the checked set after confirming the effective configuration. See configuration.md §10.2 for the operational inputs.
 
@@ -1584,7 +1584,7 @@ The export renders `/`-rooted links (`/site/...`, `/vendor/design-system/...`), 
 
 #### Certified-source cutover and restore (#1352)
 
-Apply this procedure for any deployment serving DP Pages certified persistent sources, **regardless of whether result sharing is enabled** (cross-link [§7.2 Restoring PostgreSQL or Redis while results are shared](#restoring-postgresql-or-redis-while-results-are-shared), [Metadata DB §4.95](metadata-db.md#495-pages_source_certifications-1352-v85), and [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)). Neither `write_restore_holds` nor `result_restore_state`, nor a matching site sequence observed by two application replicas reading one primary, can prove that an out-of-band certification withdrawal reached a backup or promotion copy.
+Apply this procedure for any deployment serving DP Pages certified persistent sources, **regardless of whether result sharing is enabled** (cross-link [§7.2 Restoring PostgreSQL or Redis while results are shared](#restoring-postgresql-or-redis-while-results-are-shared), [Metadata DB §4.109](metadata-db.md#4109-pages_source_certifications-1352-v85), and [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)). Neither `write_restore_holds` nor `result_restore_state`, nor a matching site sequence observed by two application replicas reading one primary, can prove that an out-of-band certification withdrawal reached a backup or promotion copy.
 
 1. **Manual target pinning and failover control.** For certified-source serving, the deployment operator pins the runtime metadata endpoint to a manually selected target and disables automatic promotion or routing that could expose an unreconciled target, including client-side failover. Verify the actual backend and failover configuration on every lease taker. Where the operator cannot demonstrate this control, the datasource custodian issues no certifications.
 2. **Returning to automatic promotion or retargeting.** Before enabling automatic promotion or retargeting on an unqualified deployment, the custodian withdraws every existing certification pair and the operator verifies an empty `public.pages_source_certifications` register on the active target and every eligible successor. Keep any unverified target (including a newly added or restored copy) excluded from runtime routing. If exclusion or an empty register cannot be verified for every reachable target, stop all lease takers and suppress restart until it can. With shared request admission active, an empty register refuses persistent reads at the final lease check.

@@ -636,7 +636,7 @@ object ApiErrorCatalog {
                 "That kind of job can't be scheduled on this server.",
             PipelineErrorCodes.Versioning.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
             PipelineErrorCodes.Template.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
-            // #1354 (DP Pages P8): five newly registered operator and editorial content diagnostics (§13.28, §13.30).
+            // #1354 (DP Pages P8): five newly registered operator and editorial content diagnostics (§13.29, §13.31).
             PipelineErrorCodes.Page.ENROLLMENT_REQUIRED to
                 "This deployment is not enrolled for Pages sites yet. Ask an operator to complete enrollment first.",
             PipelineErrorCodes.Page.LIMIT_EXCEEDED to

@@ -14,7 +14,7 @@ import org.springframework.core.env.Environment
 import java.nio.file.Path
 import java.util.UUID
 
-/** Private design, delivery, admission, sitemap, and mixed-routing configuration (B §4, configuration.md §3.38). */
+/** Private design, delivery, admission, sitemap, and mixed-routing configuration (B §4, configuration.md §3.39). */
 @ConfigurationProperties(prefix = "datapipelines.pages")
 data class PagesProperties(
     val maxComponents: Long = LimitSetting.MAX_COMPONENTS.ceiling,

@@ -3435,7 +3435,7 @@ CREATE TABLE public.pages_source_certifications (
 ```
 
 - **Columns and provenance.** `incarnation_id` and `generation` match the exact live `public.datasources` pair certified by the datasource custodian (V59). `certified_by` (`DEFAULT session_user`) records the PostgreSQL login that authenticated the issuing connection and `certified_at` (`DEFAULT clock_timestamp()`) records the database clock timestamp of insertion. `evidence_ref` is an optional opaque locator bounded to 256 UTF-8 bytes by `chk_pages_source_certifications_evidence_ref_bytes`. Ordinary custodian issuance supplies only `(incarnation_id, generation, evidence_ref)` via an explicit `INSERT` column list; the restricted custodian login holds column-level `INSERT` on those three columns only and cannot override `certified_by` or `certified_at`.
-- **Superseded pairs and cutover.** A generation bump leaves earlier rows unable to admit the new generation; the custodian deletes superseded pairs (`generation < live`) at the next reissuance for that incarnation, or deletes all pairs for a retired incarnation after confirming retirement, preserving any current winner's row and keeping attributable external action entries. See [§7.9](#79-the-privilege-split-v70-1236) for full custodian procedures, [§7.17](#717-rolling-back-v85-publicpages_source_certifications-1352) for rollback, and [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352) for cutover and restore controls.
+- **Superseded pairs and cutover.** A generation bump leaves earlier rows unable to admit the new generation; the custodian deletes superseded pairs (`generation < live`) at the next reissuance for that incarnation, or deletes all pairs for a retired incarnation after confirming retirement, preserving any current winner's row and keeping attributable external action entries. See [§7.9](#79-the-privilege-split-v70-1236) for full custodian procedures, [§7.22](#722-rolling-back-v85-publicpages_source_certifications-1352) for rollback, and [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352) for cutover and restore controls.
 - **Lifecycle and cleanup.** Credential rotation, datasource definition edits (including display name, description, or timeout), soft deletion/recreation, and adding or removing a workspace grant in any workspace advance `datasources.generation` (or mint a new `incarnation_id`) and immediately invalidate any prior certification across all workspaces. Superseded certification rows remain inert and cannot admit the new generation; the custodian deletes exact pairs for that `incarnation_id` with `generation < <verified_live_generation>` at the next reissuance, or clears pairs on confirmed retirement, while preserving any current winner's row and provenance on retry.
 - **Cutover, restore, and rollback.** See [§7.9](#79-the-privilege-split-v70-1236) for custodian role provisioning, external change-record attribution, widening drain, and verification rules, and [Deployment §7.1 (Metadata DB — certified-source cutover and restore)](deployment.md#certified-source-cutover-and-restore-1352) for mandatory endpoint exclusion, backup restore, and promotion reconciliation procedures.
 
@@ -3783,7 +3783,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `system_config_audit` | `pk_system_config_audit` | via PK | Event ID |
 | `system_config_instances` | `pk_system_config_instances` | via PK | Generation and boot ID |
 | `system_config_instances` | `idx_system_config_instances_prune` | btree | Generation and prune time |
-| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.109](#495-pages_source_certifications-1352-v85)) |
+| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.109](#4109-pages_source_certifications-1352-v85)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -4944,15 +4944,6 @@ COMMIT;
 <!-- v79-rollback:end -->
 
 The constraint text is V73's (`V73__write_recovery.sql`). Dropping `approval_id` drops `idx_auth_registry_audit_approval` with it; the audit rows themselves stay. Business `command_receipts` of `client_entry.bind` and `client_entry.end` commands stay as history. `BrowserEntryApprovalDowngradeBarrierIntegrationTest` runs this exact fenced block against PostgreSQL 16: a V78 binary is refused on V79 metadata, validates after the rollback, the upgrade runs forward again, and the block refuses while a later migration or a recorded entry closure exists.
-### 7.22 Rolling back V85 (`public.pages_source_certifications`, #1352)
-
-No destructive down migration is shipped for V85 (`V85__pages_source_certifications.sql`, provisional version before P9 dependency-ordered renumbering).
-
-- **Binary-only rollback.** Rolling back to a pre-P6 application binary leaves the additive `public.pages_source_certifications` table in place with Pages source lease-taking disabled; a pre-P6 image advertises no `source-certifications` capability and cannot take certified leases.
-- **Schema rollback.** To keep Flyway history consistent, stop all lease-taking processes (suppressing restart), restore the matched pre-upgrade PostgreSQL checkpoint together with its compatible pre-P6 binary, and verify pre-upgrade schema and `flyway_schema_history`. On a subsequent re-upgrade, V85 creates an empty `public.pages_source_certifications` table and every persistent source remains refused until the datasource custodian independently verifies target access and issues fresh certifications ([§7.9](#79-the-privilege-split-v70-1236), [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352)).
-
----
-
 ### 7.19 Business V5 tenant assignment holds and downgrade
 
 Drain and exclude old Business readers and writers before V5 backfills assignment kinds and installs the exclusions.
@@ -5005,6 +4996,15 @@ Retain the original V5 barrier and preserve the V6 history for databases that co
 The guarded application startup runs V80 and any optional Business migrations before importing the package's settings.
 The import, initial revision, audit and completion marker are one transaction. Restart reads the saved head. See
 [deployment.md §8.2](deployment.md#82-database-migrations) for the coordinated rollout and rollback procedure.
+
+### 7.22 Rolling back V85 (`public.pages_source_certifications`, #1352)
+
+No destructive down migration is shipped for V85 (`V85__pages_source_certifications.sql`, provisional version before P9 dependency-ordered renumbering).
+
+- **Binary-only rollback.** Rolling back to a pre-P6 application binary leaves the additive `public.pages_source_certifications` table in place with Pages source lease-taking disabled; a pre-P6 image advertises no `source-certifications` capability and cannot take certified leases.
+- **Schema rollback.** To keep Flyway history consistent, stop all lease-taking processes (suppressing restart), restore the matched pre-upgrade PostgreSQL checkpoint together with its compatible pre-P6 binary, and verify pre-upgrade schema and `flyway_schema_history`. On a subsequent re-upgrade, V85 creates an empty `public.pages_source_certifications` table and every persistent source remains refused until the datasource custodian independently verifies target access and issues fresh certifications ([§7.9](#79-the-privilege-split-v70-1236), [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352)).
+
+---
 
 ## 8. Operational Jobs
 

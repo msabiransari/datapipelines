@@ -581,9 +581,9 @@ Error codes follow `{domain}.{entity}.{failure}` — three segments, all lowerca
 | `rate_limit.exceeded` | Rate limit hit (single code for all layers) | pipeline-contract §13.11 |
 | `rate_limit.unavailable` | The limiter could not decide; the request is refused (fail closed) | pipeline-contract §13.11 |
 | `idempotency.*` | Idempotency-key conflicts | pipeline-contract §13.11 |
-| `page.*` | Private page designs, site settings, and saved samples | pipeline-contract §13.28 |
-| `shape.*` | Private shape versions | pipeline-contract §13.29 |
-| `content.*` | Private editorial content records | pipeline-contract §13.30 |
+| `page.*` | Private page designs, site settings, and saved samples | pipeline-contract §13.29 |
+| `shape.*` | Private shape versions | pipeline-contract §13.30 |
+| `content.*` | Private editorial content records | pipeline-contract §13.31 |
 | `workspace.*` | Workspace resolution, membership and provisioning refusals | pipeline-contract §13.12 (defined in [Auth §5](auth.md#5-oidc-login-flow)) |
 | `pipeline.version.*`, `pipeline.release.*`, `pipeline.promotion.*` | Draft/release version lifecycle and environment promotion — plus one WARNING, `pipeline.release.template_needs_review` (7e), returned in the release response's `warnings` array, never as an error | pipeline-contract §13.13 (defined in [Versioning](versioning.md)) |
 | `pipeline.check.*` | Release checks — the server-run cross-checks gating release | pipeline-contract §13.17 |
