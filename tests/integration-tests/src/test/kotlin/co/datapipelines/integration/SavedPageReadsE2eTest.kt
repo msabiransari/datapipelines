@@ -246,11 +246,15 @@ internal fun savedReader(
     val workspace = UUID.randomUUID()
     val email = "$actor@private.test"
     sql.update("INSERT INTO workspaces (id, name, display_name) VALUES (?, ?, 'Private')", workspace, "w-$workspace")
-    sql.update(
-        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES (?, ?, 'Reader', 'test', ?, TRUE)",
-        actor,
-        email,
-        actor.toString(),
+    SharedE2e.insertHumanUser(
+        jdbc = sql,
+        id = actor,
+        email = email,
+        displayName = "Reader",
+        provider = "test",
+        providerSubject = actor.toString(),
+        isActive = true,
+        isAdmin = false,
     )
     sql.update("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", workspace, actor)
     val session = E2eSession.jwt(SharedApp.jwtSecret, actor.toString(), email, workspace = "w-$workspace")

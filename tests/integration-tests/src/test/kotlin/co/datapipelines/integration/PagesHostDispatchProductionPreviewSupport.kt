@@ -700,12 +700,15 @@ internal object PagesHostDispatchProductionPreviewSupport {
         //    gets opaque 404 across GET, JSON POST, & UI CSRF POST with 0 preview form & 0 handoffs!
         val promoId = UUID.randomUUID()
         val promoEmail = "selector-promo-${promoId.toString().take(8)}@pages1354.test"
-        env.jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES (?, ?, 'Preview Promoter', 'local', ?, true, false, 'human')",
-            promoId,
-            promoEmail,
-            promoEmail,
+        SharedE2e.insertHumanUser(
+            jdbc = env.jdbc,
+            id = promoId,
+            email = promoEmail,
+            displayName = "Preview Promoter",
+            provider = "local",
+            providerSubject = promoEmail,
+            isActive = true,
+            isAdmin = false,
         )
         env.jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'promoter')", env.workspaceId, promoId)
         E2eSession.seedAuthenticator(env.pgUrl, env.pgUser, env.pgPass, promoId.toString(), epoch = 1)
@@ -892,12 +895,15 @@ internal object PagesHostDispatchProductionPreviewSupport {
 
             val actorId = UUID.randomUUID()
             val email = "ao-author-${actorId.toString().take(8)}@pages1354.test"
-            jdbc.update(
-                "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                    "VALUES (?, ?, 'AO Author', 'local', ?, true, false, 'human')",
-                actorId,
-                email,
-                email,
+            SharedE2e.insertHumanUser(
+                jdbc = jdbc,
+                id = actorId,
+                email = email,
+                displayName = "AO Author",
+                provider = "local",
+                providerSubject = email,
+                isActive = true,
+                isAdmin = false,
             )
             jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author')", wsId, actorId)
             E2eSession.seedAuthenticator(dbUrl, env.pgUser, env.pgPass, actorId.toString(), epoch = 1)
@@ -1255,12 +1261,15 @@ internal object PagesHostDispatchProductionPreviewSupport {
         actorId: UUID,
         email: String,
     ) {
-        env.jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES (?, ?, 'Preview Author', 'local', ?, true, false, 'human')",
-            actorId,
-            email,
-            email,
+        SharedE2e.insertHumanUser(
+            jdbc = env.jdbc,
+            id = actorId,
+            email = email,
+            displayName = "Preview Author",
+            provider = "local",
+            providerSubject = email,
+            isActive = true,
+            isAdmin = false,
         )
         env.jdbc.update(
             "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author')",

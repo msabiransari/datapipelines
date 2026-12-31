@@ -600,12 +600,15 @@ internal object HttpBudgetSource {
     ) {
         val actorId = UUID.randomUUID()
         val dsName = "http_pg_" + actorId.toString().take(8)
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Budget Reader', 'test', ?, true, true)",
-            actorId,
-            "budget-${actorId.toString().take(8)}@example.invalid",
-            actorId.toString(),
+        SharedE2e.insertHumanUser(
+            jdbc = jdbc,
+            id = actorId,
+            email = "budget-${actorId.toString().take(8)}@example.invalid",
+            displayName = "Budget Reader",
+            provider = "test",
+            providerSubject = actorId.toString(),
+            isActive = true,
+            isAdmin = true,
         )
 
         val incarnation = registerSource(context, jdbc, workspaceId, actorId, dsName, postgres, customerUrl)

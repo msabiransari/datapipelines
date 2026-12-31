@@ -261,12 +261,15 @@ internal object PagesPermissionSeamSupport {
 
         val viewerId = UUID.randomUUID()
         val viewerEmail = "seam-viewer-${viewerId.toString().take(8)}@seam1354.test"
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES (?, ?, 'Seam Viewer', 'local', ?, true, false, 'human')",
-            viewerId,
-            viewerEmail,
-            viewerEmail,
+        SharedE2e.insertHumanUser(
+            jdbc = jdbc,
+            id = viewerId,
+            email = viewerEmail,
+            displayName = "Seam Viewer",
+            provider = "local",
+            providerSubject = viewerEmail,
+            isActive = true,
+            isAdmin = false,
         )
         jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'viewer')", wsId, viewerId)
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, viewerId.toString(), epoch = 1)

@@ -1206,10 +1206,16 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         name: String,
         isAdmin: Boolean,
     ) {
-        st.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES ('$id', '$email', '$name', 'test', '$email', TRUE, $isAdmin) " +
-                "ON CONFLICT (id) DO NOTHING",
+        SharedE2e.insertHumanUser(
+            connection = st.connection,
+            id = id,
+            email = email,
+            displayName = name,
+            provider = "test",
+            providerSubject = email,
+            isActive = true,
+            isAdmin = isAdmin,
+            onConflictDoNothing = true,
         )
     }
 

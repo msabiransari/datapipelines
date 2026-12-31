@@ -43,11 +43,16 @@ internal class FirstUseMigrationRig : AutoCloseable {
         MetadataLogins.provision(source.jdbcUrl, source.username, source.password)
         val database = Database(source)
         database.migrate("83")
-        database.runtime.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, 'rehearsal@example.test', 'Rehearsal', 'test', 'rehearsal', TRUE, FALSE)",
-            actor,
-        ) shouldBe 1
+        SharedE2e.insertHumanUser(
+            jdbc = database.runtime,
+            id = actor,
+            email = "rehearsal@example.test",
+            displayName = "Rehearsal",
+            provider = "test",
+            providerSubject = "rehearsal",
+            isActive = true,
+            isAdmin = false,
+        )
         seedDemo(database.runtime)
         database.runtime.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, 'joined', 'Joined')", joined) shouldBe 1
         listOf(joined, demo).forEach { join(database.runtime, it) }

@@ -634,13 +634,15 @@ internal class EditorialCluster(
     ): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
         val email = "ed-${id.toString().take(8)}@example.invalid"
-        EditorialMetaDb.runtimeJdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'User', 'oidc', ?, TRUE, ?)",
-            id,
-            email,
-            id.toString(),
-            superAdmin,
+        SharedE2e.insertHumanUser(
+            jdbc = EditorialMetaDb.runtimeJdbc,
+            id = id,
+            email = email,
+            displayName = "User",
+            provider = "oidc",
+            providerSubject = id.toString(),
+            isActive = true,
+            isAdmin = superAdmin,
         )
         EditorialMetaDb.runtimeJdbc.update(
             "INSERT INTO member_authenticators(member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step) " +

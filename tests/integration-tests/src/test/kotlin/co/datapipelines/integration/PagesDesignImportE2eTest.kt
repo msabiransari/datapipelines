@@ -169,13 +169,16 @@ class PagesDesignImportE2eTest : SharedOneProviderOidcE2eBase() {
     private fun stageShape(design: PortableDesign) {
         val operation = UUID.randomUUID()
         val db = JdbcTemplate(source)
-        db.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Transfer', 'test', ?, true, false)",
-            actor,
-            "$actor@example.invalid",
-            actor.toString(),
-        ) shouldBe 1
+        SharedE2e.insertHumanUser(
+            jdbc = db,
+            id = actor,
+            email = "$actor@example.invalid",
+            displayName = "Transfer",
+            provider = "test",
+            providerSubject = actor.toString(),
+            isActive = true,
+            isAdmin = false,
+        )
         db.update(
             """
             INSERT INTO promotion_receive(workspace_id, operation_id, peer_actor_id, peer_key_id, target_deployment, plan_sha256)

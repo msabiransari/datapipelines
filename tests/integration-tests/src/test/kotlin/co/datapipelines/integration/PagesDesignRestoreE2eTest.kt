@@ -95,13 +95,16 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
     private val actor by lazy {
         val id = UUID.randomUUID()
         val email = "$id@example.invalid"
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Restore', 'test', ?, true, true)",
-            id,
-            email,
-            id.toString(),
-        ) shouldBe 1
+        SharedE2e.insertHumanUser(
+            jdbc = jdbc,
+            id = id,
+            email = email,
+            displayName = "Restore",
+            provider = "test",
+            providerSubject = id.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
         id
     }
     private val source get() = context.getBean("dataSource", DataSource::class.java)
@@ -709,11 +712,15 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             val scope = address.workspaceId
             val viewer = UUID.randomUUID()
             val email = "$viewer@private.test"
-            jdbc.update(
-                "INSERT INTO users (id,email,display_name,provider,provider_subject,is_active) VALUES (?,?,'Viewer','test',?,true)",
-                viewer,
-                email,
-                viewer.toString(),
+            SharedE2e.insertHumanUser(
+                jdbc = jdbc,
+                id = viewer,
+                email = email,
+                displayName = "Viewer",
+                provider = "test",
+                providerSubject = viewer.toString(),
+                isActive = true,
+                isAdmin = false,
             )
             jdbc.update("INSERT INTO workspace_members (workspace_id,user_id,role) VALUES (?,?,'viewer')", scope, viewer)
             val token = E2eSession.jwt(SharedApp.jwtSecret, viewer.toString(), email, workspace = "restore-$scope")

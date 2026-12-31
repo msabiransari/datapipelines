@@ -39,6 +39,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -877,13 +878,19 @@ internal object PagesTwoSitePreviewSupport {
         email: String,
         role: String,
     ) {
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES (?, ?, ?, 'local', ?, true, false, 'human')",
-            userId,
-            email,
-            role,
-            email,
+        jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = userId,
+                    email = email,
+                    displayName = role,
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                )
+            },
         )
         jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?)", workspaceId, userId, role)
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, userId.toString(), epoch = 1)

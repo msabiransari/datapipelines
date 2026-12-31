@@ -1187,12 +1187,15 @@ internal object PagesEditorialPolicyScenarios {
             stockWs,
             "stock-$stockWs",
         )
-        EditorialMetaDb.runtimeJdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'U', 'oidc', ?, TRUE, FALSE)",
-            actorId,
-            "stock-$actorId@example.invalid",
-            actorId.toString(),
+        SharedE2e.insertHumanUser(
+            jdbc = EditorialMetaDb.runtimeJdbc,
+            id = actorId,
+            email = "stock-$actorId@example.invalid",
+            displayName = "U",
+            provider = "oidc",
+            providerSubject = actorId.toString(),
+            isActive = true,
+            isAdmin = false,
         )
         val buildBytes = requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() }
         val compat = DesignCompatibility(PagesCapabilities.verifyBuild(buildBytes))

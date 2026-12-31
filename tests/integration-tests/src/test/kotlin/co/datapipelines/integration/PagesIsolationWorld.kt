@@ -116,13 +116,15 @@ internal class IsolationMembers(
             isAdmin: Boolean,
             vararg workspaces: UUID,
         ) {
-            rig.jdbc.update(
-                "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                    "VALUES (?, ?, 'Isolation Member', 'local', ?, true, ?, 'human')",
-                id,
-                email(id),
-                email(id),
-                isAdmin,
+            SharedE2e.insertHumanUser(
+                jdbc = rig.jdbc,
+                id = id,
+                email = email(id),
+                displayName = "Isolation Member",
+                provider = "local",
+                providerSubject = email(id),
+                isActive = true,
+                isAdmin = isAdmin,
             )
             workspaces.forEach {
                 rig.jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", it, id)

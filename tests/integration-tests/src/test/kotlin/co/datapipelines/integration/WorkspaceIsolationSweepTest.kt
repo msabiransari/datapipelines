@@ -305,13 +305,25 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                         "VALUES ('$foreignWs', '$foreignSiteId', '$foreignGrantId', '[]'::jsonb, '$foreignShapeId', 1, " +
                         """'["q"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1) ON CONFLICT DO NOTHING""",
                 )
-                st.execute(
-                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                        "VALUES ('$dualUserId', '$dualEmail', 'Dual Member', 'test', '$dualEmail', true, false, 'human')",
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = dualUserId,
+                    email = dualEmail,
+                    displayName = "Dual Member",
+                    provider = "test",
+                    providerSubject = dualEmail,
+                    isActive = true,
+                    isAdmin = false,
                 )
-                st.execute(
-                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                        "VALUES ('$superUserId', '$superEmail', 'Acme Super', 'test', '$superEmail', true, true, 'human')",
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = superUserId,
+                    email = superEmail,
+                    displayName = "Acme Super",
+                    provider = "test",
+                    providerSubject = superEmail,
+                    isActive = true,
+                    isAdmin = true,
                 )
                 st.execute(
                     "INSERT INTO workspace_members(workspace_id, user_id, role) " +

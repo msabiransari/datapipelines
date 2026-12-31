@@ -9,6 +9,7 @@ import co.datapipelines.auth.WorkspaceRole
 import io.kotest.matchers.shouldBe
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -201,13 +202,20 @@ internal object PagesTwoPeerHelpers {
         val userId = UUID.randomUUID()
         val email = "local-pv-${userId.toString().take(8)}@pages1354.test"
         val password = "Pv1354-" + (1..20).map { BASE32[RANDOM.nextInt(BASE32.length)] }.joinToString("")
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind, password_hash) " +
-                "VALUES (?, ?, 'Local Preview Author', 'local', ?, true, false, 'human', ?)",
-            userId,
-            email,
-            email,
-            E2eAuth.argon2Hash(password),
+        jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = userId,
+                    email = email,
+                    displayName = "Local Preview Author",
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                    passwordHash = E2eAuth.argon2Hash(password),
+                )
+            },
         )
         jdbc.update(
             "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?)",

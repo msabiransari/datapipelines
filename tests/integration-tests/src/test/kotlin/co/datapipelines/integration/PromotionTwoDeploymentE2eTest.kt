@@ -2454,8 +2454,10 @@ class PromotionTwoDeploymentE2eTest {
         val reader = UUID.randomUUID()
         val email = "$reader@private.test"
         uatJdbc.execute(
-            "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active) " +
-                "VALUES ('$reader','$email','Reader','test','$reader',true)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active) " +
+                    "VALUES ('$reader','$email','Reader','test','$reader',true)",
+            ),
         )
         uatJdbc.execute("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('$WORKSPACE_ID','$reader','viewer')")
         E2eSession.seedAuthenticator(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password, reader.toString())
@@ -2514,10 +2516,12 @@ class PromotionTwoDeploymentE2eTest {
         val reader = UUID.randomUUID()
         val email = "$reader@saved.test"
         uatJdbc.execute(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)
-            VALUES ('$reader', '$email', 'Reader', 'test', '$reader', TRUE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active)
+                VALUES ('$reader', '$email', 'Reader', 'test', '$reader', TRUE)
+                """.trimIndent(),
+            ),
         )
         uatJdbc.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$WORKSPACE_ID', '$reader', 'viewer')")
         E2eSession.seedAuthenticator(postgresUat.jdbcUrl, postgresUat.username, postgresUat.password, reader.toString())
