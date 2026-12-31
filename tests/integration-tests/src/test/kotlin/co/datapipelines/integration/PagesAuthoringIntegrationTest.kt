@@ -411,42 +411,182 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    fun `two-peer warm AuthCache 4-boundary authority schedule pauses and denies design, site, editorial, and status routes`() {
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { cluster ->
+            PagesTwoPeerEnrolledRig.verifyTwoPeerFourBoundaryAuthoritySchedule(cluster)
+        }
+    }
+
+    @Test
+    fun `two-peer real HTTP JSON and CSRF reconciliation matrix confines foreign held sites and enforces bounded decisions`() {
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { cluster ->
+            PagesTwoPeerEnrolledRig.verifyTwoPeerReconcileHttpMatrix(cluster)
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod")
     fun `pipeline removal conceals site exposure grants from author and reveals them only to verified site manage admin`() {
         val (pipeId, siteId, grantId) = seedPinnedSiteExposureGrant()
+        val grantId2 = UUID.randomUUID()
+        val unpinnedPipeId = UUID.randomUUID()
         try {
-            // Author lacks site.manage -> 409 pipeline.version.pinned with pins_hidden=true and NO referencing_site_grants
-            val authorDel =
+            // 1 hidden grant: Author lacks site.manage across ALL 4 removal callers + confirmation dialog!
+            val authorPurgeEntity1 =
                 given()
                     .port(port)
                     .asSession(authorJwt())
                     .delete("/api/v1/pipelines/$pipeId")
                     .then()
                     .extract()
-            authorDel.statusCode() shouldBe 409
-            val authorDetails = mapper.readTree(authorDel.asString()).path("error").path("details")
-            authorDetails.path("pins_hidden").asBoolean() shouldBe true
-            authorDetails.has("referencing_site_grants") shouldBe false
+            authorPurgeEntity1.statusCode() shouldBe 409
+            val details1 = mapper.readTree(authorPurgeEntity1.asString()).path("error").path("details")
+            details1.path("pins_hidden").asBoolean() shouldBe true
+            details1.has("referencing_site_grants") shouldBe false
+            val msg1 = mapper.readTree(authorPurgeEntity1.asString()).path("error").path("message").asText()
 
-            // Workspace Admin holds verified site.manage + live MFA -> 409 pipeline.version.pinned reveals referencing_site_grants
-            val adminDel =
+            // Caller 2: purgeVersion (DELETE /api/v1/pipelines/{id}/versions/1)
+            val authorPurgeVer1 =
                 given()
                     .port(port)
-                    .asSession(adminJwt())
+                    .asSession(authorJwt())
+                    .delete("/api/v1/pipelines/$pipeId/versions/1")
+                    .then()
+                    .extract()
+            authorPurgeVer1.statusCode() shouldBe 409
+            mapper
+                .readTree(authorPurgeVer1.asString())
+                .path("error")
+                .path("details")
+                .path("pins_hidden")
+                .asBoolean() shouldBe true
+
+            // Caller 3: purge draft (/draft/discard with unquoted If-Match hash)
+            val authorDraftDiscard =
+                given()
+                    .port(port)
+                    .asSession(authorJwt())
+                    .header("If-Match", "b".repeat(64))
+                    .post("/api/v1/pipelines/$pipeId/draft/discard")
+                    .then()
+                    .extract()
+            authorDraftDiscard.statusCode() shouldBe 409
+            mapper
+                .readTree(authorDraftDiscard.asString())
+                .path("error")
+                .path("details")
+                .path("pins_hidden")
+                .asBoolean() shouldBe true
+
+            // Confirmation dialog GET (purge-entity) with 1 hidden grant conceals site/grant IDs & counts from author.
+            val authorDialog1 =
+                given()
+                    .port(port)
+                    .asSession(authorJwt())
+                    .header("HX-Request", "true")
+                    .get("/partials/pipelines/$pipeId/lifecycle/purge-entity")
+                    .then()
+                    .extract()
+            authorDialog1.statusCode() shouldBe 200
+            authorDialog1.asString() shouldNotContain siteId.toString()
+            authorDialog1.asString() shouldNotContain grantId.toString()
+
+            // Add a SECOND hidden site_exposure_grant on the same pipeline -> author REST details/message and dialog HTML stay identical (no count oracle!).
+            insertSecondSiteExposureGrant(pipeId, siteId, grantId2)
+            val authorPurgeEntity2 =
+                given()
+                    .port(port)
+                    .asSession(authorJwt())
                     .delete("/api/v1/pipelines/$pipeId")
                     .then()
                     .extract()
-            adminDel.statusCode() shouldBe 409
+            authorPurgeEntity2.statusCode() shouldBe 409
+            mapper.readTree(authorPurgeEntity2.asString()).path("error").path("details") shouldBe details1
+            mapper.readTree(authorPurgeEntity2.asString()).path("error").path("message").asText() shouldBe msg1
+            val authorDialog2 =
+                given()
+                    .port(port)
+                    .asSession(authorJwt())
+                    .header("HX-Request", "true")
+                    .get("/partials/pipelines/$pipeId/lifecycle/purge-entity")
+                    .then()
+                    .extract()
+            authorDialog2.statusCode() shouldBe 200
+            authorDialog2.asString() shouldBe authorDialog1.asString()
+
+            // Caller 4: discardVersion on RELEASED v1 (POST /api/v1/pipelines/{id}/versions/1/discard) also conceals grants from author and reveals to admin!
+            promoteSeededPipelineVersionToReleased(pipeId)
+            val authorDiscardVer =
+                given()
+                    .port(port)
+                    .asSession(authorJwt())
+                    .post("/api/v1/pipelines/$pipeId/versions/1/discard")
+                    .then()
+                    .extract()
+            authorDiscardVer.statusCode() shouldBe 409
+            val discardAuthorDetails = mapper.readTree(authorDiscardVer.asString()).path("error").path("details")
+            discardAuthorDetails.path("pins_hidden").asBoolean() shouldBe true
+            discardAuthorDetails.has("referencing_site_grants") shouldBe false
+
+            // Workspace Admin with verified site.manage + live MFA sees both grants on REST & dialog GET,
+            // and withdrawing site.manage between dialog GET and submit POST conceals grants on POST!
+            val adminDiscardDialog =
+                given()
+                    .port(port)
+                    .asSession(adminJwt())
+                    .header("HX-Request", "true")
+                    .get("/partials/pipelines/$pipeId/lifecycle/discard?version=1")
+                    .then()
+                    .extract()
+            adminDiscardDialog.statusCode() shouldBe 200
+            adminDiscardDialog.asString() shouldContain grantId.toString()
+
+            val adminDiscardRest =
+                given()
+                    .port(port)
+                    .asSession(adminJwt())
+                    .post("/api/v1/pipelines/$pipeId/versions/1/discard")
+                    .then()
+                    .extract()
+            adminDiscardRest.statusCode() shouldBe 409
             val grants =
                 mapper
-                    .readTree(adminDel.asString())
+                    .readTree(adminDiscardRest.asString())
                     .path("error")
                     .path("details")
                     .path("referencing_site_grants")
-            grants.size() shouldBe 1
-            grants[0].path("site_id").asText() shouldBe siteId.toString()
-            grants[0].path("grant_id").asText() shouldBe grantId.toString()
+            grants.size() shouldBe 2
+
+            // Withdraw site.manage (demote admin -> author) between dialog GET and submit POST -> POST conceals grants!
+            setWorkspaceMemberRole(wsId, adminId, "author")
+            try {
+                val postAfterWithdraw =
+                    given()
+                        .port(port)
+                        .asSession(adminJwt())
+                        .header("HX-Request", "true")
+                        .contentType(ContentType.URLENC)
+                        .formParam("version", "1")
+                        .post("/partials/pipelines/$pipeId/lifecycle/discard")
+                        .then()
+                        .extract()
+                postAfterWithdraw.statusCode() shouldBe 409
+                postAfterWithdraw.asString() shouldNotContain grantId.toString()
+                postAfterWithdraw.asString() shouldNotContain siteId.toString()
+            } finally {
+                setWorkspaceMemberRole(wsId, adminId, "workspace_admin")
+            }
+
+            // Positive control: unpinned pipeline is cleanly removed by author!
+            seedUnpinnedDraftPipeline(unpinnedPipeId)
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .delete("/api/v1/pipelines/$unpinnedPipeId")
+                .statusCode() shouldBe 200
         } finally {
             cleanupPinnedSiteExposureGrant(pipeId, siteId, grantId)
+            cleanupExtraGrantAndPipeline(grantId2, unpinnedPipeId)
         }
     }
 
@@ -608,6 +748,84 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         systemGet("/$family/$id?version=1", viewerJwt()).statusCode() shouldBe 200
     }
 
+    private fun insertSecondSiteExposureGrant(
+        pipeId: UUID,
+        siteId: UUID,
+        grantId2: UUID,
+    ) {
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                val shapeId =
+                    st.executeQuery("SELECT shape_id FROM site_exposure_grants WHERE site_id = '$siteId' LIMIT 1").use { rs ->
+                        check(rs.next())
+                        rs.getString(1)
+                    }
+                st.execute(
+                    "INSERT INTO site_exposure_grants (workspace_id, site_id, grant_id, sources_json, shape_id, " +
+                        "shape_version, fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) " +
+                        "VALUES ('$wsId', '$siteId', '$grantId2', '[]'::jsonb, '$shapeId', 1, '[\"id\"]'::jsonb, " +
+                        """'{"family":"pipeline","name":"pages1354/grant_pinned","version":1,"digest":"${"a".repeat(64)}"}'::jsonb, """ +
+                        "'{}'::jsonb, 'public', true, 2)",
+                )
+            }
+        }
+        check(pipeId != siteId)
+    }
+
+    private fun promoteSeededPipelineVersionToReleased(pipeId: UUID) {
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("UPDATE pipeline_versions SET status = 'RELEASED', released_at = now(), released_by = '$authorId' WHERE pipeline_id = '$pipeId' AND version = 1")
+                st.execute("UPDATE pipelines SET current_version = 1 WHERE id = '$pipeId'")
+            }
+        }
+    }
+
+    private fun setWorkspaceMemberRole(
+        workspace: UUID,
+        user: UUID,
+        role: String,
+    ) {
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("UPDATE workspace_members SET role = '$role' WHERE workspace_id = '$workspace' AND user_id = '$user'")
+            }
+        }
+    }
+
+    private fun seedUnpinnedDraftPipeline(pipeId: UUID) {
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    "INSERT INTO pipelines (id, name, display_name, description, owner_id, workspace_id, current_version) " +
+                        "VALUES ('$pipeId', 'pages1354/unpinned_ok', 'Unpinned', '', '$authorId', '$wsId', NULL)",
+                )
+                st.execute(
+                    "INSERT INTO pipeline_versions (pipeline_id, version, status, body_json, body_hash, created_by) " +
+                        """VALUES ('$pipeId', 1, 'DRAFT', '{"schema_version":1,"name":"pages1354/unpinned_ok","nodes":[]}'::jsonb, '${"c".repeat(64)}', '$authorId')""",
+                )
+            }
+        }
+    }
+
+    private fun cleanupExtraGrantAndPipeline(
+        grantId2: UUID,
+        unpinnedPipeId: UUID,
+    ) {
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("DELETE FROM site_exposure_grants WHERE grant_id = '$grantId2'")
+                st.execute("DELETE FROM pipeline_versions WHERE pipeline_id = '$unpinnedPipeId'")
+                st.execute("DELETE FROM pipelines WHERE id = '$unpinnedPipeId'")
+            }
+        }
+    }
+
     private fun cleanupPinnedSiteExposureGrant(
         pipeId: UUID,
         siteId: UUID,
@@ -616,7 +834,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         val pg = SharedE2e.postgres
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
-                st.execute("DELETE FROM site_exposure_grants WHERE grant_id = '$grantId'")
+                st.execute("DELETE FROM site_exposure_grants WHERE grant_id = '$grantId' OR site_id = '$siteId'")
                 st.execute("DELETE FROM sites WHERE id = '$siteId'")
                 st.execute("DELETE FROM pipeline_versions WHERE pipeline_id = '$pipeId'")
                 st.execute("DELETE FROM pipelines WHERE id = '$pipeId'")

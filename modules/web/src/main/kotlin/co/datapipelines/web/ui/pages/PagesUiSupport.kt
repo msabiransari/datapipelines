@@ -243,6 +243,7 @@ internal object PagesUiSupport {
             "exchangeFallback" to text.text(PagesTextKey.EXCHANGE_FALLBACK),
             "errorHeading" to text.text(PagesTextKey.ERROR_SUMMARY_HEADING),
             "currencyUnconfigured" to text.text(PagesTextKey.CURRENCY_UNCONFIGURED),
+            "lensUnavailable" to text.text(PagesTextKey.LENS_UNAVAILABLE),
             "empty" to text.text(PagesTextKey.EMPTY),
         )
 }

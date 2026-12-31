@@ -17,7 +17,6 @@ import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.PagesChannel
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PreviewRecordsMode
-import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiResponse
@@ -25,7 +24,6 @@ import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.ui.pages.PrivatePageAccess
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.ResponseEntity
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -51,7 +49,6 @@ class PagesSystemDesignController(
     private val livePreview: LivePreviewCommand,
     private val jwtService: JwtService,
     private val authProperties: AuthProperties,
-    private val jdbc: NamedParameterJdbcTemplate,
 ) {
     @GetMapping("/catalog")
     @RequiredScope(Permission.PAGE_READ)
@@ -213,7 +210,7 @@ class PagesSystemDesignController(
         request: HttpServletRequest,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        val parsed = parsePreviewRequest(workspaceId, id, rawBody)
+        val parsed = parsePreviewRequest(principal, workspaceId, id, rawBody)
         val sessionId = bindRestPreviewSession(request, principal, workspaceId)
         val outcome =
             livePreview.mint(
@@ -264,6 +261,7 @@ class PagesSystemDesignController(
     )
 
     private fun parsePreviewRequest(
+        principal: AuthenticatedPrincipal,
         workspaceId: UUID,
         id: UUID,
         rawBody: String,
@@ -280,7 +278,7 @@ class PagesSystemDesignController(
             PagesSystemJsonSupport
                 .optionalString(root, "site_id")
                 ?.let { PagesSystemJsonSupport.parseCanonicalUuid(it, "site_id") }
-                ?: resolveSiteForPage(workspaceId, id, version)
+                ?: resolveSiteForPage(principal, workspaceId, id, version)
         return ParsedPreviewRequest(version, expectedHash, recordsMode, rawQuery, detail, siteId)
     }
 
@@ -342,44 +340,32 @@ class PagesSystemDesignController(
         sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
         val view =
             access.view(workspaceId, Permission.PAGE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
-        if (!view.pagesAvailable) {
-            throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
-        }
-        return view.pages
+        return if (view.pagesAvailable) view.pages else ReadLens.Only(emptySet())
     }
 
     private fun resolveSiteForPage(
+        principal: AuthenticatedPrincipal,
         workspaceId: UUID,
         pageId: UUID,
         requestedVersion: Int? = null,
     ): UUID {
-        val versionFilter = if (requestedVersion != null) "AND pv.version = :ver" else ""
-        val sql =
-            """
-            SELECT s.id FROM sites s
-              LEFT JOIN site_routes r ON r.workspace_id = s.workspace_id AND r.site_id = s.id AND r.page_id = :pageId
-             WHERE s.workspace_id = :ws
-               AND (r.page_id IS NOT NULL OR s.name = (
-                   SELECT pv.body_json->>'site' FROM page_versions pv
-                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
-                    ORDER BY pv.version DESC LIMIT 1
-               ))
-             ORDER BY (s.name = (
-                   SELECT pv.body_json->>'site' FROM page_versions pv
-                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
-                    ORDER BY pv.version DESC LIMIT 1
-             )) DESC, (r.page_id IS NOT NULL) DESC, s.id
-             LIMIT 1
-            """.trimIndent()
-        val params =
-            buildMap<String, Any> {
-                put("ws", workspaceId)
-                put("pageId", pageId)
-                if (requestedVersion != null) put("ver", requestedVersion)
+        val canReadDrafts =
+            runCatching {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                true
+            }.getOrDefault(false)
+        val visibleNames =
+            if (principal.isLensed) {
+                val view = access.view(workspaceId, Permission.PAGE_READ)
+                if (view == null || !view.pagesAvailable) emptySet() else (view.pages as? ReadLens.Only)?.names
+            } else {
+                null
             }
-        return jdbc
-            .query(sql, params) { rs, _ -> rs.getObject(1, UUID::class.java) }
-            .firstOrNull()
-            ?: UUID(0L, 0L)
+        return authoring.resolvePreviewSiteId(
+            workspaceId = workspaceId,
+            id = pageId,
+            requestedVersion = requestedVersion,
+            access = co.datapipelines.application.pages.PreviewTargetAccess(canReadDrafts, visibleNames),
+        )
     }
 }

@@ -373,6 +373,33 @@ class PagesAuthoringService(
         }
     }
 
+    /**
+     * Resolves an omitted `site_id` for live-preview minting from the selected visible version (#1354-r2.2).
+     */
+    fun resolvePreviewSiteId(
+        workspaceId: UUID,
+        id: UUID,
+        requestedVersion: Int?,
+        access: PreviewTargetAccess,
+    ): UUID =
+        checkNotNull(
+            jdbc.execute(
+                ConnectionCallback { db ->
+                    val address = DesignAddress(workspaceId, DesignKind.PAGE, id)
+                    val repo = PostgresDesignRepository(db, compatibility, false)
+                    PagesAuthoringQueries.resolvePreviewSiteId(
+                        db = db,
+                        repo = repo,
+                        address = address,
+                        requestedVersion = requestedVersion,
+                        canReadDrafts = access.canReadDrafts,
+                        authoringEnabled = authoringEnabled,
+                        visiblePageNames = access.visiblePageNames,
+                    )
+                },
+            ),
+        )
+
     private fun queryPreviewTarget(
         workspaceId: UUID,
         id: UUID,

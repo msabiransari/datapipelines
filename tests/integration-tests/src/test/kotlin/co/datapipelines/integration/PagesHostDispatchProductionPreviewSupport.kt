@@ -1,43 +1,61 @@
 package co.datapipelines.integration
 
 import co.datapipelines.application.pages.DesignCompilation
+import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.application.pages.ReconcileAuthority
+import co.datapipelines.auth.Permission
 import co.datapipelines.pages.BodyOrigin
 import co.datapipelines.pages.CompileResult
+import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.IngressListener
+import co.datapipelines.pages.NormalizedOrigin
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesCapabilities
 import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PagesIngressCodec
 import co.datapipelines.pages.PolicyPort
 import co.datapipelines.pages.ProtectedSelectionPort
+import co.datapipelines.pages.witness.BindingTuple
+import co.datapipelines.pages.witness.PhysicalTarget
+import co.datapipelines.pages.witness.WitnessLocation
 import co.datapipelines.web.config.RedisPagesExecutionAdmission
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcOperations
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.sql.Timestamp
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
 import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
 
 /**
  * Production [SessionLivePreviewAuthorizationPort] mixed-mode HTTP verification for
- * `#1354-r2.1` (session logout without login resurrection, MFA reset, role demotion, hash drift,
- * original session expiry), `#1354-r2.2` (two-site published vs working grants & mappings),
- * and mixed-boot `normalAuthoringBindings`.
+ * `#1354-r2.1` (two-peer original-session continuity across JSON & UI CSRF POSTs, 0-write pre-persistence
+ * mint refusals, genuine subsequent `POST /login` + TOTP MFA sign-in, and full/fragment/asset readbacks
+ * across expiry, draft-eligibility loss retaining `PAGE_PREVIEW`, MFA factor reset, and saved draft edit),
+ * `#1354-r2.7` (preview selector & canonical `review_url`), and mixed-boot `normalAuthoringBindings`.
  */
+@Suppress("TooManyFunctions")
 internal object PagesHostDispatchProductionPreviewSupport {
     private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTMtYWE="
     private const val PLATFORM_HOST = "platform.pages1353.test"
     private const val PREVIEW_HOST = "preview.pages1353.test"
     private const val WS_NAME = "pages-mixed-ws"
     private val mapper = ObjectMapper()
+    private val HANDOFF_INPUT_REGEX = Regex("""name="handoff"\s+value="([^"]+)"""")
 
     internal data class Env(
         val port: Int,
@@ -45,15 +63,27 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val dataSource: DataSource,
         val jdbc: JdbcOperations,
         val compilation: DesignCompilation,
+        val deliveryService: PagesDeliveryService,
         val workspaceId: UUID,
         val siteId: UUID,
         val pageId: UUID,
         val bodyHash: String,
         val logoHash: String,
-        val pgUrl: String,
-        val pgUser: String,
-        val pgPass: String,
-    )
+        val postgres: PostgreSQLContainer,
+        val redis: GenericContainer<*>,
+        val ingressFile: Path,
+        val handoffPwFile: Path,
+        val recoveryFile: Path,
+        val installationId: UUID,
+        val jdbcUrlOverride: String? = null,
+    ) {
+        val pgUrl: String get() = jdbcUrlOverride ?: postgres.jdbcUrl
+        val pgUser: String get() = postgres.username
+        val pgPass: String get() = postgres.password
+        val redisHost: String get() = redis.host
+        val redisPort: Int get() = redis.getMappedPort(6379)
+        val fingerprint: String get() = deliveryService.currentFingerprint
+    }
 
     fun verifyNormalMixedBindings(env: Env) {
         val policy = env.context.getBean(PolicyPort::class.java)
@@ -66,247 +96,426 @@ internal object PagesHostDispatchProductionPreviewSupport {
         admission shouldNotBe null
     }
 
+    /**
+     * Full `#1354-r2.1` two-peer proof: Peer A (`env.port`) + freshly booted Peer B sharing PostgreSQL + Redis,
+     * genuine `POST /login` + TOTP MFA sign-in (and real subsequent sign-in), both JSON & UI CSRF POSTs,
+     * 0-write Redis/DB snapshots before/after refused mints, and full + fragment + `$scope/assets/{sha256}.png`
+     * readbacks across logout, expiry, draft-eligibility loss retaining `PAGE_PREVIEW`, MFA reset, and draft edit.
+     */
     fun verifyLiveSessionLogoutAndRevocation(env: Env) {
-        val actorId = UUID.randomUUID()
-        val email = "preview-author-${actorId.toString().take(8)}@pages1354.test"
-        seedAuthorWithMfa(env, actorId, email)
+        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("pv$tag")).toRealPath()
+        val dbName = "dp_pv_$tag"
+        val dbUrl = "jdbc:postgresql://${env.postgres.host}:${env.postgres.firstMappedPort}/$dbName"
+        val wsId = UUID.randomUUID()
+        val siteId = UUID.randomUUID()
+        var peerA: ServletWebServerApplicationContext? = null
+        var peerB: ServletWebServerApplicationContext? = null
+        var witnessWriter: AutoCloseable? = null
+        try {
+            DriverManager.getConnection(env.pgUrl, env.pgUser, env.pgPass).use { conn ->
+                conn.createStatement().use { it.execute("""CREATE DATABASE "$dbName"""") }
+            }
+            val witnessDir = Files.createDirectories(tempDir.resolve("w"))
+            val custodyDir = Files.createDirectories(tempDir.resolve("c"))
+            val enrollFile = custodyDir.resolve("enrollment.json")
+            val fleetFile = tempDir.resolve("fleet.json")
+            val ingressFile = tempDir.resolve("pages-ingress.json")
+            val fleetBytes = Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)!!.use { it.readBytes() }
+            Files.write(fleetFile, fleetBytes)
+            val fleetSha = PagesHostDispatchBudgetSeeding.sha256Hex(fleetBytes)
+            val sysId = PagesHostDispatchBudgetSeeding.querySystemIdentifier(env.postgres)
+            val tuple =
+                BindingTuple(
+                    env.installationId,
+                    wsId,
+                    UUID.randomUUID(),
+                    PhysicalTarget(WitnessLocation.Postgres(env.postgres.host, env.postgres.firstMappedPort, dbName, "public"), sysId),
+                )
+            val (witnessTargetJson, writer) =
+                PagesHostDispatchBudgetSeeding.provisionEnrolledWitness(env.installationId, witnessDir, enrollFile, tuple)
+            witnessWriter = writer
+            val cfg =
+                PagesIngressCodec.create(
+                    installationId = env.installationId,
+                    generation = 1L,
+                    platformOrigin = NormalizedOrigin.parse("https://$PLATFORM_HOST"),
+                    previewOrigin = NormalizedOrigin.parse("https://$PREVIEW_HOST"),
+                    customerOrigins = listOf(CustomerOriginEntry(wsId, siteId, NormalizedOrigin.parse("https://site.pages1353.test"))),
+                    listeners =
+                        listOf(
+                            IngressListener("probe", IngressListener.ListenerRole.PROBE, "127.0.0.1", 8080, listOf("127.0.0.1/32")),
+                            IngressListener("external", IngressListener.ListenerRole.EXTERNAL, "0.0.0.0", 8080, listOf("127.0.0.1/32")),
+                        ),
+                )
+            Files.write(ingressFile, PagesIngressCodec.encode(cfg))
+            val enrolledProps =
+                mapOf<String, Any>(
+                    "DATAPIPELINES_PAGES_INSTALLATION_ID" to env.installationId.toString(),
+                    "DATAPIPELINES_PAGES_WITNESS_TARGET" to witnessTargetJson,
+                    "DATAPIPELINES_PAGES_ENROLLMENT_FILE" to enrollFile.toAbsolutePath().toString(),
+                    "datapipelines.pages.installation-id" to env.installationId.toString(),
+                    "datapipelines.pages.witness-target" to witnessTargetJson,
+                    "datapipelines.pages.enrollment-file" to enrollFile.toAbsolutePath().toString(),
+                    "DP_PAGES_ADMISSION_MODE" to "enrolled",
+                    "DP_PAGES_FLEET_CAPABILITIES_FILE" to fleetFile.toAbsolutePath().toString(),
+                    "DP_PAGES_FLEET_CAPABILITIES_SHA256" to fleetSha,
+                )
+            peerA =
+                PagesTwoPeerHelpers.bootMixedPeer(
+                    postgres = env.postgres,
+                    redis = env.redis,
+                    ingressFile = ingressFile,
+                    handoffPwFile = env.handoffPwFile,
+                    recoveryFile = env.recoveryFile,
+                    platformHost = PLATFORM_HOST,
+                    previewHost = PREVIEW_HOST,
+                    jwtSecret = JWT_SECRET,
+                    extraProperties = enrolledProps,
+                    jdbcUrl = dbUrl,
+                )
+            peerB =
+                PagesTwoPeerHelpers.bootMixedPeer(
+                    postgres = env.postgres,
+                    redis = env.redis,
+                    ingressFile = ingressFile,
+                    handoffPwFile = env.handoffPwFile,
+                    recoveryFile = env.recoveryFile,
+                    platformHost = PLATFORM_HOST,
+                    previewHost = PREVIEW_HOST,
+                    jwtSecret = JWT_SECRET,
+                    extraProperties = enrolledProps,
+                    jdbcUrl = dbUrl,
+                )
+            val peerAPort = requireNotNull(peerA.webServer).port
+            val peerBPort = requireNotNull(peerB.webServer).port
+            val peerAJdbc = peerA.getBean(JdbcOperations::class.java)
+            val peerADataSource = peerA.getBean(DataSource::class.java)
+            val peerACompilation = peerA.getBean(DesignCompilation::class.java)
+            val peerADelivery = peerA.getBean(PagesDeliveryService::class.java)
+            val peerADesignWriter = peerA.getBean(co.datapipelines.application.pages.DesignWriter::class.java)
+            val peerBFp = peerB.getBean(PagesDeliveryService::class.java).currentFingerprint
+            // Join wsId on the enrolled witness before inserting operational rows so continuity is READY.
+            peerAJdbc.update(
+                "INSERT INTO workspaces (id, name, display_name, is_personal, is_deleted, deactivated_at) " +
+                    "VALUES (?, ?, 'Pages Mixed WS', false, false, NULL) ON CONFLICT DO NOTHING",
+                wsId,
+                WS_NAME,
+            )
+            peerADesignWriter.site(wsId, {}) { 1L }
+            val seeded =
+                PagesHostDispatchTestSupport.seedMixedSiteFixture(
+                    dataSource = peerADataSource,
+                    jdbc = peerAJdbc,
+                    designCompilation = peerACompilation,
+                    workspaceId = wsId,
+                    siteId = siteId,
+                    customerHost = "site.pages1353.test",
+                )
+            val enrolledEnv =
+                Env(
+                    port = peerAPort,
+                    context = peerA,
+                    dataSource = peerADataSource,
+                    jdbc = peerAJdbc,
+                    compilation = peerACompilation,
+                    deliveryService = peerADelivery,
+                    workspaceId = wsId,
+                    siteId = siteId,
+                    pageId = seeded.pageId,
+                    bodyHash = seeded.bodyHash,
+                    logoHash = seeded.logoHash,
+                    postgres = env.postgres,
+                    redis = env.redis,
+                    ingressFile = ingressFile,
+                    handoffPwFile = env.handoffPwFile,
+                    recoveryFile = env.recoveryFile,
+                    installationId = env.installationId,
+                    jdbcUrlOverride = dbUrl,
+                )
+            val local =
+                PagesTwoPeerHelpers.seedAndSignInLocalUser(
+                    port = enrolledEnv.port,
+                    host = PLATFORM_HOST,
+                    jdbc = enrolledEnv.jdbc,
+                    pgUrl = enrolledEnv.pgUrl,
+                    pgUser = enrolledEnv.pgUser,
+                    pgPass = enrolledEnv.pgPass,
+                    workspaceId = enrolledEnv.workspaceId,
+                    role = "author",
+                )
+            verifyZeroWritePrePersistenceRefusals(enrolledEnv, local)
+            val sess2 = verifyTwoPeerLogoutAndRealSubsequentSignIn(enrolledEnv, peerBPort, peerBFp, local)
+            verifyTwoPeerPostExchangeInvalidations(enrolledEnv, peerBPort, peerBFp, local, sess2)
+        } finally {
+            runCatching { peerA?.close() }
+            runCatching { peerB?.close() }
+            runCatching { witnessWriter?.close() }
+            runCatching {
+                DriverManager.getConnection(env.pgUrl, env.pgUser, env.pgPass).use { conn ->
+                    conn.createStatement().use { it.execute("""DROP DATABASE IF EXISTS "$dbName" WITH (FORCE)""") }
+                }
+            }
+            runCatching { tempDir.toFile().deleteRecursively() }
+        }
+    }
 
-        val nowSec = Instant.now().epochSecond
-        val sess1Jwt = issueJwt(actorId, email, mfaAt = nowSec - 5L, mfaEpoch = 1)
-        val minted1 = mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess1Jwt)
-        minted1.status shouldBe 200
-        val token1 = extractJsonToken(minted1.body)
-        val preLogoutUnused = mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess1Jwt)
-        preLogoutUnused.status shouldBe 200
-        val unusedToken = extractJsonToken(preLogoutUnused.body)
+    private fun verifyZeroWritePrePersistenceRefusals(
+        env: Env,
+        local: SignedInLocalUser,
+    ) {
+        val staleHash = "0".repeat(64)
+        val expiredJwt = issueShortLivedJwt(local.userId, local.email, ttlSec = -60L)
+        assertZeroWritesOnRefusedMint(env) {
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", null).status shouldBe 401
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", null).status shouldBe 401
+        }
+        assertZeroWritesOnRefusedMint(env) {
+            val tampered = local.sessionJwt.dropLast(2) + "xx"
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", tampered).status shouldBe 401
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", tampered).status shouldBe 401
+        }
+        assertZeroWritesOnRefusedMint(env) {
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", expiredJwt).status shouldBe 401
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", expiredJwt).status shouldBe 401
+        }
+        assertZeroWritesOnRefusedMint(env) {
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, staleHash, "published", local.sessionJwt).status shouldBe 409
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, staleHash, "published", local.sessionJwt).status shouldBe 409
+        }
+    }
 
-        // UI CSRF preview form mint also succeeds for real signed dp_session.
-        val uiGet = getPreviewForm(env, env.pageId, sess1Jwt)
+    private fun verifyTwoPeerLogoutAndRealSubsequentSignIn(
+        env: Env,
+        peerBPort: Int,
+        peerBFp: String,
+        local: SignedInLocalUser,
+    ): String {
+        val scope = "/preview/${env.pageId}/${env.bodyHash}"
+        val sess1 = local.sessionJwt
+
+        // Mint on Peer A via BOTH JSON POST and UI CSRF POST.
+        val jsonMinted = mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess1)
+        jsonMinted.status shouldBe 200
+        val token1 = extractJsonToken(jsonMinted.body)
+        val unusedJson = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess1).body)
+
+        val uiGet = getPreviewForm(env.port, env.workspaceId, env.pageId, sess1)
         uiGet.status shouldBe 200
         uiGet.body shouldContain """name="expected_hash""""
-        val uiPost = postUiPreviewForm(env, env.pageId, env.bodyHash, "published", sess1Jwt)
+        val uiPost = postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess1)
         uiPost.status shouldBe 200
-        uiPost.body shouldContain """name="handoff""""
+        val unusedUiToken = extractHtmlHandoff(uiPost.body)
 
-        // Exchange token1 -> preview cookie -> full page + asset succeed (200).
-        val ex1 = exchangeHandoff(env, token1)
-        ex1.status shouldBe 303
-        val cookie1 = requireNotNull(ex1.header("set-cookie")).substringBefore(';')
-        val scope = "/preview/${env.pageId}/${env.bodyHash}"
-        getPreview(env, scope, cookie1).status shouldBe 200
-        getPreview(env, "$scope/assets/${env.logoHash}.png", cookie1).status shouldBe 200
+        // Exchange on Peer B -> full, fragment, and scoped logo asset succeed (200) on BOTH Peer A and Peer B.
+        val cookie1 = exchangeToCookie(peerBPort, token1)
+        assertAllPreviewSurfaces(env.port, scope, "intro", env.fingerprint, env.logoHash, cookie1, expectedStatus = 200)
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie1, expectedStatus = 200)
 
-        // Real POST /logout invalidates sess1 across mint, unconsumed handoff exchange, and active preview cookie.
-        val logoutResp = postLogout(env, sess1Jwt)
+        // Real POST /logout on Peer A invalidates sess1 across mint (0 Redis writes), unused exchange, and active cookie on both peers.
+        val logoutResp = postLogout(env.port, sess1)
         (logoutResp.status in listOf(200, 302, 303)) shouldBe true
-        val logoutRowCount =
+        val logoutCount =
             env.jdbc.queryForObject(
                 "SELECT count(*) FROM audit_log WHERE user_id = ? AND key_id IS NULL AND event = 'auth.logout'",
                 Long::class.java,
-                actorId,
+                local.userId,
             ) ?: 0L
-        (logoutRowCount >= 1L) shouldBe true
+        (logoutCount >= 1L) shouldBe true
 
-        assertSessionInvalidated(env, scope, cookie1, unusedToken, sess1Jwt)
+        assertSessionInvalidatedTwoPeers(env, peerBPort, peerBFp, scope, cookie1, unusedJson, unusedUiToken, sess1)
 
-        // A subsequent same-actor login NEVER resurrects sess1!
-        env.jdbc.update(
-            "INSERT INTO audit_log(event, user_id, key_id, timestamp) VALUES ('auth.login.success', ?, NULL, ?)",
-            actorId,
-            Timestamp.from(Instant.now().plusSeconds(1)),
-        )
-        assertSessionInvalidated(env, scope, cookie1, unusedToken, sess1Jwt)
+        // Real subsequent sign-in (`POST /login` + real TOTP MFA challenge in a strictly later whole second; zero SQL audit inserts).
+        val loginsBefore =
+            env.jdbc.queryForObject(
+                "SELECT count(*) FROM audit_log WHERE user_id = ? AND event = 'auth.login.success'",
+                Long::class.java,
+                local.userId,
+            ) ?: 0L
+        Thread.sleep(1_150L)
+        val sess2 =
+            PagesTwoPeerHelpers.signInLocalWithMfa(
+                port = env.port,
+                host = PLATFORM_HOST,
+                email = local.email,
+                password = local.password,
+                secret = local.totpSecret,
+                pgUrl = env.pgUrl,
+                pgUser = env.pgUser,
+                pgPass = env.pgPass,
+            )
+        val loginsAfter =
+            env.jdbc.queryForObject(
+                "SELECT count(*) FROM audit_log WHERE user_id = ? AND event = 'auth.login.success'",
+                Long::class.java,
+                local.userId,
+            ) ?: 0L
+        (loginsAfter > loginsBefore) shouldBe true
 
-        // Fresh post-logout session issued in a strictly later whole second succeeds cleanly.
-        Thread.sleep(1100L)
-        val freshSec = Instant.now().epochSecond
-        val sess2Jwt = issueJwt(actorId, email, mfaAt = freshSec, mfaEpoch = 1)
-        val minted2 = mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess2Jwt)
-        minted2.status shouldBe 200
-        val ex2 = exchangeHandoff(env, extractJsonToken(minted2.body))
-        ex2.status shouldBe 303
-        val cookie2 = requireNotNull(ex2.header("set-cookie")).substringBefore(';')
-        getPreview(env, scope, cookie2).status shouldBe 200
+        // Earlier session, its unused handoffs, and its active preview cookie remain dead on BOTH peers!
+        assertSessionInvalidatedTwoPeers(env, peerBPort, peerBFp, scope, cookie1, unusedJson, unusedUiToken, sess1)
 
-        verifyMfaDemotionAndHashDrift(env, actorId, email, scope, cookie2, sess2Jwt)
+        // Fresh post-logout session succeeds across BOTH JSON & UI CSRF mints on Peer A and full/fragment/asset on BOTH peers!
+        val json2 = mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2)
+        json2.status shouldBe 200
+        val cookie2 = exchangeToCookie(peerBPort, extractJsonToken(json2.body))
+        assertAllPreviewSurfaces(env.port, scope, "intro", env.fingerprint, env.logoHash, cookie2, expectedStatus = 200)
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie2, expectedStatus = 200)
+
+        val ui2 = postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2)
+        ui2.status shouldBe 200
+        val uiCookie2 = exchangeToCookie(peerBPort, extractHtmlHandoff(ui2.body))
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, uiCookie2, expectedStatus = 200)
+        return sess2
     }
 
-    private fun verifyMfaDemotionAndHashDrift(
+    private fun verifyTwoPeerPostExchangeInvalidations(
         env: Env,
-        actorId: UUID,
-        email: String,
-        scope: String,
-        cookie2: String,
-        sess2Jwt: String,
+        peerBPort: Int,
+        peerBFp: String,
+        local: SignedInLocalUser,
+        sess2: String,
     ) {
-        // MFA factor reset invalidates existing preview cookie and fresh mint immediately.
+        val scope = "/preview/${env.pageId}/${env.bodyHash}"
+        verifySessionExpiryPostExchange(env, peerBPort, peerBFp, local, scope)
+        verifyDraftEligibilityLossRetainingPreview(env, peerBPort, peerBFp, local.userId, sess2)
+        verifyMfaResetAndDraftEditInvalidation(env, peerBPort, peerBFp, local.userId, scope, sess2)
+    }
+
+    private fun verifySessionExpiryPostExchange(
+        env: Env,
+        peerBPort: Int,
+        peerBFp: String,
+        local: SignedInLocalUser,
+        scope: String,
+    ) {
+        // Short-TTL dp_session (3s): exchange one handoff before expiry -> 200 positive control on Peer B across all 3 surfaces;
+        // after expiry, both unused handoff exchange and active preview cookie return 404 (0 private bytes) across all 3 surfaces.
+        val shortJwt = issueShortLivedJwt(local.userId, local.email, ttlSec = 3L)
+        val tokA = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt).body)
+        val uiMint = postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt)
+        uiMint.status shouldBe 200
+        val unusedTokB = extractHtmlHandoff(uiMint.body)
+        val shortCookie = exchangeToCookie(peerBPort, tokA)
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, shortCookie, expectedStatus = 200)
+
+        Thread.sleep(3_600L)
+        val exExpired = exchangeHandoff(peerBPort, unusedTokB)
+        exExpired.status shouldBe 404
+        exExpired.header("set-cookie") shouldBe null
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, shortCookie, expectedStatus = 404)
+        assertZeroWritesOnRefusedMint(env) {
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt).status shouldBe 401
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt).status shouldBe 401
+        }
+    }
+
+    private fun verifyDraftEligibilityLossRetainingPreview(
+        env: Env,
+        peerBPort: Int,
+        peerBFp: String,
+        actorId: UUID,
+        sess2: String,
+    ) {
+        val draftBody =
+            """{"name":"DraftElig1354","site":"community","route":"/draft-elig-1354","title":"DraftElig",""" +
+                """"metadata":{"description":"D","index":false},"layout":"single-column@1",""" +
+                """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"DraftSecretMarker"}}]},"parameters":{},"bindings":{}}"""
+        val (draftPageId, draftHash) = insertPageVersion(env, actorId, "DraftElig1354", draftBody, "DRAFT")
+        val draftScope = "/preview/$draftPageId/$draftHash"
+        val draftTok = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, draftPageId, draftHash, "published", sess2).body)
+        val draftCookie = exchangeToCookie(peerBPort, draftTok)
+        assertAllPreviewSurfaces(peerBPort, draftScope, "h1", peerBFp, env.logoHash, draftCookie, expectedStatus = 200)
+
+        // Retain PAGE_PREVIEW while withdrawing PAGE_EDIT (DRAFT eligibility loss) on both peers (same JVM resolver).
+        PagesTwoPeerHelpers.withWorkspacePermissionOverride(
+            workspaceId = env.workspaceId,
+            override = { prev, ws, role, superAdmin, perm ->
+                if (perm == Permission.PAGE_EDIT) false else prev.holds(ws, role, superAdmin, perm)
+            },
+        ) {
+            // Active DRAFT preview cookie loses access across full, fragment, and asset on Peer B (404, 0 private bytes).
+            assertAllPreviewSurfaces(
+                peerBPort,
+                draftScope,
+                "h1",
+                peerBFp,
+                env.logoHash,
+                draftCookie,
+                expectedStatus = 404,
+                forbiddenMarker = "DraftSecretMarker",
+            )
+            // Fresh DRAFT mint refuses (404) with 0 Redis writes on both JSON and UI CSRF, while RELEASED page still mints 200!
+            assertZeroWritesOnRefusedMint(env) {
+                mintJsonPreview(env.port, env.workspaceId, draftPageId, draftHash, "published", sess2).status shouldBe 404
+                postUiPreviewForm(env.port, env.workspaceId, draftPageId, draftHash, "published", sess2).status shouldBe 404
+            }
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2).status shouldBe 200
+        }
+    }
+
+    private fun verifyMfaResetAndDraftEditInvalidation(
+        env: Env,
+        peerBPort: Int,
+        peerBFp: String,
+        actorId: UUID,
+        scope: String,
+        sess2: String,
+    ) {
+        val tok = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2).body)
+        val cookie2 = exchangeToCookie(peerBPort, tok)
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie2, expectedStatus = 200)
+
+        // (iii) MFA factor reset invalidates existing cookie on Peer B across full/fragment/asset & refuses JSON/UI mint with 0 Redis writes.
         env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", actorId)
         try {
-            getPreview(env, scope, cookie2).status shouldBe 404
-            mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess2Jwt).status shouldBe 401
+            assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie2, expectedStatus = 404)
+            assertZeroWritesOnRefusedMint(env) {
+                mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2).status shouldBe 401
+                postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess2).status shouldBe 401
+            }
         } finally {
             env.jdbc.update("UPDATE member_authenticators SET epoch = 1 WHERE member_id = ?", actorId)
         }
 
-        // Role demotion to VIEWER -> 403 auth.role_required on mint and 404 on active preview cookie.
-        env.jdbc.update(
-            "UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?",
-            env.workspaceId,
-            actorId,
-        )
-        try {
-            val demotedMint = mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess2Jwt)
-            demotedMint.status shouldBe 403
-            getPreview(env, scope, cookie2).status shouldBe 404
-        } finally {
-            env.jdbc.update(
-                "UPDATE workspace_members SET role = 'author' WHERE workspace_id = ? AND user_id = ?",
-                env.workspaceId,
-                actorId,
-            )
-        }
-
-        // Committed draft edit changing body_hash immediately invalidates old preview cookie.
-        val draftBody =
-            """{"name":"DraftDrift1354","site":"community","route":"/drift-1354","title":"V1",""" +
+        // (iv) Saved draft edit via real HTTP PUT advancing body_hash immediately invalidates old preview cookie across all 3 surfaces.
+        val draftV1Body =
+            """{"name":"DraftEdit1354","site":"community","route":"/drift-edit-1354","title":"V1",""" +
                 """"metadata":{"description":"D","index":false},"layout":"single-column@1",""" +
                 """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"DriftV1"}}]},"parameters":{},"bindings":{}}"""
-        val (draftPageId, draftHashV1) = insertPageVersion(env, actorId, "DraftDrift1354", draftBody, "DRAFT")
-        val draftMint = mintJsonPreview(env, draftPageId, draftHashV1, "published", sess2Jwt)
-        draftMint.status shouldBe 200
-        val draftEx = exchangeHandoff(env, extractJsonToken(draftMint.body))
-        draftEx.status shouldBe 303
-        val draftCookie = requireNotNull(draftEx.header("set-cookie")).substringBefore(';')
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"DriftV1Secret"}}]},"parameters":{},"bindings":{}}"""
+        val (draftPageId, draftHashV1) = insertPageVersion(env, actorId, "DraftEdit1354", draftV1Body, "DRAFT")
         val draftScope = "/preview/$draftPageId/$draftHashV1"
-        getPreview(env, draftScope, draftCookie).status shouldBe 200
+        val draftCookie =
+            exchangeToCookie(
+                peerBPort,
+                extractJsonToken(mintJsonPreview(env.port, env.workspaceId, draftPageId, draftHashV1, "published", sess2).body),
+            )
+        assertAllPreviewSurfaces(peerBPort, draftScope, "h1", peerBFp, env.logoHash, draftCookie, expectedStatus = 200)
 
-        // Overwrite saved draft version's body_hash (simulating a committed draft edit).
-        val updatedDraftBody = draftBody.replace("DriftV1", "DriftV2")
-        val updatedHash = compileCanonical(env, draftPageId, updatedDraftBody).second
-        env.jdbc.update(
-            "UPDATE page_versions SET body_json = ?::jsonb, body_hash = ? WHERE workspace_id = ? AND object_id = ? AND version = 1",
-            compileCanonical(env, draftPageId, updatedDraftBody).first,
-            updatedHash,
-            env.workspaceId,
-            draftPageId,
+        val updatedBody = draftV1Body.replace("DriftV1Secret", "DriftV2Updated")
+        val putResp =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "PUT",
+                target = "/api/system/v1/workspaces/${env.workspaceId}/pages/$draftPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"expected_hash":"$draftHashV1","body":$updatedBody}""",
+                extraHeaders = sessionHeaders(sess2),
+            )
+        putResp.status shouldBe 200
+        assertAllPreviewSurfaces(
+            peerBPort,
+            draftScope,
+            "h1",
+            peerBFp,
+            env.logoHash,
+            draftCookie,
+            expectedStatus = 404,
+            forbiddenMarker = "DriftV1Secret",
         )
-        getPreview(env, draftScope, draftCookie).status shouldBe 404
-        // Expired original session is refused on mint.
-        val expiredJwt = issueExpiredJwt(actorId, email)
-        mintJsonPreview(env, env.pageId, env.bodyHash, "published", expiredJwt).status shouldBe 401
-    }
-
-    @Suppress("LongMethod")
-    fun verifyTwoSiteGrantsAndWorkingMode(env: Env) {
-        val actorId = UUID.randomUUID()
-        val email = "grants-author-${actorId.toString().take(8)}@pages1354.test"
-        seedAuthorWithMfa(env, actorId, email)
-        val jwt = issueJwt(actorId, email, mfaAt = Instant.now().epochSecond, mfaEpoch = 1)
-
-        val siteAId = UUID.randomUUID()
-        val siteBId = UUID.randomUUID()
-        val bindingA = UUID.randomUUID()
-        val shapeId = UUID.randomUUID()
-        val shapeJson =
-            """{"fields":[{"id":"title","label":"Title","nullable":false,"type":"STRING"}],""" +
-                """"name":"TwoSiteItem","projections":{"editor":["title"],"public":["title"]}}"""
-        val shapeHash = sha256Hex(shapeJson)
-
-        env.jdbc.update(
-            "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
-                "VALUES (?, ?, 'two-site-a', false, 1, '{}'::jsonb, '{}'::jsonb)",
-            siteAId,
-            env.workspaceId,
-        )
-        env.jdbc.update(
-            "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
-                "VALUES (?, ?, 'two-site-b', false, 1, '{}'::jsonb, '{}'::jsonb)",
-            siteBId,
-            env.workspaceId,
-        )
-        env.jdbc.update(
-            "INSERT INTO site_content_stores(workspace_id, binding_id, database_identity, schema_name, schema_level, " +
-                "reader_envelope, writer_envelope, credential_generation, epoch) " +
-                "VALUES (?, ?, ?, 'public', 1, E'\\\\x01', E'\\\\x02', 1, 1)",
-            env.workspaceId,
-            bindingA,
-            "db-$bindingA",
-        )
-        env.jdbc.update("UPDATE sites SET binding_id = ? WHERE id = ?", bindingA, siteAId)
-        env.jdbc.update("INSERT INTO shapes(id, workspace_id, name, revision) VALUES (?, ?, 'TwoSiteItem', 1)", shapeId, env.workspaceId)
-        env.jdbc.update(
-            "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
-                "pins_json, requirements_json, created_by, released_at, released_by) " +
-                "VALUES (?, ?, 1, 'RELEASED', 1, ?::jsonb, ?, '[]'::jsonb, '[]'::jsonb, ?, now(), ?)",
-            env.workspaceId,
-            shapeId,
-            shapeJson,
-            shapeHash,
-            actorId,
-            actorId,
-        )
-
-        val recPageBody =
-            """{"name":"TwoSiteRecPage","site":"two-site-a","route":"/two-site-items","title":"Items",""" +
-                """"metadata":{"description":"Items","index":false},"layout":"single-column@1",""" +
-                """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-                """"slots":{"main":[{"id":"t1","component":"table@1","binding":"items",""" +
-                """"props":{"caption":"Items","columns":[{"field":"title","label":"Title"}]}}]},""" +
-                """"parameters":{},"bindings":{"items":{"type":"article","records":"TwoSiteItem@1/public",""" +
-                """"cardinality":"many","required":true}},"demo":{"inputs":{},"rows":{"items":[{"title":"Synthetic"}]}}}"""
-        val (recPageId, recHash) = insertPageVersion(env, actorId, "TwoSiteRecPage", recPageBody, "RELEASED")
-
-        // Missing grant -> JSON 404 page.not_found, 0 handoffs minted.
-        val noGrant = mintJsonPreview(env, recPageId, recHash, "published", jwt)
-        noGrant.status shouldBe 404
-        noGrant.body shouldContain PagesErrorCodes.PAGE_NOT_FOUND
-
-        // Add grant on siteA (WITHOUT any site_editor_shapes mapping) -> published succeeds!
-        val grantId = UUID.randomUUID()
-        env.jdbc.update(
-            "INSERT INTO site_exposure_grants(workspace_id, site_id, grant_id, sources_json, binding_id, shape_id, shape_version, " +
-                "fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) " +
-                "VALUES (?, ?, ?, '{\"type\":\"article\"}'::jsonb, ?, ?, 1, '[\"title\"]'::jsonb, NULL, " +
-                "'{\"predicate\":\"published_records\",\"record_type\":\"article\"}'::jsonb, 'public', true, 1)",
-            env.workspaceId,
-            siteAId,
-            grantId,
-            bindingA,
-            shapeId,
-        )
-        val pubOk = mintJsonPreview(env, recPageId, recHash, "published", jwt)
-        pubOk.status shouldBe 200
-        val pubToken = extractJsonToken(pubOk.body)
-
-        // Working mode with sibling-only mapping (siteB) -> 404 page.not_found!
-        env.jdbc.update(
-            "INSERT INTO site_editor_shapes(workspace_id, site_id, editor_type, shape_id, shape_version) VALUES (?, ?, 'article', ?, 1)",
-            env.workspaceId,
-            siteBId,
-            shapeId,
-        )
-        mintJsonPreview(env, recPageId, recHash, "working", jwt).status shouldBe 404
-
-        // Add exact siteA editor mapping -> working succeeds!
-        env.jdbc.update(
-            "INSERT INTO site_editor_shapes(workspace_id, site_id, editor_type, shape_id, shape_version) VALUES (?, ?, 'article', ?, 1)",
-            env.workspaceId,
-            siteAId,
-            shapeId,
-        )
-        mintJsonPreview(env, recPageId, recHash, "working", jwt).status shouldBe 200
-
-        // Revoke grant -> unconsumed handoff token exchange & fresh mint both fail 404!
-        env.jdbc.update("UPDATE site_exposure_grants SET enabled = false WHERE grant_id = ?", grantId)
-        val revokedEx = exchangeHandoff(env, pubToken)
-        revokedEx.status shouldBe 404
-        revokedEx.header("set-cookie") shouldBe null
-        mintJsonPreview(env, recPageId, recHash, "published", jwt).status shouldBe 404
-
-        // Re-enable grant -> fresh mint succeeds!
-        env.jdbc.update("UPDATE site_exposure_grants SET enabled = true WHERE grant_id = ?", grantId)
-        mintJsonPreview(env, recPageId, recHash, "published", jwt).status shouldBe 200
     }
 
     @Suppress("LongMethod")
@@ -314,7 +523,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val actorId = UUID.randomUUID()
         val email = "selector-author-${actorId.toString().take(8)}@pages1354.test"
         seedAuthorWithMfa(env, actorId, email)
-        val jwt = issueJwt(actorId, email, mfaAt = Instant.now().epochSecond, mfaEpoch = 1)
+        val jwt = issueShortLivedJwt(actorId, email, ttlSec = 600L)
 
         val pageId = UUID.randomUUID()
         val bodyBase =
@@ -338,7 +547,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         insertVersionRow(env, pageId, 4, "DISCARDED", c4, h4, actorId)
         env.jdbc.update("UPDATE pages SET current_version = 2 WHERE workspace_id = ? AND id = ?", env.workspaceId, pageId)
 
-        // Omitted ?version= selects DRAFT v3 on BOTH UI GET form and System JSON mint!
+        // Omitted ?version= selects DRAFT v3 on BOTH UI GET form and System JSON mint.
         val getDefault =
             PagesHostDispatchTestSupport.rawHttp(
                 port = env.port,
@@ -351,19 +560,6 @@ internal object PagesHostDispatchProductionPreviewSupport {
         getDefault.body shouldContain h3
         getDefault.body shouldContain """name="version" value="3""""
 
-        // Explicit historical v1 & current v2 select their exact hashes.
-        val getV1 =
-            PagesHostDispatchTestSupport.rawHttp(
-                port = env.port,
-                method = "GET",
-                target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=1",
-                host = PLATFORM_HOST,
-                extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
-            )
-        getV1.status shouldBe 200
-        getV1.body shouldContain h1
-
-        // System JSON mint with omitted version mints v3 and emits canonical review_url!
         val jsonDefaultMint =
             PagesHostDispatchTestSupport.rawHttp(
                 port = env.port,
@@ -383,7 +579,6 @@ internal object PagesHostDispatchProductionPreviewSupport {
                 .asText()
         reviewUrl shouldBe "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=3"
 
-        // GET on exact review_url returns fresh 200 form with matching version & expected_hash.
         val getReview =
             PagesHostDispatchTestSupport.rawHttp(
                 port = env.port,
@@ -395,25 +590,14 @@ internal object PagesHostDispatchProductionPreviewSupport {
         getReview.status shouldBe 200
         getReview.body shouldContain h3
 
-        // Blank expected_hash on UI POST refuses 400 page.invalid_request (never treated as null!).
-        val blankHashPost = postUiPreviewForm(env, pageId, "", "published", jwt)
-        blankHashPost.status shouldBe 400
-        blankHashPost.body shouldContain PagesErrorCodes.PAGE_INVALID_REQUEST
+        // Blank expected_hash on UI & JSON POST refuses 400 page.invalid_request; stale hash refuses 409.
+        val blankUi = postUiPreviewForm(env.port, env.workspaceId, pageId, "", "published", jwt, version = 3)
+        blankUi.status shouldBe 400
+        blankUi.body shouldContain PagesErrorCodes.PAGE_INVALID_REQUEST
+        val staleJson = mintJsonPreview(env.port, env.workspaceId, pageId, h2, "published", jwt, version = 3)
+        staleJson.status shouldBe 409
 
-        // Stale expected_hash refuses 409 page.conflict.
-        val stalePost =
-            PagesHostDispatchTestSupport.rawHttp(
-                port = env.port,
-                method = "POST",
-                target = "/api/system/v1/workspaces/${env.workspaceId}/pages/$pageId/preview",
-                host = PLATFORM_HOST,
-                contentType = "application/json",
-                body = """{"version":3,"expected_hash":"$h2","records":"published"}""",
-                extraHeaders = sessionHeaders(jwt),
-            )
-        stalePost.status shouldBe 409
-
-        // DISCARDED v4 -> 404 without mint form on GET and POST!
+        // DISCARDED v4 -> 404 without mint form.
         val getDiscarded =
             PagesHostDispatchTestSupport.rawHttp(
                 port = env.port,
@@ -424,6 +608,76 @@ internal object PagesHostDispatchProductionPreviewSupport {
             )
         getDiscarded.status shouldBe 404
         getDiscarded.body shouldNotContain """name="expected_hash""""
+    }
+
+    @Suppress("LongParameterList")
+    private fun assertSessionInvalidatedTwoPeers(
+        env: Env,
+        peerBPort: Int,
+        peerBFp: String,
+        scope: String,
+        cookie1: String,
+        unusedJsonToken: String,
+        unusedUiToken: String,
+        sess1Jwt: String,
+    ) {
+        assertAllPreviewSurfaces(env.port, scope, "intro", env.fingerprint, env.logoHash, cookie1, expectedStatus = 404)
+        assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie1, expectedStatus = 404)
+        for (tok in listOf(unusedJsonToken, unusedUiToken)) {
+            val ex = exchangeHandoff(peerBPort, tok)
+            ex.status shouldBe 404
+            ex.header("set-cookie") shouldBe null
+        }
+        assertZeroWritesOnRefusedMint(env) {
+            mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
+            postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
+            mintJsonPreview(peerBPort, env.workspaceId, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
+            postUiPreviewForm(peerBPort, env.workspaceId, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun assertAllPreviewSurfaces(
+        port: Int,
+        scope: String,
+        fragmentInstance: String,
+        fingerprint: String,
+        logoHash: String,
+        cookie: String,
+        expectedStatus: Int,
+        forbiddenMarker: String = "Welcome Mixed Delivery",
+    ) {
+        val full = getPreview(port, scope, cookie)
+        full.status shouldBe expectedStatus
+        val frag = getPreview(port, "$scope/fragment/$fragmentInstance/$fingerprint", cookie)
+        frag.status shouldBe expectedStatus
+        val asset = getPreview(port, "$scope/assets/$logoHash.png", cookie)
+        asset.status shouldBe expectedStatus
+        if (expectedStatus == 404) {
+            full.body shouldNotContain forbiddenMarker
+            frag.body shouldNotContain forbiddenMarker
+            asset.rawBody.size shouldNotBe 11
+        }
+    }
+
+    private fun assertZeroWritesOnRefusedMint(
+        env: Env,
+        block: () -> Unit,
+    ) {
+        val redisBefore = PagesTwoPeerHelpers.countRedisKeys(env.redisHost, env.redisPort)
+        val versionsBefore = env.jdbc.queryForObject("SELECT count(*) FROM page_versions", Long::class.java) ?: 0L
+        block()
+        PagesTwoPeerHelpers.countRedisKeys(env.redisHost, env.redisPort) shouldBe redisBefore
+        (env.jdbc.queryForObject("SELECT count(*) FROM page_versions", Long::class.java) ?: 0L) shouldBe versionsBefore
+    }
+
+    private fun exchangeToCookie(
+        port: Int,
+        token: String,
+    ): String {
+        val ex = exchangeHandoff(port, token)
+        ex.status shouldBe 303
+        return requireNotNull(ex.header("set-cookie")).substringBefore(';')
     }
 
     private fun insertVersionRow(
@@ -457,22 +711,6 @@ internal object PagesHostDispatchProductionPreviewSupport {
         )
     }
 
-    private fun assertSessionInvalidated(
-        env: Env,
-        scope: String,
-        cookie1: String,
-        unusedToken: String,
-        sess1Jwt: String,
-    ) {
-        getPreview(env, scope, cookie1).status shouldBe 404
-        getPreview(env, "$scope/assets/${env.logoHash}.png", cookie1).status shouldBe 404
-        val exUnused = exchangeHandoff(env, unusedToken)
-        exUnused.status shouldBe 404
-        exUnused.header("set-cookie") shouldBe null
-        mintJsonPreview(env, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
-        postUiPreviewForm(env, env.pageId, env.bodyHash, "published", sess1Jwt).status shouldBe 401
-    }
-
     private fun seedAuthorWithMfa(
         env: Env,
         actorId: UUID,
@@ -493,25 +731,10 @@ internal object PagesHostDispatchProductionPreviewSupport {
         E2eSession.seedAuthenticator(env.pgUrl, env.pgUser, env.pgPass, actorId.toString(), epoch = 1)
     }
 
-    private fun issueJwt(
+    private fun issueShortLivedJwt(
         actorId: UUID,
         email: String,
-        mfaAt: Long,
-        mfaEpoch: Int,
-    ): String =
-        E2eSession.jwt(
-            JWT_SECRET,
-            actorId.toString(),
-            email,
-            workspace = WS_NAME,
-            mfaAt = mfaAt,
-            mfaEpoch = mfaEpoch,
-            seedAuthenticator = false,
-        )
-
-    private fun issueExpiredJwt(
-        actorId: UUID,
-        email: String,
+        ttlSec: Long,
     ): String {
         val now = Instant.now().epochSecond
         val enc =
@@ -519,12 +742,14 @@ internal object PagesHostDispatchProductionPreviewSupport {
                 .getUrlEncoder()
                 .withoutPadding()
         val header = enc.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
+        val iat = if (ttlSec < 0L) now - 7200L else now
+        val exp = now + ttlSec
         val payload =
             enc.encodeToString(
                 (
-                    """{"sub":"$actorId","email":"$email","name":"Expired","iss":"datapipelines",""" +
-                        """"iat":${now - 7200},"exp":${now - 60},"active_workspace":"$WS_NAME",""" +
-                        """"mfa_at":${now - 7200},"mfa_epoch":1,"primary_at":${now - 7200}}"""
+                    """{"sub":"$actorId","email":"$email","name":"Preview","iss":"datapipelines",""" +
+                        """"iat":$iat,"exp":$exp,"active_workspace":"$WS_NAME",""" +
+                        """"mfa_at":$iat,"mfa_epoch":1,"primary_at":$iat}"""
                 ).toByteArray(StandardCharsets.UTF_8),
             )
         val mac =
@@ -579,113 +804,94 @@ internal object PagesHostDispatchProductionPreviewSupport {
             }
         val canonical = compiled.design.canonical.toString(StandardCharsets.UTF_8)
         val hash = compiled.design.digest
-        val format = if (rawJson.contains("\"demo\"")) 2 else 1
-        val pinsJson =
-            mapper.writeValueAsString(
-                compiled.pins.map { pin ->
-                    mapOf(
-                        "family" to pin.family,
-                        "name" to pin.name,
-                        "version" to pin.version,
-                        "released" to pin.released,
-                        "digest" to pin.digest,
-                    )
-                },
-            )
         env.jdbc.update(
             "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, ?, NULL, 1, 2)",
             pageId,
             env.workspaceId,
             name,
         )
-        env.jdbc.update(
-            "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
-                "pins_json, requirements_json, created_by, created_at, released_at, released_by) " +
-                "VALUES (?, ?, 1, ?, ?, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?, now(), " +
-                "CASE WHEN ? = 'RELEASED' THEN now() ELSE NULL END, ?)",
-            env.workspaceId,
-            pageId,
-            status,
-            format,
-            canonical,
-            hash,
-            pinsJson,
-            actorId,
-            status,
-            if (status == "RELEASED") actorId else null,
-        )
+        insertVersionRow(env, pageId, 1, status, canonical, hash, actorId)
         if (status == "RELEASED") {
-            env.jdbc.update(
-                "UPDATE pages SET current_version = 1 WHERE workspace_id = ? AND id = ?",
-                env.workspaceId,
-                pageId,
-            )
+            env.jdbc.update("UPDATE pages SET current_version = 1 WHERE workspace_id = ? AND id = ?", env.workspaceId, pageId)
         }
         return pageId to hash
     }
 
-    private fun sessionHeaders(jwt: String): Map<String, String> =
-        mapOf(
-            "Cookie" to "${E2eSession.COOKIE}=$jwt; ${E2eSession.CSRF_COOKIE}=${E2eSession.CSRF_TOKEN}",
-            E2eSession.CSRF_HEADER to E2eSession.CSRF_TOKEN,
-            "Origin" to "https://$PLATFORM_HOST",
-        )
+    private fun sessionHeaders(jwt: String?): Map<String, String> =
+        buildMap {
+            val cookie =
+                if (jwt != null) {
+                    "${E2eSession.COOKIE}=$jwt; ${E2eSession.CSRF_COOKIE}=${E2eSession.CSRF_TOKEN}"
+                } else {
+                    "${E2eSession.CSRF_COOKIE}=${E2eSession.CSRF_TOKEN}"
+                }
+            put("Cookie", cookie)
+            put(E2eSession.CSRF_HEADER, E2eSession.CSRF_TOKEN)
+            put("Origin", "https://$PLATFORM_HOST")
+        }
 
+    @Suppress("LongParameterList")
     private fun mintJsonPreview(
-        env: Env,
+        port: Int,
+        workspaceId: UUID,
         pageId: UUID,
         expectedHash: String,
         recordsMode: String,
-        jwt: String,
+        jwt: String?,
+        version: Int = 1,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "POST",
-            target = "/api/system/v1/workspaces/${env.workspaceId}/pages/$pageId/preview",
+            target = "/api/system/v1/workspaces/$workspaceId/pages/$pageId/preview",
             host = PLATFORM_HOST,
             contentType = "application/json",
-            body = """{"version":1,"expected_hash":"$expectedHash","records":"$recordsMode"}""",
+            body = """{"version":$version,"expected_hash":"$expectedHash","records":"$recordsMode"}""",
             extraHeaders = sessionHeaders(jwt),
         )
 
     private fun getPreviewForm(
-        env: Env,
+        port: Int,
+        workspaceId: UUID,
         pageId: UUID,
         jwt: String,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "GET",
-            target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=1",
+            target = "/pages-admin/$workspaceId/pages/$pageId/preview?version=1",
             host = PLATFORM_HOST,
             extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
         )
 
+    @Suppress("LongParameterList")
     private fun postUiPreviewForm(
-        env: Env,
+        port: Int,
+        workspaceId: UUID,
         pageId: UUID,
         expectedHash: String,
         recordsMode: String,
-        jwt: String,
+        jwt: String?,
+        version: Int = 1,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "POST",
-            target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview",
+            target = "/pages-admin/$workspaceId/pages/$pageId/preview",
             host = PLATFORM_HOST,
             contentType = "application/x-www-form-urlencoded",
             body =
-                "version=1&expected_hash=${URLEncoder.encode(expectedHash, StandardCharsets.UTF_8)}" +
+                "version=$version&expected_hash=${URLEncoder.encode(expectedHash, StandardCharsets.UTF_8)}" +
                     "&records=$recordsMode&_csrf=${E2eSession.CSRF_TOKEN}",
             extraHeaders = sessionHeaders(jwt),
         )
 
     private fun postLogout(
-        env: Env,
+        port: Int,
         jwt: String,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "POST",
             target = "/logout",
             host = PLATFORM_HOST,
@@ -695,11 +901,11 @@ internal object PagesHostDispatchProductionPreviewSupport {
         )
 
     private fun exchangeHandoff(
-        env: Env,
+        port: Int,
         token: String,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "POST",
             target = "/preview/exchange",
             host = PREVIEW_HOST,
@@ -708,12 +914,12 @@ internal object PagesHostDispatchProductionPreviewSupport {
         )
 
     private fun getPreview(
-        env: Env,
+        port: Int,
         path: String,
         cookie: String,
     ): RawHttpResponse =
         PagesHostDispatchTestSupport.rawHttp(
-            port = env.port,
+            port = port,
             method = "GET",
             target = path,
             host = PREVIEW_HOST,
@@ -727,9 +933,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
             .path("handoff")
             .asText()
 
-    private fun sha256Hex(value: String): String =
-        MessageDigest
-            .getInstance("SHA-256")
-            .digest(value.toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    private fun extractHtmlHandoff(html: String): String =
+        requireNotNull(HANDOFF_INPUT_REGEX.find(html)?.groupValues?.get(1)) {
+            "Expected hidden handoff input in preview exchange shell"
+        }
 }

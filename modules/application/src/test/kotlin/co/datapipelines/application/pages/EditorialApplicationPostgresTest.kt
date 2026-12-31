@@ -165,7 +165,7 @@ class EditorialApplicationPostgresTest {
         env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
         shouldThrow<DatapipelinesException> {
             auth.authorize(author, env.workspace, siteId, "faq", EditorialCapability.EDIT)
-        }.code shouldBe "auth.mfa.required"
+        }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
         env.jdbc.update("UPDATE users SET is_active = FALSE WHERE id = ?", wsAdmin.userId)
         val freshAuth = createSessionAuthority(env)
         shouldThrow<DatapipelinesException> {

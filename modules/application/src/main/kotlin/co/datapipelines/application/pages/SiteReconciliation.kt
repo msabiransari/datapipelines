@@ -22,12 +22,53 @@ import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** The independent, current workspace-wide administrator decision (P9 binds the real reader; P3 binds it in tests only). */
 fun interface ReconcileAuthority {
     enum class Decision { ADMINISTRATOR, NOT_ADMINISTRATOR, UNAVAILABLE }
 
     fun decide(workspaceId: UUID): Decision
+
+    companion object {
+        const val DEFAULT_TIMEOUT_MS = 5_000L
+
+        private val daemonExecutor =
+            Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "dp-pages-reconcile-auth").apply { isDaemon = true }
+            }
+
+        /**
+         * Evaluates [decide] within [timeoutMs], mapping timeouts, interrupts, or unexpected exceptions
+         * cleanly to [Decision.UNAVAILABLE] (`503 page.unavailable`) without leaking threads (#1354-r2.4).
+         */
+        @Suppress("TooGenericExceptionCaught")
+        fun ReconcileAuthority.decideBounded(
+            workspaceId: UUID,
+            timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        ): Decision {
+            val future = CompletableFuture.supplyAsync({ decide(workspaceId) }, daemonExecutor)
+            return try {
+                future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                future.cancel(true)
+                Decision.UNAVAILABLE
+            } catch (_: InterruptedException) {
+                future.cancel(true)
+                Thread.currentThread().interrupt()
+                Decision.UNAVAILABLE
+            } catch (ex: ExecutionException) {
+                if (ex.cause is DatapipelinesException) throw ex.cause as DatapipelinesException
+                Decision.UNAVAILABLE
+            } catch (_: Exception) {
+                Decision.UNAVAILABLE
+            }
+        }
+    }
 }
 
 /** One custody-verified recovery report (P4 records it with `recovery-evidence`; P3 binds it in tests only). */
@@ -75,16 +116,19 @@ interface RecoveryEvidence {
  * Section E / F-4 c1–c3). Advances durable (R2, R4, J) monotonically along (0,0,0) -> (1,0,0) -> (1,1,0) -> (1,1,1)
  * with shared C6/C8 active-participant comparator, E-7 reconciled release, and zero unmapped exceptions.
  */
-class SiteReconciliation(
-    private val continuity: WorkspaceContinuity,
-    private val witness: WorkspaceAuthority,
-    private val transaction: TransactionOperations,
-    private val jdbc: JdbcOperations,
-    private val authority: ReconcileAuthority,
-    private val evidence: RecoveryEvidence,
-    private val reconciliationPort: WitnessReconciliationPort? = null,
-    private val contentProbe: ContentMarkerProbe = ContentMarkerProbe { _, _ -> null },
-) {
+class SiteReconciliation
+    @JvmOverloads
+    constructor(
+        private val continuity: WorkspaceContinuity,
+        private val witness: WorkspaceAuthority,
+        private val transaction: TransactionOperations,
+        private val jdbc: JdbcOperations,
+        private val authority: ReconcileAuthority,
+        private val evidence: RecoveryEvidence,
+        private val reconciliationPort: WitnessReconciliationPort? = null,
+        private val contentProbe: ContentMarkerProbe = ContentMarkerProbe { _, _ -> null },
+        private val authorityTimeoutMs: Long = ReconcileAuthority.DEFAULT_TIMEOUT_MS,
+    ) {
     data class Result(
         val siteId: UUID,
         val workspaceId: UUID,
@@ -178,9 +222,13 @@ class SiteReconciliation(
         }
     }
 
-    /** The independent authority decides before any witness or evidence read. */
+    /** The independent authority decides before any witness or evidence read, bounded by [authorityTimeoutMs]. */
     private fun authorize(workspaceId: UUID) {
-        when (authority.decide(workspaceId)) {
+        val decision =
+            with(ReconcileAuthority) {
+                authority.decideBounded(workspaceId, authorityTimeoutMs)
+            }
+        when (decision) {
             ReconcileAuthority.Decision.ADMINISTRATOR -> Unit
             ReconcileAuthority.Decision.NOT_ADMINISTRATOR -> throw DatapipelinesException(AuthErrorCodes.ROLE_REQUIRED, "Role required")
             ReconcileAuthority.Decision.UNAVAILABLE -> throw unavailable()

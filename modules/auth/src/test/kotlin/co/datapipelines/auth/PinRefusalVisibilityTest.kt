@@ -42,6 +42,28 @@ class PinRefusalVisibilityTest {
         }
     }
 
+    @Test
+    fun `site exposure grant pin disclosure is strictly separated from pipeline removal permissions`() {
+        // Author can reach pipeline removal verbs (`pipeline.version.manage`, `pipeline.delete`) WITHOUT `site.manage`,
+        // so `DesignPinLookup` MUST conceal `referencing_site_grants` behind `pins_hidden=true` for authors and reveal
+        // them only to verified `site.manage` holders (`workspace_admin`, `super_admin`).
+        withClue("author holds pipeline removal without site.manage") {
+            RolePermissions.of(WorkspaceRole.AUTHOR) shouldContainAll REACHING
+            RolePermissions.of(WorkspaceRole.AUTHOR) shouldNotContain Permission.SITE_MANAGE
+        }
+        withClue("workspace admin holds site.manage") {
+            RolePermissions.of(WorkspaceRole.WORKSPACE_ADMIN) shouldContainAll setOf(Permission.SITE_MANAGE)
+        }
+        withClue("super admin holds site.manage") {
+            RolePermissions.SUPER_ADMIN shouldContainAll setOf(Permission.SITE_MANAGE)
+        }
+        withClue("key roles never hold SESSION_ONLY site.manage") {
+            KeyRole.entries.forEach { keyRole ->
+                RolePermissions.of(keyRole) shouldNotContain Permission.SITE_MANAGE
+            }
+        }
+    }
+
     private companion object {
         val REACHING = setOf(Permission.PIPELINE_VERSION_MANAGE, Permission.PIPELINE_DELETE)
         val PINNER_READS = setOf(Permission.ENDPOINT_READ, Permission.SCHEDULE_READ)

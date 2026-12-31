@@ -175,7 +175,7 @@ internal object SiteManagementSupport {
     ): ValidatedGrant {
         val dsNames = validatePipelineGrantShape(input)
         val (pipeName, pipeVer) = parsePinRef(input.source)
-        val admitted = resolveAdmissiblePipelineGraph(graphAdmission, workspaceId, pipeName, pipeVer)
+        val admitted = resolveAdmissiblePipelineGraph(db, graphAdmission, workspaceId, pipeName, pipeVer)
         val actualSources = admitted.transitiveSources()
         if (actualSources.map { it.name }.sorted() != dsNames) {
             throw DatapipelinesException(
@@ -226,16 +226,31 @@ internal object SiteManagementSupport {
     }
 
     private fun resolveAdmissiblePipelineGraph(
+        db: Connection,
         graphAdmission: PagesGraphAdmission,
         workspaceId: UUID,
         pipeName: String,
         pipeVer: Int,
-    ): AdmittedPagesGraph =
-        when (
+    ): AdmittedPagesGraph {
+        val digest =
+            db.prepareStatement(
+                """
+                SELECT pv.body_hash
+                  FROM pipelines p
+                  JOIN pipeline_versions pv ON pv.pipeline_id = p.id AND pv.version = ?
+                 WHERE p.workspace_id = ? AND p.name = ? AND pv.status = 'RELEASED'
+                """.trimIndent(),
+            ).use { st ->
+                st.setInt(1, pipeVer)
+                st.setObject(2, workspaceId)
+                st.setString(3, pipeName)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getString("body_hash").orEmpty() else "" }
+            }
+        return when (
             val res =
                 graphAdmission.resolveGraph(
                     workspaceId,
-                    DesignPin("pipeline", pipeName, pipeVer, released = true, digest = ""),
+                    DesignPin("pipeline", pipeName, pipeVer, released = true, digest = digest),
                     requireReleased = true,
                 )
         ) {
@@ -251,6 +266,7 @@ internal object SiteManagementSupport {
                 throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Pipeline graph is not admissible for exposure grant")
             }
         }
+    }
 
     @Suppress("LongParameterList")
     private fun checkNoDuplicateGrant(
@@ -417,13 +433,22 @@ internal object SiteManagementSupport {
                 if (!rs.next()) throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Released shape '$shapeRef' not found")
                 val id = rs.getObject("id", UUID::class.java)
                 val body = JSON.readTree(rs.getString("body_text"))
-                val fields =
+                val projPublic =
+                    body
+                        .path("projections")
+                        .path("public")
+                        .takeIf { it.isArray }
+                        ?.mapNotNull { it.takeIf { n -> n.isTextual }?.asText() }
+                        ?.toSet()
+                        .orEmpty()
+                val legacyFields =
                     body
                         .get("fields")
                         ?.filter { it.get("visibility")?.asText() == "public" }
                         ?.mapNotNull { it.get("id")?.asText() }
                         ?.toSet()
                         .orEmpty()
+                val fields = if (projPublic.isNotEmpty()) projPublic else legacyFields
                 Triple(id, version, fields)
             }
         }

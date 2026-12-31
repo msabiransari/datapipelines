@@ -712,7 +712,13 @@ class PagesHostDispatchIntegrationTest {
         try {
             val env = productionPreviewEnv()
             PagesHostDispatchProductionPreviewSupport.verifyNormalMixedBindings(env)
-            PagesHostDispatchProductionPreviewSupport.verifyTwoSiteGrantsAndWorkingMode(env)
+            PagesTwoSitePreviewSupport.verifyTwoSitePipelineAndRecordPreview(
+                postgres = postgres,
+                redis = redis,
+                handoffPwFile = handoffPwFile,
+                recoveryFile = recoveryFile,
+                installationId = INSTALLATION_ID,
+            )
             PagesHostDispatchProductionPreviewSupport.verifyPreviewSelectorAndCanonicalReviewUrl(env)
         } finally {
             TestAuthorityConfig.useProductionAuth.set(false)
@@ -726,14 +732,18 @@ class PagesHostDispatchIntegrationTest {
             dataSource = dataSource,
             jdbc = jdbc,
             compilation = designCompilation,
+            deliveryService = deliveryService,
             workspaceId = WORKSPACE_ID,
             siteId = SITE_ID,
             pageId = seededPageId,
             bodyHash = seededBodyHash,
             logoHash = seededLogoHash,
-            pgUrl = postgres.jdbcUrl,
-            pgUser = postgres.username,
-            pgPass = postgres.password,
+            postgres = postgres,
+            redis = redis,
+            ingressFile = ingressFile,
+            handoffPwFile = handoffPwFile,
+            recoveryFile = recoveryFile,
+            installationId = INSTALLATION_ID,
         )
 
     private fun rawHttp(

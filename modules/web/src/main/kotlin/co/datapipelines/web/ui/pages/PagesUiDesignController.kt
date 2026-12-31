@@ -8,6 +8,7 @@ import co.datapipelines.application.pages.LivePreviewMintRequest
 import co.datapipelines.application.pages.PagesAuthoringService
 import co.datapipelines.application.pages.PreviewSessionBinding
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.Permission
@@ -28,7 +29,6 @@ import co.datapipelines.web.ui.ShellPage
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.beans.factory.ObjectProvider
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
@@ -47,6 +47,7 @@ import java.util.UUID
 @Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class PagesUiDesignController(
     private val authoring: PagesAuthoringService,
+    private val access: PrivatePageAccess,
     private val sessionAuthority: EditorialSessionAuthority,
     private val livePreview: LivePreviewCommand,
     private val compatibility: DesignCompatibility,
@@ -54,7 +55,6 @@ class PagesUiDesignController(
     private val jwtService: JwtService,
     private val authProperties: AuthProperties,
     private val text: PagesTextProvider,
-    private val jdbc: NamedParameterJdbcTemplate,
 ) : ShellPage {
     @GetMapping("/catalog")
     @RequiredScope(Permission.PAGE_READ)
@@ -428,6 +428,7 @@ class PagesUiDesignController(
                     val fresh = sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_PREVIEW)
                     co.datapipelines.application.pages.PreviewTargetAccess(
                         canReadDrafts = fresh.holds(Permission.PAGE_EDIT),
+                        visiblePageNames = previewVisibleNames(fresh, workspaceId),
                     )
                 }
             populatePreviewForm(model, workspaceId, id, target.name, target.version, target.hash, "published", "{}")
@@ -482,7 +483,7 @@ class PagesUiDesignController(
             } catch (ex: DatapipelinesException) {
                 return previewFormValidationError(model, response, ex, workspaceId, id, version, expectedHash, records, inputsJson)
             }
-        val siteId = siteIdParam ?: resolveSiteId(workspaceId, id, version)
+        val siteId = siteIdParam ?: resolveSiteId(principal, workspaceId, id, version)
         val sessionId = bindUiPreviewSession(request, principal, workspaceId)
         if (sessionId == null) {
             PagesUiSupport.applyError(
@@ -571,9 +572,10 @@ class PagesUiDesignController(
                         outcome.setting?.let { mapOf("setting" to it) }.orEmpty(),
                     )
                 PagesUiSupport.applyError(model, response, ex, text)
-                // Opaque 404 or missing configuration renders normal error document with NO mint form (A3).
+                // Opaque 404, disabled authoring, or missing configuration renders error document with NO mint form (A3).
                 if (outcome.status == HttpServletResponse.SC_NOT_FOUND ||
-                    outcome.code == PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+                    outcome.code == PagesErrorCodes.PAGE_REQUIREMENT_MISSING ||
+                    outcome.code == PagesErrorCodes.PAGE_AUTHORING_DISABLED
                 ) {
                     "pages/error"
                 } else {
@@ -739,39 +741,33 @@ class PagesUiDesignController(
         )
     }
 
+    private fun previewVisibleNames(
+        fresh: AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): Set<String>? {
+        if (!fresh.isLensed) return null
+        val view = access.view(workspaceId, Permission.PAGE_READ)
+        return if (view == null || !view.pagesAvailable) emptySet() else (view.pages as? ReadLens.Only)?.names
+    }
+
     private fun resolveSiteId(
+        principal: AuthenticatedPrincipal,
         workspaceId: UUID,
         pageId: UUID,
         requestedVersion: Int? = null,
     ): UUID {
-        val versionFilter = if (requestedVersion != null) "AND pv.version = :ver" else ""
-        val sql =
-            """
-            SELECT s.id FROM sites s
-              LEFT JOIN site_routes r ON r.workspace_id = s.workspace_id AND r.site_id = s.id AND r.page_id = :pageId
-             WHERE s.workspace_id = :ws
-               AND (r.page_id IS NOT NULL OR s.name = (
-                   SELECT pv.body_json->>'site' FROM page_versions pv
-                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
-                    ORDER BY pv.version DESC LIMIT 1
-               ))
-             ORDER BY (s.name = (
-                   SELECT pv.body_json->>'site' FROM page_versions pv
-                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
-                    ORDER BY pv.version DESC LIMIT 1
-             )) DESC, (r.page_id IS NOT NULL) DESC, s.id
-             LIMIT 1
-            """.trimIndent()
-        val params =
-            buildMap<String, Any> {
-                put("ws", workspaceId)
-                put("pageId", pageId)
-                if (requestedVersion != null) put("ver", requestedVersion)
-            }
-        return jdbc
-            .query(sql, params) { rs, _ -> rs.getObject(1, UUID::class.java) }
-            .firstOrNull()
-            ?: UUID(0L, 0L)
+        val canReadDrafts =
+            runCatching {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                true
+            }.getOrDefault(false)
+        val visibleNames = previewVisibleNames(principal, workspaceId)
+        return authoring.resolvePreviewSiteId(
+            workspaceId = workspaceId,
+            id = pageId,
+            requestedVersion = requestedVersion,
+            access = co.datapipelines.application.pages.PreviewTargetAccess(canReadDrafts, visibleNames),
+        )
     }
 
     companion object {

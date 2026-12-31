@@ -7,7 +7,6 @@ import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.PagesErrorCodes
-import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.ApiResponse
@@ -203,9 +202,6 @@ class PagesSystemShapeController(
         sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_READ)
         val view =
             access.view(workspaceId, Permission.SHAPE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
-        if (!view.shapesAvailable) {
-            throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
-        }
-        return view.shapes
+        return if (view.shapesAvailable) view.shapes else ReadLens.Only(emptySet())
     }
 }

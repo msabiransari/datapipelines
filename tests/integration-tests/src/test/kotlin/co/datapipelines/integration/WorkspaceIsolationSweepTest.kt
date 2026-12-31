@@ -143,6 +143,124 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     }
 
     @Test
+    @Suppress("LongMethod")
+    fun `seeded foreign workspace Pages resources return opaque 404 across member, dual-member, unselected, and super admin postures`() {
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
+        val foreignWs = WorkspaceIsolationIntegrationTest.WS_GLOBEX
+        val selectedWs = WorkspaceIsolationIntegrationTest.WS_ACME
+        val foreignSiteId = UUID.randomUUID()
+        val foreignGrantId = UUID.randomUUID()
+        val foreignShapeId = UUID.randomUUID()
+        val foreignPageId = foreignPage.address.id
+        val dualUserId = UUID.randomUUID()
+        val dualEmail = "dual-member-${dualUserId.toString().take(8)}@iso1354.test"
+        val superUserId = UUID.randomUUID()
+        val superEmail = "super-acme-${superUserId.toString().take(8)}@iso1354.test"
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) " +
+                        "VALUES ('$foreignShapeId', '$foreignWs', 'GlobexShape1354', NULL, 1, 2) ON CONFLICT (id) DO NOTHING",
+                )
+                st.execute(
+                    "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
+                        "pins_json, requirements_json, created_by, released_at, released_by) " +
+                        """VALUES ('$foreignWs', '$foreignShapeId', 1, 'RELEASED', 1, '{"name":"GlobexShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],"projections":{"public":["q"],"editor":["q"]}}'::jsonb, '${"a".repeat(64)}', '[]'::jsonb, '[]'::jsonb, '${WorkspaceIsolationIntegrationTest.BOB}', now(), '${WorkspaceIsolationIntegrationTest.BOB}') ON CONFLICT DO NOTHING""",
+                )
+                st.execute("UPDATE shapes SET current_version = 1 WHERE workspace_id = '$foreignWs' AND id = '$foreignShapeId'")
+                st.execute(
+                    "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                        "VALUES ('$foreignSiteId', '$foreignWs', 'globex-site-1354', false, 1, '{}'::jsonb, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+                )
+                st.execute(
+                    "INSERT INTO site_exposure_grants(workspace_id, site_id, grant_id, sources_json, shape_id, shape_version, " +
+                        "fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) " +
+                        "VALUES ('$foreignWs', '$foreignSiteId', '$foreignGrantId', '[]'::jsonb, '$foreignShapeId', 1, '[\"q\"]'::jsonb, " +
+                        """NULL, '{}'::jsonb, 'public', true, 1) ON CONFLICT DO NOTHING""",
+                )
+                st.execute(
+                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
+                        "VALUES ('$dualUserId', '$dualEmail', 'Dual Member', 'test', '$dualEmail', true, false, 'human')",
+                )
+                st.execute(
+                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
+                        "VALUES ('$superUserId', '$superEmail', 'Acme Super', 'test', '$superEmail', true, true, 'human')",
+                )
+                st.execute("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$selectedWs', '$dualUserId', 'workspace_admin')")
+                st.execute("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$foreignWs', '$dualUserId', 'workspace_admin')")
+            }
+        }
+        E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, dualUserId.toString(), epoch = 1)
+        E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, superUserId.toString(), epoch = 1)
+        val dualAcmeJwt = E2eSession.jwt(SharedApp.jwtSecret, dualUserId.toString(), dualEmail, workspace = "acme", seedAuthenticator = false)
+        val unselectedJwt = E2eSession.jwt(SharedApp.jwtSecret, dualUserId.toString(), dualEmail, workspace = null, seedAuthenticator = false)
+        val acmeSuperJwt =
+            E2eSession.jwt(
+                SharedApp.jwtSecret,
+                superUserId.toString(),
+                superEmail,
+                workspace = "acme",
+                seedAuthenticator = false,
+            )
+
+        // 1. Foreign {workspaceId} or unselected session -> pre-handler opaque 404 workspace.not_found (including super admin!).
+        val foreignWsRoutes =
+            listOf(
+                "GET" to "/api/system/v1/workspaces/$foreignWs/pages",
+                "GET" to "/api/system/v1/workspaces/$foreignWs/shapes/$foreignShapeId",
+                "GET" to "/api/system/v1/workspaces/$foreignWs/sites/$foreignSiteId",
+                "GET" to "/pages-admin/$foreignWs/pages/$foreignPageId",
+                "GET" to "/pages-admin/$foreignWs/sites/$foreignSiteId",
+                "PUT" to "/api/system/v1/workspaces/$foreignWs/sites/$foreignSiteId/grants/$foreignGrantId",
+            )
+        for ((label, jwt) in listOf(
+            "member-of-A" to WorkspaceIsolationIntegrationTest.acmeSession(),
+            "dual-member-A-selected" to dualAcmeJwt,
+            "unselected" to unselectedJwt,
+            "super-admin-A-selected" to acmeSuperJwt,
+        )) {
+            for ((method, path) in foreignWsRoutes) {
+                val resp = call(Route(method, path, "PagesIsolation[$label]")) { s -> s.cookie(SESSION_COOKIE, jwt) }
+                withClue("$label $method $path") {
+                    resp.status shouldBe HTTP_NOT_FOUND
+                    if (path.startsWith("/api/")) resp.fingerprint shouldContain "workspace.not_found"
+                }
+            }
+        }
+
+        // 2. Matched selected {workspaceId} (WS_ACME) with seeded foreign child IDs -> domain opaque 404 identical to absent UUIDs, 0 mutations!
+        val absentUuid = "0d0e0000-0000-0000-0000-0000000000aa"
+        val childPairs =
+            listOf(
+                Triple("GET", "/api/system/v1/workspaces/$selectedWs/pages/$foreignPageId", "/api/system/v1/workspaces/$selectedWs/pages/$absentUuid"),
+                Triple("GET", "/api/system/v1/workspaces/$selectedWs/shapes/$foreignShapeId", "/api/system/v1/workspaces/$selectedWs/shapes/$absentUuid"),
+                Triple("GET", "/api/system/v1/workspaces/$selectedWs/sites/$foreignSiteId", "/api/system/v1/workspaces/$selectedWs/sites/$absentUuid"),
+                Triple("GET", "/pages-admin/$selectedWs/pages/$foreignPageId", "/pages-admin/$selectedWs/pages/$absentUuid"),
+                Triple("GET", "/pages-admin/$selectedWs/shapes/$foreignShapeId", "/pages-admin/$selectedWs/shapes/$absentUuid"),
+                Triple("GET", "/pages-admin/$selectedWs/sites/$foreignSiteId", "/pages-admin/$selectedWs/sites/$absentUuid"),
+            )
+        for ((method, foreignPath, absentPath) in childPairs) {
+            val fResp = call(Route(method, foreignPath, "PagesChild")) { s -> s.cookie(SESSION_COOKIE, dualAcmeJwt) }
+            val aResp = call(Route(method, absentPath, "PagesChild")) { s -> s.cookie(SESSION_COOKIE, dualAcmeJwt) }
+            withClue("$method $foreignPath vs $absentPath") {
+                fResp.status shouldBe HTTP_NOT_FOUND
+                aResp.status shouldBe HTTP_NOT_FOUND
+            }
+        }
+
+        // Confirm zero foreign mutations in DB!
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT revision FROM sites WHERE id = '$foreignSiteId'").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getLong(1) shouldBe 1L
+                }
+            }
+        }
+    }
+
+    @Test
     fun `no REST route answers an ACME MCP key at all - each refuses it by kind before any row is read`() {
         WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
         // #215 B2 (owner ruling 2026-09-24): the MCP key reaches /mcp and nothing else, so the

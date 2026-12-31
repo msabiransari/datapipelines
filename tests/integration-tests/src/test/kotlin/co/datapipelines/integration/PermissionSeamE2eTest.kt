@@ -239,6 +239,13 @@ class PermissionSeamE2eTest {
         holds.invoke(installed, UUID.randomUUID(), viewer, false, permission("pipeline.delete")) shouldBe false
     }
 
+    @Test
+    fun `isolated Pages permissions prove real CONTENT_READ, CONTENT_EDIT, CONTENT_PUBLISH, SITE_MANAGE, and PAGE_PREVIEW effects`() {
+        PagesPermissionSeamSupport.verifyIsolatedPagesPermissions(SharedE2e.postgres) { wsId, perms ->
+            if (perms == null) DYNAMIC_GRANTS.remove(wsId) else DYNAMIC_GRANTS[wsId] = perms
+        }
+    }
+
     // ------------------------------------------------------------------ the synthetic grant
 
     /**
@@ -286,11 +293,17 @@ class PermissionSeamE2eTest {
         ): Any? =
             when (method.name) {
                 "holds" -> {
-                    val granted = GRANTS[args!![0] as UUID?]
-                    if (granted == null) {
-                        method.invoke(production, *args)
+                    val wsId = args!![0] as UUID?
+                    val dynamic = wsId?.let { DYNAMIC_GRANTS[it] }
+                    if (dynamic != null) {
+                        wireOf(args[3]!!) in dynamic
                     } else {
-                        wireOf(args[3]!!) == granted
+                        val granted = GRANTS[wsId]
+                        if (granted == null) {
+                            method.invoke(production, *args)
+                        } else {
+                            wireOf(args[3]!!) == granted
+                        }
                     }
                 }
 
@@ -650,6 +663,8 @@ class PermissionSeamE2eTest {
                 UUID.fromString(workspaceId(index)) to
                     wire
             }
+
+        private val DYNAMIC_GRANTS = java.util.concurrent.ConcurrentHashMap<UUID, Set<String>>()
 
         private fun workspaceId(index: Int) = "5e5e0000-0000-0000-0000-%012d".format(index + WORKSPACE_ID_BASE)
 

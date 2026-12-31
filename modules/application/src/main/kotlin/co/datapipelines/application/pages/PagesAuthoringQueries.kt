@@ -463,6 +463,62 @@ internal object PagesAuthoringQueries {
             st.executeQuery().use { rs -> if (rs.next()) (rs.getObject(1) as? Number)?.toInt() else null }
         }
 
+    /**
+     * Resolves the logical site ID for an omitted `site_id` preview request (#1354-r2.2, #1354-r2.7).
+     * When [requestedVersion] is omitted, resolves strictly from [selectVisiblePreviewVersion] (never
+     * picking a `DISCARDED` or invisible `DRAFT` version). When [requestedVersion] is supplied, resolves
+     * from that non-`DISCARDED` version so explicit `DRAFT` under `authoringEnabled = false` still reaches
+     * `403 page.authoring_disabled`.
+     */
+    @Suppress("LongParameterList", "ReturnCount")
+    fun resolvePreviewSiteId(
+        db: Connection,
+        repo: PostgresDesignRepository,
+        address: DesignAddress,
+        requestedVersion: Int?,
+        canReadDrafts: Boolean,
+        authoringEnabled: Boolean,
+        visiblePageNames: Set<String>?,
+    ): UUID {
+        val versionNumber =
+            if (requestedVersion != null) {
+                requestedVersion
+            } else {
+                when (
+                    val sel =
+                        selectVisiblePreviewVersion(
+                            db = db,
+                            repo = repo,
+                            address = address,
+                            requestedVersion = null,
+                            canReadDrafts = canReadDrafts,
+                            authoringEnabled = authoringEnabled,
+                            visiblePageNames = visiblePageNames,
+                        )
+                ) {
+                    is PreviewVersionSelection.Selected -> sel.version.version
+                    else -> return UUID(0L, 0L)
+                }
+            }
+        val siteNameSql =
+            "SELECT body_json->>'site' FROM page_versions " +
+                "WHERE workspace_id = ? AND object_id = ? AND version = ? AND status <> 'DISCARDED'"
+        val siteName =
+            db.prepareStatement(siteNameSql).use { st ->
+                st.setObject(1, address.workspaceId)
+                st.setObject(2, address.id)
+                st.setInt(PARAM_VERSION, versionNumber)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            } ?: return UUID(0L, 0L)
+        return db
+            .prepareStatement("SELECT id FROM sites WHERE workspace_id = ? AND name = ?")
+            .use { st ->
+                st.setObject(1, address.workspaceId)
+                st.setString(2, siteName)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getObject(1, UUID::class.java) else UUID(0L, 0L) }
+            }
+    }
+
     internal sealed interface PreviewVersionSelection {
         data class Selected(
             val version: co.datapipelines.pages.DesignVersion,

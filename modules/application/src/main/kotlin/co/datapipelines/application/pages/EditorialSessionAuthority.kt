@@ -32,16 +32,28 @@ import java.util.UUID
  * removals, user/workspace deactivations, MFA factor resets, and OIDC provider revocations take effect
  * immediately at admission, writer reservation, pre-effect commit, receipt replay, and final disclosure.
  */
+/** Optional observer notified immediately before each uncached primary-PG authority recheck. */
+fun interface EditorialRecheckObserver {
+    fun beforeRecheck(
+        userId: UUID,
+        workspaceId: UUID,
+        operation: String,
+    )
+}
+
 @Suppress("LongParameterList", "TooManyFunctions")
-class EditorialSessionAuthority(
-    private val userRepository: UserRepository,
-    private val workspaceRepository: WorkspaceRepository,
-    private val mfaRepository: MfaRepository,
-    @Suppress("UnusedPrivateProperty")
-    private val authCache: AuthCache? = null,
-    private val providerRepository: AuthProviderRepository? = null,
-    private val clock: Clock = Clock.systemUTC(),
-) {
+class EditorialSessionAuthority
+    @JvmOverloads
+    constructor(
+        private val userRepository: UserRepository,
+        private val workspaceRepository: WorkspaceRepository,
+        private val mfaRepository: MfaRepository,
+        @Suppress("UnusedPrivateProperty")
+        private val authCache: AuthCache? = null,
+        private val providerRepository: AuthProviderRepository? = null,
+        private val clock: Clock = Clock.systemUTC(),
+        private val recheckObserver: EditorialRecheckObserver? = null,
+    ) {
     /**
      * Authorizes [principal] for [required] on `(workspaceId, siteId, recordType)`.
      * Compares `principal.workspace?.id == workspaceId` BEFORE lookup, even for super admins
@@ -55,6 +67,7 @@ class EditorialSessionAuthority(
         required: EditorialCapability,
         insideTransaction: Boolean = false,
     ): ScopedActor {
+        recheckObserver?.beforeRecheck(principal.userId, workspaceId, "editorial:${required.name}")
         val state = liveStanding(principal, workspaceId)
         val capabilities = resolveCapabilities(workspaceId, state.memberRole, state.isSuperAdmin)
         if (required !in capabilities) roleRequired("Role lacks required editorial capability $required")
@@ -112,6 +125,7 @@ class EditorialSessionAuthority(
         insideTransaction: Boolean = false,
     ): AuthenticatedPrincipal {
         if (principal == null) throw DatapipelinesException(AUTH_SESSION_REQUIRED, "Interactive session required")
+        recheckObserver?.beforeRecheck(principal.userId, workspaceId, permission.wire)
         val state = liveStanding(principal, workspaceId)
         if (!holdsPermission(workspaceId, state.memberRole, state.isSuperAdmin, permission)) {
             roleRequired("Role lacks required permission ${permission.wire}")
@@ -245,6 +259,6 @@ class EditorialSessionAuthority(
 
         /** Alias kept for compatibility; P8 resolves all denied matrix cells to `auth.role_required` (403). */
         const val AUTH_FORBIDDEN = AuthErrorCodes.ROLE_REQUIRED
-        const val AUTH_MFA_REQUIRED = "auth.mfa.required"
+        const val AUTH_MFA_REQUIRED = AuthErrorCodes.MFA_REQUIRED
     }
 }

@@ -1102,6 +1102,57 @@ class PromoterLensSweepTest {
                 call("/promotion", auth).body.contains("Could not read the target") shouldBe true
             }
 
+            // #1354-r2.3 / B:437,487-488: Pages unreachable-target outcomes (after target cache is warm, catalog makes 0 target calls).
+            val unreachableBeforePagesCatalog = unreachableCount()
+            val sysCatalog = call("/api/system/v1/workspaces/$WS_ID/pages/catalog", auth)
+            sysCatalog.status shouldBe HTTP_OK
+            sysCatalog.body.contains("single-column@1") shouldBe true
+            val uiCatalog = call("/pages-admin/$WS_ID/pages/catalog", auth)
+            uiCatalog.status shouldBe HTTP_OK
+            unreachableCount() shouldBe unreachableBeforePagesCatalog
+
+            val sysPagesList = getJson("/api/system/v1/workspaces/$WS_ID/pages", auth).path("data")
+            sysPagesList.path("items").size() shouldBe 0
+            sysPagesList.path("next_cursor").let { it.isMissingNode || it.isNull } shouldBe true
+            val sysShapesList = getJson("/api/system/v1/workspaces/$WS_ID/shapes", auth).path("data")
+            sysShapesList.path("items").size() shouldBe 0
+            sysShapesList.path("next_cursor").let { it.isMissingNode || it.isNull } shouldBe true
+
+            val uiPagesList = call("/pages-admin/$WS_ID/pages", auth)
+            uiPagesList.status shouldBe HTTP_OK
+            uiPagesList.body.contains("unavailable", ignoreCase = true) shouldBe true
+            val uiShapesList = call("/pages-admin/$WS_ID/shapes", auth)
+            uiShapesList.status shouldBe HTTP_OK
+            uiShapesList.body.contains("unavailable", ignoreCase = true) shouldBe true
+
+            val seededPageId = hiddenPage.address.id
+            call("/api/system/v1/workspaces/$WS_ID/pages/$seededPageId", auth).status shouldBe HTTP_NOT_FOUND
+            call("/api/system/v1/workspaces/$WS_ID/shapes/$ABSENT_UUID", auth).status shouldBe HTTP_NOT_FOUND
+            call("/pages-admin/$WS_ID/pages/$seededPageId", auth).status shouldBe HTTP_NOT_FOUND
+            call("/pages-admin/$WS_ID/shapes/$ABSENT_UUID", auth).status shouldBe HTTP_NOT_FOUND
+            call(hiddenPage.sample, auth).status shouldBe HTTP_NOT_FOUND
+
+            val treeResp =
+                auth(given().port(port))
+                    .redirects()
+                    .follow(false)
+                    .get("/api/system/v1/workspaces/$WS_ID/pages/tree")
+                    .then()
+                    .extract()
+            treeResp.statusCode() shouldBe 503
+            treeResp.header("Retry-After") shouldBe "5"
+            treeResp.asString().contains("navigation.view.unavailable") shouldBe true
+            val searchResp =
+                auth(given().port(port))
+                    .redirects()
+                    .follow(false)
+                    .get("/api/system/v1/workspaces/$WS_ID/pages/tree/search?q=a")
+                    .then()
+                    .extract()
+            searchResp.statusCode() shouldBe 503
+            searchResp.header("Retry-After") shouldBe "5"
+            searchResp.asString().contains("navigation.view.unavailable") shouldBe true
+
             val warns =
                 warnings.events().filter {
                     it.level == Level.WARN &&

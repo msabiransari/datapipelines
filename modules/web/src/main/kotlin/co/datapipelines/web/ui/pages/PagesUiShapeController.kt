@@ -10,7 +10,6 @@ import co.datapipelines.pages.DesignTransition
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pages.PagesTextProvider
-import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.web.api.currentPrincipal
@@ -50,16 +49,29 @@ class PagesUiShapeController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
+            var unavailable = false
             val page =
                 authoring.listDesigns(
                     workspaceId = workspaceId,
                     kind = DesignKind.SHAPE,
                     actorId = principal.userId,
-                    resolveLens = { resolveShapeLens(principal, workspaceId) },
+                    resolveLens = {
+                        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_READ)
+                        val view =
+                            access.view(workspaceId, Permission.SHAPE_READ)
+                                ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+                        if (!view.shapesAvailable) {
+                            unavailable = true
+                            ReadLens.Only(emptySet())
+                        } else {
+                            view.shapes
+                        }
+                    },
                     limit = limit,
                     cursor = cursor,
                 )
             model.addAttribute("workspaceId", workspaceId)
+            model.addAttribute("unavailable", unavailable)
             model.addAttribute("items", page.items)
             model.addAttribute("nextCursor", page.nextCursor)
             "pages/shapes-list"
@@ -481,9 +493,6 @@ class PagesUiShapeController(
         sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_READ)
         val view =
             access.view(workspaceId, Permission.SHAPE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
-        if (!view.shapesAvailable) {
-            throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
-        }
-        return view.shapes
+        return if (view.shapesAvailable) view.shapes else ReadLens.Only(emptySet())
     }
 }

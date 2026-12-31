@@ -10,6 +10,7 @@ import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.EditorShapeMappingService
+import co.datapipelines.application.pages.EditorialRecheckObserver
 import co.datapipelines.application.pages.EditorialRecordService
 import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.EnrolledStartup
@@ -302,6 +303,7 @@ class PagesAdmissionConfiguration {
         metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
         jdbc: NamedParameterJdbcTemplate,
         reconcileAuthority: ReconcileAuthority,
+        properties: PagesProperties,
     ): SiteReconciliation? {
         val continuity = compatibility.continuity
         val witnessAuth = compatibility.authority
@@ -321,6 +323,7 @@ class PagesAdmissionConfiguration {
             evidence = evidence,
             reconciliationPort = compatibility.reconciliationPort,
             contentProbe = probe,
+            authorityTimeoutMs = properties.deadlineMs,
         )
     }
 
@@ -373,6 +376,7 @@ class PagesAdmissionConfiguration {
             reconcileAuthority = reconcileAuthority,
             limits = properties.designLimits(),
             presentation = presentation,
+            authorityTimeoutMs = properties.deadlineMs,
         )
     }
 
@@ -430,6 +434,7 @@ class PagesAdmissionConfiguration {
         mfaRepository: MfaRepository,
         authCache: AuthCache,
         providerRepository: ObjectProvider<AuthProviderRepository>,
+        recheckObserver: ObjectProvider<EditorialRecheckObserver>,
     ): EditorialSessionAuthority =
         EditorialSessionAuthority(
             userRepository = userRepository,
@@ -437,6 +442,7 @@ class PagesAdmissionConfiguration {
             mfaRepository = mfaRepository,
             authCache = authCache,
             providerRepository = providerRepository.ifAvailable,
+            recheckObserver = recheckObserver.ifAvailable,
         )
 
     @Bean

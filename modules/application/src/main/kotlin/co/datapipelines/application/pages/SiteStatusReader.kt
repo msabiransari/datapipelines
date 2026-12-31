@@ -95,15 +95,18 @@ sealed interface SiteStatusOutcome {
  * fallback (#1354 A2).
  */
 @Suppress("LongParameterList", "TooManyFunctions")
-class SiteStatusReader(
-    private val jdbc: JdbcOperations,
-    private val compatibility: DesignCompatibility,
-    private val certificationLookup: PagesCertificationLookupService,
-    private val reconcileAuthority: ReconcileAuthority,
-    private val limits: DesignLimits,
-    private val presentation: PagesPresentation,
-    private val nanoClock: () -> Long = System::nanoTime,
-) {
+class SiteStatusReader
+    @JvmOverloads
+    constructor(
+        private val jdbc: JdbcOperations,
+        private val compatibility: DesignCompatibility,
+        private val certificationLookup: PagesCertificationLookupService,
+        private val reconcileAuthority: ReconcileAuthority,
+        private val limits: DesignLimits,
+        private val presentation: PagesPresentation,
+        private val nanoClock: () -> Long = System::nanoTime,
+        private val authorityTimeoutMs: Long = ReconcileAuthority.DEFAULT_TIMEOUT_MS,
+    ) {
     /** Ordinary continuity-fenced `GET /sites` list with mandatory fresh-authority disclosure recheck. */
     @Suppress("LongParameterList")
     fun listSites(
@@ -244,8 +247,12 @@ class SiteStatusReader(
         if (state != WorkspacePrefix.State.HELD) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is not under recovery hold")
         }
+        val decision =
+            with(ReconcileAuthority) {
+                reconcileAuthority.decideBounded(workspaceId, authorityTimeoutMs)
+            }
         val refusal =
-            when (reconcileAuthority.decide(workspaceId)) {
+            when (decision) {
                 ReconcileAuthority.Decision.ADMINISTRATOR -> {
                     null
                 }
