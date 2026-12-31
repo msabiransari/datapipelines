@@ -233,6 +233,7 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SectionERec
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesAuthoringServicePostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SessionLivePreviewAuthorizationPortTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteManagementAndStatusPostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.ReconcileAuthorityBoundPostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md

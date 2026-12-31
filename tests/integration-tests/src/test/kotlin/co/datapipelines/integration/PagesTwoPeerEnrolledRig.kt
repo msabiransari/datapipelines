@@ -732,15 +732,16 @@ internal object PagesTwoPeerEnrolledRig {
         postUiReconcile(c.portA, c.wsA, c.siteA, revA, evidenceA.toString(), c.adminJwt).statusCode() shouldBe 503
 
         // Slow authority exceeding deadline-ms (800ms -> sleeps 2500ms) returns bounded 503 page.unavailable!
-        activeReconcile.set {
-            Thread.sleep(2_500L)
-            ReconcileAuthority.Decision.ADMINISTRATOR
-        }
+        val slow = SlowAuthority(2_500L)
+        activeReconcile.set { slow.decide() }
         val timedOutJson =
             postSys(c.portA, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
         timedOutJson.statusCode() shouldBe 503
         timedOutJson.asString() shouldContain PagesErrorCodes.PAGE_UNAVAILABLE
+        slow.awaitInterrupted(1)
         postUiReconcile(c.portA, c.wsA, c.siteA, revA, evidenceA.toString(), c.adminJwt).statusCode() shouldBe 503
+        // The refused form asks twice: the command, then the recovery view it redisplays.
+        slow.awaitInterrupted(3)
         custody.findReport(evidenceA)?.consumedBy shouldBe null
         assertPrefixUnchanged(witnessAuthB.observe(ContinuityScope(c.installationId, c.wsA)), headA)
         readSiteRev(c.jdbc, c.wsA, c.siteA) shouldBe revA
@@ -768,6 +769,40 @@ internal object PagesTwoPeerEnrolledRig {
         settledUi.header("Location") shouldBe "/pages-admin/${c.wsB}/sites/${c.siteB}"
         witnessAuthB.observe(ContinuityScope(c.installationId, c.wsB)).state shouldBe WorkspacePrefix.State.READY
         getSys(c.portB, c.wsB, "/sites/${c.siteB}", c.adminWsBJwt).statusCode() shouldBe 200
+    }
+
+    /** An authority slower than the deadline that records whether the timed-out request stopped it (#1354-r6.1). */
+    private class SlowAuthority(
+        private val sleepMs: Long,
+    ) {
+        private val interrupted = AtomicInteger()
+        private val inside = AtomicInteger()
+
+        fun decide(): ReconcileAuthority.Decision {
+            inside.incrementAndGet()
+            try {
+                Thread.sleep(sleepMs)
+                return ReconcileAuthority.Decision.ADMINISTRATOR
+            } catch (stopped: InterruptedException) {
+                interrupted.incrementAndGet()
+                throw stopped
+            } finally {
+                inside.decrementAndGet()
+            }
+        }
+
+        /** Within one second of the answer [count] checks were interrupted and no check thread is still in here. */
+        fun awaitInterrupted(count: Int) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+            while (System.nanoTime() < deadline && (interrupted.get() < count || inside.get() > 0)) Thread.sleep(5)
+            interrupted.get() shouldBe count
+            inside.get() shouldBe 0
+            Thread
+                .getAllStackTraces()
+                .filterKeys { it.name == "dp-pages-reconcile-auth" }
+                .values
+                .count { frames -> frames.any { it.className == SlowAuthority::class.java.name } } shouldBe 0
+        }
     }
 
     private fun assertPrefixUnchanged(

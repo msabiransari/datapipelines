@@ -22,11 +22,15 @@ import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.transaction.support.TransactionOperations
 import java.sql.Connection
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The independent, current workspace-wide administrator decision (P9 binds the real reader; P3 binds it in tests only). */
 fun interface ReconcileAuthority {
@@ -37,21 +41,23 @@ fun interface ReconcileAuthority {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 5_000L
 
-        private val daemonExecutor =
-            Executors.newCachedThreadPool { runnable ->
-                Thread(runnable, "dp-pages-reconcile-auth").apply { isDaemon = true }
-            }
+        /** The most administrator checks one JVM runs at a time; one more answers [Decision.UNAVAILABLE] at once. */
+        const val MAX_CONCURRENT_CHECKS = 8
+
+        private val checks = BoundedAuthorityChecks()
 
         /**
-         * Evaluates [decide] within [timeoutMs], mapping timeouts, interrupts, or unexpected exceptions
-         * cleanly to [Decision.UNAVAILABLE] (`503 page.unavailable`) without leaking threads (#1354-r2.4).
+         * Evaluates [decide] within [timeoutMs], mapping timeouts, interrupts, a full pool, or unexpected exceptions
+         * cleanly to [Decision.UNAVAILABLE] (`503 page.unavailable`). When the caller stops waiting, the running check is
+         * interrupted; one that ignores the interrupt keeps its slot, so at most [MAX_CONCURRENT_CHECKS] threads are ever
+         * inside an authority (#1354-r2.4, #1354-r6.1).
          */
         @Suppress("TooGenericExceptionCaught", "SwallowedException")
         fun ReconcileAuthority.decideBounded(
             workspaceId: UUID,
             timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         ): Decision {
-            val future = CompletableFuture.supplyAsync({ decide(workspaceId) }, daemonExecutor)
+            val future = checks.submit { decide(workspaceId) } ?: return Decision.UNAVAILABLE
             return try {
                 future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
@@ -74,6 +80,58 @@ fun interface ReconcileAuthority {
                 Decision.UNAVAILABLE
             }
         }
+    }
+}
+
+/**
+ * Runs administrator checks on at most [limit] daemon threads. A check holds its slot until it has left the authority, not
+ * until its caller stops waiting, and nothing waits for a slot: [submit] answers null when all are taken.
+ */
+internal class BoundedAuthorityChecks(
+    limit: Int = ReconcileAuthority.MAX_CONCURRENT_CHECKS,
+) {
+    private val slots = Semaphore(limit)
+
+    /** The queue only bridges the moment between a freed slot and its thread asking for the next task. */
+    private val executor =
+        ThreadPoolExecutor(limit, limit, IDLE_SECONDS, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
+            Thread(runnable, THREAD_NAME).apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
+
+    /** The running check, whose `cancel(true)` interrupts it, or null when no slot is free. */
+    fun submit(check: () -> ReconcileAuthority.Decision): Future<ReconcileAuthority.Decision>? {
+        if (!slots.tryAcquire()) return null
+        val held = AtomicBoolean(true)
+        val free = { if (held.compareAndSet(true, false)) slots.release() }
+        // Freed before the caller sees the answer, so that a caller's next check never meets its own slot.
+        val task =
+            FutureTask {
+                try {
+                    check()
+                } finally {
+                    free()
+                }
+            }
+        var started = false
+        try {
+            executor.execute {
+                try {
+                    task.run()
+                } finally {
+                    // A task cancelled before it started never runs its own body.
+                    free()
+                }
+            }
+            started = true
+        } finally {
+            if (!started) free()
+        }
+        return task
+    }
+
+    private companion object {
+        const val THREAD_NAME = "dp-pages-reconcile-auth"
+        const val IDLE_SECONDS = 30L
     }
 }
 
