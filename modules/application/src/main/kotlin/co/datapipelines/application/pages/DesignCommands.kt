@@ -38,6 +38,25 @@ data class DesignEdit(
     val expectedDigest: String?,
 )
 
+/**
+ * Result of a coupled page design + optional site exposure transition committed in ONE
+ * [DesignWriter] reservation, SQL transaction, and workspace receipt (#1354-r2.5).
+ */
+data class CoupledPageTransition(
+    val head: DesignHead,
+    val exposedVersion: Int?,
+    val siteRevision: Long?,
+    val committedSiteRevision: Long?,
+    val unmetRequirements: List<String> = emptyList(),
+)
+
+/** Site-coupling hook executed inside the SAME database connection/transaction as the design transition. */
+data class CoupledSiteTransitionPlan(
+    val preProbeCheck: (Connection) -> Unit = {},
+    val previewCheck: (Connection, CompileResult.Compiled) -> Unit = { _, _ -> },
+    val applyInTransaction: (Connection, CompileResult.Compiled, DesignHead) -> CoupledPageTransition,
+)
+
 /** One authoritative validation per command. No caller-provided compiled plan crosses a write boundary. */
 class DesignCommands(
     private val writer: DesignWriter,
@@ -184,6 +203,138 @@ class DesignCommands(
             val finalCompiled = validateStored(db, version)
             compilation.verifyFinalReleaseAuthority(address, finalCompiled, session)
             repository.transition(address, expected, DesignTransition.RELEASE, actor)
+        }
+
+    /**
+     * Releases a page version and optionally couples first site exposure in ONE probe lifetime,
+     * ONE [DesignWriter] reservation, and ONE PostgreSQL transaction (#1354-r2.5).
+     */
+    @DesignReleaseEntry
+    @Suppress("LongParameterList")
+    fun releasePageCoupled(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+        probeInputs: Map<String, String>? = null,
+        approvedSources: Map<String, UUID>? = null,
+        preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
+        beforeTransitionCommit: (() -> Unit)? = null,
+        onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+        beforeWrite: () -> Unit = {},
+        sitePlan: (CompileResult.Compiled) -> CoupledSiteTransitionPlan,
+    ): CoupledPageTransition {
+        require(address.kind == DesignKind.PAGE) { "Coupled page release requires DesignKind.PAGE" }
+        val candidate =
+            writer.locked(address) { db ->
+                beforeWrite()
+                val version = addressed(store(db), address, expected)
+                checkPins(db, version, DesignTransition.RELEASE)
+                validateStored(db, version)
+            }
+        val initialPlan = sitePlan(candidate)
+        writer.locked(address) { db -> initialPlan.preProbeCheck(db) }
+        return compilation
+            .runReleaseProbe(
+                address = address,
+                compiled = candidate,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+                preAcquiredAdmission = preAcquiredAdmission,
+                onSliceDispatched = onSliceDispatched,
+            ).use { session ->
+                beforeTransitionCommit?.invoke()
+                val plan = sitePlan(candidate)
+                commitCoupledPage(address, expected, actor, DesignTransition.RELEASE, candidate, session, beforeWrite, plan)
+            }
+    }
+
+    /**
+     * Switches a page version (either exposed with coupled site update after ONE probe, or design-only
+     * while verifying under the same lock that no active `site_routes` row exposes the page) (#1354-r2.5).
+     */
+    @Suppress("LongParameterList")
+    fun switchPageCoupled(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+        runProbe: Boolean,
+        probeInputs: Map<String, String>? = null,
+        approvedSources: Map<String, UUID>? = null,
+        beforeTransitionCommit: (() -> Unit)? = null,
+        beforeWrite: () -> Unit = {},
+        sitePlan: (CompileResult.Compiled) -> CoupledSiteTransitionPlan,
+    ): CoupledPageTransition {
+        require(address.kind == DesignKind.PAGE) { "Coupled page switch requires DesignKind.PAGE" }
+        val candidate =
+            writer.locked(address) { db ->
+                beforeWrite()
+                val version = addressed(store(db), address, expected)
+                checkPins(db, version, DesignTransition.SWITCH)
+                if (!runProbe && version.status == DesignStatus.RELEASED) checkDirectSelection(selection, version)
+                validateStored(db, version)
+            }
+        val plan = sitePlan(candidate)
+        writer.locked(address) { db -> plan.preProbeCheck(db) }
+        if (!runProbe) {
+            beforeTransitionCommit?.invoke()
+            return commitCoupledPage(address, expected, actor, DesignTransition.SWITCH, candidate, null, beforeWrite, plan)
+        }
+        return compilation
+            .runReleaseProbe(
+                address = address,
+                compiled = candidate,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+            ).use { session ->
+                beforeTransitionCommit?.invoke()
+                commitCoupledPage(address, expected, actor, DesignTransition.SWITCH, candidate, session, beforeWrite, plan)
+            }
+    }
+
+    @Suppress("LongParameterList")
+    private fun commitCoupledPage(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        actor: UUID,
+        operation: DesignTransition,
+        candidate: CompileResult.Compiled,
+        session: ActiveReleaseProbeSession?,
+        beforeWrite: () -> Unit,
+        plan: CoupledSiteTransitionPlan,
+    ): CoupledPageTransition =
+        writer.mutateWithRemoteCheck(
+            address = address,
+            preview = { db ->
+                beforeWrite()
+                if (session != null) compilation.verifyFinalReleaseAuthority(address, candidate, session)
+                plan.previewCheck(db, candidate)
+                if (session == null) {
+                    inspect(db, address, expected, operation)
+                } else {
+                    val repo = store(db)
+                    val ver = addressed(repo, address, expected)
+                    repo.plan(address, expected, operation)
+                    checkPins(db, ver, operation)
+                    validateStored(db, ver)
+                }
+            },
+            remoteUnderReservation = { reservation ->
+                checkRetainedContentPins(reservation, address, expected.version, operation)
+            },
+            siteRevision = { it.committedSiteRevision },
+        ) { db ->
+            beforeWrite()
+            val repository = store(db)
+            val version = addressed(repository, address, expected)
+            checkPins(db, version, operation)
+            if (session != null) compilation.verifyFinalReleaseAuthority(address, candidate, session)
+            val finalCompiled = validateStored(db, version)
+            if (session != null) compilation.verifyFinalReleaseAuthority(address, finalCompiled, session)
+            if (operation == DesignTransition.SWITCH && session == null && version.status == DesignStatus.RELEASED) {
+                checkDirectSelection(selection, version)
+            }
+            val head = repository.transition(address, expected, operation, actor)
+            plan.applyInTransaction(db, finalCompiled, head)
         }
 
     fun change(

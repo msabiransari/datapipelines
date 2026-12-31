@@ -342,6 +342,7 @@ class PagesAuthoringService(
         exposeFirst: Boolean,
         probeInputs: Map<String, String>?,
         actorId: UUID,
+        beforeTransitionCommit: (() -> Unit)? = null,
         authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
         authorizeWrite()
@@ -359,6 +360,7 @@ class PagesAuthoringService(
             exposeFirst = exposeFirst,
             probeInputs = probeInputs,
             actorId = actorId,
+            beforeTransitionCommit = beforeTransitionCommit,
             authorizeWrite = authorizeWrite,
         )
     }
@@ -388,20 +390,17 @@ class PagesAuthoringService(
         exposeFirst: Boolean,
         probeInputs: Map<String, String>?,
         actorId: UUID,
+        beforeTransitionCommit: (() -> Unit)?,
         authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
         val siteState = readPageSiteState(address.workspaceId, address.id)
         validatePreTransitionSiteRevision(verb, exposeFirst, siteState, expectedSiteRevision)
-        if (verb == DesignTransition.SWITCH && siteState?.exposedVersion != null) {
-            val requiredRev =
-                expectedSiteRevision
-                    ?: throw DatapipelinesException(
-                        PagesErrorCodes.PAGE_CONFLICT,
-                        "Expected site revision required for exposed page switch",
-                    )
-            return switchExposedPage(address, expected, siteState, requiredRev, probeInputs, actorId, authorizeWrite)
+        if (verb == DesignTransition.RELEASE) {
+            return releasePageAtomic(address, expected, siteState, expectedSiteRevision, exposeFirst, probeInputs, actorId, beforeTransitionCommit, authorizeWrite)
         }
-        val approvedSources = siteState?.let { loadApprovedSourcesForSite(address.workspaceId, it.siteId) }
+        if (verb == DesignTransition.SWITCH) {
+            return switchPageAtomic(address, expected, siteState, expectedSiteRevision, probeInputs, actorId, beforeTransitionCommit, authorizeWrite)
+        }
         val receipt =
             selectionService.commit(
                 SelectionCommand(
@@ -410,13 +409,9 @@ class PagesAuthoringService(
                     expected = expected,
                     actor = actorId,
                     probeInputs = probeInputs,
-                    approvedSources = approvedSources,
                     beforeWrite = authorizeWrite,
                 ),
             )
-        if (shouldAttemptFirstExposure(verb, exposeFirst, siteState)) {
-            return attemptFirstExposure(address, receipt, checkNotNull(siteState), expectedSiteRevision, probeInputs, authorizeWrite)
-        }
         val afterSite = readPageSiteState(address.workspaceId, address.id)
         return DesignLifecycleReceiptView(
             id = receipt.id,
@@ -443,119 +438,299 @@ class PagesAuthoringService(
         siteState: PageSiteState?,
         expectedSiteRevision: Long?,
     ) {
-        val stale =
-            verb == DesignTransition.RELEASE &&
-                exposeFirst &&
-                siteState != null &&
-                expectedSiteRevision != null &&
-                expectedSiteRevision != siteState.revision
-        if (stale) throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
+        val requiresSiteRevision =
+            (verb == DesignTransition.RELEASE && exposeFirst && siteState != null) ||
+                (verb == DesignTransition.SWITCH && siteState?.exposedVersion != null)
+        if (requiresSiteRevision && expectedSiteRevision == null) {
+            throw DatapipelinesException(
+                PagesErrorCodes.PAGE_INVALID_REQUEST,
+                "Field 'expected_site_revision' is required for coupled site transition",
+                mapOf("field" to "expected_site_revision"),
+            )
+        }
+        if (requiresSiteRevision && expectedSiteRevision != siteState.revision) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
+        }
     }
 
-    private fun shouldAttemptFirstExposure(
-        verb: DesignTransition,
-        exposeFirst: Boolean,
+    @Suppress("LongParameterList")
+    private fun releasePageAtomic(
+        address: DesignAddress,
+        expected: ExpectedDesign,
         siteState: PageSiteState?,
-    ): Boolean = verb == DesignTransition.RELEASE && exposeFirst && siteState?.exposedVersion == null && siteState != null
+        expectedSiteRevision: Long?,
+        exposeFirst: Boolean,
+        probeInputs: Map<String, String>?,
+        actorId: UUID,
+        beforeTransitionCommit: (() -> Unit)?,
+        authorizeWrite: () -> Unit,
+    ): DesignLifecycleReceiptView {
+        val approvedSources = siteState?.let { loadApprovedSourcesForSite(address.workspaceId, it.siteId) }
+        val command =
+            SelectionCommand(
+                address = address,
+                operation = DesignTransition.RELEASE,
+                expected = expected,
+                actor = actorId,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+                beforeTransitionCommit = beforeTransitionCommit,
+                beforeWrite = authorizeWrite,
+            )
+        val coupled =
+            selectionService.commitCoupledPage(command) { candidate ->
+                buildReleaseSitePlan(address, expected, siteState, expectedSiteRevision, exposeFirst, candidate)
+            }
+        return DesignLifecycleReceiptView(
+            id = coupled.head.address.id,
+            currentVersion = coupled.head.currentVersion,
+            designRevision = coupled.head.revision,
+            exposedVersion = coupled.exposedVersion,
+            siteRevision = coupled.siteRevision,
+            unmetRequirements = coupled.unmetRequirements,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildReleaseSitePlan(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        siteState: PageSiteState?,
+        expectedSiteRevision: Long?,
+        exposeFirst: Boolean,
+        candidate: CompileResult.Compiled,
+    ): CoupledSiteTransitionPlan {
+        val unmet = candidate.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        val coupleFirstExposure = exposeFirst && siteState != null && siteState.exposedVersion == null
+        return CoupledSiteTransitionPlan(
+            preProbeCheck = { db ->
+                if (coupleFirstExposure && expectedSiteRevision != null) {
+                    requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
+                }
+            },
+            previewCheck = { db, compiled ->
+                if (coupleFirstExposure && expectedSiteRevision != null) {
+                    requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
+                    if (unmet.isEmpty() && isFirstExposurePolicyApproved(address, siteState.siteId, expected.version, compiled.design.digest)) {
+                        val route = requireNotNull(compiled.design.pageSummary).route
+                        checkRouteSkeletonFree(db, siteState.siteId, address.id, routeSkeleton(route))
+                    }
+                }
+            },
+            applyInTransaction = { db, finalCompiled, head ->
+                applyReleaseSiteInTx(db, address, expected, siteState, expectedSiteRevision, exposeFirst, finalCompiled, head)
+            },
+        )
+    }
 
     @Suppress("LongParameterList", "ReturnCount")
-    private fun switchExposedPage(
+    private fun applyReleaseSiteInTx(
+        db: Connection,
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        siteState: PageSiteState?,
+        expectedSiteRevision: Long?,
+        exposeFirst: Boolean,
+        finalCompiled: CompileResult.Compiled,
+        head: co.datapipelines.pages.DesignHead,
+    ): CoupledPageTransition {
+        val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        val currentSite = PagesAuthoringQueries.readPageSiteStateInTx(db, address.workspaceId, address.id)
+        if (!exposeFirst || siteState == null || currentSite == null || currentSite.exposedVersion != null) {
+            return CoupledPageTransition(head, currentSite?.exposedVersion, currentSite?.revision, null, finalUnmet)
+        }
+        val targetRev =
+            expectedSiteRevision
+                ?: throw DatapipelinesException(
+                    PagesErrorCodes.PAGE_INVALID_REQUEST,
+                    "Field 'expected_site_revision' is required when expose_first is true",
+                    mapOf("field" to "expected_site_revision"),
+                )
+        requireSiteRevision(db, address.workspaceId, siteState.siteId, targetRev)
+        if (finalUnmet.isNotEmpty()) {
+            return CoupledPageTransition(head, null, targetRev, null, finalUnmet)
+        }
+        if (!isFirstExposurePolicyApproved(address, siteState.siteId, expected.version, finalCompiled.design.digest)) {
+            return CoupledPageTransition(head, null, targetRev, null, listOf("policy"))
+        }
+        val route = requireNotNull(finalCompiled.design.pageSummary).route
+        val nextRev = upsertSiteRouteAndAdvanceRevision(db, address.workspaceId, siteState.siteId, address.id, expected.version, route, targetRev)
+        return CoupledPageTransition(head, expected.version, nextRev, nextRev, emptyList())
+    }
+
+    @Suppress("LongParameterList")
+    private fun switchPageAtomic(
+        address: DesignAddress,
+        expected: ExpectedDesign,
+        siteState: PageSiteState?,
+        expectedSiteRevision: Long?,
+        probeInputs: Map<String, String>?,
+        actorId: UUID,
+        beforeTransitionCommit: (() -> Unit)?,
+        authorizeWrite: () -> Unit,
+    ): DesignLifecycleReceiptView {
+        val isExposed = siteState?.exposedVersion != null
+        val approvedSources = if (isExposed) loadApprovedSourcesForSite(address.workspaceId, siteState.siteId) else null
+        val command =
+            SelectionCommand(
+                address = address,
+                operation = DesignTransition.SWITCH,
+                expected = expected,
+                actor = actorId,
+                probeInputs = probeInputs,
+                approvedSources = approvedSources,
+                beforeTransitionCommit = beforeTransitionCommit,
+                beforeWrite = authorizeWrite,
+            )
+        val coupled =
+            selectionService.commitCoupledPage(command, runProbeOnSwitch = isExposed) { candidate ->
+                if (isExposed) {
+                    val reqRev = checkNotNull(expectedSiteRevision)
+                    buildExposedSwitchSitePlan(address, expected, siteState, reqRev, candidate)
+                } else {
+                    buildUnexposedSwitchPlan(address)
+                }
+            }
+        return DesignLifecycleReceiptView(
+            id = coupled.head.address.id,
+            currentVersion = coupled.head.currentVersion,
+            designRevision = coupled.head.revision,
+            exposedVersion = coupled.exposedVersion,
+            siteRevision = coupled.siteRevision,
+            unmetRequirements = coupled.unmetRequirements,
+        )
+    }
+
+    private fun buildExposedSwitchSitePlan(
         address: DesignAddress,
         expected: ExpectedDesign,
         siteState: PageSiteState,
         expectedSiteRevision: Long,
-        probeInputs: Map<String, String>?,
-        actorId: UUID,
-        authorizeWrite: () -> Unit,
-    ): DesignLifecycleReceiptView {
-        val candidate = loadAndCompileStoredPage(address, expected.version, expected.digest)
-        val plan = requireNotNull(candidate.plan)
-        val unmet = presentation.unmetRequirements(plan).map { it.setting }.distinct()
-        if (unmet.isNotEmpty()) {
-            throw DatapipelinesException(
-                PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
-                "Missing local deployment requirements: ${unmet.joinToString()}",
-                mapOf("requirements" to unmet),
-            )
-        }
-        checkProtectedSelection(address, expected.version, expected.digest)
-        val approvedSources = loadApprovedSourcesForSite(address.workspaceId, siteState.siteId)
-        return compilation
-            .runReleaseProbe(
-                address = address,
-                compiled = candidate,
-                probeInputs = probeInputs,
-                approvedSources = approvedSources,
-            ).use { session ->
-                val designReceipt =
-                    selectionService.commit(
-                        SelectionCommand(address, DesignTransition.SWITCH, expected, actorId, beforeWrite = authorizeWrite),
+        candidate: CompileResult.Compiled,
+    ): CoupledSiteTransitionPlan {
+        val unmet = candidate.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        return CoupledSiteTransitionPlan(
+            preProbeCheck = { db ->
+                if (unmet.isNotEmpty()) {
+                    throw DatapipelinesException(
+                        PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
+                        "Missing local deployment requirements: ${unmet.joinToString()}",
+                        mapOf("requirements" to unmet),
                     )
-                val newSiteRev =
-                    commitSiteRouteVersion(
-                        workspaceId = address.workspaceId,
-                        siteId = siteState.siteId,
-                        pageId = address.id,
-                        version = expected.version,
-                        route = requireNotNull(candidate.design.pageSummary).route,
-                        expectedSiteRevision = expectedSiteRevision,
-                        verifyFinal = {
-                            authorizeWrite()
-                            compilation.verifyFinalReleaseAuthority(address, candidate, session)
-                        },
+                }
+                checkProtectedSelection(address, expected.version, expected.digest)
+                requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
+                val route = requireNotNull(candidate.design.pageSummary).route
+                checkRouteSkeletonFree(db, siteState.siteId, address.id, routeSkeleton(route))
+            },
+            previewCheck = { db, compiled ->
+                requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
+                val route = requireNotNull(compiled.design.pageSummary).route
+                checkRouteSkeletonFree(db, siteState.siteId, address.id, routeSkeleton(route))
+            },
+            applyInTransaction = { db, finalCompiled, head ->
+                val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+                if (finalUnmet.isNotEmpty()) {
+                    throw DatapipelinesException(
+                        PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
+                        "Missing local deployment requirements: ${finalUnmet.joinToString()}",
+                        mapOf("requirements" to finalUnmet),
                     )
-                DesignLifecycleReceiptView(
-                    id = designReceipt.id,
-                    currentVersion = designReceipt.currentVersion,
-                    designRevision = designReceipt.designRevision,
-                    exposedVersion = expected.version,
-                    siteRevision = newSiteRev,
-                )
-            }
+                }
+                checkProtectedSelection(address, expected.version, finalCompiled.design.digest)
+                requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
+                val route = requireNotNull(finalCompiled.design.pageSummary).route
+                val nextRev =
+                    upsertSiteRouteAndAdvanceRevision(
+                        db,
+                        address.workspaceId,
+                        siteState.siteId,
+                        address.id,
+                        expected.version,
+                        route,
+                        expectedSiteRevision,
+                    )
+                CoupledPageTransition(head, expected.version, nextRev, nextRev, emptyList())
+            },
+        )
     }
 
-    @Suppress("ReturnCount", "LongParameterList")
-    private fun attemptFirstExposure(
-        address: DesignAddress,
-        receipt: DesignReceipt,
-        siteState: PageSiteState,
-        expectedSiteRevision: Long?,
-        probeInputs: Map<String, String>?,
-        authorizeWrite: () -> Unit,
-    ): DesignLifecycleReceiptView {
-        val releasedVersion = receipt.currentVersion ?: return DesignLifecycleReceiptView(receipt.id, null, receipt.designRevision)
-        val compiled = loadAndCompileStoredPage(address, releasedVersion, expectedDigest = null)
-        val unmet = presentation.unmetRequirements(requireNotNull(compiled.plan)).map { it.setting }.distinct()
-        if (unmet.isNotEmpty()) {
-            return unexposedReceipt(receipt, releasedVersion, siteState.revision, unmet)
-        }
-        if (!isFirstExposurePolicyApproved(address, siteState.siteId, releasedVersion, compiled.design.digest)) {
-            return unexposedReceipt(receipt, releasedVersion, siteState.revision, listOf("policy"))
-        }
-        val targetRev = expectedSiteRevision ?: siteState.revision
-        val approvedSources = loadApprovedSourcesForSite(address.workspaceId, siteState.siteId)
-        val newSiteRev =
-            compilation.runReleaseProbe(address, compiled, probeInputs, approvedSources).use { session ->
-                commitSiteRouteVersion(
-                    workspaceId = address.workspaceId,
-                    siteId = siteState.siteId,
-                    pageId = address.id,
-                    version = releasedVersion,
-                    route = requireNotNull(compiled.design.pageSummary).route,
-                    expectedSiteRevision = targetRev,
-                    verifyFinal = {
-                        authorizeWrite()
-                        compilation.verifyFinalReleaseAuthority(address, compiled, session)
-                    },
-                )
-            }
-        return DesignLifecycleReceiptView(
-            id = receipt.id,
-            currentVersion = releasedVersion,
-            designRevision = receipt.designRevision,
-            exposedVersion = releasedVersion,
-            siteRevision = newSiteRev,
+    private fun buildUnexposedSwitchPlan(address: DesignAddress): CoupledSiteTransitionPlan =
+        CoupledSiteTransitionPlan(
+            previewCheck = { db, _ ->
+                if (hasActiveSiteRoute(db, address.workspaceId, address.id)) {
+                    throw DatapipelinesException(
+                        PagesErrorCodes.PAGE_CONFLICT,
+                        "Page became exposed concurrently; expected_site_revision is required",
+                    )
+                }
+            },
+            applyInTransaction = { db, finalCompiled, head ->
+                if (hasActiveSiteRoute(db, address.workspaceId, address.id)) {
+                    throw DatapipelinesException(
+                        PagesErrorCodes.PAGE_CONFLICT,
+                        "Page became exposed concurrently; expected_site_revision is required",
+                    )
+                }
+                val afterSite = PagesAuthoringQueries.readPageSiteStateInTx(db, address.workspaceId, address.id)
+                val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+                CoupledPageTransition(head, afterSite?.exposedVersion, afterSite?.revision, null, finalUnmet)
+            },
         )
+
+    private fun hasActiveSiteRoute(
+        db: Connection,
+        workspaceId: UUID,
+        pageId: UUID,
+    ): Boolean =
+        db.prepareStatement("SELECT 1 FROM site_routes WHERE workspace_id = ? AND page_id = ? AND active").use { st ->
+            st.setObject(1, workspaceId)
+            st.setObject(2, pageId)
+            st.executeQuery().use { it.next() }
+        }
+
+    @Suppress("LongParameterList")
+    private fun upsertSiteRouteAndAdvanceRevision(
+        db: Connection,
+        workspaceId: UUID,
+        siteId: UUID,
+        pageId: UUID,
+        version: Int,
+        route: String,
+        expectedSiteRevision: Long,
+    ): Long {
+        val skeleton = routeSkeleton(route)
+        checkRouteSkeletonFree(db, siteId, pageId, skeleton)
+        db
+            .prepareStatement(
+                """
+                INSERT INTO site_routes(workspace_id, site_id, page_id, exposed_version, route, skeleton, active)
+                VALUES (?, ?, ?, ?, ?, ?, true)
+                ON CONFLICT (site_id, page_id)
+                DO UPDATE SET exposed_version = EXCLUDED.exposed_version,
+                              route = EXCLUDED.route,
+                              skeleton = EXCLUDED.skeleton,
+                              active = true
+                """.trimIndent(),
+            ).use { st ->
+                var i = 1
+                st.setObject(i++, workspaceId)
+                st.setObject(i++, siteId)
+                st.setObject(i++, pageId)
+                st.setInt(i++, version)
+                st.setString(i++, route)
+                st.setString(i, skeleton)
+                st.executeUpdate()
+            }
+        val nextRev = expectedSiteRevision + 1L
+        db.prepareStatement("UPDATE sites SET revision = ? WHERE workspace_id = ? AND id = ?").use { st ->
+            var i = 1
+            st.setLong(i++, nextRev)
+            st.setObject(i++, workspaceId)
+            st.setObject(i, siteId)
+            check(st.executeUpdate() == 1)
+        }
+        return nextRev
     }
 
     private fun isFirstExposurePolicyApproved(
@@ -575,21 +750,6 @@ class PagesAuthoringService(
                 policyPins = emptyList(),
             ),
         ) is PolicyDecision.Approved
-
-    private fun unexposedReceipt(
-        receipt: DesignReceipt,
-        releasedVersion: Int,
-        siteRevision: Long,
-        unmet: List<String>,
-    ): DesignLifecycleReceiptView =
-        DesignLifecycleReceiptView(
-            id = receipt.id,
-            currentVersion = releasedVersion,
-            designRevision = receipt.designRevision,
-            exposedVersion = null,
-            siteRevision = siteRevision,
-            unmetRequirements = unmet,
-        )
 
     private fun checkProtectedSelection(
         address: DesignAddress,
@@ -632,109 +792,6 @@ class PagesAuthoringService(
                 }
             }
         if (failure != null) throw failure
-    }
-
-    private fun loadAndCompileStoredPage(
-        address: DesignAddress,
-        version: Int,
-        expectedDigest: String?,
-    ): CompileResult.Compiled =
-        checkNotNull(
-            jdbc.execute(
-                ConnectionCallback { db ->
-                    val repo = PostgresDesignRepository(db, compatibility, authoringEnabled)
-                    val saved =
-                        repo.find(address, version)
-                            ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Page version not found")
-                    if (expectedDigest != null && saved.digest != expectedDigest) {
-                        throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Page digest changed")
-                    }
-                    when (val res = compilation.compile(db, address, DesignOperation.RELEASE, BodyOrigin.STORED, saved.canonical)) {
-                        is CompileResult.Compiled -> {
-                            res
-                        }
-
-                        is CompileResult.LimitRefused -> {
-                            throw DatapipelinesException(
-                                PagesErrorCodes.PAGE_LIMIT_EXCEEDED,
-                                "Page exceeds ${res.setting.key}",
-                                mapOf("setting" to res.setting.key),
-                            )
-                        }
-
-                        is CompileResult.Invalid -> {
-                            throw DesignRefusal(res.code, res.issues)
-                        }
-
-                        is CompileResult.Conflict -> {
-                            throw DesignRefusal(res.code, res.issues)
-                        }
-
-                        is CompileResult.Incompatible -> {
-                            throw DesignRefusal(res.code, res.issues)
-                        }
-
-                        CompileResult.ProviderUnavailable -> {
-                            throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Source metadata unavailable")
-                        }
-                    }
-                },
-            ),
-        )
-
-    @Suppress("LongParameterList")
-    private fun commitSiteRouteVersion(
-        workspaceId: UUID,
-        siteId: UUID,
-        pageId: UUID,
-        version: Int,
-        route: String,
-        expectedSiteRevision: Long,
-        verifyFinal: () -> Unit,
-    ): Long {
-        val skeleton = routeSkeleton(route)
-        return writer.site(
-            workspaceId,
-            preview = { db ->
-                verifyFinal()
-                requireSiteRevision(db, workspaceId, siteId, expectedSiteRevision)
-                checkRouteSkeletonFree(db, siteId, pageId, skeleton)
-            },
-        ) { db ->
-            verifyFinal()
-            requireSiteRevision(db, workspaceId, siteId, expectedSiteRevision)
-            checkRouteSkeletonFree(db, siteId, pageId, skeleton)
-            db
-                .prepareStatement(
-                    """
-                    INSERT INTO site_routes(workspace_id, site_id, page_id, exposed_version, route, skeleton, active)
-                    VALUES (?, ?, ?, ?, ?, ?, true)
-                    ON CONFLICT (site_id, page_id)
-                    DO UPDATE SET exposed_version = EXCLUDED.exposed_version,
-                                  route = EXCLUDED.route,
-                                  skeleton = EXCLUDED.skeleton,
-                                  active = true
-                    """.trimIndent(),
-                ).use { st ->
-                    var i = 1
-                    st.setObject(i++, workspaceId)
-                    st.setObject(i++, siteId)
-                    st.setObject(i++, pageId)
-                    st.setInt(i++, version)
-                    st.setString(i++, route)
-                    st.setString(i, skeleton)
-                    st.executeUpdate()
-                }
-            val nextRev = expectedSiteRevision + 1L
-            db.prepareStatement("UPDATE sites SET revision = ? WHERE workspace_id = ? AND id = ?").use { st ->
-                var i = 1
-                st.setLong(i++, nextRev)
-                st.setObject(i++, workspaceId)
-                st.setObject(i, siteId)
-                check(st.executeUpdate() == 1)
-            }
-            nextRev
-        }
     }
 
     private fun checkRouteSkeletonFree(

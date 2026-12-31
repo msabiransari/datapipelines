@@ -217,14 +217,126 @@ class PagesAuthoringServicePostgresTest {
 
         val v2 = approvedSvc.replaceDesign(workspaceId, DesignKind.PAGE, p2.id, actorId, pageBody("About", "/about-v2").toByteArray(), null) {}
         val relV2 = transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
+        // Later private RELEASE leaves prior site_routes exposure untouched.
+        relV2.exposedVersion shouldBe 1
+        relV2.siteRevision shouldBe 2L
 
+        // Omitted expected_site_revision on exposed SWITCH -> 400 page.invalid_request.
         shouldThrow<DatapipelinesException> {
             transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.SWITCH, 1, p2.hash, relV2.designRevision)
-        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
 
         val switched = transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.SWITCH, 1, p2.hash, relV2.designRevision, 2L)
         switched.exposedVersion shouldBe 1
         switched.siteRevision shouldBe 3L
+    }
+
+    @Test
+    fun `atomic coupled release and switch roll back both design and site pointers on missing rev, stale rev, route conflict, revocation, and concurrent exposure`() {
+        val siteId = createSite("community")
+        val svc = authoringService(policyApproved = true)
+        val p1 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomOne", "/atom-one").toByteArray()) {}
+
+        // 1. Omitted expected_site_revision on RELEASE + expose_first=true -> 400 before any commit.
+        shouldThrow<DatapipelinesException> {
+            svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision, null, true, null, actorId) {}
+        }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
+        jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p1.id) shouldBe null
+        jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe 1L
+
+        // 2. Late stale expected_site_revision injected before commit rolls back BOTH design release & site revision!
+        shouldThrow<DatapipelinesException> {
+            svc.lifecycleTransition(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = p1.id,
+                verb = DesignTransition.RELEASE,
+                version = 1,
+                expectedHash = p1.hash,
+                expectedRevision = p1.revision,
+                expectedSiteRevision = 1L,
+                exposeFirst = true,
+                probeInputs = null,
+                actorId = actorId,
+                beforeTransitionCommit = {
+                    jdbc.update("UPDATE sites SET revision = 2 WHERE id = ?", siteId)
+                },
+            ) {}
+        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p1.id) shouldBe null
+        jdbc.queryForObject("SELECT status FROM page_versions WHERE object_id = ? AND version = 1", String::class.java, p1.id) shouldBe "DRAFT"
+        jdbc.queryForObject("SELECT count(*) FROM site_routes WHERE page_id = ?", Int::class.java, p1.id) shouldBe 0
+
+        // 3. Valid coupled RELEASE + expose_first at rev 2 succeeds atomically (rev -> 3).
+        val exposed = svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision, 2L, true, null, actorId) {}
+        exposed.exposedVersion shouldBe 1
+        exposed.siteRevision shouldBe 3L
+
+        // 4. Late route skeleton conflict on RELEASE + expose_first of a second page targeting same route rolls back BOTH!
+        val p2 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomTwo", "/atom-one").toByteArray()) {}
+        shouldThrow<DatapipelinesException> {
+            svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, 1, p2.hash, p2.revision, 3L, true, null, actorId) {}
+        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p2.id) shouldBe null
+        jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe 3L
+
+        // 5. Exposed SWITCH with mid-flight lost authority rolls back BOTH pages.current_version and site_routes.exposed_version!
+        val v2 = svc.replaceDesign(workspaceId, DesignKind.PAGE, p1.id, actorId, pageBody("AtomOne", "/atom-one-v2").toByteArray(), null) {}
+        val rel2 = transition(svc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
+        var switchAuthCalls = 0
+        shouldThrow<DatapipelinesException> {
+            svc.lifecycleTransition(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = p1.id,
+                verb = DesignTransition.SWITCH,
+                version = 2,
+                expectedHash = v2.hash,
+                expectedRevision = rel2.designRevision,
+                expectedSiteRevision = 3L,
+                exposeFirst = false,
+                probeInputs = null,
+                actorId = actorId,
+            ) {
+                switchAuthCalls++
+                if (switchAuthCalls >= 3) throw DatapipelinesException("auth.role_required", "Revoked before commit")
+            }
+        }.code shouldBe "auth.role_required"
+        jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p1.id) shouldBe 2
+        jdbc.queryForObject("SELECT exposed_version FROM site_routes WHERE page_id = ?", Int::class.java, p1.id) shouldBe 1
+        jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe 3L
+
+        // 6. Concurrent exposure racing a design-only SWITCH (expectedSiteRevision == null) rolls back design SWITCH!
+        val p3 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomThree", "/atom-three").toByteArray()) {}
+        val p3r1 = transition(svc, DesignKind.PAGE, p3.id, DesignTransition.RELEASE, 1, p3.hash, p3.revision)
+        val p3v2 = svc.replaceDesign(workspaceId, DesignKind.PAGE, p3.id, actorId, pageBody("AtomThree", "/atom-three-2").toByteArray(), null) {}
+        val p3r2 = transition(svc, DesignKind.PAGE, p3.id, DesignTransition.RELEASE, p3v2.version, p3v2.hash, p3v2.revision)
+        shouldThrow<DatapipelinesException> {
+            svc.lifecycleTransition(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = p3.id,
+                verb = DesignTransition.SWITCH,
+                version = 1,
+                expectedHash = p3.hash,
+                expectedRevision = p3r2.designRevision,
+                expectedSiteRevision = null,
+                exposeFirst = false,
+                probeInputs = null,
+                actorId = actorId,
+                beforeTransitionCommit = {
+                    jdbc.update(
+                        "INSERT INTO site_routes(workspace_id, site_id, page_id, exposed_version, route, skeleton, active) " +
+                            "VALUES (?, ?, ?, 2, '/atom-three-2', '/atom-three-2', true)",
+                        workspaceId,
+                        siteId,
+                        p3.id,
+                    )
+                },
+            ) {}
+        }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p3.id) shouldBe 2
+        jdbc.queryForObject("SELECT revision FROM pages WHERE id = ?", Long::class.java, p3.id) shouldBe p3r2.designRevision
     }
 
     @Test

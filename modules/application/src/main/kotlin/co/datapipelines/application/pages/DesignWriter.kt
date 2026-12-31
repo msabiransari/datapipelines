@@ -76,11 +76,13 @@ class DesignWriter(
     /**
      * Same as [mutate], plus an optional [remoteUnderReservation] hook executed after the workspace reservation
      * freezes membership and while ZERO metadata connections or transactions are held (I 255, P5 A3 shape discard/purge).
+     * When [siteRevision] returns a non-null revision, the single workspace receipt records that coupled site revision.
      */
     fun <T : Any> mutateWithRemoteCheck(
         address: DesignAddress,
         preview: (Connection) -> Unit,
         remoteUnderReservation: (WorkspaceReservation) -> Unit,
+        siteRevision: (T) -> Long? = { null },
         effect: (Connection) -> T,
     ): T =
         writer.withinOneDeadline(fleet.budget) {
@@ -95,7 +97,8 @@ class DesignWriter(
                     preview,
                     effect,
                     remoteUnderReservation = remoteUnderReservation,
-                ) { null }.value
+                    revision = siteRevision,
+                ).value
             }
         }
 

@@ -75,5 +75,50 @@ class SelectionService(
         return head.receipt()
     }
 
+    /** Commits a coupled page RELEASE or SWITCH inside ONE reservation and SQL transaction (#1354-r2.5). */
+    fun commitCoupledPage(
+        request: SelectionCommand,
+        runProbeOnSwitch: Boolean = false,
+        sitePlan: (co.datapipelines.pages.CompileResult.Compiled) -> CoupledSiteTransitionPlan,
+    ): CoupledPageTransition {
+        val address = request.address
+        require(address.kind == DesignKind.PAGE) { "Coupled commit applies only to pages" }
+        return when (request.operation) {
+            DesignTransition.RELEASE -> {
+                pages.releaseCoupled(
+                    workspaceId = address.workspaceId,
+                    pageId = address.id,
+                    expected = request.expected,
+                    actor = request.actor,
+                    probeInputs = request.probeInputs,
+                    approvedSources = request.approvedSources,
+                    preAcquiredAdmission = request.preAcquiredAdmission,
+                    beforeTransitionCommit = request.beforeTransitionCommit,
+                    onSliceDispatched = request.onSliceDispatched,
+                    beforeWrite = request.beforeWrite,
+                    sitePlan = sitePlan,
+                )
+            }
+
+            DesignTransition.SWITCH -> {
+                commands.switchPageCoupled(
+                    address = address,
+                    expected = request.expected,
+                    actor = request.actor,
+                    runProbe = runProbeOnSwitch,
+                    probeInputs = request.probeInputs,
+                    approvedSources = request.approvedSources,
+                    beforeTransitionCommit = request.beforeTransitionCommit,
+                    beforeWrite = request.beforeWrite,
+                    sitePlan = sitePlan,
+                )
+            }
+
+            else -> {
+                error("Coupled commit supports only RELEASE and SWITCH, got ${request.operation}")
+            }
+        }
+    }
+
     private fun DesignHead.receipt() = DesignReceipt(address.id, revision, currentVersion)
 }
