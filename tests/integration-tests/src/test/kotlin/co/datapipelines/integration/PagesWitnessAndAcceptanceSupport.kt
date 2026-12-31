@@ -721,16 +721,20 @@ internal object PagesWitnessAndAcceptanceSupport {
             // 4. Preview mint success on mixed host -> capture handoff token and verify ZERO leakage in logs!
             val pvAuthor = UUID.randomUUID()
             val pvEmail = "red-pv-${pvAuthor.toString().take(8)}@pages1354.test"
-            SharedE2e.insertHumanUser(
-                jdbc = env.jdbc,
-                id = pvAuthor,
-                email = pvEmail,
-                displayName = "Redact PV",
-                provider = "local",
-                providerSubject = pvEmail,
-                isActive = true,
-                isAdmin = false,
-                onConflictDoNothing = true,
+            env.jdbc.execute(
+                ConnectionCallback { conn ->
+                    SharedE2e.insertHumanUser(
+                        connection = conn,
+                        id = pvAuthor,
+                        email = pvEmail,
+                        displayName = "Redact PV",
+                        provider = "local",
+                        providerSubject = pvEmail,
+                        isActive = true,
+                        isAdmin = false,
+                        onConflictDoNothing = true,
+                    )
+                },
             )
             env.jdbc.update(
                 "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author') ON CONFLICT DO NOTHING",

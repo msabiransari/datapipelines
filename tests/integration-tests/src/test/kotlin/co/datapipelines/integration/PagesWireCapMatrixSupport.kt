@@ -19,6 +19,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.core.Ordered
+import org.springframework.jdbc.core.ConnectionCallback
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -611,16 +612,20 @@ internal object PagesWireCapMatrixSupport {
 
         val authorId = UUID.randomUUID()
         val email = "csp4-${authorId.toString().take(8)}@pages1354.test"
-        SharedE2e.insertHumanUser(
-            jdbc = env.jdbc,
-            id = authorId,
-            email = email,
-            displayName = "CSP Author",
-            provider = "local",
-            providerSubject = email,
-            isActive = true,
-            isAdmin = false,
-            onConflictDoNothing = true,
+        env.jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = authorId,
+                    email = email,
+                    displayName = "CSP Author",
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                    onConflictDoNothing = true,
+                )
+            },
         )
         env.jdbc.update(
             "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author') ON CONFLICT DO NOTHING",

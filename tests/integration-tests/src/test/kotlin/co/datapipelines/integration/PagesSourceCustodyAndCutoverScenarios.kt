@@ -109,7 +109,7 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                 )
                 st.execute("INSERT INTO public.workspaces (id, name, display_name) VALUES ('$wsId', 'cust-ws', 'Custody WS')")
                 SharedE2e.insertHumanUser(
-                    connection = conn,
+                    connection = st.connection,
                     id = seedUserId,
                     email = "cust@example.invalid",
                     displayName = "Cust Seed",

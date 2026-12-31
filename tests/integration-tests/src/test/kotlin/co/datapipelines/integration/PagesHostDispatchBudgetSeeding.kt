@@ -34,6 +34,7 @@ import co.datapipelines.pipeline.NewPipeline
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.WriteSurface
 import org.springframework.context.ApplicationContext
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
@@ -600,15 +601,19 @@ internal object HttpBudgetSource {
     ) {
         val actorId = UUID.randomUUID()
         val dsName = "http_pg_" + actorId.toString().take(8)
-        SharedE2e.insertHumanUser(
-            jdbc = jdbc,
-            id = actorId,
-            email = "budget-${actorId.toString().take(8)}@example.invalid",
-            displayName = "Budget Reader",
-            provider = "test",
-            providerSubject = actorId.toString(),
-            isActive = true,
-            isAdmin = true,
+        jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = actorId,
+                    email = "budget-${actorId.toString().take(8)}@example.invalid",
+                    displayName = "Budget Reader",
+                    provider = "test",
+                    providerSubject = actorId.toString(),
+                    isActive = true,
+                    isAdmin = true,
+                )
+            },
         )
 
         val incarnation = registerSource(context, jdbc, workspaceId, actorId, dsName, postgres, customerUrl)

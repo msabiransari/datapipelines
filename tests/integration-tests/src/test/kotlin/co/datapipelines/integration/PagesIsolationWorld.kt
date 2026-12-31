@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -116,15 +117,19 @@ internal class IsolationMembers(
             isAdmin: Boolean,
             vararg workspaces: UUID,
         ) {
-            SharedE2e.insertHumanUser(
-                jdbc = rig.jdbc,
-                id = id,
-                email = email(id),
-                displayName = "Isolation Member",
-                provider = "local",
-                providerSubject = email(id),
-                isActive = true,
-                isAdmin = isAdmin,
+            rig.jdbc.execute(
+                ConnectionCallback { conn ->
+                    SharedE2e.insertHumanUser(
+                        connection = conn,
+                        id = id,
+                        email = email(id),
+                        displayName = "Isolation Member",
+                        provider = "local",
+                        providerSubject = email(id),
+                        isActive = true,
+                        isAdmin = isAdmin,
+                    )
+                },
             )
             workspaces.forEach {
                 rig.jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin')", it, id)
