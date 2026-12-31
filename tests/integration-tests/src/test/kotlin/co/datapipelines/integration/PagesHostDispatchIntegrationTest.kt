@@ -732,8 +732,30 @@ class PagesHostDispatchIntegrationTest {
         PagesWireCapMatrixSupport.verifyFourCspConfigurationsAndMixedInventory(env, context)
         PagesTwoPeerEnrolledRig.withTwoPeerCluster(postgres) { cluster ->
             PagesWireCapMatrixSupport.verifyBrandingPngHttpBoundaries(cluster)
-            PagesWitnessAndAcceptanceSupport.verifyComprehensiveAuthoringEventRedaction(env, cluster)
+            PagesRedactionJourney.with(postgres) { journey ->
+                PagesWitnessAndAcceptanceSupport.verifyComprehensiveAuthoringEventRedaction(env, cluster, journey)
+            }
         }
+    }
+
+    @Test
+    fun `a confirmed hold refuses the preview mint on both transports and both peers until one peer reconciles it`() {
+        PagesHeldMintScenario.verify(postgres)
+    }
+
+    @Test
+    fun `a lost mint reply is unavailable on both transports until preview recovery and then one exchange succeeds`() {
+        PagesLostReplyScenario.verify(postgres)
+    }
+
+    @Test
+    fun `each design ceiling admits the preview mint at the exact fit and refuses it one lower on both transports`() {
+        PagesMintLimitScenario.verify(postgres)
+    }
+
+    @Test
+    fun `local money without a currency is released privately but not exposed switched or minted on both transports`() {
+        PagesMintCurrencyScenario.verify(postgres)
     }
 
     private fun productionPreviewEnv(): PagesHostDispatchProductionPreviewSupport.Env =

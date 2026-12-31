@@ -153,27 +153,8 @@ internal object PagesTwoPeerEnrolledRig {
             reconcileAuthority: ReconcileAuthority,
             properties: co.datapipelines.web.config.PagesProperties,
         ): co.datapipelines.application.pages.SiteReconciliation {
-            val dir = checkNotNull(activeWitnessDir.get())
-            val id = checkNotNull(activeWitnessId.get())
-            val ext = DirectoryCustodyExtension(dir, id)
-            val probe =
-                compatibility.contentStores?.asLazyMarkerProbe()
-                    ?: co.datapipelines.pages.ContentMarkerProbe { _, _ -> null }
-            return co.datapipelines.application.pages.SiteReconciliation(
-                continuity = checkNotNull(compatibility.continuity),
-                witness = checkNotNull(compatibility.authority),
-                transaction =
-                    org.springframework.transaction.support
-                        .TransactionTemplate(txMgr),
-                jdbc = jdbc,
-                authority = reconcileAuthority,
-                evidence =
-                    co.datapipelines.application.pages
-                        .WitnessRecoveryEvidenceAdapter(ext),
-                reconciliationPort = ext,
-                contentProbe = probe,
-                authorityTimeoutMs = properties.deadlineMs,
-            )
+            val custody = DirectoryCustodyExtension(checkNotNull(activeWitnessDir.get()), checkNotNull(activeWitnessId.get()))
+            return reconciliation(custody, compatibility, txMgr, jdbc, reconcileAuthority, properties.deadlineMs)
         }
 
         @Bean
@@ -668,8 +649,8 @@ internal object PagesTwoPeerEnrolledRig {
         val custody = DirectoryCustodyExtension(c.witnessDir, c.witnessIdentity)
 
         // Hold BOTH wsA (siteA) and wsB (siteB) on the shared DirectoryWitness and record valid custody R1 reports!
-        val evidenceA = holdWorkspaceAndRecordReport(c, witnessAuthB, custody, c.wsA)
-        val evidenceB = holdWorkspaceAndRecordReport(c, witnessAuthB, custody, c.wsB)
+        val evidenceA = holdWorkspaceAndRecordReport(c.installationId, c.witnessDir, c.witnessIdentity, custody, c.wsA)
+        val evidenceB = holdWorkspaceAndRecordReport(c.installationId, c.witnessDir, c.witnessIdentity, custody, c.wsB)
         val revA = readSiteRev(c.jdbc, c.wsA, c.siteA)
         val revB = readSiteRev(c.jdbc, c.wsB, c.siteB)
         val headB = witnessAuthB.observe(ContinuityScope(c.installationId, c.wsB))
@@ -816,14 +797,46 @@ internal object PagesTwoPeerEnrolledRig {
         actual.markers shouldBe expected.markers
     }
 
-    private fun holdWorkspaceAndRecordReport(
-        c: TwoPeerCluster,
-        @Suppress("UNUSED_PARAMETER") witnessAuth: WorkspaceAuthority,
+    /**
+     * The production reconciliation over the custody files themselves. The packaged witness writer serves those files only
+     * when another operating-system user owns them, which one test process cannot arrange.
+     */
+    @Suppress("LongParameterList")
+    internal fun reconciliation(
+        custody: DirectoryCustodyExtension,
+        compatibility: DesignCompatibility,
+        transactions: org.springframework.transaction.PlatformTransactionManager,
+        jdbc: JdbcOperations,
+        authority: ReconcileAuthority,
+        authorityTimeoutMs: Long,
+    ) = co.datapipelines.application.pages.SiteReconciliation(
+        continuity = checkNotNull(compatibility.continuity),
+        witness = checkNotNull(compatibility.authority),
+        transaction =
+            org.springframework.transaction.support
+                .TransactionTemplate(transactions),
+        jdbc = jdbc,
+        authority = authority,
+        evidence =
+            co.datapipelines.application.pages
+                .WitnessRecoveryEvidenceAdapter(custody),
+        reconciliationPort = custody,
+        contentProbe =
+            compatibility.contentStores?.asLazyMarkerProbe()
+                ?: co.datapipelines.pages.ContentMarkerProbe { _, _ -> null },
+        authorityTimeoutMs = authorityTimeoutMs,
+    )
+
+    /** Closes a workspace as a confirmed hold and records the custody report that a reconciliation must name. */
+    internal fun holdWorkspaceAndRecordReport(
+        installationId: UUID,
+        witnessDir: Path,
+        identity: WitnessIdentity,
         custody: DirectoryCustodyExtension,
         wsId: UUID,
     ): UUID {
-        val scope = ContinuityScope(c.installationId, wsId)
-        val custodyAuth = WorkspaceAuthority(DirectoryWitness(c.witnessDir, c.witnessIdentity))
+        val scope = ContinuityScope(installationId, wsId)
+        val custodyAuth = WorkspaceAuthority(DirectoryWitness(witnessDir, identity))
         val before = custodyAuth.observe(scope)
         val ready = if (before.state == WorkspacePrefix.State.UNUSED) custodyAuth.join(before) else before
         val held = custodyAuth.close(ready)
@@ -837,7 +850,7 @@ internal object PagesTwoPeerEnrolledRig {
                 }
             }
         val evidenceId = UUID.randomUUID()
-        val head = DirectoryWitness(c.witnessDir, c.witnessIdentity).read().head
+        val head = DirectoryWitness(witnessDir, identity).read().head
         custody.recordReport(
             RecordReportRequest(
                 expectedHead = head,

@@ -29,6 +29,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotBeBlank
 import io.kotest.matchers.string.shouldNotContain
 import io.restassured.RestAssured.given
 import io.restassured.http.ContentType
@@ -61,8 +62,9 @@ import javax.sql.DataSource
  * 2. P5 HTTP editorial record quota `409 content.quota` and writer-pool saturation `429 page.busy` (`Retry-After: 1`)
  *    over both System JSON and UI CSRF forms;
  * 3. `B 532` currency restart (`datapipelines.org.currency.code=USD`) unblocking exposure of a previously blocked money page;
- * 4. Comprehensive `authoringEventRedaction` across JSON & UI creates/saves, record writes/publishes, preview mints,
- *    validation/wire/structural/held/requirement/lost-ack refusals scanning formatted messages, logger args, MDC, KVs, and throwables.
+ * 4. Comprehensive `authoringEventRedaction`: a design created through both transports, record writes on both transports,
+ *    a bound validation error, a branding write, a wire-cap refusal, a missing preview requirement, and, through
+ *    [PagesRedactionJourney], held mints, lost mint replies, preview recovery and the mints and exchanges after them.
  */
 @Suppress("TooManyFunctions", "LargeClass")
 internal object PagesWitnessAndAcceptanceSupport {
@@ -602,14 +604,18 @@ internal object PagesWitnessAndAcceptanceSupport {
     }
 
     /**
-     * Comprehensive `authoringEventRedaction` (`1354:241-244`): scans formatted messages, logger arguments,
-     * MDC properties, key-value pairs, and throwable chains across design save/error/cap, record create/publish,
-     * preview mint success, requirement refusal, and held refusal for zero synthetic secret hits.
+     * Comprehensive `authoringEventRedaction` (`1354:241-245`): one capture spans a page created through System JSON and
+     * through the form, a bound validation error, a branding write, a wire-cap refusal, a record created and published
+     * through System JSON, a mint, a missing preview requirement, and the whole of [journey]: a record created, saved and
+     * published through forms, mints with inputs, held mints, lost mint replies, preview recovery, and the mints and
+     * exchanges after them. The formatted messages, logger arguments, MDC properties, key-value pairs and throwable
+     * chains must carry none of the submitted texts, store passwords or handoffs.
      */
     @Suppress("LongMethod")
     fun verifyComprehensiveAuthoringEventRedaction(
         env: PagesHostDispatchProductionPreviewSupport.Env,
         cluster: PagesTwoPeerEnrolledRig.TwoPeerCluster,
+        journey: PagesRedactionJourney,
     ) {
         val bodyMarker = "SECRET_BODY_1354_${UUID.randomUUID()}"
         val demoMarker = "SECRET_DEMO_1354_${UUID.randomUUID()}"
@@ -740,7 +746,8 @@ internal object PagesWitnessAndAcceptanceSupport {
                     .path("data")
                     .path("handoff")
                     .asText()
-            if (handoffToken.isNotBlank()) secrets.add(handoffToken)
+            handoffToken.shouldNotBeBlank()
+            secrets.add(handoffToken)
 
             // 5. Missing preview requirement 409 on non-mixed cluster peer
             PagesTwoPeerEnrolledRig
@@ -752,11 +759,16 @@ internal object PagesWitnessAndAcceptanceSupport {
                     cluster.authorJwt,
                 ).statusCode() shouldBe 409
 
+            // 6. Record forms, held mints, lost replies, recovery and the exchanges after them, on peers of their own.
+            journey.run()
+            secrets += journey.secrets()
+
             // Scan EVERY captured event: formattedMessage, argumentArray, MDC, keyValuePairs, and throwableProxy!
             val dump = serializeAllLogEvents(appender.events())
             for (secret in secrets) {
                 dump shouldNotContain secret
             }
+            journey.lostHandoffsIn(dump).shouldBeEmpty()
             // Negative control: sentinel emitted to logger IS caught by this exact serializer!
             val sentinel = "REDACTION_SENTINEL_1354_${UUID.randomUUID()}"
             logger.info("redaction_probe={}", sentinel)

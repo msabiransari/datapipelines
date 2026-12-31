@@ -71,8 +71,8 @@ internal object PagesPermissionSeamSupport {
     internal const val PREVIEW_HOST = "preview.seam1354.test"
     private const val CUSTOMER_HOST = "site.seam1354.test"
     private const val WS_NAME = "seam-pages-ws"
-    private const val HANDOFF_PW = "seam-handoff-1354"
-    private const val RECOVERY_PW = "seam-recovery-1354"
+    internal const val HANDOFF_PW = "seam-handoff-1354"
+    internal const val RECOVERY_PW = "seam-recovery-1354"
     private val mapper = ObjectMapper()
     private val HANDOFF_REGEX = Regex("""name="handoff"\s+value="([^"]+)"""")
 
@@ -701,6 +701,7 @@ internal object PagesPermissionSeamSupport {
         redis: GenericContainer<*>,
         recoveryPwFile: Path,
         recoveryFile: Path,
+        redisPort: Int = redis.getMappedPort(6379),
     ) {
         val distRaw = requireNotNull(System.getProperty("dp.prepareMixed.dist"))
         val stateDir = Files.createDirectories(tempDir.resolve("rec-state"))
@@ -728,7 +729,7 @@ internal object PagesPermissionSeamSupport {
                 "--redis-host",
                 redis.host,
                 "--redis-port",
-                redis.getMappedPort(6379).toString(),
+                redisPort.toString(),
                 "--recovery-password-file",
                 recoveryPwFile.toString(),
                 "--output-file",
@@ -748,6 +749,7 @@ internal object PagesPermissionSeamSupport {
         instId: UUID,
         wsId: UUID,
         siteId: UUID,
+        customerHost: String = CUSTOMER_HOST,
     ) {
         val cfg =
             PagesIngressCodec.create(
@@ -755,7 +757,7 @@ internal object PagesPermissionSeamSupport {
                 generation = 1L,
                 platformOrigin = NormalizedOrigin.parse("https://$PLATFORM_HOST"),
                 previewOrigin = NormalizedOrigin.parse("https://$PREVIEW_HOST"),
-                customerOrigins = listOf(CustomerOriginEntry(wsId, siteId, NormalizedOrigin.parse("https://$CUSTOMER_HOST"))),
+                customerOrigins = listOf(CustomerOriginEntry(wsId, siteId, NormalizedOrigin.parse("https://$customerHost"))),
                 listeners =
                     listOf(
                         IngressListener("probe", IngressListener.ListenerRole.PROBE, "127.0.0.1", 8080, listOf("127.0.0.1/32")),
@@ -779,6 +781,7 @@ internal object PagesPermissionSeamSupport {
         handoffPwFile: Path,
         recoveryFile: Path,
         configurations: List<Class<*>> = listOf(SeamEnrolledConfig::class.java, PermissionSeamE2eTest.SeamConfiguration::class.java),
+        settings: Map<String, String> = emptyMap(),
     ): ServletWebServerApplicationContext {
         val props =
             PagesTwoPeerHelpers.baseSpringProps(
@@ -808,7 +811,7 @@ internal object PagesPermissionSeamSupport {
                 "DP_PAGES_PREVIEW_RECOVERY_FILE" to recoveryFile.toAbsolutePath().toString(),
                 "DP_PAGES_FLEET_CAPABILITIES_FILE" to fleetFile.toAbsolutePath().toString(),
                 "DP_PAGES_FLEET_CAPABILITIES_SHA256" to fleetSha,
-            ),
+            ) + settings,
         )
         return SpringApplicationBuilder(
             DatapipelinesApplication::class.java,

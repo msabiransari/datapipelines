@@ -3,6 +3,7 @@ package co.datapipelines.integration
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.ReconcileAuthority
+import co.datapipelines.application.pages.SiteReconciliation
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesCapabilities
@@ -12,13 +13,17 @@ import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.pages.SelectionDecision
 import co.datapipelines.pages.StoreLogin
 import co.datapipelines.pages.witness.BindingTuple
+import co.datapipelines.pages.witness.DirectoryCustodyExtension
 import co.datapipelines.pages.witness.PhysicalTarget
 import co.datapipelines.pages.witness.WitnessLocation
+import co.datapipelines.web.config.PagesProperties
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext
+import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
 import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.transaction.PlatformTransactionManager
 import org.testcontainers.containers.BindMode
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -35,10 +40,12 @@ import java.util.concurrent.atomic.AtomicReference
  * `SharedApp` has no enrolment, so its record routes stop before the record reader, and it has no preview origin, so its
  * preview routes stop before the page lookup. Here every Pages operator route reaches its own object lookup, for the
  * local workspace and for the foreign one. Roles come from the production role table; only the two public-activation
- * ports (closed in a stock boot) and the secret resolver are supplied by the test.
+ * ports (closed in a stock boot), the reconcile authority with its custody port, and the secret resolver are supplied by
+ * the test.
  */
 internal object PagesIsolationRig {
     private val activeLogins = AtomicReference<Map<String, StoreLogin>>(emptyMap())
+    private val activeCustody = AtomicReference<DirectoryCustodyExtension?>(null)
 
     @TestConfiguration(proxyBeanMethods = false)
     class IsolationConfig {
@@ -55,10 +62,28 @@ internal object PagesIsolationRig {
         @Primary
         fun isolationSelectionPort(): ProtectedSelectionPort = ProtectedSelectionPort { SelectionDecision.Allowed }
 
-        /** Closed in a stock boot; allowed here so the reconcile control reaches its own "not held" answer. */
+        /** Closed in a stock boot; allowed here so that a reconcile request reaches the evidence and the hold. */
         @Bean
         @Primary
         fun isolationReconcileAuthority(): ReconcileAuthority = ReconcileAuthority { ReconcileAuthority.Decision.ADMINISTRATOR }
+
+        @Bean
+        @Primary
+        fun isolationSiteReconciliation(
+            compatibility: DesignCompatibility,
+            transactions: PlatformTransactionManager,
+            jdbc: JdbcOperations,
+            authority: ReconcileAuthority,
+            properties: PagesProperties,
+        ): SiteReconciliation =
+            PagesTwoPeerEnrolledRig.reconciliation(
+                checkNotNull(activeCustody.get()),
+                compatibility,
+                transactions,
+                jdbc,
+                authority,
+                properties.deadlineMs,
+            )
     }
 
     /** The coordinates of one workspace: its rows, its content-store schema and the login references of its binding. */
@@ -88,6 +113,9 @@ internal object PagesIsolationRig {
         val redis: GenericContainer<*>,
         val local: Coordinates,
         val foreign: Coordinates,
+        val fleet: PagesMintFleet,
+        /** The application that seeded the rig; a test that starts its own peers closes it. */
+        val seeder: ConfigurableApplicationContext,
     )
 
     @Suppress("LongMethod")
@@ -118,8 +146,8 @@ internal object PagesIsolationRig {
                 listOf(local, foreign)
                     .flatMap {
                         listOf(
-                            it.readerRef to StoreLogin(it.roles[0], "p".toCharArray()),
-                            it.writerRef to StoreLogin(it.roles[1], "p".toCharArray()),
+                            it.readerRef to StoreLogin(it.roles[0], STORE_PASSWORD.toCharArray()),
+                            it.writerRef to StoreLogin(it.roles[1], STORE_PASSWORD.toCharArray()),
                         )
                     }.toMap(),
             )
@@ -139,25 +167,30 @@ internal object PagesIsolationRig {
                     listOf(tuple(installation, foreign, systemId)),
                 )
             witnessWriter = writer
-            PagesPermissionSeamSupport.writeIngressFile(files.ingress, installation, local.workspace, local.site)
-            app =
-                PagesPermissionSeamSupport.bootSeamApp(
-                    postgres,
-                    dbUrl,
-                    redis,
-                    installation,
-                    witnessTarget,
-                    files.enrollment,
-                    files.fleet,
-                    PagesHostDispatchBudgetSeeding.sha256Hex(fleetBytes),
-                    files.ingress,
-                    files.handoffPassword,
-                    files.recovery,
-                    listOf(IsolationConfig::class.java),
-                )
+            PagesPermissionSeamSupport.writeIngressFile(files.ingress, installation, local.workspace, local.site, local.customerHost)
+            val fleet =
+                PagesMintFleet(installation, files, redis) { settings ->
+                    PagesPermissionSeamSupport.bootSeamApp(
+                        postgres,
+                        dbUrl,
+                        redis,
+                        installation,
+                        witnessTarget,
+                        files.enrollment,
+                        files.fleet,
+                        PagesHostDispatchBudgetSeeding.sha256Hex(fleetBytes),
+                        files.ingress,
+                        files.handoffPassword,
+                        files.recovery,
+                        listOf(IsolationConfig::class.java),
+                        settings,
+                    )
+                }
+            activeCustody.set(fleet.custody)
+            app = fleet.boot(emptyMap())
             val jdbc = app.getBean(JdbcOperations::class.java)
             listOf(local, foreign).forEach { seedSite(app, jdbc, postgres, fleetBytes, it) }
-            block(Booted(requireNotNull(app.webServer).port, jdbc, dbUrl, postgres, redis, local, foreign))
+            block(Booted(requireNotNull(app.webServer).port, jdbc, dbUrl, postgres, redis, local, foreign, fleet, app))
         } finally {
             runCatching { app?.close() }
             co.datapipelines.auth.PermissionResolverInstallation(outerResolver)
@@ -171,19 +204,6 @@ internal object PagesIsolationRig {
             }
             runCatching { tempDir.toFile().deleteRecursively() }
         }
-    }
-
-    private class RigFiles(
-        dir: Path,
-    ) {
-        val witness: Path = Files.createDirectories(dir.resolve("w"))
-        val enrollment: Path = Files.createDirectories(dir.resolve("c")).resolve("enrollment.json")
-        val fleet: Path = dir.resolve("fleet.json")
-        val ingress: Path = dir.resolve("pages-ingress.json")
-        val handoffPassword: Path = dir.resolve("handoff.pw")
-        val recoveryPassword: Path = dir.resolve("recovery.pw")
-        val recovery: Path = dir.resolve("preview-recovery.json")
-        val acl: Path = dir.resolve("pages-users.acl")
     }
 
     private fun coordinates(
@@ -232,6 +252,7 @@ internal object PagesIsolationRig {
             wtrRole = at.roles[1],
             workspaceId = at.workspace,
             bindingId = at.binding,
+            password = STORE_PASSWORD,
         )
     }
 
@@ -276,6 +297,9 @@ internal object PagesIsolationRig {
 
     /** Every foreign name carries this token and nothing else in the product does, so one search finds any leak. */
     const val FOREIGN_TOKEN = "zqglbx"
+
+    /** The content-store password of every peer; no other text in the product equals it. */
+    const val STORE_PASSWORD = "iso-store-secret-1354"
     private const val TAG_LENGTH = 6
     private const val REDIS_PORT = 6379
 }

@@ -297,13 +297,16 @@ internal class IsolationSide(
 
     fun historyShape(): UUID = newName("Shape").let { name -> history(SHAPES) { shapeBody(name, "${at.label} label $it") } }
 
-    /** Exposes the page's current version on the site. */
-    fun expose(id: UUID) {
+    /** Exposes a version of the page on the site, by default the current one. */
+    fun expose(
+        id: UUID,
+        version: Int = CURRENT_VERSION,
+    ) {
         http.data(
             jwt,
             "POST",
             "$api/sites/${at.site}/pages/$id/activate",
-            mapOf("version" to CURRENT_VERSION, "expected_revision" to siteRevision()),
+            mapOf("version" to version, "expected_revision" to siteRevision()),
         )
     }
 
@@ -319,6 +322,27 @@ internal class IsolationSide(
         return id
     }
 
+    /** A published record of any source type and shape. */
+    fun publishedRecord(
+        source: String,
+        shape: String,
+        values: Map<String, Any>,
+    ) {
+        val slug = next()
+        val records = "$api/sites/${at.site}/types/$source/records"
+        val body = mapOf("slug" to slug, "shape_version" to shape, "values" to values)
+        val id = http.data(jwt, "POST", records, body, mapOf("Idempotency-Key" to slug)).path("id").asText()
+        http.data(jwt, "POST", "$records/$id/publish", mapOf("expected_revision" to 1))
+    }
+
+    /** Saves the next draft of a page whose latest version is released. */
+    fun saveDraft(
+        id: UUID,
+        body: Map<String, Any>,
+    ) {
+        http.data(jwt, "PUT", "$api/$PAGES/$id", mapOf("body" to body))
+    }
+
     fun recordValue(
         slug: String,
         title: String,
@@ -327,7 +351,7 @@ internal class IsolationSide(
     /** A disabled site with no settings, for the controls that change one setting. */
     fun freshSite(): UUID = UUID.fromString(http.data(jwt, "POST", "$api/sites", mapOf("name" to next())).path("id").asText())
 
-    private fun setting(
+    fun setting(
         path: String,
         value: Any,
     ) = http.data(jwt, "PUT", "$api/sites/${at.site}/$path", mapOf("expected_revision" to siteRevision(), "value" to value))
@@ -350,12 +374,12 @@ internal class IsolationSide(
         return id
     }
 
-    private fun design(
+    fun design(
         family: String,
         body: Map<String, Any>,
     ): UUID = UUID.fromString(http.data(jwt, "POST", "$api/$family", mapOf("body" to body)).path("id").asText())
 
-    private fun release(
+    fun release(
         family: String,
         id: UUID,
         version: Int,

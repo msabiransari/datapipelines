@@ -532,12 +532,13 @@ internal object PagesHostDispatchBudgetSeeding {
         wtrRole: String,
         workspaceId: UUID,
         bindingId: UUID,
+        password: String = "p",
     ) {
         DriverManager.getConnection(jdbcUrl, postgres.username, postgres.password).use { conn ->
             conn.createStatement().use { st ->
-                st.execute("""CREATE ROLE "$migRole" LOGIN PASSWORD 'p'""")
-                st.execute("""CREATE ROLE "$rdrRole" LOGIN PASSWORD 'p'""")
-                st.execute("""CREATE ROLE "$wtrRole" LOGIN PASSWORD 'p'""")
+                st.execute("""CREATE ROLE "$migRole" LOGIN PASSWORD '$password'""")
+                st.execute("""CREATE ROLE "$rdrRole" LOGIN PASSWORD '$password'""")
+                st.execute("""CREATE ROLE "$wtrRole" LOGIN PASSWORD '$password'""")
                 st.execute("""GRANT CREATE ON DATABASE "$databaseName" TO "$migRole"""")
                 st.execute("""GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "$migRole"""")
             }
@@ -551,7 +552,7 @@ internal object PagesHostDispatchBudgetSeeding {
                 .replace("\${workspaceId}", workspaceId.toString())
                 .replace("\${bindingId}", bindingId.toString())
                 .replace("\${schemaChecksum}", sum)
-        DriverManager.getConnection(jdbcUrl, migRole, "p").use { conn ->
+        DriverManager.getConnection(jdbcUrl, migRole, password).use { conn ->
             conn.createStatement().use { it.execute(sql) }
         }
     }
