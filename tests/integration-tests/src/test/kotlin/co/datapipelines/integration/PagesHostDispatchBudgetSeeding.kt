@@ -86,6 +86,7 @@ internal object PagesHostDispatchBudgetSeeding {
         witnessDir: Path,
         enrollFile: Path,
         tuple: BindingTuple,
+        moreTuples: List<BindingTuple> = emptyList(),
     ): Pair<String, AutoCloseable> {
         Files.createFile(witnessDir.resolve("writer.lock"))
         val witnessId = UUID.randomUUID()
@@ -108,7 +109,7 @@ internal object PagesHostDispatchBudgetSeeding {
                     EnrollmentPhase.ACTIVE,
                     true,
                     cur.witness,
-                    mapOf(tuple to SettlementPackage.ORDINARY),
+                    (listOf(tuple) + moreTuples).associateWith { SettlementPackage.ORDINARY },
                     emptyList(),
                 )
             }
@@ -210,6 +211,7 @@ internal object PagesHostDispatchBudgetSeeding {
         databaseName: String,
         schema: String,
         customerHost: String,
+        secretRefs: Pair<String, String> = "r1" to "w1",
     ) {
         jdbc.update(
             """
@@ -249,8 +251,8 @@ internal object PagesHostDispatchBudgetSeeding {
                 port = postgres.firstMappedPort,
                 database = databaseName,
                 schema = schema,
-                readerSecretRef = "r1",
-                writerSecretRef = "w1",
+                readerSecretRef = secretRefs.first,
+                writerSecretRef = secretRefs.second,
             ),
             supported,
         )

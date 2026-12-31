@@ -632,6 +632,7 @@ class PagesUiSiteController(
             if (status !is SiteStatusOutcome.Ready) {
                 throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Exposure actions are blocked during recovery hold")
             }
+            statusReader.requireWorkspacePage(workspaceId, pageId)
             auth()
             if (pin != null) continuity.revalidate(pin)
             val resolvedVersion =

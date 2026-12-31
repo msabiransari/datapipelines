@@ -36,6 +36,8 @@ data class DesignEdit(
     val address: DesignAddress,
     val actor: UUID,
     val expectedDigest: String?,
+    /** The edit names a design that must already exist in its workspace; only a create may introduce an identifier. */
+    val existing: Boolean = false,
 )
 
 /**
@@ -81,11 +83,22 @@ class DesignCommands(
     ): DesignHead =
         writer.mutate(edit.address, { db ->
             beforeWrite()
-            store(db).planDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest)
+            store(db).planDraft(edit.address, candidate(db, edit, body), edit.expectedDigest)
         }) { db ->
             beforeWrite()
-            store(db).saveDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest, edit.actor)
+            store(db).saveDraft(edit.address, candidate(db, edit, body), edit.expectedDigest, edit.actor)
         }
+
+    /** A valid body for a design the workspace does not hold is refused alike whether another workspace holds it or nobody does. */
+    private fun candidate(
+        db: Connection,
+        edit: DesignEdit,
+        body: ByteArray,
+    ): CompileResult.Compiled {
+        val compiled = draft(db, edit.address, body)
+        if (edit.existing && store(db).lock(edit.address) == null) notFound(edit.address.kind)
+        return compiled
+    }
 
     private fun draft(
         db: Connection,
@@ -495,12 +508,14 @@ class DesignCommands(
     ): DesignVersion {
         val head = repository.lock(address)
         val target = repository.find(address, expected.version)
-        if (head == null || target == null) {
-            val code = if (address.kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
-            throw DatapipelinesException(code, "Design not found")
-        }
+        if (head == null || target == null) notFound(address.kind)
         if (head.revision != expected.revision || target.digest != expected.digest) conflict(address.kind)
         return target
+    }
+
+    private fun notFound(kind: DesignKind): Nothing {
+        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
+        throw DatapipelinesException(code, "Design not found")
     }
 
     private fun conflict(kind: DesignKind): Nothing {

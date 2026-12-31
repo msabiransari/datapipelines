@@ -514,6 +514,35 @@ class DesignCommandsPostgresTest {
     }
 
     @Test
+    fun `an edit of an existing design refuses another workspace's identifier and an unused one alike and writes nothing`() {
+        val stored = release(page, staticPage("/held"))
+        for (kind in DesignKind.entries) {
+            val held =
+                if (kind ==
+                    DesignKind.PAGE
+                ) {
+                    page
+                } else {
+                    shape.also { commands.save(DesignEdit(it, actor, null), SurvivorBodies.SHAPE) }
+                }
+            val body = if (kind == DesignKind.PAGE) staticPage("/other") else SurvivorBodies.SHAPE
+            val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
+            for (hash in listOf(null, stored.digest)) {
+                val refusals =
+                    listOf(held.id, UUID.randomUUID()).map { id ->
+                        shouldThrow<DatapipelinesException> {
+                            commands.save(DesignEdit(DesignAddress(receiver, kind, id), actor, hash, existing = true), body)
+                        }
+                    }
+                refusals.map { it.code } shouldBe listOf(code, code)
+                refusals.map { it.message }.distinct().size shouldBe 1
+            }
+        }
+        DesignBrowser(jdbc, true).count(receiver) shouldBe 0
+        commands.save(DesignEdit(page, actor, null, existing = true), staticPage("/held-again")).currentVersion shouldBe 1
+    }
+
+    @Test
     fun `admission checks writer and reader ranges and rejects loss of a retained version before switching`() {
         val stored = release(page, staticPage("/first"))
         val build = capabilities.decodeToString()

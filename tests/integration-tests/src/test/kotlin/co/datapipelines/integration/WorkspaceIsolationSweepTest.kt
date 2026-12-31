@@ -260,6 +260,11 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
         }
     }
 
+    @Test
+    fun `every Pages operator route with a child identifier answers a foreign object exactly as an absent one`() {
+        PagesIsolationSweep.run(SharedE2e.postgres, walkMappings())
+    }
+
     @Suppress("LongParameterList")
     private fun seedForeignPagesFixtures(
         pg: org.testcontainers.postgresql.PostgreSQLContainer,

@@ -141,6 +141,16 @@ class SiteStatusReader
                 .filter { it.pageId !in exposedPageIds }
         }
 
+        /** Refuses a page the workspace does not hold, so an exposure form never names another workspace's page (`1354-r2.3`). */
+        fun requireWorkspacePage(
+            workspaceId: UUID,
+            pageId: UUID,
+        ) {
+            val found =
+                jdbc.query("SELECT 1 FROM pages WHERE workspace_id = ? AND id = ?", { _, _ -> true }, workspaceId, pageId)
+            if (found.isEmpty()) throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Page not found")
+        }
+
         /** Ordinary continuity-fenced `GET /sites` list with mandatory fresh-authority disclosure recheck. */
         @Suppress("LongParameterList")
         fun listSites(

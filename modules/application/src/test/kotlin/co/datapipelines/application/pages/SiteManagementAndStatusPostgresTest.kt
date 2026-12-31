@@ -363,6 +363,21 @@ class SiteManagementAndStatusPostgresTest {
     }
 
     @Test
+    fun `an exposure form admits a page of its workspace and refuses a foreign page exactly as an absent one`() {
+        val (_, reader) = siteServices()
+        val pageId = seedReleasedPage("FormPage", "/form-page")
+        val otherWorkspace = UUID.randomUUID()
+        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Other')", otherWorkspace, "ot-$otherWorkspace")
+
+        reader.requireWorkspacePage(workspaceId, pageId)
+        val foreign = shouldThrow<DatapipelinesException> { reader.requireWorkspacePage(otherWorkspace, pageId) }
+        val absent = shouldThrow<DatapipelinesException> { reader.requireWorkspacePage(workspaceId, UUID.randomUUID()) }
+        foreign.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        absent.code shouldBe foreign.code
+        absent.message shouldBe foreign.message
+    }
+
+    @Test
     @Suppress("LongMethod")
     fun `activation guards, array-format grants, missing site, and confined foreign reconcile refusals hold`() {
         val dsRegistry = mockk<DatasourceRegistry>()

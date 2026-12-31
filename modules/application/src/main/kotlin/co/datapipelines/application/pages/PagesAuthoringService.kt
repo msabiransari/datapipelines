@@ -497,7 +497,8 @@ class PagesAuthoringService(
         authorizeWrite()
         checkDesignByteLimit(rawBodyBytes)
         val address = DesignAddress(workspaceId, kind, id)
-        val head = designCommands.save(DesignEdit(address, actorId, expectedDigest = expectedHash), rawBodyBytes, authorizeWrite)
+        val edit = DesignEdit(address, actorId, expectedDigest = expectedHash, existing = true)
+        val head = designCommands.save(edit, rawBodyBytes, authorizeWrite)
         return PagesAuthoringQueries.buildSaveReceipt(jdbc, workspaceId, kind, head)
     }
 

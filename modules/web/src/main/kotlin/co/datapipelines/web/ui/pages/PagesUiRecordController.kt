@@ -132,6 +132,7 @@ class PagesUiRecordController(
             sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
             val continuity = compatibility.continuity
             val pin = continuity?.pin(workspaceId)
+            requireSite(workspaceId, site)
             val activeShape = loadActiveShape(workspaceId, site, type)
             sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
             if (pin != null) continuity.revalidate(pin)
@@ -498,6 +499,21 @@ class PagesUiRecordController(
         val type: String,
         val required: Boolean,
     )
+
+    /** The create form answers a site of another workspace as the record routes do: not found (`1354-r2.3`). */
+    private fun requireSite(
+        workspaceId: UUID,
+        siteId: UUID,
+    ) {
+        val held =
+            jdbc.query(
+                "SELECT 1 FROM sites WHERE workspace_id = :ws AND id = :site",
+                mapOf("ws" to workspaceId, "site" to siteId),
+            ) { _, _ ->
+                true
+            }
+        if (held.isEmpty()) throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
+    }
 
     private fun loadActiveShape(
         workspaceId: UUID,

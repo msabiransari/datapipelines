@@ -66,9 +66,9 @@ import javax.sql.DataSource
  */
 @Suppress("TooManyFunctions", "LargeClass")
 internal object PagesPermissionSeamSupport {
-    private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTQtc20="
-    private const val PLATFORM_HOST = "platform.seam1354.test"
-    private const val PREVIEW_HOST = "preview.seam1354.test"
+    internal const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTQtc20="
+    internal const val PLATFORM_HOST = "platform.seam1354.test"
+    internal const val PREVIEW_HOST = "preview.seam1354.test"
     private const val CUSTOMER_HOST = "site.seam1354.test"
     private const val WS_NAME = "seam-pages-ws"
     private const val HANDOFF_PW = "seam-handoff-1354"
@@ -673,7 +673,7 @@ internal object PagesPermissionSeamSupport {
             "Origin" to "https://$PLATFORM_HOST",
         )
 
-    private fun writeRedisFiles(
+    internal fun writeRedisFiles(
         handoffPwFile: Path,
         recoveryPwFile: Path,
         aclFile: Path,
@@ -695,7 +695,7 @@ internal object PagesPermissionSeamSupport {
         aclFile.toFile().setReadable(true, false)
     }
 
-    private fun runPreviewRecovery(
+    internal fun runPreviewRecovery(
         tempDir: Path,
         instId: UUID,
         redis: GenericContainer<*>,
@@ -743,7 +743,7 @@ internal object PagesPermissionSeamSupport {
         check(proc.waitFor(30, TimeUnit.SECONDS) && proc.exitValue() == 0) { "Recovery failed: ${out.toString(Charsets.UTF_8)}" }
     }
 
-    private fun writeIngressFile(
+    internal fun writeIngressFile(
         ingressFile: Path,
         instId: UUID,
         wsId: UUID,
@@ -766,7 +766,7 @@ internal object PagesPermissionSeamSupport {
     }
 
     @Suppress("LongParameterList")
-    private fun bootSeamApp(
+    internal fun bootSeamApp(
         postgres: PostgreSQLContainer,
         jdbcUrl: String,
         redis: GenericContainer<*>,
@@ -778,6 +778,7 @@ internal object PagesPermissionSeamSupport {
         ingressFile: Path,
         handoffPwFile: Path,
         recoveryFile: Path,
+        configurations: List<Class<*>> = listOf(SeamEnrolledConfig::class.java, PermissionSeamE2eTest.SeamConfiguration::class.java),
     ): ServletWebServerApplicationContext {
         val props =
             PagesTwoPeerHelpers.baseSpringProps(
@@ -811,8 +812,7 @@ internal object PagesPermissionSeamSupport {
         )
         return SpringApplicationBuilder(
             DatapipelinesApplication::class.java,
-            SeamEnrolledConfig::class.java,
-            PermissionSeamE2eTest.SeamConfiguration::class.java,
+            *configurations.toTypedArray(),
         ).properties(props)
             .run("--server.port=0", "--management.server.port=0") as ServletWebServerApplicationContext
     }
