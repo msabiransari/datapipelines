@@ -1191,7 +1191,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         var dir = File(".").absoluteFile
         while (!File(dir, "settings.gradle.kts").isFile) dir = dir.parentFile ?: error("repo root not found")
         val doc = File(dir, "docs/rest-api.md").readText()
-        val section = doc.substringAfter("## 27. Pages authoring (System JSON)").substringBefore("## Appendix A:")
+        val section = doc.substringAfter("## 28. Pages authoring (System JSON)").substringBefore("## Appendix A:")
         section shouldContain
             "Use synthetic values. Anyone entitled to this design, including a promotion receiver, can read the saved samples."
         val json = section.substringAfter("```json").substringBefore("```").trim()
@@ -1206,10 +1206,16 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         name: String,
         isAdmin: Boolean,
     ) {
-        st.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES ('$id', '$email', '$name', 'test', '$email', TRUE, $isAdmin) " +
-                "ON CONFLICT (id) DO NOTHING",
+        SharedE2e.insertHumanUser(
+            connection = st.connection,
+            id = id,
+            email = email,
+            displayName = name,
+            provider = "test",
+            providerSubject = email,
+            isActive = true,
+            isAdmin = isAdmin,
+            onConflictDoNothing = true,
         )
     }
 

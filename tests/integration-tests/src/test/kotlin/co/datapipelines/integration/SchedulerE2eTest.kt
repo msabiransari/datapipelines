@@ -659,13 +659,15 @@ class SchedulerE2eTest : SharedOneProviderOidcE2eBase() {
             """.trimIndent(),
         )
         sql(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'sched-admin@e2e.test', 'Sched Admin', 'test', 'sched-admin-sub', TRUE, TRUE),
-                ('$AUTHOR_ID', 'sched-author@e2e.test', 'Sched Author', 'test', 'sched-author-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'sched-viewer@e2e.test', 'Sched Viewer', 'test', 'sched-viewer-sub', TRUE, FALSE),
-                ('$OUTSIDER_ID', 'sched-outsider@e2e.test', 'Sched Outsider', 'test', 'sched-outsider-sub', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'sched-admin@e2e.test', 'Sched Admin', 'test', 'sched-admin-sub', TRUE, TRUE),
+                    ('$AUTHOR_ID', 'sched-author@e2e.test', 'Sched Author', 'test', 'sched-author-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'sched-viewer@e2e.test', 'Sched Viewer', 'test', 'sched-viewer-sub', TRUE, FALSE),
+                    ('$OUTSIDER_ID', 'sched-outsider@e2e.test', 'Sched Outsider', 'test', 'sched-outsider-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

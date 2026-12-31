@@ -20,11 +20,18 @@ class DatasourceDefinitionFenceIntegrationTest {
     private val jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
     private val transactions = TransactionTemplate(DataSourceTransactionManager(SharedPostgres.dataSource()))
     private val actor =
-        insert(
-            "users",
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (CAST(:id AS uuid), :id || '@x.invalid', 'F', 'test', :id, true, false)",
-        )
+        UUID.randomUUID().let { id ->
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                id = id,
+                email = "$id@x.invalid",
+                displayName = "F",
+                provider = "test",
+                providerSubject = id.toString(),
+                isActive = true,
+                isAdmin = false,
+            )
+        }
     private val owner = workspace()
     private val grantee = workspace()
     private val extra = workspace()

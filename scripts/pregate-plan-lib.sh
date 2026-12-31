@@ -234,10 +234,17 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesAuthor
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SessionLivePreviewAuthorizationPortTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteManagementAndStatusPostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.ReconcileAuthorityBoundPostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.configuration.ConfigurationCommandAdmissionTest"  # #1348: SharedPostgres reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.configuration.ConfigurationCommandsTest"  # #1348: SharedPostgres reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.configuration.ConfigurationHostCommandsTest"  # #1348: SharedPostgres reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.configuration.ConfigurationStatusTest"  # #1348: SharedPostgres reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.registry.EntryCursorsTest"  # #1348: SharedPostgres reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:app"]+=" co.datapipelines.config.ConfigurationReferenceSpecDriftTest"  # reads docs/configuration.md config/settings.yml
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthPropertiesSpecDriftTest"  # inventory 995: reads docs/configuration.md
+GUARDS[":modules:auth"]+=" co.datapipelines.auth.ShippedGoogleProviderOriginsTest"  # inventory 995: reads modules/app/src/main/resources/application.yml
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.MailAuditEventsSpecDriftTest"  # inventory 995: reads docs/enums.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.MfaAuditEventsSpecDriftTest"  # inventory 995: reads docs/auth.md docs/enums.md
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.SecurityConfigCsrfExemptionParityTest"  # inventory 995: reads docs/auth.md
@@ -375,6 +382,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDataba
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCompatibilityPackagedIntegrationTest"  # 1036 r2: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/local-write-compatibility-report.sh
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PagesAuthoringIntegrationTest"  # #1354: reads docs/rest-api.md
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ConfigurationPreflightPackagedIntegrationTest"  # #1361: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/dp-admin
 # buildSrc (#1004, owner ruling 2026-11-15): each buildSrc test class that reads the repository
 # beyond buildSrc and starts no nested build runs in EVERY lane check. Found by reading each class
 # (lane 1004's evidence, A.1) and by PregateGuardInventoryTest, which scans buildSrc's tests too.

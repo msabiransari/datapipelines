@@ -1,6 +1,7 @@
 package co.datapipelines.application.registry
 
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthProviderRow
@@ -9,7 +10,9 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataException
 import co.datapipelines.auth.ProviderMetadataHttpClient
+import co.datapipelines.auth.ProviderNamespaceAdapter
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.dao.DataAccessException
@@ -42,8 +45,14 @@ class SystemAuthProviderService(
     transactionManager: PlatformTransactionManager,
     authority: AuthorityTransitionRuntime,
     private val digester: RegistryRequestDigester,
+    /** #1338 r6 S1: a provider session's directory binding, checked with the caller. Null only in slice tests. */
+    private val sharedLoginDirectory: SharedLoginDirectoryPort?,
     private val clock: () -> Instant = Instant::now,
+    namespaceAdapter: ProviderNamespaceAdapter = ProviderNamespaceAdapter.DEFAULT,
+    entryRepository: AuthEntryRepository? = null,
 ) {
+    private val entryPlans = entryRepository?.let { SystemEntryPlans(repository, it, authority) }
+    private val entryRows = entryRepository
     private val metadataHttpClient = metadata.metadataHttpClient
     private val engine = RegistryCommandEngine(transactionManager, authority)
     private val preparer =
@@ -63,6 +72,8 @@ class SystemAuthProviderService(
             metadata.secretSealer,
             preparer,
             clock,
+            namespaceAdapter,
+            entryPlans,
         )
 
     fun listProviders(
@@ -101,6 +112,102 @@ class SystemAuthProviderService(
         }
 
     fun readStateSummary(): AuthRegistryStateRow = repository.readRegistryState()
+
+    // ------------------------------------------------------------------ entry approvals (#1338)
+
+    /** One page of this provider's entry approvals, both sides, by immutable id; authorized before any lookup. */
+    fun listEntryApprovals(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        cursor: String?,
+    ): RegistryCommandOutcome<EntryPage<EntryApprovalView>> =
+        read(actor) {
+            val plans = entryPlans ?: return@read SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+            val rows = requireNotNull(entryRows)
+            val provider = repository.findProviderById(providerId) ?: return@read SystemRegistryErrors.notFound(PROVIDER_NOT_FOUND)
+            val after =
+                when (val decoded = EntryCursors.decode(cursor, EntryCursors.APPROVALS, providerId)) {
+                    EntryCursors.Decoded.Invalid -> return@read SystemRegistryErrors.invalid(INVALID_CURSOR, INVALID_CURSOR)
+                    EntryCursors.Decoded.First -> null
+                    is EntryCursors.Decoded.After -> decoded.lastId
+                }
+            val page = rows.pageApprovals(providerId, after, EntryCursors.PAGE_SIZE)
+            RegistryCommandOutcome.Applied(
+                EntryCursors.page(page, EntryCursors.APPROVALS, providerId, { it.approvalId }) { plans.view(it, provider.trustRevision) },
+            )
+        }
+
+    /** Records one exact origin and return approval under the provider's current trust revision (#1338). */
+    fun approveEntry(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        cmd: EntryApproveCommand,
+    ): RegistryCommandOutcome<EntryApprovalView> {
+        preflight(actor)?.let { return it }
+        val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+        val canonical = canonicalApproval(cmd) ?: return SystemRegistryErrors.invalid(ORIGIN_INVALID, ORIGIN_INVALID)
+        return plans.approveInputRefusal(canonical) ?: runApprove(actor, providerId, canonical, plans)
+    }
+
+    /** A browser approval with its origin in canonical form; null when that origin is not one exact HTTPS origin. */
+    private fun canonicalApproval(cmd: EntryApproveCommand): EntryApproveCommand? =
+        if (cmd.kind == KIND_BROWSER) EntryInputRules.canonicalOrigin(cmd.origin)?.let { cmd.copy(origin = it) } else cmd
+
+    private fun runApprove(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        canonical: EntryApproveCommand,
+        plans: SystemEntryPlans,
+    ): RegistryCommandOutcome<EntryApprovalView> {
+        val command =
+            RegistryCommand(
+                kind = KIND_ENTRY_APPROVE,
+                targetId = providerId.toString(),
+                idempotencyKey = keyOf(canonical.idempotencyKey),
+                requestDigest = digester.digest(KIND_ENTRY_APPROVE, providerId.toString(), canonical),
+                expectedRevision = canonical.expectedProviderRevision,
+                correlationId = canonical.correlationId,
+            ) { locked -> plans.approve(providerId, canonical, actor.userId, locked) }
+        return engine.run(ledger(actor, canonical.correlationId), command)
+    }
+
+    /** Withdraws one approval of this provider; its closure ends every lineage that entered through it (#1338). */
+    fun withdrawEntry(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        cmd: EntryWithdrawCommand,
+    ): RegistryCommandOutcome<EntryApprovalView> {
+        preflight(actor)?.let { return it }
+        val plans = entryPlans ?: return SystemRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+        return plans.withdrawInputRefusal(cmd) ?: runWithdraw(actor, providerId, cmd, plans)
+    }
+
+    private fun runWithdraw(
+        actor: AuthenticatedPrincipal,
+        providerId: UUID,
+        cmd: EntryWithdrawCommand,
+        plans: SystemEntryPlans,
+    ): RegistryCommandOutcome<EntryApprovalView> {
+        // The audit row names the approval only when it is one of this provider's: an approval's provider never changes,
+        // so this unlocked read cannot go stale. An unknown or foreign id audits with no approval and answers not found.
+        val auditedApproval =
+            try {
+                entryRows?.findApproval(cmd.approvalId)?.takeIf { it.providerId == providerId }?.approvalId
+            } catch (_: DataAccessException) {
+                return SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
+            }
+        val command =
+            RegistryCommand(
+                kind = KIND_ENTRY_WITHDRAW,
+                targetId = providerId.toString(),
+                idempotencyKey = keyOf(cmd.idempotencyKey),
+                requestDigest = digester.digest(KIND_ENTRY_WITHDRAW, providerId.toString(), cmd),
+                expectedRevision = cmd.expectedProviderRevision,
+                correlationId = cmd.correlationId,
+                auditApprovalId = auditedApproval,
+            ) { locked -> plans.withdraw(providerId, cmd, locked) }
+        return engine.run(ledger(actor, cmd.correlationId), command)
+    }
 
     fun listEligibleProvidersForBusinessView(): List<BusinessVisibleProviderSummary> {
         val now = clock()
@@ -234,14 +341,14 @@ class SystemAuthProviderService(
         block: () -> RegistryCommandOutcome<T>,
     ): RegistryCommandOutcome<T> =
         try {
-            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, actor, forShare = false) ?: block()
+            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, sharedLoginDirectory, actor, forShare = false) ?: block()
         } catch (_: DataAccessException) {
             SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
         }
 
     private fun preflight(actor: AuthenticatedPrincipal): RegistryCommandOutcome.Rejected? =
         try {
-            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, actor, forShare = false)
+            SystemRegistryLedger.liveSuperAdminRefusal(mfaRepository, sharedLoginDirectory, actor, forShare = false)
         } catch (_: DataAccessException) {
             SystemRegistryErrors.unavailable(PRIMARY_UNAVAILABLE)
         }
@@ -249,7 +356,7 @@ class SystemAuthProviderService(
     private fun ledger(
         actor: AuthenticatedPrincipal,
         correlationId: UUID,
-    ) = SystemRegistryLedger(repository, mfaRepository, actor, correlationId)
+    ) = SystemRegistryLedger(repository, mfaRepository, sharedLoginDirectory, actor, correlationId)
 
     private fun keyOf(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -257,7 +364,13 @@ class SystemAuthProviderService(
         const val KIND_CREATE = "provider.create"
         const val KIND_UPDATE = "provider.update"
         const val KIND_REVOKE = "provider.revoke"
+        const val KIND_ENTRY_APPROVE = "entry.approve"
+        const val KIND_ENTRY_WITHDRAW = "entry.withdraw"
         const val PROVIDER_NOT_FOUND = "provider_not_found"
+        const val INVALID_CURSOR = "invalid_cursor"
+        const val ENTRY_STORE_UNAVAILABLE = "entry_store_unavailable"
+        private const val ORIGIN_INVALID = "entry_origin_invalid"
+        private const val KIND_BROWSER = "browser"
         private const val PRIMARY_UNAVAILABLE = "primary_unavailable"
         private const val MAX_PAGE_SIZE = 200
     }

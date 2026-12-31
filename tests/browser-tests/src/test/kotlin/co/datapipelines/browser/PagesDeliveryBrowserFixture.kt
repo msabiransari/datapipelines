@@ -16,6 +16,7 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
@@ -341,16 +342,7 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
 
     private fun seedViewerUserRow() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
-            conn
-                .prepareStatement(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES (?, ?, 'Browser Viewer', 'local', ?, true, false) ON CONFLICT DO NOTHING",
-                ).use { ps ->
-                    ps.setObject(1, VIEWER_ID)
-                    ps.setString(2, VIEWER_EMAIL)
-                    ps.setString(3, VIEWER_ID.toString())
-                    ps.executeUpdate()
-                }
+            insertHumanUserIfAbsent(conn, VIEWER_ID, VIEWER_EMAIL, "Browser Viewer", isAdmin = false)
             conn
                 .prepareStatement(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer') ON CONFLICT DO NOTHING",
@@ -527,16 +519,7 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
                     ps.setString(2, WORKSPACE_NAME)
                     ps.executeUpdate()
                 }
-            conn
-                .prepareStatement(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES (?, ?, 'Browser Admin', 'local', ?, true, true) ON CONFLICT DO NOTHING",
-                ).use { ps ->
-                    ps.setObject(1, ADMIN_ID)
-                    ps.setString(2, ADMIN_EMAIL)
-                    ps.setString(3, ADMIN_ID.toString())
-                    ps.executeUpdate()
-                }
+            insertHumanUserIfAbsent(conn, ADMIN_ID, ADMIN_EMAIL, "Browser Admin", isAdmin = true)
             conn
                 .prepareStatement(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin') ON CONFLICT DO NOTHING",
@@ -953,6 +936,54 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         )
         PagesDeliveryBrowserWitnessSupport.setPosixMode(ingressFile, "rw-r--r--")
         PagesDeliveryBrowserWitnessSupport.setPosixMode(caddyHostsFile, "rw-r--r--")
+    }
+
+    private fun insertHumanUserIfAbsent(
+        conn: Connection,
+        id: UUID,
+        email: String,
+        displayName: String,
+        isAdmin: Boolean,
+    ) {
+        val normalized = email.trim().lowercase()
+        val exists =
+            conn.prepareStatement("SELECT id FROM public.users WHERE id = ? OR email = ? LIMIT 1").use { ps ->
+                ps.setObject(1, id)
+                ps.setString(2, normalized)
+                ps.executeQuery().use { rs -> rs.next() }
+            }
+        if (exists) return
+        val identityId = UUID.randomUUID()
+        conn
+            .prepareStatement(
+                """
+                INSERT INTO public.auth_identities (
+                    id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+                ) VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setObject(1, identityId)
+                ps.setString(2, normalized)
+                ps.setObject(3, id)
+                ps.executeUpdate()
+            }
+        conn
+            .prepareStatement(
+                """
+                INSERT INTO public.users (
+                    id, email, display_name, provider, provider_subject, is_active, is_admin, kind,
+                    auth_identity_id, auth_identity_side
+                ) VALUES (?, ?, ?, 'local', ?, true, ?, 'human', ?, 'system')
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setObject(1, id)
+                ps.setString(2, normalized)
+                ps.setString(3, displayName)
+                ps.setString(4, id.toString())
+                ps.setBoolean(5, isAdmin)
+                ps.setObject(6, identityId)
+                ps.executeUpdate()
+            }
     }
 
     override fun close() {

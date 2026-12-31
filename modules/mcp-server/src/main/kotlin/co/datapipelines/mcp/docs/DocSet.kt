@@ -78,6 +78,9 @@ class DocSet(
         /** The core document's name — what the `skill` alias resolves to. */
         const val CORE_NAME: String = "core"
 
+        /** The generated reference to installed public setting definitions. */
+        const val CONFIGURATION_NAME: String = "core-configuration"
+
         /**
          * The response budget (owner ruling O2): one `docs_get` answer carries at most this
          * many characters of markdown, ≈ 6k tokens — under the 10,000-token client warning with
@@ -102,11 +105,16 @@ data class Doc(
     val markdown: String,
     /** The `##` sections, cut and slugged at render time. */
     val sections: List<MarkdownSections.Section>,
+    /** Explicit answer boundaries for a document whose entries must stay whole. */
+    private val preparedParts: List<MarkdownSections.Section>? = null,
 ) {
     val chars: Int get() = markdown.length
 
     /** True when the whole-document form is refused and only sections are served. */
     val overBudget: Boolean get() = chars > DocSet.BUDGET_CHARS
+
+    internal fun answerableParts(): List<MarkdownSections.Section> =
+        preparedParts ?: sections.flatMap { MarkdownSections.splitToBudget(it, DocSet.BUDGET_CHARS) }
 }
 
 /** The three layers of the record's §3.1. */

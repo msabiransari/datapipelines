@@ -6,9 +6,11 @@ import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.TenantBindingCreateCmd
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.WriteFenceTargets
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -80,6 +82,7 @@ class ConflictRaceProviderRegistryContractTest {
             r2.clientRegistry
                 .resolve(client.id, aud, person, BusinessScope.tenant(t1))
                 .shouldBeInstanceOf<ClientResolution.Denied>()
+                .reason shouldNotBe ClientRegistry.ENTRY_SELECTION_REQUIRED
             assertControlClientOnR2("a5d-c-ctrl")
         }
     }

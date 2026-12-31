@@ -124,14 +124,14 @@ class ManagedLakeReadsTrickleE2eTest {
                 val beats = heartbeatWitness(generation, closeStarted)
                 println("READER_HEARTBEATS generation=$generation rounds=$beats close_threads=${physicalCloses.map { it.name }}")
                 beats shouldBeGreaterThanOrEqual 19
-                finishTrickle(proxy, run, physicalCloses, generation)
+                val closedStore = finishTrickle(proxy, run, physicalCloses, generation)
                 contextClose?.let { closer ->
                     val endedAfter =
                         ThreadEndWait.awaitEnd(
                             "context-close",
                             ThreadEndWait.productRequestChainMillis,
                             threads = listOf(closer),
-                            clue = { trickleWaitClue(run, generation) },
+                            clue = { trickleWaitClue(run, generation, closedStore) },
                         )
                     println("READER_END site=context-close ended_after_ms=$endedAfter")
                 }
@@ -150,8 +150,10 @@ class ManagedLakeReadsTrickleE2eTest {
         run: LongRead,
         closes: List<Thread>,
         generation: UUID,
-    ) {
+    ): StoreAfterClose {
         proxy.close()
+        val closedStore = StoreAfterClose(proxy)
+        withClue("E1 the closed store holds no socket open") { proxy.openSockets shouldBe 0 }
         val bound = ThreadEndWait.productRequestChainMillis
         val readerEndedAfter =
             ThreadEndWait.awaitEnd(
@@ -159,7 +161,7 @@ class ManagedLakeReadsTrickleE2eTest {
                 bound,
                 latch = run.ended,
                 threads = listOf(run.thread),
-                clue = { trickleWaitClue(run, generation) },
+                clue = { trickleWaitClue(run, generation, closedStore) },
             )
         println("READER_END site=reader ended_after_ms=$readerEndedAfter outcome=${run.outcome.get()}")
         val closersEndedAfter =
@@ -167,7 +169,7 @@ class ManagedLakeReadsTrickleE2eTest {
                 "closers",
                 bound,
                 threads = closes,
-                clue = { trickleWaitClue(run, generation) },
+                clue = { trickleWaitClue(run, generation, closedStore) },
             )
         println("READER_END site=closers ended_after_ms=$closersEndedAfter")
         val closedAt = fixture.databaseNow()
@@ -176,12 +178,40 @@ class ManagedLakeReadsTrickleE2eTest {
         val elapsed = Duration.between(closedAt, releasedAt).toMillis()
         println("READER_RELEASE closed=$closedAt released=$releasedAt elapsed_ms=$elapsed")
         elapsed shouldBeLessThanOrEqual 5000L
+        return closedStore
     }
 
     private fun trickleWaitClue(
         run: LongRead,
         generation: UUID,
-    ): String = "reader outcome=${run.outcome.get()} endedAt=${run.endedAt.get()}\n" + watchedStacks(generation).joinToString("\n")
+        closedStore: StoreAfterClose,
+    ): String =
+        "reader outcome=${run.outcome.get()} endedAt=${run.endedAt.get()}\n" +
+            closedStore.describe() + "\n" +
+            watchedStacks(generation).joinToString("\n")
+
+    /**
+     * The store's counters read right after it was closed. The expiry clue reports what moved since, so a reader
+     * that outlives the wait names whether a store socket was still feeding it. Request targets are reduced to
+     * method and path: a query string may carry a credential and is never printed.
+     */
+    private class StoreAfterClose(
+        private val proxy: ReaderTrickleProxy,
+    ) {
+        private val bytesAtClose = proxy.bytes.get()
+        private val requestsAtClose = proxy.requests.size
+
+        fun describe(): String {
+            val since = proxy.requests.drop(requestsAtClose)
+            val methodsAndPaths =
+                since.joinToString(
+                    prefix = "methods_paths=[",
+                    postfix = "]",
+                ) { "${it.method} ${it.target.substringBefore('?')}" }
+            return "store after close: open_sockets=${proxy.openSockets} " +
+                "bytes_written_since_close=${proxy.bytes.get() - bytesAtClose} requests_seen_since_close=${since.size} $methodsAndPaths"
+        }
+    }
 
     private fun watchedStacks(generation: UUID): List<String> =
         Thread

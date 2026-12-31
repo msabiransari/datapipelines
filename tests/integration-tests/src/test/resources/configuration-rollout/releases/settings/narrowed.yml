@@ -1,0 +1,19 @@
+# Bounds that refuse a saved 7.
+  - key: test.window-days
+    version: 3
+    policy: DEFINITION_ONLY
+    category: Rollout rehearsal
+    label: Rollout window
+    description: Counts drafts edited within this many days in a rollout rehearsal.
+    example: 3
+    example_help: A draft edited 5 days ago drops out with a 3-day window.
+    default: {kind: literal, value: 5}
+    minimum_reader_version: 1
+    aliases: [TEST_WINDOW_DAYS]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 6}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request

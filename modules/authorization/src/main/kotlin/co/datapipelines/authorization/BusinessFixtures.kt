@@ -34,9 +34,17 @@ class InMemoryBusinessDirectory(
 /** Deterministic fixture for [BusinessGrantStore] with explicit seed data and clock. */
 class InMemoryBusinessGrantStore(
     private val resolutions: Map<BusinessGrantResolveRequest, BusinessGrantResolution>,
-) : BusinessGrantStore {
+    private val tenantAssignments: Map<Pair<UUID, UUID>, TenantAssignmentResult> = emptyMap(),
+) : BusinessGrantStore,
+    BusinessTenantAssignmentReader {
     override fun resolve(request: BusinessGrantResolveRequest): BusinessGrantResolution =
         resolutions[request] ?: BusinessGrantResolution.Rejected(BusinessError.DENIED, "assignment_inactive")
+
+    override fun current(
+        principalId: UUID,
+        tenantId: UUID,
+    ): TenantAssignmentResult =
+        tenantAssignments[principalId to tenantId] ?: TenantAssignmentResult.Rejected(BusinessError.DENIED, "assignment_inactive")
 }
 
 /** Deterministic fixture for [BusinessDefinitions] returning seeded immutable versions and reverse refs. */

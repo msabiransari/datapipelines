@@ -175,6 +175,7 @@ class PreviewSessionBindingTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
+                holdsDirectoryLogin = true,
             )
         val activeProvider = mockk<AuthProviderRow>()
         every { activeProvider.isUsableForSystem(any()) } returns true

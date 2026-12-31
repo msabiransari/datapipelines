@@ -390,9 +390,11 @@ class PublishedEndpointRequestPathIntegrationTest : SharedLocalAuthMutationsKeyB
 
     private fun seedRows() {
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$ADMIN_USER', '$ADMIN_EMAIL', 'Request Path Admin', 'test', 'request-path-admin', TRUE, TRUE), " +
-                "('$LIMITED_USER', '$LIMITED_EMAIL', 'Request Path Limited', 'test', 'request-path-limited', TRUE, TRUE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$ADMIN_USER', '$ADMIN_EMAIL', 'Request Path Admin', 'test', 'request-path-admin', TRUE, TRUE), " +
+                    "('$LIMITED_USER', '$LIMITED_EMAIL', 'Request Path Limited', 'test', 'request-path-limited', TRUE, TRUE)",
+            ),
         )
     }
 

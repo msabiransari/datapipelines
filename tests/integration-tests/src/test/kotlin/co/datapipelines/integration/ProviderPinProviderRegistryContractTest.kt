@@ -4,18 +4,14 @@ import co.datapipelines.application.registry.ProviderRevokeCommand
 import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.ProviderView
 import co.datapipelines.application.registry.RegistryCommandOutcome
-import co.datapipelines.auth.AuthAttributes
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
-import co.datapipelines.auth.BusinessRequestAuthorizer
-import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.JwtProperties
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.LoginMethod
-import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.User
 import io.kotest.assertions.withClue
@@ -80,10 +76,23 @@ class ProviderPinProviderRegistryContractTest {
 
     @Test
     fun `P9 - with local sign-in off, an expired B does not let A be disabled or revoked`() {
+        assertLastMethodKept { insertProvider("idp-b", expired = true) }
+    }
+
+    /** #1337 r14 N2: nobody can sign in through B while its namespace is not verified at its revision. */
+    @Test
+    fun `P9 - with local sign-in off, a B without a verified namespace does not let A be disabled or revoked`() {
+        assertLastMethodKept {
+            insertProvider("idp-b", expired = false, namespace = "QUARANTINED")
+            insertProvider("idp-c", expired = false, namespace = null)
+        }
+    }
+
+    private fun assertLastMethodKept(others: () -> Unit) {
         val props = AuthProperties(baseUrl = "http://localhost:8080", local = AuthProperties.Local(enabled = false))
         withTwoReplicas(props) { r1, _ ->
             val admin = RegistryContractFixtures.seedSuperAdmin(harness)
-            insertProvider("idp-b", expired = true)
+            others()
             val before = providerState(P)
             val outcomes =
                 mapOf(
@@ -124,10 +133,14 @@ class ProviderPinProviderRegistryContractTest {
             }
         }
 
-    /** A second active, System-enabled OIDC provider at revision 1; its metadata expired a minute ago or valid for an hour. */
+    /**
+     * A second active, System-enabled OIDC provider at revision 1; its metadata expired a minute ago or valid for an hour,
+     * with its namespace row in the state [namespace], or without one when null.
+     */
     private fun insertProvider(
         registration: String,
         expired: Boolean,
+        namespace: String? = "VERIFIED",
     ): UUID {
         val id = UUID.randomUUID()
         harness.migrator.update(
@@ -148,6 +161,15 @@ class ProviderPinProviderRegistryContractTest {
             "http://localhost:8080/login/oauth2/code/$registration",
             if (expired) -1 else MINUTES_VALID,
         )
+        namespace?.let { state ->
+            harness.migrator.update(
+                "INSERT INTO public.auth_provider_namespaces (provider_id, provider_revision, namespace_kind, namespace_value, " +
+                    "subject_rule_id, evidence_revision, state) VALUES (?, 1, 'oidc_issuer', ?, 'oidc:sub:v1', 'rev:1', ?)",
+                id,
+                "https://$registration.example",
+                state,
+            )
+        }
         return id
     }
 
@@ -160,67 +182,17 @@ class ProviderPinProviderRegistryContractTest {
         return jwt.issue(user, null, LoginMethod.OIDC, now, 1, now, providerId = pin.id, providerRevision = pin.revision)
     }
 
-    /** Replica 2's `JwtAuthenticationFilter` with its provider repository, built by name for the reason [present] gives. */
+    /** Replica 2's real filter; these sessions name a provider and no credential, so no login directory is wired (#1337). */
     private fun sessionFilter(
         jwt: JwtService,
         replica: RegistryContractReplica,
         props: AuthProperties,
-    ): Any {
-        val type = Class.forName("co.datapipelines.auth.JwtAuthenticationFilter")
-        val constructor = type.constructors.single { it.parameterCount == FILTER_PARAMETERS }
-        val clock: () -> Instant = Instant::now
-        return constructor.newInstance(
-            jwt,
-            replica.mfaRepo,
-            props,
-            ClientAddressResolver(emptyList()),
-            clock,
-            replica.providerRepo,
-            BusinessRequestAuthorizer.NONE,
-        )
-    }
+    ): Any = SessionFilterProbe.filter(jwt, replica.mfaRepo, props, replica.providerRepo, directory = null)
 
-    /**
-     * Runs replica 2's real `JwtAuthenticationFilter` over a request carrying [session] and returns the principal it
-     * installed and the error it recorded. `tests/integration-tests` compiles without the servlet and Spring Security APIs
-     * (they reach it only at run time through `modules:auth`), and its build file is outside this lane's fence, so the
-     * request, the chain and the security context are reached by name.
-     */
     private fun present(
         filter: Any,
         session: String,
-    ): Pair<AuthenticatedPrincipal?, AuthException?> {
-        val holder = Class.forName("org.springframework.security.core.context.SecurityContextHolder")
-        holder.getMethod("clearContext").invoke(null)
-        val cookieType = Class.forName("jakarta.servlet.http.Cookie")
-        val cookies =
-            java.lang.reflect.Array
-                .newInstance(cookieType, 1)
-        val cookie = cookieType.getConstructor(String::class.java, String::class.java).newInstance(SESSION_COOKIE, session)
-        java.lang.reflect.Array
-            .set(cookies, 0, cookie)
-        val request = mock("MockHttpServletRequest", "GET", "/api/v1/whoami")
-        request.javaClass.getMethod("setCookies", cookies.javaClass).invoke(request, cookies)
-        filter.javaClass
-            .getMethod("doFilter", servletType("ServletRequest"), servletType("ServletResponse"), servletType("FilterChain"))
-            .invoke(filter, request, mock("MockHttpServletResponse"), mock("MockFilterChain"))
-        val context = holder.getMethod("getContext").invoke(null)
-        val authentication = context.javaClass.getMethod("getAuthentication").invoke(context)
-        val principal = authentication?.let { it.javaClass.getMethod("getPrincipal").invoke(it) } as? AuthenticatedPrincipal
-        holder.getMethod("clearContext").invoke(null)
-        val error = request.javaClass.getMethod("getAttribute", String::class.java).invoke(request, AuthAttributes.AUTH_ERROR)
-        return principal to error as? AuthException
-    }
-
-    private fun mock(
-        simpleName: String,
-        vararg args: String,
-    ): Any {
-        val type = Class.forName("org.springframework.mock.web.$simpleName")
-        return type.getConstructor(*Array(args.size) { String::class.java }).newInstance(*args)
-    }
-
-    private fun servletType(simpleName: String): Class<*> = Class.forName("jakarta.servlet.$simpleName")
+    ): Pair<AuthenticatedPrincipal?, AuthException?> = SessionFilterProbe.present(filter, session)
 
     private fun providerState(id: UUID): Map<String, Any?> =
         harness.migrator.queryForMap("SELECT state, revision, revoked_at, system_enabled FROM public.auth_providers WHERE id = ?", id)
@@ -231,8 +203,6 @@ class ProviderPinProviderRegistryContractTest {
     private companion object {
         val P: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001")
         const val HTTP_CONFLICT = 409
-        const val FILTER_PARAMETERS = 7
-        const val SESSION_COOKIE = OidcSuccessHandler.SESSION_COOKIE
         const val MINUTES_VALID = 60
     }
 }

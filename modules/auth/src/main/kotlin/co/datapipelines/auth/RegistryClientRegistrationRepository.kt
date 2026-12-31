@@ -15,6 +15,10 @@ import java.util.UUID
  * `OAuth2LoginConfigurer.init()` never queries the database during `SecurityFilterChain` bean
  * construction before Flyway and startup import finish. Call [listActiveRegistrations] for the
  * live enabled System provider list (`OidcRegistrations` in `web`).
+ *
+ * A registration whose identity namespace is not verified at its current revision is answered as a disabled one is (#1337
+ * r14 N2): no sign-in starts and no code is exchanged through it, so neither the client secret nor a token leaves DP. The
+ * admin provider list reads the rows themselves and still shows it.
  */
 class RegistryClientRegistrationRepository(
     private val repository: AuthProviderRepository,
@@ -26,6 +30,10 @@ class RegistryClientRegistrationRepository(
     override fun findByRegistrationId(registrationId: String): ClientRegistration? {
         val row = repository.findProviderByRegistrationId(registrationId) ?: return null
         if (!row.isUsableForSystem(clock())) return null
+        if (!repository.hasVerifiedNamespace(row)) {
+            log.warn(UNVERIFIED_SIGN_IN_REFUSED, registrationId)
+            return null
+        }
         return toClientRegistration(row)
     }
 
@@ -33,18 +41,18 @@ class RegistryClientRegistrationRepository(
         val now = clock()
         return repository
             .listActiveSystemProviders()
-            .filter { it.isUsableForSystem(now) }
+            .filter { it.isUsableForSystem(now) && repository.hasVerifiedNamespace(it) }
             .mapNotNull(::toClientRegistration)
     }
 
     fun findActiveSystemProvider(registrationId: String): AuthProviderRow? {
         val row = repository.findProviderByRegistrationId(registrationId) ?: return null
-        return row.takeIf { it.isUsableForSystem(clock()) }
+        return row.takeIf { it.isUsableForSystem(clock()) && repository.hasVerifiedNamespace(it) }
     }
 
     fun findActiveSystemProviderById(providerId: UUID): AuthProviderRow? {
         val row = repository.findProviderById(providerId) ?: return null
-        return row.takeIf { it.isUsableForSystem(clock()) }
+        return row.takeIf { it.isUsableForSystem(clock()) && repository.hasVerifiedNamespace(it) }
     }
 
     fun activeSystemPictureHosts(): Set<String> {

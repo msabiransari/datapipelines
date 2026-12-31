@@ -603,8 +603,11 @@ class G0NativeLifecycleWritersE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                         "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'G0 lifecycle 841')",
                     )
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-841-g0l@datapipelines.test', 'E2E 841 lifecycle', 'test', 'e2e-841-g0l-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-841-g0l@datapipelines.test', 'E2E 841 lifecycle', 'test'," +
+                                " 'e2e-841-g0l-sub', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES" +

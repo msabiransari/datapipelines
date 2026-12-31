@@ -100,6 +100,9 @@ class JwtService(
         expiresAtMillis: Long? = null,
         providerId: UUID? = null,
         providerRevision: Long? = null,
+        bindingId: UUID? = null,
+        bindingRevision: Long? = null,
+        revocationEpoch: Int? = null,
     ): String {
         val now = clock.millis()
         val exp = expiresAtMillis ?: (now + ttlMillis)
@@ -113,9 +116,12 @@ class JwtService(
                     if (activeWorkspace != null) claim(ACTIVE_WORKSPACE_CLAIM, activeWorkspace)
                     if (mfaAtEpochSeconds != null) claim(MFA_AT_CLAIM, mfaAtEpochSeconds)
                     if (mfaEpoch != null) claim(MFA_EPOCH_CLAIM, mfaEpoch)
+                    if (revocationEpoch != null) claim(REVOCATION_EPOCH_CLAIM, revocationEpoch)
                     if (primaryAtEpochSeconds != null) claim(PRIMARY_AT_CLAIM, primaryAtEpochSeconds)
                     if (providerId != null) claim(PROVIDER_ID_CLAIM, providerId.toString())
                     if (providerRevision != null) claim(PROVIDER_REV_CLAIM, providerRevision)
+                    if (bindingId != null) claim(BINDING_ID_CLAIM, bindingId.toString())
+                    if (bindingRevision != null) claim(BINDING_REV_CLAIM, bindingRevision)
                 }
                 // RFC 8176 `amr`: which credential opened this session. The forced password
                 // change gate (§5A.4) reads it — a session Google opened owes no password change.
@@ -257,6 +263,12 @@ class JwtService(
         /** #1237: active authenticator epoch bound into the session JWT. */
         const val MFA_EPOCH_CLAIM = "mfa_epoch"
 
+        /**
+         * On a session that verified NO authenticator (#1417): the member's factor epoch at sign-in, 0 without a factor row.
+         * It lets a recovery, host bootstrap or replacement end the session and is never proof of MFA.
+         */
+        const val REVOCATION_EPOCH_CLAIM = "revocation_epoch"
+
         /** #1237: epoch seconds when primary authentication (password or OIDC) succeeded. */
         const val PRIMARY_AT_CLAIM = "primary_at"
 
@@ -265,6 +277,12 @@ class JwtService(
 
         /** #1293: shared identity provider revision bound into an OIDC/OAuth2 management session. */
         const val PROVIDER_REV_CLAIM = "provider_rev"
+
+        /** #1337: shared directory binding UUID bound into an OIDC/OAuth2 management session. */
+        const val BINDING_ID_CLAIM = "binding_id"
+
+        /** #1337: shared directory binding revision bound into an OIDC/OAuth2 management session. */
+        const val BINDING_REV_CLAIM = "binding_rev"
     }
 }
 

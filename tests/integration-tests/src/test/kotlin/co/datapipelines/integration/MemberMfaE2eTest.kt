@@ -627,6 +627,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
         val oidcEmail = "mfa-oidc-rep-${UUID.randomUUID().toString().take(8)}@e2e.test"
         val oidcId = insertOidcUser(oidcEmail)
         val providerPin = insertActiveProvider()
+        val bindingPin = insertProviderBinding(oidcId, providerPin)
         val secret = E2eMfa.seedActiveFactorForEmail(postgres.jdbcUrl, postgres.username, postgres.password, oidcEmail, ENCRYPTION_KEY)
         val now = Instant.now().epochSecond
         val step = E2eMfa.currentStep()
@@ -642,6 +643,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                 seedAuthenticator = false,
                 loginMethod = "oidc",
                 providerPin = providerPin,
+                bindingPin = bindingPin,
             )
         val staleStart =
             postForm(
@@ -662,6 +664,7 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                 seedAuthenticator = false,
                 loginMethod = "oidc",
                 providerPin = providerPin,
+                bindingPin = bindingPin,
             )
         val freshStart =
             postForm(
@@ -672,6 +675,8 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
         freshStart.statusCode shouldBe 200
         E2eMfa.assertRedactedContains(freshStart.asString(), "mfa-manual-secret", "fresh enrollment form")
         // The context is shared with suites that sign in with passwords only: leave no provider on their login page.
+        sqlExec("DELETE FROM public.auth_identity_bindings WHERE id = '${bindingPin.first}'")
+        sqlExec("DELETE FROM public.auth_provider_namespaces WHERE provider_id = '${providerPin.first}'")
         sqlExec("DELETE FROM public.auth_providers WHERE id = '${providerPin.first}'")
     }
 
@@ -1382,12 +1387,14 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
         val id = UUID.randomUUID().toString()
         val hash = E2eAuth.argon2Hash(password)
         sqlExec(
-            """
-            INSERT INTO public.users (
-                id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash, must_change_password
-            )
-            VALUES ('$id', '$email', 'MFA Member', 'local', '$email', TRUE, FALSE, '$hash', $mustChange)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (
+                    id, email, display_name, provider, provider_subject, is_active, is_admin, password_hash, must_change_password
+                )
+                VALUES ('$id', '$email', 'MFA Member', 'local', '$email', TRUE, FALSE, '$hash', $mustChange)
+                """.trimIndent(),
+            ),
         )
         return id
     }
@@ -1395,10 +1402,12 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
     private fun insertOidcUser(email: String): String {
         val id = UUID.randomUUID().toString()
         sqlExec(
-            """
-            INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES ('$id', '$email', 'OIDC Member', 'google', 'sub-$id', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                VALUES ('$id', '$email', 'OIDC Member', 'google', 'sub-$id', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         return id
     }
@@ -1418,6 +1427,35 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                       'https://$name.example/authorize', 'https://$name.example/token',
                       'http://localhost:8080/login/oauth2/code/$name', 'e2e-client', 'e2e-cred', 1, 'system', 1, 1,
                       NOW() + INTERVAL '1 hour', NOW(), NOW())
+            """.trimIndent(),
+        )
+        return id to 1L
+    }
+
+    /** The sign-in credential the directory writer stores for [userId] at [providerPin], for a forged session to be pinned to (#1337). */
+    private fun insertProviderBinding(
+        userId: String,
+        providerPin: Pair<String, Long>,
+    ): Pair<String, Long> {
+        val id = UUID.randomUUID().toString()
+        val (providerId, providerRevision) = providerPin
+        sqlExec(
+            """
+            INSERT INTO public.auth_provider_namespaces (
+                provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
+            ) SELECT id, $providerRevision, 'oidc_issuer', issuer_uri, 'oidc-sub', 'e2e', 'VERIFIED'
+                FROM public.auth_providers WHERE id = '$providerId'
+            """.trimIndent(),
+        )
+        sqlExec(
+            """
+            INSERT INTO public.auth_identity_bindings (
+                id, identity_id, side, local_account_id, provider_id, provider_revision, namespace_kind, namespace_value,
+                subject, state, ever_active, generation, revision
+            ) SELECT '$id', u.auth_identity_id, 'system', u.id, '$providerId', $providerRevision, 'oidc_issuer', p.issuer_uri,
+                     u.provider_subject, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1
+                FROM public.users u CROSS JOIN public.auth_providers p
+               WHERE u.id = '$userId' AND p.id = '$providerId'
             """.trimIndent(),
         )
         return id to 1L
@@ -1507,10 +1545,12 @@ class MemberMfaE2eTest : SharedLocalAuthE2eBase() {
                             "ON CONFLICT (id) DO NOTHING",
                     )
                     s.execute(
-                        "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$SUPER_ADMIN_ID', 'mfa-super@e2e.test', 'Super', 'local', 'mfa-super', TRUE, TRUE), " +
-                            "('$WS_ADMIN_ID', 'mfa-wsadmin@e2e.test', 'WsAdmin', 'local', 'mfa-wsadmin', TRUE, FALSE) " +
-                            "ON CONFLICT (id) DO NOTHING",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$SUPER_ADMIN_ID', 'mfa-super@e2e.test', 'Super', 'local', 'mfa-super', TRUE, TRUE), " +
+                                "('$WS_ADMIN_ID', 'mfa-wsadmin@e2e.test', 'WsAdmin', 'local', 'mfa-wsadmin', TRUE, FALSE) " +
+                                "ON CONFLICT (id) DO NOTHING",
+                        ),
                     )
                     s.execute(
                         "INSERT INTO public.users " +

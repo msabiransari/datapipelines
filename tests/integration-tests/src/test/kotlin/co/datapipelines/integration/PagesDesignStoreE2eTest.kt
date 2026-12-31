@@ -111,19 +111,18 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     private val writer get() = context.getBean(DesignWriter::class.java)
     private val service get() = context.getBean(WorkspaceService::class.java)
     private val admin by lazy {
-        val sql =
-            """
-            INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES (?, ?, 'Design test', 'test', ?, true, true)
-            """.trimIndent()
         val email = "$actor@example.invalid"
         source.connection.use { db ->
-            db.prepareStatement(sql).use {
-                it.setObject(1, actor)
-                it.setString(2, email)
-                it.setString(3, actor.toString())
-                it.executeUpdate() shouldBe 1
-            }
+            SharedE2e.insertHumanUser(
+                connection = db,
+                id = actor,
+                email = email,
+                displayName = "Design test",
+                provider = "test",
+                providerSubject = actor.toString(),
+                isActive = true,
+                isAdmin = true,
+            )
         }
         AuthenticatedPrincipal(actor, email, "Test", AuthMethod.OIDC, superAdmin = true)
     }

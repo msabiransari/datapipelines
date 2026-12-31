@@ -1,6 +1,7 @@
 package co.datapipelines.application.transition
 
 import co.datapipelines.application.admission.WriteAdmissionRepository
+import co.datapipelines.application.business.BusinessAssignmentRecoveryReads
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.TransactionStatus
@@ -27,7 +28,9 @@ internal class MetadataTransactions(
     private val statementBound: Duration = Duration.ofMillis(DEFAULT_BOUND_MS),
     private val clock: Clock = Clock.systemUTC(),
     private val joined: JoinedDataSource? = null,
-) {
+) : BusinessAssignmentRecoveryReads {
+    override fun <T> read(block: () -> T): T = run { block() }
+
     /** Runs [block] in one transaction; a block that decides against its writes marks the status rollback-only. */
     fun <T> run(block: (TransactionStatus) -> T): T {
         val template =

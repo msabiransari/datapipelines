@@ -40,17 +40,13 @@ class UiConfigKeysSpecDriftTest {
     fun `the shipped defaults are the documented ones`() {
         shipped["$PREFIX.theme"] shouldBe "\${DATAPIPELINES_UI_THEME:dark}"
         shipped["$PREFIX.actively-developed-days"] shouldBe "\${DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS:14}"
-        defaultOf("$PREFIX.actively-developed-days") shouldBe "${co.datapipelines.web.ui.UiProperties.DEFAULT_ACTIVELY_DEVELOPED_DAYS}"
+        defaultOf("$PREFIX.actively-developed-days") shouldBe "${co.datapipelines.web.configuration.ActivitySetting.DEFAULT_DAYS}"
     }
 
     @Test
     fun `the shipped ui defaults pass the production rules`() {
-        // §7's closing rule, for this block: what a deployment that sets neither variable runs on
-        // must satisfy the production checks — a broken default is fixed at the data.
-        val report =
-            ConfigValidator.validate(
-                ConfigSnapshots.valid().copy(uiActivelyDevelopedDays = defaultOf("$PREFIX.actively-developed-days")),
-            )
+        val snapshot = ConfigSnapshots.valid().copy(uiActivelyDevelopedDays = defaultOf("$PREFIX.actively-developed-days"))
+        val report = ConfigValidator.validate(snapshot)
         report.violations shouldContainExactly emptyList()
     }
 

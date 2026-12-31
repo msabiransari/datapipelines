@@ -24,8 +24,17 @@ internal class MetadataLoginGuard(
     private val runtimeLogin: String,
     private val applicationPool: DataSource,
     private val businessEnabled: Boolean = false,
-    /** Runs after the public migration and before the Business one, only with Business enabled (#1293 R5-D9). */
+    /**
+     * Runs after the public migration and before Business migration / directory finalization in BOTH
+     * deployment modes (#1293 R5-D9, #1337 §A.1), using the application pool separately from privileged
+     * migration-login reconciliation.
+     */
     private val beforeBusinessMigration: () -> Unit = {},
+    /**
+     * #1337 r3 D2: writes the namespace row of every provider that has none, on the MIGRATION login's data source, after
+     * the import and before Business V2/V3 and the directory reconciliation.
+     */
+    private val backfillNamespaces: (DataSource) -> Unit = {},
 ) : FlywayMigrationStrategy {
     private val log = LoggerFactory.getLogger(MetadataLoginGuard::class.java)
 
@@ -35,18 +44,58 @@ internal class MetadataLoginGuard(
         refuseIfAny(problems)
         // Asked second: a pool refused by a database that already refused its login would only bury the reason.
         refuseIfAny(applicationPool.connection.use(::poolLoginProblem))
+        // #1337 start-up order, each step committed on its own (docs/metadata-db.md §7.17, handed to #1327):
+        // 1. public migration (V78 stages the legacy inventory and commits HELD);
         flyway.migrate()
+        // 2. the one-time provider import, on the application pool, in BOTH modes;
+        beforeBusinessMigration()
+        // 3. the namespace backfill of providers that predate V78, on the migration login;
+        backfillNamespaces(migrationDataSource)
+        // 4-7. Business V1/V2, a first reconciliation pass, Business V3–V5 and the final reconciliation (Business on),
+        //      or the final reconciliation alone (Business off).
         if (businessEnabled) {
-            beforeBusinessMigration()
             migrateBusinessMetadata(migrationDataSource)
         } else {
             reconcileDisabledBusinessMetadata(migrationDataSource)
+            finalizeDirectoryReadiness(migrationDataSource)
         }
     }
 
     private fun migrateBusinessMetadata(migrationDataSource: DataSource) {
         withBusinessLock(migrationDataSource) { owner ->
             verifyBusinessSchemaPreconditions(owner)
+            val businessFlyway = businessFlyway(migrationDataSource)
+            val pending = businessFlyway.info().pending()
+            if (pending.isNotEmpty()) {
+                holdDirectoryForBusinessEnablement(owner)
+            }
+            if (pending.any { it.version?.version == SHARED_DIRECTORY_BUSINESS_VERSION }) {
+                // r3 D1: V2 first, then one committed privileged pass classifies the staged credentials of BOTH sides
+                // before V3 gives any legacy link a binding. Its dispositions survive a V3 that stops.
+                businessFlyway(migrationDataSource, BEFORE_SHARED_DIRECTORY_VERSION).migrate()
+                runDirectoryReconciliation(owner)
+            }
+            if (pending.any { it.version?.version == TENANT_ASSIGNMENT_BUSINESS_VERSION }) {
+                // Apply the repeatable barrier on a compatible schema first. A failed or interrupted V5 must not leave
+                // an upgraded schema a pre-V5 Business reader can open.
+                businessFlyway(migrationDataSource, BEFORE_TENANT_ASSIGNMENT_VERSION).migrate()
+            }
+            if (pending.any { it.version?.version == ASSIGNMENT_RESTORE_BUSINESS_VERSION }) {
+                businessFlyway(migrationDataSource, TENANT_ASSIGNMENT_BUSINESS_VERSION).migrate()
+            }
+            businessFlyway.migrate()
+            refuseIfAny(problemsSeenBy(owner))
+            verifyBusinessPostMigration(owner)
+            reconcileReenableIfDisabled()
+            runDirectoryReconciliation(owner)
+        }
+    }
+
+    private fun businessFlyway(
+        migrationDataSource: DataSource,
+        target: String? = null,
+    ): Flyway {
+        val configuration =
             Flyway
                 .configure()
                 .dataSource(migrationDataSource)
@@ -57,13 +106,34 @@ internal class MetadataLoginGuard(
                 .table(FLYWAY_HISTORY_TABLE)
                 .placeholders(mapOf("runtimeRole" to runtimeLogin))
                 .cleanDisabled(true)
-                .load()
-                .migrate()
-            refuseIfAny(problemsSeenBy(owner))
-            verifyBusinessPostMigration(owner)
-            reconcileReenableIfDisabled()
+        return (if (target == null) configuration else configuration.target(target)).load()
+    }
+
+    private fun finalizeDirectoryReadiness(migrationDataSource: DataSource) {
+        withBusinessLock(migrationDataSource) { owner ->
+            runDirectoryReconciliation(owner)
         }
     }
+
+    private fun holdDirectoryForBusinessEnablement(owner: Connection) {
+        if (owner.rows(DIRECTORY_READINESS_EXISTS).single() != "true") return
+        inTransaction(owner) { conn ->
+            conn.prepareStatement(HOLD_DIRECTORY_FOR_BUSINESS_ENABLEMENT).use { it.executeUpdate() }
+        }
+    }
+
+    private fun runDirectoryReconciliation(owner: Connection) {
+        if (owner.rows(DIRECTORY_READINESS_EXISTS).single() != "true") return
+        val sql = loadReconciliationSql()
+        inTransaction(owner) { conn ->
+            conn.createStatement().use { stmt -> stmt.execute(sql) }
+        }
+    }
+
+    private fun loadReconciliationSql(): String =
+        requireNotNull(MetadataLoginGuard::class.java.classLoader.getResourceAsStream(DIRECTORY_RECONCILE_SQL)) {
+            "Missing privileged directory reconciliation resource: $DIRECTORY_RECONCILE_SQL"
+        }.bufferedReader().use { it.readText() }
 
     private fun reconcileDisabledBusinessMetadata(migrationDataSource: DataSource) {
         val installed =
@@ -108,6 +178,7 @@ internal class MetadataLoginGuard(
                 if (updated == 1) {
                     conn.prepareStatement(REVOKE_ACTIVE_SESSIONS_ON_REENABLE).use { it.executeUpdate() }
                     conn.prepareStatement(QUARANTINE_PENDING_LINKS_ON_REENABLE).use { it.executeUpdate() }
+                    conn.prepareStatement(QUARANTINE_PENDING_BINDINGS_ON_REENABLE).use { it.executeUpdate() }
                     appendLifecycleAudit(conn, "business.reenabled", """{"reason":"reenabled_startup"}""")
                 }
             }
@@ -163,6 +234,12 @@ internal class MetadataLoginGuard(
                 if (owner.rows(VERIFY_ADMIN_ROLE_SEED).single() != "1") add("missing built-in business.admin v1 role")
             }
         check(seedIssues.isEmpty()) { "Business metadata seed verification failed: ${seedIssues.joinToString("; ")}" }
+        check(owner.rows(VERIFY_TENANT_ASSIGNMENT_CARDINALITY).single() == "true") {
+            "Business metadata tenant assignment verification refused startup"
+        }
+        check(owner.rows(VERIFY_ASSIGNMENT_RESTORE_INVENTORY).single() == "true") {
+            "Business metadata assignment restore verification refused startup"
+        }
         applicationPool.connection.use { runtime ->
             check(runtime.rows(BUSINESS_SERVICE_STATE).size == 1) {
                 "Runtime login cannot read business_auth.installation after Business migration"
@@ -275,6 +352,59 @@ internal class MetadataLoginGuard(
         private const val MAX_NAMED = 5
         private const val BUSINESS_SCHEMA = "business_auth"
         private const val BUSINESS_MIGRATION_LOCATION = "classpath:db/business-auth"
+        private const val VERIFY_TENANT_ASSIGNMENT_CARDINALITY = """
+            SELECT (NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_hold_members h
+                LEFT JOIN business_auth.assignments a
+                  ON a.hold_assignment_id = h.assignment_id AND a.principal_id = h.principal_id AND a.tenant_id = h.tenant_id
+                WHERE a.id IS NULL OR (a.status <> 'ACTIVE' AND h.phase = 'active')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                WHERE a.hold_assignment_id IS NOT NULL
+                  AND (SELECT count(*) FROM business_auth.assignment_hold_members h
+                        WHERE h.assignment_id = a.id AND h.principal_id = a.principal_id AND h.tenant_id = a.tenant_id)
+                    <> CASE WHEN a.status = 'ACTIVE' THEN 2 ELSE 1 END
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignments a
+                JOIN business_auth.assignments b
+                  ON a.principal_id = b.principal_id AND a.tenant_id = b.tenant_id AND a.id < b.id
+                WHERE a.principal_kind = 'human' AND a.scope = 'tenant' AND a.status = 'ACTIVE' AND a.hold_assignment_id IS NULL
+                  AND b.principal_kind = 'human' AND b.scope = 'tenant' AND b.status = 'ACTIVE' AND b.hold_assignment_id IS NULL
+                  AND tstzrange(a.valid_from, a.valid_until, '[)') && tstzrange(b.valid_from, b.valid_until, '[)')
+            ) AND 2 = (
+                SELECT count(*) FROM pg_catalog.pg_constraint c
+                JOIN pg_catalog.pg_index ix ON ix.indexrelid = c.conindid
+                WHERE c.conrelid = 'business_auth.assignments'::regclass AND c.contype = 'x'
+                  AND c.convalidated AND ix.indisvalid
+                  AND c.conname IN ('ex_business_assignments_tenant_hold', 'ex_business_assignments_tenant_interval')
+            ))::text
+        """
+        private const val DIRECTORY_RECONCILE_SQL = "db/reconciliation/V78__shared_login_directory_reconcile.sql"
+        private const val SHARED_DIRECTORY_BUSINESS_VERSION = "3"
+        private const val BEFORE_SHARED_DIRECTORY_VERSION = "2"
+        private const val TENANT_ASSIGNMENT_BUSINESS_VERSION = "5"
+        private const val BEFORE_TENANT_ASSIGNMENT_VERSION = "4"
+        private const val ASSIGNMENT_RESTORE_BUSINESS_VERSION = "6"
+        private const val VERIFY_ASSIGNMENT_RESTORE_INVENTORY = """
+            SELECT (NOT EXISTS (
+                SELECT 1 FROM business_auth.command_receipts r CROSS JOIN business_auth.installation i
+                LEFT JOIN business_auth.assignment_restore_boundaries b ON b.installation_id = i.installation_id AND b.receipt_id = r.id
+                WHERE r.state = 'APPLIED' AND r.command_kind = 'installation.restore_quarantine' AND b.receipt_id IS NULL
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_births b JOIN business_auth.assignments a ON a.id = b.assignment_id
+                JOIN business_auth.command_receipts r ON r.id = b.receipt_id CROSS JOIN business_auth.installation i
+                WHERE b.installation_id <> i.installation_id OR b.authorization_revision > i.authorization_revision
+                    OR r.state <> 'APPLIED' OR r.command_kind <> 'assignment.grant' OR r.result_revision <> b.authorization_revision
+                    OR r.result_ref IS DISTINCT FROM 'assignment:' || a.id::text
+                    OR a.principal_kind <> 'human' OR a.scope <> 'tenant' OR r.tenant_id IS DISTINCT FROM a.tenant_id
+            ) AND NOT EXISTS (
+                SELECT 1 FROM business_auth.assignment_hold_recovery w CROSS JOIN business_auth.installation i
+                WHERE w.installation_id <> i.installation_id OR (w.audit_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM business_auth.assignment_hold_members h
+                    WHERE h.principal_id = w.principal_id AND h.tenant_id = w.tenant_id
+                ))
+            ))::text
+        """
         private const val FLYWAY_HISTORY_TABLE = "flyway_schema_history"
         private const val INSUFFICIENT_PRIVILEGE = "42501"
         private const val BUSINESS_LOCK_KEY = 7094709172264980595L
@@ -296,6 +426,27 @@ internal class MetadataLoginGuard(
             "SELECT (pg_catalog.to_regclass('$BUSINESS_SCHEMA.$FLYWAY_HISTORY_TABLE') IS NOT NULL)::text"
         private const val BUSINESS_INSTALLATION_EXISTS =
             "SELECT (pg_catalog.to_regclass('$BUSINESS_SCHEMA.installation') IS NOT NULL)::text"
+        private const val DIRECTORY_READINESS_EXISTS =
+            "SELECT (pg_catalog.to_regclass('public.auth_directory_readiness') IS NOT NULL)::text"
+
+        // #1337 r17 X1: `v78_staged` has one writer, V78. This hold keeps it, so the first pass is still recognised as one
+        // on a Business-enabled upgrade; it sets the phase, the reason and the revision only.
+        private const val HOLD_DIRECTORY_FOR_BUSINESS_ENABLEMENT =
+            """
+            UPDATE public.auth_directory_readiness
+               SET phase = 'HELD',
+                   checkpoint = CASE
+                       WHEN checkpoint = 'v78_staged' THEN checkpoint
+                       ELSE 'business_enablement_in_progress'
+                   END,
+                   hold_reason = CASE
+                       WHEN business_inventory_missing THEN 'missing_prior_business_inventory'
+                       ELSE 'business_enablement_reconciliation'
+                   END,
+                   revision = revision + 1,
+                   updated_at = NOW()
+             WHERE singleton_key = 1
+            """
         private const val BUSINESS_SCHEMA_OBJECT_COUNT =
             """
             SELECT (
@@ -368,6 +519,15 @@ internal class MetadataLoginGuard(
                SET status = 'QUARANTINED',
                    updated_at = clock_timestamp()
              WHERE status = 'PENDING'
+            """
+        private const val QUARANTINE_PENDING_BINDINGS_ON_REENABLE =
+            """
+            UPDATE public.auth_identity_bindings
+               SET state = 'QUARANTINED',
+                   revision = revision + 1,
+                   updated_at = clock_timestamp()
+             WHERE side = 'business'
+               AND state = 'PENDING'
             """
         private const val INSERT_LIFECYCLE_AUDIT =
             """

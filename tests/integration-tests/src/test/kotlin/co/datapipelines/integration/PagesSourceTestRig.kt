@@ -110,12 +110,15 @@ internal class PagesSourceTestRig(
             otherWorkspaceId,
             otherWorkspaceName,
         )
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'P6 Admin', 'local', ?, true, true)",
-            adminId,
-            adminEmail,
-            adminId.toString(),
+        SharedE2e.insertHumanUser(
+            jdbc = jdbc,
+            id = adminId,
+            email = adminEmail,
+            displayName = "P6 Admin",
+            provider = "local",
+            providerSubject = adminId.toString(),
+            isActive = true,
+            isAdmin = true,
         )
         jdbc.update(
             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'workspace_admin'), (?, ?, 'workspace_admin')",

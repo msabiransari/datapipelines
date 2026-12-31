@@ -36,6 +36,7 @@ import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
+import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.testcontainers.containers.BindMode
@@ -261,12 +262,19 @@ internal object PagesPermissionSeamSupport {
 
         val viewerId = UUID.randomUUID()
         val viewerEmail = "seam-viewer-${viewerId.toString().take(8)}@seam1354.test"
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                "VALUES (?, ?, 'Seam Viewer', 'local', ?, true, false, 'human')",
-            viewerId,
-            viewerEmail,
-            viewerEmail,
+        jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = viewerId,
+                    email = viewerEmail,
+                    displayName = "Seam Viewer",
+                    provider = "local",
+                    providerSubject = viewerEmail,
+                    isActive = true,
+                    isAdmin = false,
+                )
+            },
         )
         jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'viewer')", wsId, viewerId)
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, viewerId.toString(), epoch = 1)

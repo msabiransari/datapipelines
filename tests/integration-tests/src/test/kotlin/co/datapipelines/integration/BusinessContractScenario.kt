@@ -53,6 +53,7 @@ internal data class ContractSender(
     val retryId: String = "retry-${UUID.randomUUID()}",
     val approvalId: UUID? = null,
     val correlationId: UUID? = null,
+    val clientId: UUID = BusinessContractScenario.OPERATOR_CLIENT,
 )
 
 /** A person with one grant, one client admission and one session that selects the grant. */
@@ -89,7 +90,7 @@ internal class BusinessContractScenario(
         val proof =
             BusinessAdminProof(
                 callerPrincipalId = sender.caller,
-                clientId = OPERATOR_CLIENT,
+                clientId = sender.clientId,
                 retryId = sender.retryId,
                 correlationId = sender.correlationId ?: UUID.randomUUID(),
                 approvalId = sender.approvalId,
@@ -122,9 +123,43 @@ internal class BusinessContractScenario(
     fun administrator(): UUID {
         val id = UUID.randomUUID()
         val issued = replica.operators.issueBootstrapProof(BusinessSetupIssueRequest(id, "op-1", null, "ticket-1", "initial"))
-        replica.operators.confirmProof(BusinessSetupConfirmRequest(issued.proofToken, id, "https://idp.example", "sub-$id", "op-1"))
+        replica.operators.confirmProof(BusinessSetupConfirmRequest(issued.proofToken, id, operatorId = "op-1"))
         replica.controlled.give(BusinessControlledAuthorityKind.DEFINITION, id)
         return id
+    }
+
+    /** Stages and confirms a verified Business identity-link enrollment through [BusinessContractReplica.enrollment] (#1337). */
+    @Suppress("LongParameterList")
+    fun stageVerifiedPendingLink(
+        principalId: UUID,
+        email: String = "biz-$principalId@example.test",
+        subject: String = "sub-$principalId",
+        providerId: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+        issuer: String = "https://idp.example",
+        providerRevision: Long = 1L,
+        sourceRevision: Long = 1L,
+        linkId: UUID = UUID.randomUUID(),
+        on: BusinessContractReplica = replica,
+    ): UUID {
+        val attemptId = UUID.randomUUID()
+        val receiptId = "receipt-$linkId"
+        val reserved =
+            on.enrollment.reservePending(
+                co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt(
+                    attemptId = attemptId,
+                    linkId = linkId,
+                    principalId = principalId,
+                    providerId = providerId,
+                    providerRevision = providerRevision,
+                    issuer = issuer,
+                    subject = subject,
+                    verifiedEmail = email,
+                    sourceRevision = sourceRevision,
+                ),
+            )
+        on.domainReceiptVerifier.allowReceipt(attemptId, receiptId)
+        on.enrollment.confirmPending(reserved.attemptId, reserved.generation, receiptId)
+        return linkId
     }
 
     fun human(admin: UUID): UUID =
@@ -345,7 +380,7 @@ internal class BusinessContractScenario(
         tenantId = holder.scope.tenantId?.toString(),
         workspaceId = null,
         resourceWorkspaceId = BusinessSeedPins.BUILT_IN_OWNER_WORKSPACE_ID.toString(),
-        datasourceId = "ds-1",
+        datasourceId = WRITE_DATASOURCE_ID,
         operationId = operationId,
         version = 1,
         resourceId = "item-1",
@@ -378,6 +413,7 @@ internal class BusinessContractScenario(
     }
 
     companion object {
+        const val WRITE_DATASOURCE_ID = "ds-1"
         const val AUDIENCE = "aud"
         private const val WRITE_DEADLINE_SECONDS = 30L
         val OPERATOR_CLIENT: UUID = UUID.fromString("00000000-0000-4000-8000-00000000c001")

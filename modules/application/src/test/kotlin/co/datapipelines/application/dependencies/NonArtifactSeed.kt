@@ -1,5 +1,6 @@
 package co.datapipelines.application.dependencies
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.dependencies.Authority
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.MetadataSnapshot
@@ -43,12 +44,16 @@ class NonArtifactSeed(
     private val schedules = ScheduleRepository(jdbc, SchedulerAutoConfiguration.JSON)
 
     fun reset() {
-        owner.execute("TRUNCATE users CASCADE")
+        owner.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
         )
         adopt(userId, workspaceId, create = true)
     }

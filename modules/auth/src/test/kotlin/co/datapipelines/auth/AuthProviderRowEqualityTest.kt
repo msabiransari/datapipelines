@@ -34,6 +34,14 @@ class AuthProviderRowEqualityTest {
         one.copy(clientSecretSealed = null) shouldNotBe one
     }
 
+    @Test
+    fun `trust revision takes part in the row hash`() {
+        val one = row(changed = null)
+        val next = one.copy(trustRevision = one.trustRevision + 1)
+        next.hashCode() shouldNotBe one.hashCode()
+        next.copy().hashCode() shouldBe next.hashCode()
+    }
+
     private fun row(changed: String?): AuthProviderRow =
         constructor.callBy(constructor.parameters.associateWith { valueOf(it, if (it.name == changed) 1 else 0) })
 
@@ -55,6 +63,6 @@ class AuthProviderRowEqualityTest {
 
     private companion object {
         /** Every column of `public.auth_providers` the row carries; a new one moves this number and joins the equality. */
-        const val COLUMN_COUNT = 32
+        const val COLUMN_COUNT = 33
     }
 }

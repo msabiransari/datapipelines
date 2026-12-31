@@ -180,6 +180,8 @@ class PipelineErrorCodesSpecDriftTest {
                 "navigation.",
                 // #785 — the managed lake's catalog fence (§13.25).
                 "lake.",
+                // #1365 — server configuration administration (§13.28).
+                "configuration.",
             )
 
         val SEGMENTATION = Regex("^[a-z0-9_]+\\.[a-z0-9_]+(\\.[a-z0-9_]+)?$")
@@ -252,6 +254,16 @@ class PipelineErrorCodesSpecDriftTest {
                 PipelineErrorCodes.Auth.MFA_REQUIRED,
                 PipelineErrorCodes.Auth.AUTHORIZATION_UNAVAILABLE,
                 PipelineErrorCodes.Auth.RATE_LIMITED,
+                // #1365 §13.28 — the server's one managed configuration is the entity: each refusal is a state of it or of
+                // the request against it, with no entity dimension under it.
+                PipelineErrorCodes.Configuration.INVALID,
+                PipelineErrorCodes.Configuration.PRECONDITION_REQUIRED,
+                PipelineErrorCodes.Configuration.READ_ONLY,
+                PipelineErrorCodes.Configuration.REVISION_MISSING,
+                PipelineErrorCodes.Configuration.STALE,
+                PipelineErrorCodes.Configuration.COMMAND_CONFLICT,
+                PipelineErrorCodes.Configuration.INCOMPATIBLE,
+                PipelineErrorCodes.Configuration.UNAVAILABLE,
                 // 112 — the workspace domain's two: "the last admin" and "deactivated" are
                 // states of the WORKSPACE, with no entity dimension under it.
                 PipelineErrorCodes.Workspace.LAST_ADMIN,

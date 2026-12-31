@@ -40,15 +40,16 @@ class PagesFirstWriteE2eTest : SharedOneProviderOidcE2eBase() {
     private val actor = UUID.randomUUID()
     private val admin by lazy {
         val email = "$actor@example.invalid"
-        sql.update(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-            VALUES (?, ?, 'Race', 'test', ?, true, true)
-            """.trimIndent(),
-            actor,
-            email,
-            actor.toString(),
-        ) shouldBe 1
+        SharedE2e.insertHumanUser(
+            jdbc = sql,
+            id = actor,
+            email = email,
+            displayName = "Race",
+            provider = "test",
+            providerSubject = actor.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
         AuthenticatedPrincipal(actor, email, "Race", AuthMethod.OIDC, superAdmin = true)
     }
 

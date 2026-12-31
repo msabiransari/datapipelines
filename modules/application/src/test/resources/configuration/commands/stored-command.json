@@ -1,0 +1,14 @@
+{
+    "action": "save",
+    "base": {
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "revision": 1
+    },
+    "changes": [
+        {
+            "key": "test.window-days",
+            "action": "set",
+            "value": 7
+        }
+    ]
+}

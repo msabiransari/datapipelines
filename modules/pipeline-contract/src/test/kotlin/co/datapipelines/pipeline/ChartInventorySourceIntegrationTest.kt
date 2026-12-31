@@ -36,9 +36,13 @@ class ChartInventorySourceIntegrationTest {
 
     @BeforeEach
     fun seedContext() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Charts', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@charts.test"),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "$actor@charts.test",
+            displayName = "Charts",
+            provider = "google",
+            providerSubject = "$actor@charts.test",
+            id = actor,
         )
         listOf(workspace, otherWorkspace).forEach { id ->
             jdbc.update(

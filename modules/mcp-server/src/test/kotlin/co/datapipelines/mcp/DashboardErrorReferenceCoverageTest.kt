@@ -194,6 +194,8 @@ class DashboardErrorReferenceCoverageTest {
     private val onPath: Map<String, String> =
         mapOf(
             "CorrelationIdFilter" to "every request — assigns the correlation id; refuses nothing",
+            "ConfigurationAdmissionFilter" to
+                "every request — the configuration latch, before CORS; refuses only once this instance latched",
             "RequestBodyCapFilter" to "mapped to the REST prefix — the body cap before any parser",
             "ApiKeyFilter" to "every API-key request — validates the key (ApiKeyService, PrincipalLiveness, SecretHasher)",
             "JwtAuthenticationFilter" to "every session request — the browser mode's cookie",
@@ -376,6 +378,8 @@ class DashboardErrorReferenceCoverageTest {
             "auth.api_key.rejected" to AUDIT_EVENT + " (ApiKeyFilter: a refused key)",
             "auth.api_key.used" to AUDIT_EVENT + " (ApiKeyFilter: a key's use)",
             "auth.scope.denied" to AUDIT_EVENT + " (ApiKeyFilter, ScopeInterceptor: a refused permission)",
+            "auth.session.login_identity_inactive" to
+                AUDIT_EVENT + " (JwtAuthenticationFilter: a live session ended because its directory login is no longer active)",
             "auth.workspace.header_rejected" to AUDIT_EVENT + " (WorkspaceResolutionFilter)",
             "auth.super_admin_acting" to AUDIT_EVENT + " (ScopeInterceptor)",
             "auth.api_key.created" to AUDIT_EVENT + " (ApiKeyService's minting)",

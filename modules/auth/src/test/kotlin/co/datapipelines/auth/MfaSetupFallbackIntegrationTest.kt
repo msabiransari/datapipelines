@@ -21,7 +21,16 @@ class MfaSetupFallbackIntegrationTest {
         val users = UserRepository(jdbc)
         val service = createService(users, jdbc, DataSourceTransactionManager(dataSource))
         val identity = UUID.randomUUID().toString()
-        val user = users.insert(identity + "a".repeat(930) + "@example.test", "Long account", null, "test", identity, isAdmin = false)
+        val user =
+            users.insertHumanFixture(
+                // The longest storable address (320 characters, #1337); each letter is nine characters of the encoded URI.
+                identity + "漢".repeat(270) + "@example.test",
+                "Long account",
+                null,
+                "test",
+                identity,
+                isAdmin = false,
+            )
 
         try {
             val key = enroll(service, user)

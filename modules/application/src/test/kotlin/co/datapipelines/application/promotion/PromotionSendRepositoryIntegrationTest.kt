@@ -41,7 +41,8 @@ class PromotionSendRepositoryIntegrationTest {
     @BeforeEach
     fun clean() {
         SharedPostgres.ownerJdbc.execute(
-            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, workspaces, users CASCADE",
+            "TRUNCATE promotion_staged_version, promotion_receipt, promotion_receive, promotion_send, " +
+                "workspaces, auth_identity_bindings, auth_identities, users CASCADE",
         )
         actorA = insertUser("send-a")
         actorB = insertUser("send-b")
@@ -56,13 +57,12 @@ class PromotionSendRepositoryIntegrationTest {
     }
 
     private fun insertUser(prefix: String): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                    "VALUES (:email, :name, 'google', :sub) RETURNING id",
-                mapOf("email" to "$prefix-${UUID.randomUUID()}@example.com", "name" to prefix, "sub" to "sub-${UUID.randomUUID()}"),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            email = "$prefix-${UUID.randomUUID()}@example.com",
+            displayName = prefix,
+            provider = "google",
+            providerSubject = "sub-${UUID.randomUUID()}",
         )
 
     private fun record(

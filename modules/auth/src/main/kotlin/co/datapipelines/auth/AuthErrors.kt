@@ -264,9 +264,9 @@ object AuthErrorCodes {
             "result." to "1310-result-retrieval",
             "rate_limit." to "1311-rate-limiting--idempotency",
             "idempotency." to "1311-rate-limiting--idempotency",
-            "page." to "1328-private-page-designs",
-            "shape." to "1329-private-shape-designs",
-            "content." to "1330-private-editorial-content",
+            "page." to "1329-private-page-designs",
+            "shape." to "1330-private-shape-designs",
+            "content." to "1331-private-editorial-content",
             "workspace." to "1312-workspace-resolution",
             "endpoint." to "1314-published-endpoints",
             "semantics." to "1315-learned-semantics",
@@ -292,6 +292,8 @@ object AuthErrorCodes {
             "dependencies." to "1326-dependency-trees",
             // #1043 — runtime capture's refusals (§13.27), anchored with the family (the 194b lesson).
             "execution.capture." to "1327-runtime-capture",
+            // #1365 — the managed settings' administration (§13.28), anchored with the family (the 194b lesson).
+            "configuration." to "1328-configuration-administration",
         )
 }
 

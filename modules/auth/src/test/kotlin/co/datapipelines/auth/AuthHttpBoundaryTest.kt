@@ -282,15 +282,18 @@ class AuthHttpBoundaryTest {
         // constraint, not by data), and apiKeyService.issue writes api_keys.workspace_id
         // (the V4 pin). The fixture makes its own world instead of assuming one (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
-        user = UserRepository(jdbc).insert("agent@company.com", "Agent", null, "keycloak", "sub-1", isAdmin = true)
+        user = UserRepository(jdbc).insertHumanFixture("agent@company.com", "Agent", null, "keycloak", "sub-1", isAdmin = true)
         // Keys pin the seeded `default` workspace and act as their OWN identities (keys v2
         // A13) — the owner named in `created_by` is who may revoke them, and is never consulted
         // at validation. Each key carries its own identity row, so the dead keys this fixture
         // needs belong to OTHER creators; the revoked one is inserted live BEFORE its revoke.
-        val deadKeyOwner = UserRepository(jdbc).insert("agent-dead@company.com", "Agent Dead", null, "keycloak", "sub-2", isAdmin = false)
+        val deadKeyOwner =
+            UserRepository(
+                jdbc,
+            ).insertHumanFixture("agent-dead@company.com", "Agent Dead", null, "keycloak", "sub-2", isAdmin = false)
         val revokedKeyOwner =
             UserRepository(jdbc)
-                .insert("agent-revoked@company.com", "Agent Revoked", null, "keycloak", "sub-3", isAdmin = false)
+                .insertHumanFixture("agent-revoked@company.com", "Agent Revoked", null, "keycloak", "sub-3", isAdmin = false)
         // #215 slice (b): `issue` mints only identity-acting kinds, and these are MCP (`user`)
         // keys — the login hook's kind — so they are seeded as rows with a known plaintext.
         readKey = seedUserKey("dpk_READKEYAAAAA", user.id, "read-key", expiresAt = null)
@@ -302,7 +305,9 @@ class AuthHttpBoundaryTest {
         // A user mid forced-change (§5A.4): the gate reads must_change_password
         // from the row on every request, so seeding it here is enough.
         val mustChangeUser =
-            UserRepository(jdbc).insert("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
+            UserRepository(
+                jdbc,
+            ).insertHumanFixture("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
         UserRepository(jdbc).setPassword(mustChangeUser.id, "not-a-real-hash", mustChange = true)
         mustChangeSession = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, mustChangeUser)
     }
@@ -585,7 +590,9 @@ class AuthHttpBoundaryTest {
     @Test
     fun `a pre-upgrade session passes the upgraded chain, and the same token is refused once its authority is revoked`() {
         // A super admin like this class's own session user, so the probe's workspace resolution admits it without a membership.
-        val member = UserRepository(jdbc).insert("pre-upgrade@company.com", "Pre Upgrade", null, "keycloak", "sub-834", isAdmin = true)
+        val member =
+            UserRepository(jdbc)
+                .insertHumanFixture("pre-upgrade@company.com", "Pre Upgrade", null, "keycloak", "sub-834", isAdmin = true)
         TestMfaSupport.seedActiveAuthenticator(mfaRepository, mfaSealer, member.id)
         val epoch = checkNotNull(mfaRepository.findAuthenticator(member.id)).epoch
         val token = SessionTokenCrafter.preUpgradeSession(Base64.getDecoder().decode(JWT_SECRET), member, epoch)

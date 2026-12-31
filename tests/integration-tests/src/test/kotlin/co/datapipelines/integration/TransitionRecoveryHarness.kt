@@ -499,6 +499,7 @@ internal class LiveTargetScopeResolver(
             when (scope) {
                 ResolvedTargetScope.SystemInstance -> Triple("system_instance", "system", "")
                 is ResolvedTargetScope.SharedUpstream -> Triple("shared_upstream", "shared", scope.providerId)
+                is ResolvedTargetScope.SharedEntryApproval -> Triple("shared_entry_approval", "shared", scope.approvalId)
                 is ResolvedTargetScope.Workspace -> Triple("workspace", "system", scope.workspaceId)
                 is ResolvedTargetScope.BusinessWide -> Triple("business_wide", scope.namespace, "")
                 is ResolvedTargetScope.Tenant -> Triple("tenant", scope.namespace, scope.tenantId)
@@ -512,6 +513,7 @@ internal class LiveTargetScopeResolver(
             when (kind) {
                 "system_instance" -> ResolvedTargetScope.SystemInstance
                 "shared_upstream" -> ResolvedTargetScope.SharedUpstream(value)
+                "shared_entry_approval" -> ResolvedTargetScope.SharedEntryApproval(value)
                 "workspace" -> ResolvedTargetScope.Workspace(value)
                 "business_wide" -> ResolvedTargetScope.BusinessWide(namespace)
                 "tenant" -> ResolvedTargetScope.Tenant(namespace, value)

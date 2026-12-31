@@ -1692,7 +1692,7 @@
         "mcp:ws_admin": "✓",
         "dashboard_viewer": "✗"
       },
-      "restriction": "The shipped skill docs — a property of the build. MCP: docs_list, docs_get"
+      "restriction": "The served skill manual and installed public setting help. MCP: docs_list, docs_get"
     },
     "promotion.read": {
       "member_roles": {
@@ -2287,6 +2287,24 @@
         "dashboard_viewer": "✗"
       },
       "restriction": "Business-only tenant and Business admission-scope binding administration (#1293 A01b, RolePermissions.BUSINESS_ONLY, Business permission tenants.manage): conditional on datapipelines.business.enabled=true and a verified BusinessBrowserCallerPort. Denied to every System role, super admin, and key role. REST/UI: GET /api/business/v1/admin/auth/tenant-bindings, GET /api/business/v1/admin/auth/tenant-bindings/{id}, POST /api/business/v1/admin/auth/tenant-bindings, PUT /api/business/v1/admin/auth/tenant-bindings/{id}, DELETE /api/business/v1/admin/auth/tenant-bindings/{id}"
+    },
+    "configuration.manage": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✗",
+        "promoter": "✗",
+        "workspace_admin": "✗",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Server configuration administration (#1365): read the installed settings catalog, current values, fleet status and history, and preview and save a tagged proposal, for live System super admins with current MFA, with or without a selected workspace. Interactive sessions only (RolePermissions.SESSION_ONLY, RolePermissions.INSTANCE). REST/UI: GET /admin/configuration, GET /api/system/v1/admin/configuration/catalog, GET /api/system/v1/admin/configuration/values, GET /api/system/v1/admin/configuration/status, POST /api/system/v1/admin/configuration/preview, PUT /api/system/v1/admin/configuration/values, GET /api/system/v1/admin/configuration/history, GET /api/system/v1/admin/configuration/history/{revision}"
     }
   },
   "rows": [
@@ -2423,6 +2441,41 @@
       "inapplicable": "Spring Boot: UTF-8 request and response encoding."
     },
     {
+      "id": "filter|configurationAdmissionFilterRegistration | ConfigurationAdmissionFilter | /* · order -2147483637",
+      "family": "filter",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "configurationAdmissionFilterRegistration",
+      "edge": "/* · order -2147483637",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous",
+        "human",
+        "service"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "purpose": "system_boundary",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "Constant per request: one read of the local admission state, no database read.",
+      "errors": [
+        "configuration.unavailable"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Boundary and selected operation checks.",
+      "replacement": "current_system_boundary",
+      "inapplicable": "The configuration latch (#1365 L6): once this process has latched on a foreign configuration generation, every new request except `GET /health` and `GET /ready` is refused `503` with `Cache-Control: no-store` and the correlation header, before CORS and the security chain and without reading the primary. `/api/` and `/mcp` paths get the `configuration.unavailable` JSON envelope ([Pipeline contract §13.28](pipeline-contract.md#1328-configuration-administration)) for any `Accept`; other paths get a fixed local page when `Accept` names `text/html` with a positive quality, else a short text. It lasts until a compatible restart."
+    },
+    {
       "id": "filter|correlationIdFilterRegistration | CorrelationIdFilter | /* · order -2147483638",
       "family": "filter",
       "source": "docs/auth.md §8.6.1",
@@ -2456,12 +2509,12 @@
       "inapplicable": "Adopts or mints the correlation id, into the MDC and the response header ([Observability §3.3](observability.md#33-correlation-id-propagation))."
     },
     {
-      "id": "filter|corsFilterRegistration | CorsFilter | /* · order -2147483637",
+      "id": "filter|corsFilterRegistration | CorsFilter | /* · order -2147483636",
       "family": "filter",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
       "owner": "corsFilterRegistration",
-      "edge": "/* · order -2147483637",
+      "edge": "/* · order -2147483636",
       "audience": "System",
       "caller_kinds": [
         "anonymous",
@@ -2654,12 +2707,12 @@
       "inapplicable": "The per-user request limiter over `/api/v1` and `/mcp` ([REST API §12](rest-api.md#12-rate-limiting))."
     },
     {
-      "id": "filter|requestBodyCapFilterRegistration | RequestBodyCapFilter | /api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483636",
+      "id": "filter|requestBodyCapFilterRegistration | RequestBodyCapFilter | /api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483635",
       "family": "filter",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
       "owner": "requestBodyCapFilterRegistration",
-      "edge": "/api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483636",
+      "edge": "/api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483635",
       "audience": "System",
       "caller_kinds": [
         "anonymous",
@@ -4073,6 +4126,39 @@
       "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
     },
     {
+      "id": "handler|GET /admin/configuration",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /admin/configuration",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
       "id": "handler|GET /admin/users",
       "family": "handler",
       "source": "docs/auth.md §7.6",
@@ -4255,6 +4341,171 @@
       "purpose": "system_operation",
       "pre_role": "none",
       "permission": "auth.providers.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/admin/configuration/catalog",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/admin/configuration/catalog",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/admin/configuration/history",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/admin/configuration/history",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/admin/configuration/history/{revision}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/admin/configuration/history/{revision}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/admin/configuration/status",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/admin/configuration/status",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/admin/configuration/values",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/admin/configuration/values",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
       "resource_pin": null,
       "policy_pin": null,
       "access": "read",
@@ -14504,6 +14755,39 @@
       "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
     },
     {
+      "id": "handler|POST /api/system/v1/admin/configuration/preview",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/admin/configuration/preview",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
       "id": "handler|POST /api/v1/auth/api-keys",
       "family": "handler",
       "source": "docs/auth.md §7.6",
@@ -19391,6 +19675,39 @@
       "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
     },
     {
+      "id": "handler|PUT /api/system/v1/admin/configuration/values",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/admin/configuration/values",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "system",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "configuration.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
       "id": "handler|PUT /api/v1/dashboards/{id}",
       "family": "handler",
       "source": "docs/auth.md §7.6",
@@ -20185,7 +20502,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /docs/{slug} DocsController#markdown",
@@ -20216,7 +20533,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /docs/{slug}.md DocsController#markdown",
@@ -20247,7 +20564,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /dp-lake SitePagesController#dpLake",
@@ -20650,7 +20967,7 @@
       ],
       "denial": "refused",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "no principal · no write · packaged Markdown"
+      "inapplicable": "no principal · no write · packaged prose and prepared installed public settings"
     },
     {
       "id": "handler|public GET /llms.txt LlmsTxtController#index",
@@ -22317,6 +22634,37 @@
       "inapplicable": "Static caller evidence. The edge has no independent grant."
     },
     {
+      "id": "pre-role|modules/auth/src/main/kotlin/co/datapipelines/auth/MfaService.kt#loginCompletion.completeLogin[3]",
+      "family": "pre-role",
+      "source": "modules/auth/src/main/kotlin/co/datapipelines/auth/MfaService.kt",
+      "discovery": "source caller-to-callee site",
+      "owner": "System",
+      "edge": "loginCompletion.completeLogin",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous"
+      ],
+      "channels": [
+        "protocol"
+      ],
+      "scope": "none",
+      "purpose": "protocol",
+      "pre_role": "login",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The parent flow controls proof, limits and effect.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Authority remains with the protected operation or narrow protocol proof.",
+      "replacement": "current_protocol_or_public_content",
+      "inapplicable": "Static caller evidence. The edge has no independent grant."
+    },
+    {
       "id": "pre-role|modules/auth/src/main/kotlin/co/datapipelines/auth/OidcSuccessHandler.kt#mfaService.beginPrimaryLogin[1]",
       "family": "pre-role",
       "source": "modules/auth/src/main/kotlin/co/datapipelines/auth/OidcSuccessHandler.kt",
@@ -23128,7 +23476,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The in-product spec index: packaged Markdown, no principal, no datastore, already public in the AGPL repo.",
+      "inapplicable": "The public documentation index lists fixed titles and summaries from the packaged manuals.",
       "marker": "073"
     },
     {
@@ -23160,7 +23508,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "One packaged spec per slug, rendered from the jar or raw at its .md twin (173); the same text is public on GitHub.",
+      "inapplicable": "Public HTML and Markdown serve packaged prose and the prepared installed settings reference.",
       "marker": "073"
     },
     {
@@ -23544,7 +23892,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The full llms.txt: every packaged doc's Markdown, already public at its own .md route and on GitHub.",
+      "inapplicable": "The public Markdown aggregate includes packaged documentation and the prepared installed settings reference.",
       "marker": "173"
     },
     {
@@ -24248,7 +24596,7 @@
       ],
       "denial": "Only the documented effect is permitted.",
       "replacement": "current_protocol_or_public_content",
-      "inapplicable": "The manual's guides and references, rendered at boot from resources packaged in this jar.",
+      "inapplicable": "The public manual serves packaged guides and the prepared installed configuration reference.",
       "marker": "095"
     },
     {
@@ -24474,6 +24822,37 @@
       "replacement": "current_protocol_or_public_content",
       "inapplicable": "The visualization test preview: its ONLY credential is the ?session= preview token, checked by VisualizationTestCapabilities.preview; no session cookie, no other route.",
       "marker": "353"
+    },
+    {
+      "id": "scheduled|ConfigurationReconciliationJob#reconcile | fixedDelay | every PT10S, first after PT10S",
+      "family": "scheduled",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "ConfigurationReconciliationJob#reconcile",
+      "edge": "every PT10S, first after PT10S",
+      "audience": "System",
+      "caller_kinds": [
+        "scheduler"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "purpose": "maintenance",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "At most 5 s of database work per read, report and cleanup, lock and connection waits included, each statement also under a 10 s socket bound; the cleanup is one indexed `DELETE`; on the jobs' one `dp-scheduled` thread, ticks never overlap.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "No request dispatch.",
+      "replacement": "named_system_workload",
+      "inapplicable": "Reads the settings held in PostgreSQL, applies a new revision to this instance, records what the instance runs, and deletes expired status rows ([Metadata DB §4.95](metadata-db.md#495-system_config_instances-1360-v78), #1363). It finds the changes whose Redis message was lost."
     },
     {
       "id": "scheduled|DashboardRefreshSweepScheduler#sweep | fixedDelay | every PT1M",
@@ -28047,6 +28426,105 @@
       "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
     },
     {
+      "id": "ui|admin/auth/business.html#client-entry-bind[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-bind[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/business.html#client-entry-end[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-end[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/business.html#client-entry-list[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/business.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/business.html#client-entry-list[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
       "id": "ui|admin/auth/providers.html#auth-provider-create[1]",
       "family": "ui",
       "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
@@ -28185,6 +28663,237 @@
       "discovery": "source template attribute",
       "owner": "web",
       "edge": "admin/auth/providers.html#auth-provider-revoke[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-approve[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-approve[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-list[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-list[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/auth/providers.html#entry-withdraw[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/auth/providers.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/auth/providers.html#entry-withdraw[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/configuration.html#configuration-preview[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/configuration.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/configuration.html#configuration-preview[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/configuration.html#configuration-reset[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/configuration.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/configuration.html#configuration-reset[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/configuration.html#configuration-restore[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/configuration.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/configuration.html#configuration-restore[1]",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "system",
+      "purpose": "ui_control",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The corresponding server operation enforces its validation and bounds.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "Presentation control; the corresponding controller owns the permission and authorization."
+    },
+    {
+      "id": "ui|admin/configuration.html#configuration-save[1]",
+      "family": "ui",
+      "source": "modules/web/src/main/resources/templates/admin/configuration.html",
+      "discovery": "source template attribute",
+      "owner": "web",
+      "edge": "admin/configuration.html#configuration-save[1]",
       "audience": "System",
       "caller_kinds": [
         "human"

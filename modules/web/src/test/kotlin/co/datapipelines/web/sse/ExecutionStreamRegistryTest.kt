@@ -76,16 +76,21 @@ class ExecutionStreamRegistryTest {
 
         fun heartbeats() = emitter.frames().count { it.contains("heartbeat") }
 
-        tick.runNow() // t=0, stream created at t=0 and quiet → heartbeat
-        heartbeats() shouldBe 1
+        tick.runNow() // before the first event frame (#1338 r8 W1) → NO heartbeat
+        heartbeats() shouldBe 0
 
+        stream.send("execution_started", 1, mapOf("x" to 0)) shouldBe true
         clock.set(10)
-        stream.send("node_started", 1, mapOf("x" to 1)) // activity at t=10
-        tick.runNow() // t=10: emitted since the last tick → NO heartbeat
+        tick.runNow() // t=10: quiet since t=0 (after first event) → heartbeat
         heartbeats() shouldBe 1
 
         clock.set(20)
-        tick.runNow() // t=20: quiet since t=10 → heartbeat
+        stream.send("node_started", 2, mapOf("x" to 1)) // activity at t=20
+        tick.runNow() // t=20: emitted since the last tick → NO heartbeat
+        heartbeats() shouldBe 1
+
+        clock.set(30)
+        tick.runNow() // t=30: quiet since t=20 → heartbeat
         heartbeats() shouldBe 2
     }
 
@@ -167,8 +172,13 @@ class ExecutionStreamRegistryTest {
 
     @Test
     fun `a connected stream gets the heartbeat comment on the tick`() {
-        val (_, emitter) = openCapturing()
+        val (stream, emitter) = openCapturing()
 
+        tick.runNow()
+        emitter.frames().any { it.contains("heartbeat") } shouldBe false
+
+        stream.send("execution_started", 1, emptyMap()) shouldBe true
+        clock.set(10)
         tick.runNow()
 
         emitter.frames().any { it.contains("heartbeat") } shouldBe true
@@ -177,7 +187,9 @@ class ExecutionStreamRegistryTest {
     @Test
     fun `a failed heartbeat write marks the stream disconnected`() {
         val (stream, emitter) = openCapturing()
+        stream.send("execution_started", 1, emptyMap()) shouldBe true
         emitter.failNextSendWith = java.io.IOException("client gone")
+        clock.set(10)
 
         tick.runNow()
 

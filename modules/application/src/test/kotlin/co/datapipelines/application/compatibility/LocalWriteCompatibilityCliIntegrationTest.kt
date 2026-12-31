@@ -68,15 +68,19 @@ class LocalWriteCompatibilityCliIntegrationTest {
     fun seed() {
         // The shared database's discipline: clean what this suite reads (the report reads EVERY
         // workspace), re-seed the V4 default workspace sibling suites expect.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, datasources, auth_identity_bindings, auth_identities, users CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) " +
                 "VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default') ON CONFLICT (id) DO NOTHING",
         )
         owner = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to owner, "email" to "u$owner@example.com", "sub" to "sub-$owner"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = owner,
+            email = "u$owner@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$owner",
         )
         workspaceId = UUID.randomUUID()
         workspaceName = "w_${workspaceId.toString().replace("-", "")}"

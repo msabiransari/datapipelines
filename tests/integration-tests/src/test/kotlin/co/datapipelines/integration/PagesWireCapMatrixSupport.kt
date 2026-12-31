@@ -19,6 +19,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.core.Ordered
+import org.springframework.jdbc.core.ConnectionCallback
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -158,9 +159,16 @@ internal object PagesWireCapMatrixSupport {
                             "VALUES ('${env.workspaceId}', 'pages-mixed-ws', 'Pages Mixed WS') " +
                             "ON CONFLICT (id) DO NOTHING",
                     )
-                    st.execute(
-                        "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES ('$authorId', '$email', 'WireCap Author', 'local', '$email', true, false) ON CONFLICT (id) DO NOTHING",
+                    SharedE2e.insertHumanUser(
+                        connection = conn,
+                        id = authorId,
+                        email = email,
+                        displayName = "WireCap Author",
+                        provider = "local",
+                        providerSubject = email,
+                        isActive = true,
+                        isAdmin = false,
+                        onConflictDoNothing = true,
                     )
                     st.execute(
                         "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('${env.workspaceId}', '$authorId', 'author') " +
@@ -604,12 +612,20 @@ internal object PagesWireCapMatrixSupport {
 
         val authorId = UUID.randomUUID()
         val email = "csp4-${authorId.toString().take(8)}@pages1354.test"
-        env.jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'CSP Author', 'local', ?, true, false) ON CONFLICT (id) DO NOTHING",
-            authorId,
-            email,
-            email,
+        env.jdbc.execute(
+            ConnectionCallback { conn ->
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = authorId,
+                    email = email,
+                    displayName = "CSP Author",
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                    onConflictDoNothing = true,
+                )
+            },
         )
         env.jdbc.update(
             "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author') ON CONFLICT DO NOTHING",
@@ -760,9 +776,16 @@ internal object PagesWireCapMatrixSupport {
                     "INSERT INTO workspaces(id, name, display_name) VALUES ('${env.workspaceId}', 'pages-mixed-ws', 'Pages Mixed WS') " +
                         "ON CONFLICT (id) DO NOTHING",
                 )
-                st.execute(
-                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES ('$authorId', '$email', 'CSP Author', 'local', '$email', true, false) ON CONFLICT (id) DO NOTHING",
+                SharedE2e.insertHumanUser(
+                    connection = conn,
+                    id = authorId,
+                    email = email,
+                    displayName = "CSP Author",
+                    provider = "local",
+                    providerSubject = email,
+                    isActive = true,
+                    isAdmin = false,
+                    onConflictDoNothing = true,
                 )
                 st.execute(
                     "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('${env.workspaceId}', '$authorId', 'author') " +

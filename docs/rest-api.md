@@ -1,9 +1,9 @@
 # REST API + SSE Specification
 
-**Status:** v2.157 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
+**Status:** v2.170 (frozen contract — additive-only changes after this point; see the 2026-09-20, 2026-09-24, 2026-09-26 (v2.36, v2.37), 2026-11-11 (v2.112, v2.116), 2026-11-12 (v2.120), 2026-11-15 (v2.122, v2.123), 2026-12-02 (v2.138, v2.139, v2.140) and 2026-12-05 (v2.144) rows for the deliberate breaks)
 **Owner:** datapipelines.co core
 **Depends on:** [Type System spec](type-system.md), [Pipeline Contract spec](pipeline-contract.md), [Auth spec](auth.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-26
 
 ---
 
@@ -755,7 +755,7 @@ off the request thread, still before any byte is sent — and answer exactly the
 |---|---|---|
 | `429` | `pipeline.execution.concurrency_limit` | The executor has no execution slot for the caller (`details.scope`: `per_user` or `global`, `details.limit`; §12.1). The reservation of an `Idempotency-Key`, if one was sent, is released before this response (§3.5, #403), so the same key re-executes once a slot is free; only a retry that attached before the release meets the next row. |
 | `410` | `result.expired` | An idempotent retry (§3.5) attached to an original that never started: no event appeared within the follow's patience (~15 s). `details.reason: original_not_started` and NO `execution_id` — that id never resolves. Re-execute with a fresh `Idempotency-Key`. |
-| `503` | `result.storage_unavailable` | An idempotent retry (§3.5) whose follow met eight consecutive event-log reads Redis did not answer (~18 s at the 2 s command timeout) before serving an event (#487). `details.reason: event_log_unavailable`, NO `execution_id` (a fault cannot say whether it resolves). Retry with the same key. A follow that already served events ends instead with a final `event_log_unavailable` SSE comment — the status is spent once a frame went out. Faults never count toward the row above's patience. Since v2.93 the attach's own first read answers this row too (#505): a fault there throws the same `503` WITH the `execution_id` (the idempotency reservation already handed the retry caller the id), before any stream is committed — a terminal and a running original alike; only an ANSWERED empty read still consults the execution row, which keeps the two `410`s (the original's `event_log_expired`, §3.5, and the never-started row above). |
+| `503` | `result.storage_unavailable` | An idempotent retry (§3.5) whose follow met eight consecutive event-log reads Redis did not answer (~18 s at the 2 s command timeout) before serving an event (#487). `details.reason: event_log_unavailable`, NO `execution_id` (a fault cannot say whether it resolves). Retry with the same key. A follow that already served events ends instead with a final `event_log_unavailable` SSE comment — the status is spent once a frame went out. This `503`, that comment, the never-started `410` above and the attach's own refusal before its first event are each sent only after the subscriber is judged again, as before every event ([Auth §6.3](auth.md#63-jwt-validation-on-every-request-and-open-session-stream)); a subscriber who is no longer allowed gets the final `revoked` comment instead and nothing else (#1338 r7). Faults never count toward the row above's patience. Since v2.93 the attach's own first read answers this row too (#505): a fault there throws the same `503` WITH the `execution_id` (the idempotency reservation already handed the retry caller the id), before any stream is committed — a terminal and a running original alike; only an ANSWERED empty read still consults the execution row, which keeps the two `410`s (the original's `event_log_expired`, §3.5, and the never-started row above). |
 
 Until v2.80 both answered `401 auth.api_key.missing` ("No credentials provided") to a fully
 authenticated caller: the stream's completion re-enters the server as an async dispatch, and the
@@ -1073,7 +1073,7 @@ For parallel nodes, events are emitted in real-time as they occur (interleaved).
 
 ### 6.6 Heartbeat (keepalive)
 
-To prevent load balancer or proxy idle-timeout kills — a hop whose limit on silence is shorter than the heartbeat — the server sends SSE comment lines every 15 seconds when no events have been emitted:
+A load balancer or proxy cuts a connection that stays silent longer than its limit. To keep a quiet stream open through every hop whose limit on silence is longer than the heartbeat interval, the server sends SSE comment lines every 15 seconds when no events have been emitted:
 
 ```
 : heartbeat
@@ -1082,6 +1082,18 @@ To prevent load balancer or proxy idle-timeout kills — a hop whose limit on si
 These are SSE comments — ignored by the `EventSource` parser and by our `fetch`-based consumer. They exist solely to keep the TCP connection alive during periods of no event flow (e.g., a slow source query taking 30+ seconds).
 
 The heartbeat interval is configurable via `datapipelines.sse.heartbeat-interval-seconds` (default: 15).
+
+**Heartbeats start after the stream's first delivered event** (#1338). A live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat until it has written its first event. Its first write is judged like every later one (§6.8), so a start ends in one of three ways:
+
+| What happened | What the caller receives |
+|---|---|
+| The start succeeded and the subscriber is still authorized at the first write | The stream, beginning with its first event; heartbeats from then on. |
+| The start succeeded and the subscriber is refused at the first write | `200` and a stream whose only frame is the `revoked` comment: no event, no heartbeat. The run itself continues (§6.8). |
+| The start failed before any write was attempted (an execution whose row cannot be recorded, a refused execution slot) | Nothing was written to the stream, so the answer is the route's ordinary HTTP error envelope, for example `503 result.storage_unavailable`. |
+
+The third row is not a promise that every failure near the start is an HTTP error. Once anything has been written, the `revoked` comment included, the response is a stream and ends as one. An HTTP answer reaches only a caller that is still connected.
+
+**Nothing keeps the connection alive before the first byte.** The wait for the first byte is the route's start-up work, and no heartbeat falls inside it. For an execution it includes the write of the execution's row, which `datapipelines.executor.lifecycle-write-timeout-seconds` bounds (10 s by default, 25 s at most, [Configuration §3.2](configuration.md)); that bounds one write, not the whole start. A caller and every hop in front must allow the same silence before the first byte as on a quiet stream: 60 s or more (Deployment §6.2B, H3). A caller or hop with a shorter limit cuts the request before an answer exists; neither the stream nor the HTTP error then reaches it. The dashboard client's stall rule ([Dashboards §6.6](dashboards.md): no byte for three heartbeat intervals, 45 s at the default) counts from the moment the client opens the request, so it applies during start-up too: it cuts a refresh or an evaluation whose first byte has not arrived by then, reports `transport.stalled`, and for a refresh posts the abort.
 
 **Every stream answer asks the hops in front not to hold or compress it.** Each stream route on this page —
 `POST /pipelines/{id}/execute`, the dashboard runtime's refresh, the observed parameter-set evaluation and the
@@ -1190,7 +1202,7 @@ GET /executions/{execution_id}/result?format=arrow    # application/vnd.apache.a
 GET /executions/{execution_id}/result?format=csv      # text/csv, header row
 ```
 
-Arrow: binary IPC stream with embedded schema, full result in one response (no pagination). CSV: header row; big integers/decimals as their wire-string form (Type System rules); full result, no pagination. Both respect the same TTL and auth. The first and the last rows are read before the first byte is sent, so a missing result is an ordinary error answer; if access or content is lost after that, the connection is broken and the client sees an incomplete transfer, never a short file that looks complete (#1288).
+Arrow: binary IPC stream with embedded schema, full result in one response (no pagination). CSV: header row; big integers/decimals as their wire-string form (Type System rules); full result, no pagination. Both respect the same TTL and auth. The first and the last rows are read before the first byte is sent, so a missing result is an ordinary error answer; if access or content is lost after that, the connection is broken and the client sees an incomplete transfer, never a short file that looks complete (#1288). A CSV download of a session that stops being valid while it runs (signed out by an identity reset, expired, deactivated or removed from the workspace) breaks at its next page the same way, as a mid-download expiry does: the session is judged again before every page after the first ([Auth §6.3](auth.md#63-jwt-validation-on-every-request-and-open-session-stream), #1338 r7).
 
 **v1 delivery note (added v1.4):** `format=arrow` is recognized but not served in v1 — no Arrow IPC encoder ships in the v1 dependency set, and a hand-rolled one is unverifiable. The request is answered `400 result.format_unsupported` with `details.supported = ["json", "csv"]`. Arrow delivery remains tracked in §14.
 
@@ -2055,6 +2067,10 @@ DELETE /api/system/v1/admin/auth/providers/{id}   — terminally revoke a provid
 
 Secrets are write-only and never returned in responses or audit details. All mutating routes accept `Idempotency-Key` and enforce optimistic concurrency (`expected_revision`, `409` on mismatch or revoked terminal state).
 
+**Subject space (#1337).** The registry stores which issuer or provider a sign-in subject belongs to, and reserved credentials depend on it. A change that would move them to another subject space (another issuer, another protocol, or a client whose subjects can not be compared) answers `409` with one of the provider subject space reasons in [Enums](enums.md), and leaves the row, the revision and every binding as they were.
+
+**Replacing provider trust (#1338).** A legacy JSON provider PUT that changes the effective client ID or a validated discovery address requires every approval for that provider to be withdrawn with a completed closure. An outstanding approval or incomplete settlement returns `409 resource.conflict` with `error.details.reason = entry_approvals_must_be_withdrawn`. This applies on both sides, to old approvals and unbound approvals, and with either provider state. Withdraw and wait for settlement, replace the registration, then approve and bind fresh entries. Management revisions still guard the PUT.
+
 **Closing and restoring authority (#1293 round 2).** A change that ends authority (a provider set `DISABLED` or revoked, `system_enabled` turned off; on the Business side every disable or revoke) runs as one F02 transition and writes the row under that transition's fence locks. A completed transition answers `200`. A failed or terminated transition answers `409 transition_failed` and leaves the committed row and fence closed. While settlement is pending the command answers `202` with `Retry-After` and the body `{transition_id, state: "pending", expected_revision, retry_after, status_url}`; the first `202` alone carries the launch receipt in the `X-Transition-Proof` header (never in a body), and every registry answer is `Cache-Control: no-store`. A deployment without the transition runtime refuses such a change with `503` and `reason: transition_runtime_unavailable`, and changes no row. Setting an ended row back to active reopens its fence only after its transition has settled: `409 settlement_pending` before, `409` with the row still closed for a `REVOKED` row. A change that both closes and reopens, or closes two authorities, is refused `409 one_authority_per_command`; send it as two requests.
 
 **Repeats.** A repeated mutation with the same `Idempotency-Key` from the same caller and the same body is answered from its stored receipt alone: the status class of the first answer, `replayed: true`, the receipt `state`, its `transition_id`, and `result` (`id`, `state`, `revision` of the row as the command left it); a pending one repeats the pending keys and `Retry-After` and no proof. Failed and terminated transitions store a rejected receipt. The first answer and each repeat return `409` with `state: "rejected"`, `reason: "transition_failed"`, and `transition_id`. The first answer carries `replayed: false` and subsequent answers carry `replayed: true`. The rejected answer carries no `result` key. The same key with any field changed is `409 idempotency_digest_mismatch`; a client secret enters that digest only as an HMAC. Under the registry lock, the service checks the live caller and collection permission, then the target scope or additional permission, then reads the receipt and compares the digest. A tenant binding outside the caller's scope receives the same `404` as an unknown binding. Admission changes for a service principal require `services.manage` at Business scope even on a repeat. A `PUT` equal to the stored row answers `200` and writes nothing.
@@ -2075,7 +2091,15 @@ GET/POST/PUT/DELETE /api/business/v1/admin/auth/tenant-bindings[/{id}]    — te
 
 The service repeats the authorization from stored rows inside the transaction that writes (#1293 round 2): the caller's principal, client, admission and session must be live, and an assignment must confer the collection's permission at the scope of the change; otherwise `403 application.not_allowed` and no row changes. Only a Business-scope holder manages `provider-bindings`, `clients`, `services` and `admissions`. A tenant-scope holder of `tenants.manage` lists and reads only the bindings of its tenants; any other binding answers `404` exactly as an unknown id. An admission for the caller's own principal, or a tenant binding on the caller's own admission, and enabling either of them again, needs `approval_id` in the create or replace body: an approval another person holding `APPROVAL` recorded for exactly this change (its change digest is the request without `approval_id`) (`403 approval_required` without one, `403 self_approval_refused`, `409 approval_already_used`, `503 approval_authority_unconfigured`). A dropped redirect or audience is disabled, never deleted, and listing it again restores the same row.
 
-A service `PUT` that changes `service_principal_id` receives `409 service_principal_immutable`. A native or confidential client `PUT` that sets `browser_origin` receives `400 browser_origin_forbidden`. Disabling or revoking an admission closes its audience fence. The principal's sessions on that client end when its last active admission on the client ends.
+A service `PUT` that changes `service_principal_id` receives `409 service_principal_immutable`. A native or confidential client `PUT` that sets `browser_origin` receives `400 browser_origin_forbidden`. A client `PUT` that changes `browser_origin`, or leaves out a redirect, while a live entry of that client uses it receives `409 client_entries_must_be_ended` (`error.details.reason`) and changes nothing; end the entry first, then edit (#1338). The refusal names no entry. A new display name, default audience or additional redirect needs no end. Disabling or revoking an admission closes its audience fence. The principal's sessions on that client end when its last active admission on the client ends.
+
+**Entry variant of the two item routes (#1338, [Auth §5.7](auth.md#57-application-entries-1338)).** `GET` and `PUT` on `/api/system/v1/admin/auth/providers/{id}` and `/api/business/v1/admin/auth/clients/{id}` answer the entry view only when the request sends `Accept: application/vnd.datapipelines.entry.v1+json` (a range with `q=0` is a refusal of that type and does not select it); every other request keeps its JSON contract above. No route, permission or tool is added.
+
+- **GET** takes one optional parameter, `cursor` (opaque, at most 256 characters; any other parameter is `400 invalid_parameter`, a bad cursor `400 invalid_cursor`). It answers `{items, next_cursor}`, at most 50 rows in immutable-id order. A System row is `{approval_id, side, kind, origin, redirect, provider_revision, approval_revision, state}` for this provider only; a Business row is `{entry_id, entry_revision, state, client_id, client_revision, approval_id, approval_revision, provider_binding_id, app_key, audience, fixed_tenant_id}`. `state` is the effective one: `ACTIVE`, `WITHDRAWN`, `SUPERSEDED` (the provider's trust revision moved, or the provider is not active) or `ENDED` ([Enums](enums.md)).
+- **PUT** needs that type as `Accept` and `Content-Type` (`400 entry_media_required`), a UUID `Idempotency-Key` (`400 idempotency_key_required`), same origin and the CSRF token, and exactly one action's fields: an unknown action, a missing, extra, repeated or legacy field, a non-positive revision or a non-canonical UUID is `400 invalid_entry_command`. System: `{action:"approve", expected_provider_revision, side, kind, origin, redirect}` (browser entries require a DNS name without a trailing dot or an IPv4 address for both hosts; a bracketed IPv6 literal or a trailing dot gives `400 entry_origin_invalid` or `400 entry_redirect_invalid`. Native entries require JSON `null` for `origin` and one exact app-claimed HTTPS redirect of at most 1024 characters with a host, port at most 65535 and no userinfo, fragment, wildcard or whitespace. A bracketed IPv6 literal or a DNS name with a trailing dot is valid. Business binding requires the redirect's origin in `native-redirect-origins`: the origin is the host plus the port the redirect names, an explicit port, 0 included, is part of it, and only an omitted port or 443 is the HTTPS default (#1338 r6). The configured list is still read with port 0 as the default (#1396), so a native redirect on port 0 binds against no listed origin and its bind is refused with `entry_origin_mismatch`) and `{action:"withdraw", expected_provider_revision, approval_id, expected_approval_revision, reason}`. Business: `{action:"bind", expected_client_revision, approval_id, expected_approval_revision, provider_binding_id, audience, fixed_tenant_id, sibling_entry_id, expected_sibling_revision}` (the sibling pair both `null` for a founding application, both set to join one) and `{action:"end", expected_client_revision, entry_id, expected_entry_revision, reason}`. A settled success is `200` with the affected row; a withdrawal or end that waits for admitted writes is `202` with the pending envelope; a repeat answers from its receipt, as above.
+For System entry commands, take `expected_provider_revision` from the legacy provider detail’s current `revision`. The approval row’s `provider_revision` identifies entry trust. An authorized retry uses the original command body and key.
+
+- **Refusals** keep the registry error envelope: `409 revision_mismatch` on any stale pin, `404 entry_approval_not_found` for an approval of another side or provider, `409 entry_approval_withdrawn`, `409 entry_trust_superseded`, `409 entry_exists`, `409 entry_ended`, `403 tenant_not_covered`, and the match refusals of a bind (`entry_origin_mismatch`, `entry_redirect_not_registered`, `entry_kind_mismatch`, `audience_not_approved`, `provider_binding_mismatch`, `provider_binding_inactive`). A Business deployment without its entry store answers `503 entry_store_unavailable`.
 
 **Service key pins and native redirects (#1293 round 5).** A key pin (`initial_key` on create, `add_key` on `PUT`) carries `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from` and `valid_until`; it has no `approved_origins` field, and a body that sends one is an unknown field (`400`). The origins come from operator configuration ([Configuration §3.37](configuration.md)). A `public_jwk` pin with a private member or `kty` `oct` answers `400 private_or_symmetric_key_forbidden`; any other key the JDK cannot build into an RSA (at least 2048 bits) or EC (P-256, P-384, P-521, point on the curve) public verification key, or with `use` other than `sig`, `key_ops` other than `verify`, an `alg` outside `RS`/`PS`/`ES`, or a `kid` other than the pin's, answers `400 invalid_public_key`. A `managed_jwks` pin whose origin is not listed answers `400 managed_jwks_origin_not_approved` and nothing is fetched; a fetched set without a usable key under the pin's `kid` answers `400 managed_jwks_kid_missing` or `400 invalid_public_key`. An accepted managed pin stores the SHA-256 of the fetched set as `managed_jwks_digest`. A native client's redirect that is not an exact `https` URI with a host, or has user info, a fragment or `*`, answers `400 invalid_native_redirect`; one whose origin is not listed answers `400 native_redirect_not_approved`, on create and on every `PUT` that submits redirects, and a refused `PUT` changes no redirect row.
 
@@ -2154,7 +2178,7 @@ GET /workspaces/{name}/members
 TWO arrays, never mixed ([Auth §4.6](auth.md#46-invitations)) — a client that counts members must not count ghosts:
 
 - `members[]`: `{user_id, email, display_name, role, joined_at}` rows, oldest membership first — `role` is the member's ONE role (D1). A workspace admin of that workspace, or a super admin (D13).
-- `invitations[]`: `{email, role, invited_by, invited_at}` rows — the pending, email-keyed invitations ([Auth §4.6](auth.md#46-invitations)) whose `users` row does not exist yet, each carrying the one role it will materialise with (D20). No `user_id`: there is no user yet; the email IS the identity.
+- `invitations[]`: `{email, role, invited_by, invited_at}` rows — the pending, email-keyed invitations ([Auth §4.6](auth.md#46-invitations)) that no completed sign-in has consumed yet, each carrying the one role it will materialise with (D20). No `user_id` and no hint whether the address already belongs to an account: the email IS the identity (#1337).
 
 ### 17.7 Add member
 
@@ -2167,7 +2191,7 @@ Workspace admin or super admin (`workspace.members.manage`; D-R11 retired the `o
 TWO outcomes, distinguishable by status AND body, so a client never mistakes a ghost for a member:
 
 - **`200`** with the membership row — the `users` row existed; the person is now (or already was) a member.
-- **`202`** with `{"invited": true, "email", "role"}` — nobody by that email exists yet; an invitation ([Auth §4.6](auth.md#46-invitations)) was created, upserting over any earlier one (the latest admin decision wins, audited), and their first login materialises it.
+- **`202`** with `{"invited": true, "email", "role"}` — every other valid address. An invitation ([Auth §4.6](auth.md#46-invitations)) was created, upserting over any earlier one (the latest admin decision wins, audited), and the completed sign-in of the active System person with that address materialises it. The answer is the same for an address nobody has used, a disabled account and an address reserved elsewhere in the installation, so it never tells which one it is (#1337).
 
 A missing or non-textual `email` is the surface's generic bad-parameter 400 (`pipeline.execution.invalid_parameter_type`, `details.field = "email"`). An email the §4.3 domain allowlist would refuse at login is refused HERE with the SAME code the login would use — `auth.login.domain_not_allowed` at a 400 — because an invitation that could never be honoured is a trap. A deactivated workspace is `workspace.inactive` (404).
 
@@ -4089,7 +4113,90 @@ A workspace administrator's temporary, private capture of what a published `POST
 | an execution never captured, another workspace's, or an unknown id | `404 execution.capture.not_found` — the same answer for all three |
 | a captured execution at or after `expires_at` | `410 execution.capture.expired`, `details.expired_at` — from that instant, whether or not the retention tick has deleted the rows ([Metadata DB §8.6](metadata-db.md#86-runtime-capture-detail)) |
 
-## 27. Pages authoring (System JSON)
+## 27. System configuration administration
+
+The server settings a database owns (#1365): the installed catalog, the current values with their origins, the fleet's
+readback, preview and save of a tagged proposal, and the history of saved revisions. Every route is
+`configuration.manage` ([Auth §7.6](auth.md#76-operation-matrix--the-permission-catalog-authoritative)): a live
+interactive System super admin with current MFA, with or without a selected workspace. Keys, Business and job principals
+and every other role keep their existing denial, and no configuration data or receipt reaches them. The authority is read
+again on the metadata primary for every request, never from the session token: a read and a preview read it without
+locks; a save and a receipt replay hold the configuration singleton and then the person's rows in share mode until the
+transaction ends, so a demotion or a factor reset committed while the save waited is refused (`403 auth.role_required`
+or `401 auth.mfa_required`, as everywhere else).
+
+| Method | Route | Answers |
+|---|---|---|
+| `GET` | `/api/system/v1/admin/configuration/catalog` | `generation`, `revision`, `descriptors[]`: one installed descriptor per key (type, constraints, default, scope, owner, `ui_editable`, `apply_mode`, help). `ETag`. |
+| `GET` | `/api/system/v1/admin/configuration/values` | `generation`, `revision`, `values` (key → value or `null`), `origins` (key → `value`, `input_kind`, `alias`). `ETag`. |
+| `GET` | `/api/system/v1/admin/configuration/status` | The fleet readback and answering-server running values: `generation`, `revision`, `poll_seconds`, `serving_boot_id`, `instances[]` (instance and boot, `observed_at`, `applied_revision`, `attempted_revision`, per-key `settings`), and `running_values` (keyed by every installed catalog ID for the answering process only). No `ETag`: heartbeats change it. |
+| `POST` | `/api/system/v1/admin/configuration/preview` | The validated whole candidate: `changes[]` (`before`, `after`), `scope`, `effects[]`. Changes nothing. |
+| `PUT` | `/api/system/v1/admin/configuration/values` | The receipt: `operation_id`, `generation`, `revision`, `changed_keys`, `saved_at`, `replayed`. `ETag` of the new head. |
+| `GET` | `/api/system/v1/admin/configuration/history` | `items[]`, newest first, and `next_cursor`. Query `limit` (one integer) and `cursor` (one opaque value). |
+| `GET` | `/api/system/v1/admin/configuration/history/{revision}` | One saved revision: its `changes`, `values`, `origins` and `versions`. |
+
+**Request.** Preview and save take `{"changes":[{"key":…,"action":"set"|"reset","value":…}]}` as strict UTF-8 JSON
+(duplicate fields, a numeric string or a fraction for an integer, and unknown fields are refused), at most 64 KiB
+including whitespace, counted on the stream before anything is parsed, chunked or not. Both require `If-Match` with the
+strong tag of the values the caller edited (`"<generation>:<revision>"`); every `If-Match` field and every comma list is
+read, so a second tag, a weak or wildcard tag is refused even when the first is current. Save requires
+`Idempotency-Key`, a UUID: an exact retry returns the original receipt with `replayed: true`; the same key with another
+command is `409`. Both mutations pass the same-origin and CSRF checks of every session mutation ([Auth §8.2](auth.md#82-filter-order-per-request)).
+
+**Responses.** Every answer, success or error, carries `Cache-Control: no-store`, including the refusals written before
+the controller. Errors use the §4.2 envelope; `details` holds `reason` and, for a validation, `fields[]` (`key`,
+`reason`), and never quotes the request, a stored value or a database message.
+
+**Running values (`GET /status` `data.running_values`).** Keyed by every setting ID in the installed catalog for the
+response's head, `running_values` reports only what the **answering process** (`serving_boot_id`) can attest to — there
+is no fleet-wide deployment value collection, and deployment settings may differ across replicas behind a load balancer.
+A closed, server-side, exact-key allowlist of 19 reviewed version-1 settings (the managed activity window, the four
+`datapipelines.configuration.*` timers, and 14 non-secret `datapipelines.executor.*` limits and timeouts) may disclose
+their live value; every other shipped setting — including `spring.datasource.url`, all `list_pattern` and `map_pattern`
+entries, rotatable credentials, the deprecated executor concurrency alias, framework settings, and Managed Lake and
+Business settings — fails closed to `{"state":"masked"}` without invoking any reader. Masking runs before availability.
+When `serving_boot_id` is absent, ambiguous, missing from `instances[]`, expired, or unsampled, every approved row
+returns `{"state":"unknown"}` without invoking readers while masked rows stay `{"state":"masked"}`.
+
+| `state` | Permitted fields beyond `state` | Meaning |
+|---|---|---|
+| `value` | `value` (typed JSON scalar), `origin` (`default`, `explicit`, or `unknown`) | Known active value on the answering server in the setting's declared unit (`0`, `false` and `""` preserved). `default` proves a packaged fallback or consumer default; `explicit` proves a winning external override, command-line/environment input, effective deprecated alias or value-changing save/reset/restore/repair; `unknown` keeps the known value when provenance cannot be proven (such as V80 `file`/`profile` imports, release replacements, rotations or missing audit). |
+| `masked` | none | Withheld by server policy (unreviewed, pattern, rotation, credential-named, or changed definition identity). |
+| `set` | none | Approved presence-only bit (zero production keys). |
+| `not_set` | none | Proven absence for an approved presence-only bit (distinct from `""`, `0` or a working default). |
+| `unknown` | none | Approved key whose reading is unavailable, expired, inactive, contradictory or unreadable. |
+
+Example `data.running_values` fragment:
+
+```json
+"running_values": {
+  "datapipelines.ui.actively-developed-days": {"state": "value", "value": 7, "origin": "explicit"},
+  "datapipelines.executor.max-parallel-nodes": {"state": "value", "value": 4, "origin": "default"},
+  "spring.datasource.url": {"state": "masked"}
+}
+```
+
+| Outcome | HTTP | Code |
+|---|---|---|
+| Malformed, weak, wildcard or multiple tag; missing or invalid save UUID; invalid or oversized proposal; invalid cursor or limit; `no_change`; `key_absent_at_revision` | 400 | `configuration.invalid` |
+| Required tag absent | 428 | `configuration.precondition_required` |
+| Authorized edit to a non-editable target | 403 | `configuration.read_only` |
+| Unknown historical revision | 404 | `configuration.revision_missing` |
+| Stale generation or revision | 412 | `configuration.stale` |
+| Reused `Idempotency-Key` with another command | 409 | `configuration.command_conflict` |
+| A compatible older server previews or writes a newer catalog | 409 | `configuration.incompatible` |
+| Storage failure, degraded or starting admission, or the configuration latch | 503 | `configuration.unavailable` |
+
+The codes and their safe messages: [Pipeline contract §13.28](pipeline-contract.md#1328-configuration-administration).
+
+**Admission.** While this server's configuration is degraded, the five reads answer from a consistent primary read or
+`503`, and a well-formed authorized preview or save is refused `503 configuration.unavailable` with one sanitized failure
+audit row; the refusal is the same if that row cannot be written. Once the server has latched on a foreign configuration
+generation, every request but `GET /health` and `GET /ready` is refused `503` before authentication
+([Auth §8.6](auth.md#86-entry-inventory-and-public-contract)): the JSON envelope on `/api/` and `/mcp`, a fixed page or
+short text elsewhere. Only a restart of a compatible build serves again.
+
+## 28. Pages authoring (System JSON)
 
 Private Pages authoring, site management, live preview minting, and editorial content endpoints sit under `/api/system/v1/workspaces/{workspaceId}` (session-only; workspace confinement runs before the permission matrix and super-admin acting audit, returning `404 workspace.not_found` for a mismatched `{workspaceId}`). Every human-only lifecycle, editorial publication, live preview mint, and site management verb requires live MFA assurance. All responses carry `Cache-Control: private, no-store`.
 
@@ -4143,9 +4250,19 @@ Use synthetic values. Anyone entitled to this design, including a promotion rece
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-27 | v2.160 | #1349 | §§17.5a, 18.1, 18.2 and 24 give the enrolled Pages refusals of workspace changes, the promotion inventory, page and shape steps, the sender and the Pages tree. |
-| 2026-12-26 | v2.159 | #1348 | §§17.5, 18 and 24 cover workspace deletion, retained releases and the Pages tree. |
-| 2026-12-25 | v2.158 | #1348 | §§5.6, 5.11, 5.12 and 5.14 describe private page pin refusals. |
+| 2026-12-27 | v2.170 | #1349 — renumbered at merge after v2.167 | §§17.5a, 18.1, 18.2 and 24 give the enrolled Pages refusals of workspace changes, the promotion inventory, page and shape steps, the sender and the Pages tree. |
+| 2026-12-26 | v2.169 | #1348 — renumbered at merge after v2.167 | §§17.5, 18 and 24 cover workspace deletion, retained releases and the Pages tree. |
+| 2026-12-25 | v2.168 | #1348 — renumbered at merge after v2.167 | §§5.6, 5.11, 5.12 and 5.14 describe private page pin refusals. |
+| 2026-12-27 | v2.167 | #1430 | **§27:** `GET /api/system/v1/admin/configuration/status` gains `data.running_values`, keyed by every installed catalog ID for the answering process (`value`, `masked`, `set`, `not_set`, `unknown`), governed by a closed 19-key server-side allowlist with startup/managed provenance (`default`, `explicit`, `unknown`) and serving-evidence gating. Additive; no new route, permission, migration or fleet-wide deployment collection. |
+| 2026-12-24 | v2.166 | 1365 (#1365 round 3) | **§27 (new):** the seven `configuration.manage` routes of server configuration administration — catalog, values, status, preview, save, history and one revision — with their headers, 64 KiB body bound, no-store answers, the eight `configuration.*` codes and the latch. Additive. |
+| 2026-12-26 | v2.165 | #1338 r8, r9 | **§6.6:** a live stream (execution, dashboard refresh or observed parameter-set evaluation) sends no heartbeat before its first delivered event; the first write is judged, so a refused subscriber's stream can be the `revoked` comment alone; a start that fails before any write answers with the route's HTTP error to a caller that is still connected; the section states the silence a caller and its hops must allow before the first byte and that the dashboard client's stall rule applies during start-up; the opening sentence's comparison is corrected. No route, code, field or permission changes. |
+| 2026-12-25 | v2.164 | #1338 r7 | **§7.5:** a CSV download judges its session again before every page after the first; a session that stops being valid breaks the download at its next page, as a mid-download expiry does. **§6.1.3:** the idempotent attach's final answers (the `503`, the `event_log_unavailable` comment, the never-started `410` and the admission's refusal) follow the same judgement as its events; a refused subscriber gets the `revoked` comment instead. No route, code, field or permission changes. |
+| 2026-12-25 | v2.163 | #1338 r6 | **§16.5:** an explicit port of a native redirect, 0 included, is part of the origin that must be listed in `native-redirect-origins`; only an omitted port or 443 is the HTTPS default. No route, code or permission changes. |
+| 2026-12-24 | v2.162 | #1338 | **§16.5:** limit the browser host rule to browser entries and describe exact native redirects. |
+| 2026-12-24 | v2.161 | #1338 | **§16.5:** a Business client `PUT` answers `409 client_entries_must_be_ended` while a live entry uses the origin or redirect it would change; a repeated field in an entry command is `400 invalid_entry_command`; `q=0` does not select the entry view; entry hosts are DNS or IPv4. |
+| 2026-12-23 | v2.160 | #1338 | §16.5 documents the provider PUT settlement conflict and the management revision input on entry approval and withdrawal. |
+| 2026-12-23 | v2.159 | 1338 (#1338 browser entry approval) | **§16.5:** the entry variant of the System provider and Business client item routes, selected by `application/vnd.datapipelines.entry.v1+json`: the page shape, the four command bodies, the header and field refusals and the bind refusals. Additive; no new route. |
+| 2026-12-22 | v2.158 | 1337 (#1337 shared login directory) | **§17.6, §17.7:** adding a member answers `200` only for an active System person; every other valid address gets the same `202` invitation, whatever holds the address. **§16.5:** a provider change that would move reserved credentials to another subject space answers `409`. |
 | 2026-12-18 | v2.157 | 1293 (#1293 round 6) | **§16.5:** request-only key checks preserve the public JWK write order under the installation lock. |
 | 2026-12-18 | v2.156 | 1293 (#1293 round 6) | **§16.5:** exact retries of System provider create, Business client create and service key commands return the stored receipt before live credential checks or outbound requests. |
 | 2026-12-18 | v2.155 | 1293 (#1293 round 5) | **§16.5:** a service key pin no longer accepts `approved_origins` (an unknown field, `400`); new `400` codes `private_or_symmetric_key_forbidden`, `invalid_public_key`, `managed_jwks_origin_not_approved`, `managed_jwks_kid_missing` and `native_redirect_not_approved`; key-set and native-return origins come from configuration. No route or permission changes. |

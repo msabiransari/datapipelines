@@ -82,11 +82,16 @@ class ArtifactTransferConfigWiringTest {
         SharedPostgres.ownerJdbc.execute(
             "TRUNCATE dashboard_versions, dashboards, visualization_versions, visualizations CASCADE",
         )
-        jdbc.jdbcTemplate.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
-                "('$AUTHOR', 'author@transfer-config.test', 'Author', 'local', 'author@transfer-config.test', 'human') " +
-                "ON CONFLICT (id) DO NOTHING",
-        )
+        if (jdbc.queryForObject("SELECT count(*) FROM users WHERE id = :id", mapOf("id" to AUTHOR), Int::class.java) == 0) {
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc,
+                id = AUTHOR,
+                email = "author@transfer-config.test",
+                displayName = "Author",
+                provider = "local",
+                providerSubject = "author@transfer-config.test",
+            )
+        }
         listOf(WS_A to "cfg-a", WS_B to "cfg-b").forEach { (id, name) ->
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name, is_personal, created_by) VALUES " +

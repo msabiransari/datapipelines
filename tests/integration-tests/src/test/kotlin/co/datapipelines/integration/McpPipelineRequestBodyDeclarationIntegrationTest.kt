@@ -682,8 +682,10 @@ class McpPipelineRequestBodyDeclarationIntegrationTest : SharedLocalAuthMutation
         DriverManager.getConnection(SharedE2e.postgres.jdbcUrl, SharedE2e.postgres.username, SharedE2e.postgres.password).use { c ->
             c.createStatement().use { s ->
                 s.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'B1100 Admin', 'test', 'b1100-admin', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'B1100 Admin', 'test', 'b1100-admin', TRUE, TRUE)",
+                    ),
                 )
                 s.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +

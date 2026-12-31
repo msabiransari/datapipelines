@@ -78,19 +78,18 @@ class TemplateTreeQueryIntegrationTest {
         dataSource = HikariDataSource(config)
         jdbc = NamedParameterJdbcTemplate(dataSource)
         repository = TemplateRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
         )
         actor =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject)" +
-                        " VALUES ('owner@example.com', 'Owner', 'google', 'sub-1') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "owner@example.com",
+                displayName = "Owner",
+                provider = "google",
+                providerSubject = "sub-1",
             )
 
         FOLDERS.forEach { folder ->

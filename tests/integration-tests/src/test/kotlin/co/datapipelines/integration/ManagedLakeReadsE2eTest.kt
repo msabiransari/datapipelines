@@ -2135,12 +2135,14 @@ class ManagedLakeReadsE2eTest {
             fixture.metadata { connection ->
                 connection.createStatement().use {
                     it.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER_ID', 'e2e-managed-lake@datapipelines.test', 'E2E Managed Lake', 'test',
-                                'e2e-managed-lake-sub', TRUE, TRUE)
-                        ON CONFLICT (id) DO NOTHING
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER_ID', 'e2e-managed-lake@datapipelines.test', 'E2E Managed Lake', 'test',
+                                    'e2e-managed-lake-sub', TRUE, TRUE)
+                            ON CONFLICT (id) DO NOTHING
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

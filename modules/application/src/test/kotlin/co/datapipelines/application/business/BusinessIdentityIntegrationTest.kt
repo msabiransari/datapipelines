@@ -50,6 +50,13 @@ internal class BusinessIdentityIntegrationTest : BusinessPortSuite() {
         val roleId = biz.standardRole(admin, biz.ordinaryPermission(admin))
         val grant = biz.grant(user, roleId).copy(sourceRevision = 7L)
         val link = link(user, sourceRevision = 7L)
+        val verifiedLinkId =
+            biz.stageVerifiedPendingLink(
+                user,
+                email = "fields-$user@example.test",
+                subject = "sub-v-$user",
+                sourceRevision = 7L,
+            )
         val client = BusinessAdminCommand.RegisterClient(UUID.randomUUID(), "off", BusinessClientKind.NATIVE, enabled = false)
         val binding =
             BusinessAdminCommand.UpsertDatasourceBinding(
@@ -62,35 +69,53 @@ internal class BusinessIdentityIntegrationTest : BusinessPortSuite() {
         listOf(grant, link, client, binding).forEach { biz.applied(it, admin) }
 
         biz.count("business_auth.assignments", "id = '${grant.assignmentId}' AND source_revision = 7") shouldBe 1L
-        biz.count("business_auth.identity_links", "id = '${link.linkId}' AND source_revision = 7") shouldBe 1L
+        biz.count("business_auth.identity_link_intents", "id = '${link.linkId}' AND source_revision = 7") shouldBe 1L
+        biz.count("business_auth.identity_links", "id = '${link.linkId}'") shouldBe 0L
+        biz.count("business_auth.identity_links", "id = '$verifiedLinkId' AND source_revision = 7") shouldBe 1L
         biz.count("business_auth.clients", "id = '${client.clientId}' AND NOT enabled") shouldBe 1L
         biz.count("business_auth.datasource_bindings", "logical_name = 'logical' AND status = 'DISABLED'") shouldBe 1L
 
-        biz.refused(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 6L), admin) shouldBe conflict("stale_source_revision")
-        biz.applied(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 7L), admin)
+        // Raw CreatePendingIdentityLink intent cannot activate without verified enrollment (#1337).
+        biz.refused(BusinessAdminCommand.ActivateIdentityLink(link.linkId, 7L), admin) shouldBe conflict("raw_link_intent_unverified")
+        biz.refused(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 6L), admin) shouldBe conflict("stale_source_revision")
+        biz.applied(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 7L), admin)
         biz.refused(grant.copy(assignmentId = UUID.randomUUID(), sourceRevision = 0L), admin) shouldBe invalid("source_revision_invalid")
     }
 
     @Test
     fun `an issuer and subject belong to one person for good`() {
         val first = biz.human(admin)
-        val command = link(first, "shared")
-        biz.applied(command, admin)
+        val verifiedLinkId = biz.stageVerifiedPendingLink(first, email = "shared-person@example.test", subject = "shared")
 
-        biz.refused(link(biz.human(admin), "shared"), admin) shouldBe conflict("identity_link_already_claimed")
+        // A second Business enrollment on the same subject is refused by the shared directory.
+        io.kotest.assertions.throwables
+            .shouldThrow<co.datapipelines.auth.business.BusinessSetupException> {
+                bed.enrollment.reservePending(
+                    co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt(
+                        attemptId = UUID.randomUUID(),
+                        linkId = UUID.randomUUID(),
+                        principalId = biz.human(admin),
+                        providerId = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+                        providerRevision = 1L,
+                        issuer = ISSUER,
+                        subject = "shared",
+                        verifiedEmail = "other-person@example.test",
+                    ),
+                )
+            }
         biz.refused(link(service(admin), "svc"), admin) shouldBe conflict("principal_ineligible_for_link")
         biz.refused(link(UUID.randomUUID()), admin) shouldBe concealed("principal_not_found")
         biz.refused(link(first, " "), admin) shouldBe invalid("text_out_of_bounds")
 
-        biz.applied(BusinessAdminCommand.ActivateIdentityLink(command.linkId, 2L), admin)
-        biz.refused(BusinessAdminCommand.ActivateIdentityLink(command.linkId, 2L), admin) shouldBe conflict("identity_link_already_active")
+        biz.applied(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 2L), admin)
+        biz.refused(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 2L), admin) shouldBe conflict("identity_link_already_active")
         bed.runtime.directory
             .lookup(ISSUER, "shared")
             .shouldBeInstanceOf<BusinessDirectoryLookupResult.Found>()
             .principal.id shouldBe first
 
-        biz.applied(BusinessAdminCommand.RevokeIdentityLink(command.linkId, 3L, "left"), admin)
-        biz.refused(BusinessAdminCommand.ActivateIdentityLink(command.linkId, 9L), admin) shouldBe
+        biz.applied(BusinessAdminCommand.RevokeIdentityLink(verifiedLinkId, 3L, "left"), admin)
+        biz.refused(BusinessAdminCommand.ActivateIdentityLink(verifiedLinkId, 9L), admin) shouldBe
             conflict("revoked_link_cannot_be_reactivated")
         biz.refused(BusinessAdminCommand.ActivateIdentityLink(UUID.randomUUID(), 1L), admin) shouldBe concealed("identity_link_not_found")
         bed.runtime.directory.lookup(ISSUER, "nobody") shouldBe BusinessDirectoryLookupResult.NotFound

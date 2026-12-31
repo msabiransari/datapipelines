@@ -220,7 +220,8 @@ internal class RegistryReductions(
                 command.correlationId,
             )
             val outcome = if (transition.waitsForWrites) RegistryAuditOutcome.PENDING else RegistryAuditOutcome.ALLOWED
-            ledger.audit(command.kind, write.pin.id, outcome, command.kind, anchor, afterRevision)
+            val (auditTarget, auditApproval) = command.auditIdsOf(write.pin)
+            ledger.audit(command.kind, auditTarget, outcome, command.kind, anchor, afterRevision, auditApproval)
         }
     }
 }

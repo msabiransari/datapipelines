@@ -1,0 +1,347 @@
+key	version	type	unit	owner	change_via	decision	source_or_exclusion
+datapipelines.audit.retention-days	1	duration	days	deployment	deployment	masked	audit deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.allow-local-only	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.allowlist.domains	1	string	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.api-keys.cache-ttl-seconds	1	duration	seconds	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.base-url	1	string	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.bootstrap-admin-email	1	string	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.cookie-secure	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.jwt.ttl-hours	1	duration	hours	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.local.bootstrap-password	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.auth.local.bootstrap-password-hash	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.auth.local.enabled	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.local.lockout.duration-minutes	1	duration	minutes	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.local.lockout.max-failures	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.mfa.required	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.enabled	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.mfa-per-account	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oidc.provider-read-timeout-seconds	1	duration	seconds	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oidc.providers[].approved-origins	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].authorization-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].client-id	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].client-secret	1	list_pattern	-	dedicated_admin	rotation	masked	rotatable secret or credential input
+datapipelines.auth.oidc.providers[].display-name	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].emails-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].issuer-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].name	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].picture-hosts	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].protocol	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].scopes	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].token-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].trust-email-without-verified-claim	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].user-info-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.oidc.providers[].user-name-attribute	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.auth.rate-limit.login-per-minute	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.trusted-proxies	1	string	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.bootstrap.datasources-file	1	string	-	deployment	deployment	masked	bootstrap deployment setting withheld by closed #1430 disclosure policy
+datapipelines.bootstrap.demo-api-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.bootstrap.examples-file	1	string	-	deployment	deployment	masked	bootstrap deployment setting withheld by closed #1430 disclosure policy
+datapipelines.business.auth.managed-jwks-origins	1	string	-	deployment	deployment	masked	business identity setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.business.auth.native-redirect-origins	1	string	-	deployment	deployment	masked	business identity setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.business.enabled	1	boolean	-	deployment	deployment	masked	business identity setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.configuration.expiry-seconds	1	integer	seconds	deployment	deployment	value	ConfigurationRefreshProperties.timings.expiry verified against ConfigurationRefreshProperties.expirySeconds; startup provenance
+datapipelines.configuration.poll-seconds	1	integer	seconds	deployment	deployment	value	ConfigurationRefreshProperties.pollSeconds matching status.poll_seconds; startup provenance
+datapipelines.configuration.reconcile-seconds	1	integer	seconds	deployment	deployment	value	ConfigurationRefreshProperties.reconcileSeconds verified against ConfigurationReconciliationJob FixedDelayTask in ScheduledTaskHolder; startup provenance
+datapipelines.configuration.retention-seconds	1	integer	seconds	deployment	deployment	value	ConfigurationRefreshProperties.timings.retention verified against ConfigurationRefreshProperties.retentionSeconds; startup provenance
+datapipelines.dashboards.admission.max-concurrent-dashboard-executions-per-instance	1	integer	-	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.admission.max-concurrent-refreshes-per-workspace	1	integer	-	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.admission.max-executions-per-refresh	1	integer	-	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.admission.max-wait-seconds	1	duration	seconds	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.results.max-bytes-per-refresh	1	integer	bytes	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.results.max-bytes-per-source	1	integer	bytes	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.timeouts.default-refresh-seconds	1	duration	seconds	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.timeouts.max-refresh-seconds	1	duration	seconds	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.timeouts.parameter-lock-seconds	1	duration	seconds	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.dashboards.timeouts.render-seconds	1	duration	seconds	deployment	deployment	masked	dashboard runtime deployment setting withheld by closed #1430 disclosure policy
+datapipelines.datasources.file-roots	1	string	-	deployment	deployment	masked	datasource pools deployment setting withheld by closed #1430 disclosure policy
+datapipelines.datasources.managed-retire-ceiling-seconds	1	duration	seconds	deployment	deployment	masked	datasource pools deployment setting withheld by closed #1430 disclosure policy
+datapipelines.datasources.metadata-host-aliases	1	string	-	deployment	deployment	masked	datasource pools deployment setting withheld by closed #1430 disclosure policy
+datapipelines.datasources.retire-ceiling-seconds	1	duration	seconds	deployment	deployment	masked	datasource pools deployment setting withheld by closed #1430 disclosure policy
+datapipelines.db.encryption-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.db.encryption-key-current	1	integer	-	deployment	deployment	masked	credential key provider deployment setting withheld by closed #1430 disclosure policy
+datapipelines.db.encryption-keys	1	map_pattern	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.db.key-provider	1	enum	-	deployment	deployment	masked	credential key provider deployment setting withheld by closed #1430 disclosure policy
+datapipelines.demo	1	string	-	deployment	deployment	masked	environment and posture deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.authoring-enabled	1	boolean	-	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.name	1	string	-	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.inventory-cache-ttl-seconds	1	duration	seconds	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.max-plan-versions	1	integer	-	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.max-target-response-bytes	1	integer	bytes	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.plan-deadline-seconds	1	duration	seconds	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.run-budget-seconds	1	duration	seconds	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.server-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.deployment.promotion.target.base-url	1	string	-	deployment	deployment	masked	deployment deployment setting withheld by closed #1430 disclosure policy
+datapipelines.deployment.promotion.target.server-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.duckdb.extension-directory	1	string	-	deployment	deployment	masked	duckdb extension directory deployment setting withheld by closed #1430 disclosure policy
+datapipelines.duckdb.memory-limit	1	string	-	deployment	deployment	masked	duckdb extension directory deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.body-max-bytes	1	integer	bytes	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.body-max-depth	1	integer	-	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.capture-detail-retention-hours	1	duration	hours	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.capture-window-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.key-request-budget.max-requests	1	integer	-	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.key-request-budget.window-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.mutation-start-window-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.mutations-enabled	1	boolean	-	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.timeout-default-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.timeout-max-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.endpoints.timeout-min-seconds	1	duration	seconds	deployment	deployment	masked	published endpoints deployment setting withheld by closed #1430 disclosure policy
+datapipelines.env	1	string	-	deployment	deployment	masked	environment and posture deployment setting withheld by closed #1430 disclosure policy
+datapipelines.executions.error-detail	1	enum	-	deployment	deployment	masked	execution history deployment setting withheld by closed #1430 disclosure policy
+datapipelines.executions.event-retention-days	1	duration	days	deployment	deployment	masked	execution history deployment setting withheld by closed #1430 disclosure policy
+datapipelines.executions.stale-timeout-minutes	1	duration	minutes	deployment	deployment	masked	execution history deployment setting withheld by closed #1430 disclosure policy
+datapipelines.executor.cancel-grace-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.cancelGraceSeconds; startup provenance
+datapipelines.executor.execution-timeout-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.executionTimeoutSeconds; startup provenance
+datapipelines.executor.heartbeat-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.heartbeatSeconds; startup provenance
+datapipelines.executor.lifecycle-write-timeout-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.lifecycleWriteTimeoutSeconds; startup provenance
+datapipelines.executor.max-concurrent-executions-global	1	integer	-	deployment	deployment	masked	deprecated executor concurrency alias; effective limit is shown only on canonical per-instance row
+datapipelines.executor.max-concurrent-executions-per-instance	1	integer	-	deployment	deployment	value	ExecutorConfig.maxConcurrentExecutionsPerInstance (accounts for deprecated global alias); startup provenance
+datapipelines.executor.max-concurrent-executions-per-user	1	integer	-	deployment	deployment	value	ExecutorConfig.maxConcurrentExecutionsPerUser; startup provenance
+datapipelines.executor.max-parallel-nodes	1	integer	-	deployment	deployment	value	ExecutorConfig.maxParallelNodes; startup provenance
+datapipelines.executor.node-query-timeout-max-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.nodeQueryTimeoutMaxSeconds; startup provenance
+datapipelines.executor.node-query-timeout-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.nodeQueryTimeoutSeconds; startup provenance
+datapipelines.executor.node-query-timeout-seconds-by-dialect.<dialect>	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.executor.node-timeout-max-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.nodeTimeoutMaxSeconds; startup provenance
+datapipelines.executor.node-timeout-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.nodeTimeoutSeconds; startup provenance
+datapipelines.executor.progress-sample-interval-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.progressSampleIntervalSeconds; startup provenance
+datapipelines.executor.progress-write-interval-seconds	1	duration	seconds	deployment	deployment	value	ExecutorConfig.progressWriteIntervalSeconds; startup provenance
+datapipelines.executor.source-fetch-size	1	integer	-	deployment	deployment	value	ExecutorConfig.sourceFetchSize; startup provenance
+datapipelines.idempotency.ttl-seconds	1	duration	seconds	deployment	deployment	masked	idempotency deployment setting withheld by closed #1430 disclosure policy
+datapipelines.jwt.secret	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.lake.admission.job-timeout	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.lease-wait-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.max-concurrent-ingestions	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.max-concurrent-maintenance	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.max-delivery-bytes	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.max-open-partitions-per-append	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.memory-headroom	1	number	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.process-reserve	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.scratch-bytes	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.staging-expansion-factor	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.admission.staging-memory-limit	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.catalog.lock-timeout-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.catalog.statement-timeout-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.enabled	1	boolean	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.compaction-bytes-per-second	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.compaction-scratch-factor	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.max-bytes-rewritten-per-run	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.plan-interval	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.plan-max-abandoned-reads	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.plan-page-size	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.plan-table-timeout	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.maintenance.window	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.mode	1	enum	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.name	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.egress-max-age-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.egress-proxy	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.freshness-tick-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.max-generation-age-seconds	1	duration	seconds	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.max-retired-generations	1	integer	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.reads.memory-limit	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.retention.orphan-grace-hours	1	duration	hours	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.retention.protection-days	1	duration	days	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.access-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.lake.storage.bucket	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.endpoint	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.kind	1	enum	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.landing-prefix	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.path-style	1	boolean	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.prefix	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.reader-access-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.lake.storage.reader-secret-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.lake.storage.region	1	string	-	deployment	deployment	masked	managed lake setting withheld in both enabled and disabled modes (outside #1430 allowlist)
+datapipelines.lake.storage.secret-key	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.mail.from	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.host	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.message-stream	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.ops-to	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.password	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.mail.port	1	integer	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.reply-to	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.starttls	1	boolean	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.mail.username	1	string	-	deployment	deployment	masked	mail deployment setting withheld by closed #1430 disclosure policy
+datapipelines.observability.logging.format	1	enum	-	deployment	deployment	masked	observability deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.currency.code	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.currency.name	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.currency.symbol	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.fiscal-start-date	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.locale	1	enum	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.timezone	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.org.week-start	1	enum	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.client-reads-per-minute	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.connection-limit	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.deadline-ms	1	integer	milliseconds	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.enrollment-file	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.ingress-listeners	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.installation-concurrency	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.installation-id	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-bindings	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-components	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-design-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-projected-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-response-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-rows	1	integer	rows	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-source-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.parallel-bindings	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.preview-origin	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.site-concurrency	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.site-reads-per-minute	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-deadline-ms	1	integer	milliseconds	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-max-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-max-urls	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.witness-target	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.evaluate-timeout-seconds	1	duration	seconds	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-binds-per-statement	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-concurrent-selector-queries	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-evaluate-response-bytes	1	integer	bytes	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-expression-depth	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-expression-nodes	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-input-length	1	integer	characters	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-multi-bind-values	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-option-label-chars	1	integer	characters	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-option-value-chars	1	integer	characters	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-options-per-selector	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-parameters-per-set	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-regex-steps	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.max-waiting-selector-queries	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.parameters.selector-query-timeout-seconds	1	duration	seconds	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.audit.enabled	1	boolean	-	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.batch-max-bytes	1	integer	bytes	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.batch-max-events	1	integer	-	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.enabled	1	boolean	-	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.linger-ms	1	duration	milliseconds	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.queue-max-bytes	1	integer	bytes	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.queue-max-events	1	integer	-	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.record-max-wait-ms	1	duration	milliseconds	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.shutdown-drain-ms	1	duration	milliseconds	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.persistence.writers	1	integer	-	deployment	deployment	masked	persistence batching deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pipelines.max-composition-depth	1	integer	-	deployment	deployment	masked	pipelines deployment setting withheld by closed #1430 disclosure policy
+datapipelines.posture	1	enum	-	deployment	deployment	masked	environment and posture deployment setting withheld by closed #1430 disclosure policy
+datapipelines.rate-limit.requests-per-minute	1	integer	-	deployment	deployment	masked	rate limiting deployment setting withheld by closed #1430 disclosure policy
+datapipelines.rate-limit.requests-per-second	1	integer	-	deployment	deployment	masked	rate limiting deployment setting withheld by closed #1430 disclosure policy
+datapipelines.redis.command-timeout	1	string	-	deployment	deployment	masked	redis deployment setting withheld by closed #1430 disclosure policy
+datapipelines.redis.connect-timeout	1	string	-	deployment	deployment	masked	redis deployment setting withheld by closed #1430 disclosure policy
+datapipelines.redis.host	1	string	-	deployment	deployment	masked	required deployment setting withheld by closed #1430 disclosure policy
+datapipelines.redis.password	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+datapipelines.redis.port	1	integer	-	deployment	deployment	masked	redis deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.lake-reference-backfill-page-size	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.lock-wait-seconds	1	duration	seconds	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-blockers	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-depth	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-edges	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-resolve-batch-size	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-versions	1	integer	-	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.max-wire-bytes	1	integer	bytes	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.metadata-timeout-seconds	1	duration	seconds	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.release.dependencies.statement-timeout-seconds	1	duration	seconds	deployment	deployment	masked	release dependencies deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.extended-enabled	1	boolean	-	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.max-size-bytes	1	integer	bytes	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.page-max-rows	1	integer	-	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.page-size-rows	1	integer	-	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.retention-bindings.<workspace>.<pipeline>.allowed-profiles[]	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.retention-bindings.<workspace>.<pipeline>.body-hash	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.retention-bindings.<workspace>.<pipeline>.data-class	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.retention-bindings.<workspace>.<pipeline>.expires-at	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.retention.<profile>	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.retention.extended	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.retention.long	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.retention.short	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.retention.standard	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.ttl-default-seconds	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.ttl-max-seconds	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.ttl-min-seconds	1	duration	seconds	deployment	deployment	masked	results deployment setting withheld by closed #1430 disclosure policy
+datapipelines.result.workspace-budgets.<workspace>.max-bytes	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.workspace-budgets.<workspace>.max-concurrent-fills	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.result.workspace-budgets.<workspace>.max-results	1	map_pattern	-	deployment	deployment	masked	map_pattern setting withheld; pattern members are never enumerated for display
+datapipelines.scheduler.catch-up-max-age-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.enabled	1	boolean	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.heartbeat-interval-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.lateness-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.max-concurrent-runs	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.max-schedules-per-workspace	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.min-interval-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.backlog-max	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.batch-size	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.enabled	1	boolean	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.max-attempts	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.max-recipients	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.recipient-domains	1	string	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.notifications.retry-backoff-seconds	1	string	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.polling-interval-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.shutdown-wait-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.threads	1	integer	-	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.scheduler.tick-interval-seconds	1	duration	seconds	deployment	deployment	masked	scheduler deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.abandon-grace-seconds	1	duration	seconds	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.evaluate-timeout-seconds	1	duration	seconds	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.isolate-dir	1	string	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.isolate-memory-mb	1	integer	MiB	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-ast-depth	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-heap-mb	1	integer	MiB	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-input-mb	1	integer	MiB	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-output-bytes	1	integer	bytes	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-result-mb	1	integer	MiB	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-stack-frames	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.js.max-statements	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.max-depth	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.max-input-rows	1	integer	rows	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.max-string-bytes	1	integer	bytes	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.max-value-bytes	1	integer	bytes	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.pool-queue	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.pool-size	1	integer	-	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.script.suite-timeout-seconds	1	duration	seconds	deployment	deployment	masked	script evaluation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.sse.disconnect-grace-seconds	1	duration	seconds	deployment	deployment	masked	sse deployment setting withheld by closed #1430 disclosure policy
+datapipelines.sse.heartbeat-interval-seconds	1	duration	seconds	deployment	deployment	masked	sse deployment setting withheld by closed #1430 disclosure policy
+datapipelines.sse.max-streams-per-dashboard-key	1	integer	-	deployment	deployment	masked	sse deployment setting withheld by closed #1430 disclosure policy
+datapipelines.sse.max-streams-per-end-user	1	integer	-	deployment	deployment	masked	sse deployment setting withheld by closed #1430 disclosure policy
+datapipelines.sse.max-streams-per-user	1	integer	-	deployment	deployment	masked	sse deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.insert-batch-size	1	integer	-	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.max-connections	1	integer	-	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.max-memory-mb	1	integer	MB	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.mode	1	string	-	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.query-timeout-seconds	1	duration	seconds	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.staging.h2.result-batch-size	1	integer	-	deployment	deployment	masked	staging deployment setting withheld by closed #1430 disclosure policy
+datapipelines.templates.cache-size	1	integer	-	deployment	deployment	masked	templates deployment setting withheld by closed #1430 disclosure policy
+datapipelines.templates.max-body-chars	1	integer	characters	deployment	deployment	masked	templates deployment setting withheld by closed #1430 disclosure policy
+datapipelines.templates.render-timeout-ms	1	duration	milliseconds	deployment	deployment	masked	templates deployment setting withheld by closed #1430 disclosure policy
+datapipelines.ui.actively-developed-days	1	integer	days	database	configuration	value	managed observation readback verified by ActivityWindow.inUse and ManagedProvenanceReader
+datapipelines.ui.theme	1	string	-	deployment	deployment	masked	ui deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-bindings-per-visualization	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-cases-per-visualization	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-columns-per-input	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-config-bytes	1	integer	bytes	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-fixture-rows-per-case	1	integer	rows	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-inputs-per-visualization	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.max-visualizations-per-dashboard	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.visualization.session-ttl-minutes	1	duration	minutes	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
+datapipelines.web.max-request-bytes	1	integer	bytes	deployment	deployment	masked	web request limits deployment setting withheld by closed #1430 disclosure policy
+datapipelines.workspaces.member-datasources-enabled	1	boolean	-	deployment	deployment	masked	workspaces deployment setting withheld by closed #1430 disclosure policy
+db-scheduler.heartbeat-interval	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.immediate-execution-enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.missed-heartbeats-limit	1	integer	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.polling-interval	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.shutdown-max-wait	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.table-name	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+db-scheduler.threads	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.endpoint.health.probes.enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.endpoints.web.exposure.include	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.health.db-scheduler.enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.health.diskspace.enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.server.address	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+management.server.port	1	integer	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+server.port	1	integer	-	deployment	deployment	masked	server deployment setting withheld by closed #1430 disclosure policy
+server.shutdown	1	enum	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+server.tomcat.max-swallow-size	1	string	-	deployment	deployment	masked	server deployment setting withheld by closed #1430 disclosure policy
+server.tomcat.use-relative-redirects	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.application.name	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.datasource.hikari.connection-timeout	1	duration	milliseconds	deployment	deployment	masked	server deployment setting withheld by closed #1430 disclosure policy
+spring.datasource.hikari.maximum-pool-size	1	integer	-	deployment	deployment	masked	server deployment setting withheld by closed #1430 disclosure policy
+spring.datasource.password	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+spring.datasource.url	1	string	-	deployment	fixed	masked	fixed metadata connection URL may contain embedded credentials or internal topology
+spring.datasource.username	1	string	-	deployment	deployment	masked	required deployment setting withheld by closed #1430 disclosure policy
+spring.flyway.baseline-on-migrate	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.flyway.enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.flyway.locations	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.flyway.password	1	string	-	deployment	rotation	masked	rotatable secret or credential input
+spring.flyway.placeholders.runtimeRole	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.flyway.user	1	string	-	deployment	deployment	masked	required deployment setting withheld by closed #1430 disclosure policy
+spring.http.converters.preferred-json-mapper	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
+spring.profiles.active	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)

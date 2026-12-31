@@ -206,6 +206,7 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID:}
           client-secret: ${GOOGLE_CLIENT_SECRET:}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"
           # §3.4 (#197) — hosts the avatar proxy may fetch the stored picture URL from.
           # NOT derivable from the issuer: Google serves pictures from lh3 (measured).
@@ -237,6 +238,7 @@ datapipelines:
         #   client-id: ${MICROSOFT_CLIENT_ID}
         #   client-secret: ${MICROSOFT_CLIENT_SECRET}
         #   issuer-uri: https://login.microsoftonline.com/{tenant-id}/v2.0
+        #   approved-origins: https://graph.microsoft.com
         #   display-name: "Sign in with Microsoft"
         # Add more providers as needed (Okta, Auth0, Keycloak, etc.)
     jwt:
@@ -271,6 +273,11 @@ datapipelines:
     # table's row — a hardened deployment is https, and a dropped Secure flag there is
     # a session cookie on the wire. Explicitly settable either way, in both postures.
     cookie-secure: ${DATAPIPELINES_AUTH_COOKIE_SECURE:}
+    # §3.4 (#1417) — whether management sign-in requires an authenticator. EMPTY (the shipped
+    # default): not required for a local development app on a loopback base-url, required
+    # everywhere else. `true` requires it anywhere; `false` outside that local case refuses startup.
+    mfa:
+      required: ${DATAPIPELINES_AUTH_MFA_REQUIRED:}
     # §3.4 (075) — the operator's explicit acknowledgement that this HARDENED deployment
     # runs on local password accounts with no OIDC provider. Under `development` it is
     # inert; under `hardened` the §7 rule requires either a configured OIDC provider or
@@ -782,6 +789,12 @@ datapipelines:
   # When false, no business_auth schema or Flyway history is created and no Business beans load.
   business:
     enabled: ${DATAPIPELINES_BUSINESS_ENABLED:false}
+  # §3.38 (#1363) — how each instance follows the settings held in PostgreSQL. Whole seconds; expiry >= 3 x reconcile.
+  configuration:
+    reconcile-seconds: ${DATAPIPELINES_CONFIGURATION_RECONCILE_SECONDS:10}
+    expiry-seconds: ${DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS:30}
+    poll-seconds: ${DATAPIPELINES_CONFIGURATION_POLL_SECONDS:5}
+    retention-seconds: ${DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS:86400}
 
   pages:
     max-components: ${DATAPIPELINES_PAGES_MAX_COMPONENTS:32}

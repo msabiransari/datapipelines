@@ -1,5 +1,12 @@
 package co.datapipelines.auth.business
 
+import co.datapipelines.auth.DirectoryOwnershipReceipt
+import co.datapipelines.auth.DirectoryReservationCommand
+import co.datapipelines.auth.DirectoryReservationOutcome
+import co.datapipelines.auth.DirectoryWriteContext
+import co.datapipelines.auth.LoginSide
+import co.datapipelines.auth.ReservationIntentKind
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
@@ -7,14 +14,18 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * Transactional bootstrap and break-glass recovery protocol for Business metadata (#1292 §A.3.4).
+ * Transactional bootstrap and break-glass recovery protocol for Business metadata (#1292 §A.3.4, #1337 §A.2).
  *
  * Persists only SHA-256 digests of 256-bit CSPRNG one-time proofs, never plaintext tokens.
+ * Command confirmation ([confirmProof]) rejects legacy issuer/subject fields and preserves the
+ * authorized loginless administrator UUID; configured startup reserves its declared email atomically
+ * through [reserveConfiguredSetup].
  */
 open class BusinessSetupService(
     private val installationRepo: BusinessInstallationRepository,
     private val identityRepo: BusinessIdentityRepository,
     private val grantRepo: BusinessGrantRepository,
+    private val sharedLoginDirectory: SharedLoginDirectoryPort? = null,
 ) {
     @Transactional("metadataTransactionManager")
     open fun issueBootstrapProof(request: BusinessSetupIssueRequest): BusinessSetupIssueResult {
@@ -51,12 +62,6 @@ open class BusinessSetupService(
         verifyProofUsable(proof, digest, request, installation, now)
 
         val principal = ensureHumanPrincipal(request.targetPrincipalId, now)
-        val link =
-            if (!request.issuer.isNullOrBlank() && !request.subject.isNullOrBlank()) {
-                ensureActiveIdentityLink(principal.id, request.issuer.trim(), request.subject.trim())
-            } else {
-                null
-            }
         val assignment = insertAdministratorAssignment(principal.id, proof.purpose, now)
 
         val consumed = installationRepo.consumeSetupProof(proof.id)
@@ -81,12 +86,86 @@ open class BusinessSetupService(
         return BusinessSetupConfirmResult(
             purpose = proof.purpose,
             principalId = principal.id,
-            identityLinkId = link?.id,
+            identityLinkId = null,
             assignmentId = assignment.id,
             resultingRevision = updated.authorizationRevision,
             correlationId = request.correlationId,
         )
     }
+
+    /**
+     * Internal entry for #1298 configured startup (#1337 §A.2): reserves [declaredEmail] on the Business
+     * side in the shared login directory (`PENDING`) and runs [writeLoginlessSetup] inside the SAME
+     * metadata transaction. A System collision rolls back the entire setup with zero partial principal,
+     * assignment or evidence; a Business win locks the pending email so enrollment cannot substitute it.
+     */
+    open fun <T> reserveConfiguredSetup(
+        verifiedSetupIntent: VerifiedConfiguredSetupIntent,
+        targetUuid: UUID,
+        declaredEmail: String,
+        writeLoginlessSetup: (DirectoryWriteContext) -> T,
+    ): BusinessConfiguredSetupResult<T> {
+        val dir =
+            sharedLoginDirectory
+                ?: throw BusinessSetupException("directory_unavailable", "Shared login directory is not wired.")
+        val command =
+            DirectoryReservationCommand(
+                intentKind = ReservationIntentKind.BUSINESS_CONFIGURED_SETUP,
+                intentId = verifiedSetupIntent.intentId,
+                correlationId = verifiedSetupIntent.correlationId,
+                actorSide = "business",
+                actorId = verifiedSetupIntent.operatorId,
+                side = LoginSide.BUSINESS,
+                localAccountId = targetUuid,
+                rawEmail = declaredEmail,
+                lockParents = {
+                    val installation = requireEnabledInstallation()
+                    if (installation.setupCompleted || grantRepo.listUsableAdministrators().isNotEmpty()) {
+                        throw BusinessSetupException("already_bootstrapped", "Business installation already has an administrator.")
+                    }
+                },
+                sideLocalWrite = writeLoginlessSetup,
+            )
+        return when (val outcome = dir.execute(command)) {
+            is DirectoryReservationOutcome.Pending -> {
+                configuredSetupResult(targetUuid, outcome.receipt, outcome.value)
+            }
+
+            is DirectoryReservationOutcome.Owned -> {
+                configuredSetupResult(targetUuid, outcome.receipt, outcome.value)
+            }
+
+            is DirectoryReservationOutcome.Conflict -> {
+                refuseSetup(outcome.reasonCode, "Declared setup login is unavailable.")
+            }
+
+            is DirectoryReservationOutcome.Denied -> {
+                refuseSetup(outcome.reasonCode, "Configured setup login reservation denied.")
+            }
+
+            is DirectoryReservationOutcome.Impaired -> {
+                refuseSetup(outcome.reasonCode, "Shared login directory is unavailable.")
+            }
+        }
+    }
+
+    private fun refuseSetup(
+        reasonCode: String,
+        message: String,
+    ): Nothing = throw BusinessSetupException(reasonCode, message)
+
+    private fun <T> configuredSetupResult(
+        targetUuid: UUID,
+        receipt: DirectoryOwnershipReceipt,
+        value: T,
+    ) = BusinessConfiguredSetupResult(
+        targetPrincipalId = targetUuid,
+        identityId = requireNotNull(receipt.identityId),
+        identityRevision = requireNotNull(receipt.identityRevision),
+        generation = receipt.generation,
+        value = value,
+        correlationId = receipt.correlationId,
+    )
 
     private fun requireEnabledInstallation(): BusinessInstallationRow {
         val installation = installationRepo.lockInstallationForUpdate()
@@ -224,9 +303,13 @@ open class BusinessSetupService(
     }
 
     private fun validateConfirmInput(request: BusinessSetupConfirmRequest) {
-        val issuerSet = !request.issuer.isNullOrBlank()
-        val subjectSet = !request.subject.isNullOrBlank()
-        val badOptional = (issuerSet != subjectSet) || (request.expectedRevision != null && request.expectedRevision < 1L)
+        if (!request.issuer.isNullOrBlank() || !request.subject.isNullOrBlank()) {
+            throw BusinessSetupException(
+                "legacy_identity_fields_forbidden",
+                "Legacy issuer/subject fields are refused on command setup and recovery; use verified enrollment.",
+            )
+        }
+        val badOptional = request.expectedRevision != null && request.expectedRevision < 1L
         val badOperator = request.operatorId != null && request.operatorId.trim() == request.targetPrincipalId.toString()
         if (request.proofToken.isBlank() || badOptional || badOperator) {
             throw BusinessSetupException("invalid_input", "proofToken must be non-blank and optional fields valid.")
@@ -303,25 +386,6 @@ open class BusinessSetupService(
         val locked = identityRepo.lockPrincipalsForUpdate(listOf(targetPrincipalId)).singleOrNull()
         requireEligibleTarget(locked, now)
         return locked ?: identityRepo.insertPrincipal(targetPrincipalId, "human")
-    }
-
-    private fun ensureActiveIdentityLink(
-        principalId: UUID,
-        issuer: String,
-        subject: String,
-    ): BusinessIdentityLinkRow {
-        val existing = identityRepo.findIdentityLinkByIssuerSubject(issuer, subject)
-        if (existing == null) {
-            return identityRepo.insertIdentityLink(UUID.randomUUID(), principalId, issuer, subject, status = "ACTIVE")
-        }
-        if (existing.principalId != principalId || existing.status == "REVOKED") {
-            throw BusinessSetupException("identity_link_conflict", "Issuer/subject link is owned by another principal or revoked.")
-        }
-        return if (existing.status == "ACTIVE") {
-            existing
-        } else {
-            requireNotNull(identityRepo.activateIdentityLink(existing.id, existing.sourceRevision + 1))
-        }
     }
 
     private fun insertAdministratorAssignment(

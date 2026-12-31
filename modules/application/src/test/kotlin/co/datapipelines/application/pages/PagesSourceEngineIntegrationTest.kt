@@ -161,12 +161,15 @@ class PagesSourceEngineIntegrationTest {
             otherWorkspaceId,
             "p6-oth-${otherWorkspaceId.toString().take(8)}",
         )
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'P6 Tester', 'test', ?, true, true)",
-            actorId,
-            "p6-eng-${actorId.toString().take(8)}@example.invalid",
-            actorId.toString(),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = actorId,
+            email = "p6-eng-${actorId.toString().take(8)}@example.invalid",
+            displayName = "P6 Tester",
+            provider = "test",
+            providerSubject = actorId.toString(),
+            isActive = true,
+            isAdmin = true,
         )
 
         datasourceRepo = DatasourceRepository(namedJdbc)

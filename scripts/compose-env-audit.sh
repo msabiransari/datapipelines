@@ -52,11 +52,11 @@
 #      non-root user owns the volume's mountpoint (Dockerfile), so root is never needed.
 #  13. THE LOCALE DEFAULT APPLIES ONLY WHEN UNSET (#1246). Explicit empty locale reaches
 #      startup validation as empty, where it is refused.
-#  14. THE PAGES ENROLLMENT READER RUNS THE SERVING IMAGE (#1349). In compose.yml AND in
+#  15. THE PAGES ENROLLMENT READER RUNS THE SERVING IMAGE (#1349). In compose.yml AND in
 #      compose.local-build.yml the pages-enrollment-reader image is the datapipelines image, so
 #      the one-shot requirements scan derives from the build that will serve. The self-test
 #      changes only the reader reference in each file in turn and then passes restored.
-#  15. THE PAGES CUSTODIAN OVERLAY (#1350). No deploy/compose*.yml names DP_PAGES_STORE_JVM_TMPDIR, which
+#  16. THE PAGES CUSTODIAN OVERLAY (#1350). No deploy/compose*.yml names DP_PAGES_STORE_JVM_TMPDIR, which
 #      belongs to the host's operator commands. compose.pages-store.yml defines the custodian alone: its
 #      permit helper runs on the host, so no workload there gets the Docker socket or the control
 #      credential, and the helper's socket directory is bound read-only.
@@ -423,14 +423,28 @@ def private_probes(port, root, address, version, digest, token=None, marker=None
             connection.close()
 
 
+def human_user_sql(user_id, email, display_name, is_admin=False):
+    directory_id = uuid.uuid4()
+    admin_literal = "true" if is_admin else "false"
+    return (
+        "INSERT INTO public.auth_identities"
+        "(id,normalized_email,side,local_account_id,state,ever_active,generation,revision) "
+        f"VALUES ('{directory_id}','{email}','system','{user_id}','ACTIVE',TRUE,"
+        "nextval('public.auth_directory_generation_seq'),1);\n"
+        "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin,"
+        "kind,auth_identity_id,auth_identity_side) "
+        f"VALUES ('{user_id}','{email}','{display_name}','test','{user_id}',TRUE,{admin_literal},"
+        f"'human','{directory_id}','system');"
+    )
+
+
 def authorize_viewer(db, workspace):
     import base64
     import hmac
     identity = uuid.uuid4()
     email = f"{identity}@example.invalid"
     query(f"""
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active)
-        VALUES ('{identity}','{email}','Viewer','test','{identity}',TRUE);
+        {human_user_sql(identity, email, "Viewer", is_admin=False)}
         INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('{workspace}','{identity}','viewer');
         INSERT INTO member_authenticators(member_id,status,secret_sealed,encryption_key_version,epoch,last_accepted_step,enrolled_at)
         VALUES ('{identity}','ACTIVE',decode('01'||repeat('00',31),'hex'),1,1,0,now());
@@ -535,8 +549,7 @@ def seed_receiver(db: str, case: str) -> None:
         sys.exit("Unexpected quote in receiver fixture")
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Writer','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Writer", is_admin=True)}
     """, db)
     if case == "staged":
         payload = json.dumps({"definition": body, "version": 1, "pins": []}, sort_keys=True, separators=(",", ":")).encode()
@@ -816,8 +829,7 @@ def seed_private(db):
     workspace, actor, design, operation = (uuid.uuid4() for _ in range(4))
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Private writer','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Private writer", is_admin=True)}
     """, db)
     entry = {"name": "FaqEntry", "fields": [
         {"id": name, "label": name.title(), "type": "STRING", "nullable": False} for name in ("question", "answer")],
@@ -871,8 +883,7 @@ def writer_controls(fixture=None) -> None:
     workspace, actor, page = (uuid.uuid4() for _ in range(3))
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','private-{workspace}','Private');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Fixture','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Fixture", is_admin=True)}
     """, db)
     fleet = json.loads(baseline)
     for group in ("schemas", "writers"):
@@ -1584,6 +1595,9 @@ if [[ "${1:-}" == "--self-test" ]]; then
 import sys, re
 p, defaults, secrets_example, local_build = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 t = open(p).read()
+origins = "${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS-https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}"
+assert t.count(origins) == 1, "expected one unset-only Google origins expansion"
+t = t.replace(origins, origins.replace("-https", ":-https", 1))
 locale = "${DATAPIPELINES_ORG_LOCALE-en-US}"
 assert t.count(locale) == 1, "expected one unset-only locale expansion"
 t = t.replace(locale, "${DATAPIPELINES_ORG_LOCALE:-en-US}")
@@ -1629,10 +1643,11 @@ PY
   fi
   if ! grep -q '^  8 ' <<< "$output" || ! grep -q '^  9 ' <<< "$output" || ! grep -q '^  10 ' <<< "$output" \
      || ! grep -q '^  11 ' <<< "$output" || [[ $(grep -c '^  12 ' <<< "$output") -ne 2 ]] \
-     || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output"; then
-    echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 13" >&2; exit 1
+     || ! grep -q '^  13 DATAPIPELINES_ORG_LOCALE ' <<< "$output" \
+     || ! grep -q '^  14 DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS ' <<< "$output"; then
+    echo "SELF-TEST FAILED: missing an expected diagnostic from checks 8 through 14" >&2; exit 1
   fi
-  # Class 14, one file at a time: only the reader reference differs, then the restored copy passes.
+  # Class 15, one file at a time: only the reader reference differs, then the restored copy passes.
   for doctored in "$COMPOSE" "$LOCAL_BUILD"; do
     cp "$doctored" "$tmp/original"
     cp "$COMPOSE" "$tmp/$COMPOSE"
@@ -1649,17 +1664,17 @@ open(path, "w").write(doctored)
 PY
     status=0
     output=$(cd "$tmp" && bash scripts/compose-env-audit.sh 2>&1) || status=$?
-    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  14 $doctored: " <<< "$output"; then
+    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  15 $doctored: " <<< "$output"; then
       printf '%s\n' "$output"
-      echo "SELF-TEST FAILED: a reader image change in $doctored alone was not identified by check 14" >&2; exit 1
+      echo "SELF-TEST FAILED: a reader image change in $doctored alone was not identified by check 15" >&2; exit 1
     fi
     cp "$tmp/original" "$tmp/$doctored"
     if ! (cd "$tmp" && bash scripts/compose-env-audit.sh >/dev/null 2>&1); then
       echo "SELF-TEST FAILED: the restored reader reference in $doctored did not pass" >&2; exit 1
     fi
-    echo "self-test: check 14 identified the reader image change in $doctored and passed restored"
+    echo "self-test: check 15 identified the reader image change in $doctored and passed restored"
   done
-  # Class 15, one change at a time on otherwise shipped files, then restored.
+  # Class 16, one change at a time on otherwise shipped files, then restored.
   while IFS='|' read -r file anchor planted; do
     python3 - "$tmp/$file" "$anchor" "$planted" <<'PY'
 import sys
@@ -1671,9 +1686,9 @@ open(path, "w").write(text.replace(anchor, planted))
 PY
     status=0
     output=$(cd "$tmp" && bash scripts/compose-env-audit.sh 2>&1) || status=$?
-    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  15 $file: " <<< "$output"; then
+    if [[ $status -ne 1 || $(grep -c '^  [0-9]' <<< "$output") -ne 1 ]] || ! grep -q "^  16 $file: " <<< "$output"; then
       printf '%s\n' "$output"
-      echo "SELF-TEST FAILED: '$planted' in $file was not identified by check 15 alone" >&2; exit 1
+      echo "SELF-TEST FAILED: '$planted' in $file was not identified by check 16 alone" >&2; exit 1
     fi
     cp "$file" "$tmp/$file"
   done <<PLANTS
@@ -1684,7 +1699,7 @@ $PAGES_STORE|        target: /run/dp-pages/permit\n        read_only: true|     
 $PAGES_STORE|      DP_PAGES_PERMIT_SOCKET: |      DP_PAGES_PERMIT_CONTROL_DIR: /control\n      DP_PAGES_PERMIT_SOCKET: 
 PLANTS
   (cd "$tmp" && bash scripts/compose-env-audit.sh >/dev/null) || { echo "SELF-TEST FAILED: the restored overlay did not pass" >&2; exit 1; }
-  echo "self-test: check 15 identified all five overlay changes and passed restored"
+  echo "self-test: check 16 identified all five overlay changes and passed restored"
   bash scripts/compose-env-audit.sh --pages-mode-guard
   echo "self-test OK: doctored compose correctly fails the audit"; exit 0
 fi
@@ -1776,6 +1791,7 @@ DECLARED_OVERRIDES = {
     # resurrect the committed default and make the feature impossible to turn off under
     # compose. The default itself still mirrors application.yml's.
     "DATAPIPELINES_DEMO_API_KEY": "unset-fallback form (`-` not `:-`): an explicitly EMPTY value is the kill switch",
+    "DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS": "unset-only fallback preserves an explicitly cleared origin list",
     "DATAPIPELINES_ORG_LOCALE": "unset-only fallback so an explicit empty locale reaches startup validation",
     # #845 — the managed reads' egress proxy is the compose-internal SERVICE (egress-proxy:3128), the Redis host's
     # precedent; application.yml ships it empty because a compose-less install has no proxy.
@@ -2101,31 +2117,31 @@ for label, text in ((compose, t), (local_build, open(local_build).read())):
                         f"non-root user, which owns the volume's mountpoint (Dockerfile); root is never needed")
     renderer_checked += 1
 
-# 14. The Pages enrollment reader runs the image that will serve, in both file sets.
+# 15. The Pages enrollment reader runs the image that will serve, in both file sets.
 for label, text in ((compose, t), (local_build, open(local_build).read())):
     app_image = service_image(service_block(text, "datapipelines"))
     reader_block = service_block(text, "pages-enrollment-reader")
     reader_image = service_image(reader_block)
     if reader_block is None or reader_image != app_image:
-        failures.append(f"14 {label}: the pages-enrollment-reader image is '{reader_image}' but the datapipelines image "
+        failures.append(f"15 {label}: the pages-enrollment-reader image is '{reader_image}' but the datapipelines image "
                         f"is '{app_image}' — the enrollment scan must run the build that will serve")
 
-# 15. The host keeps the permit helper, its control credential and the Docker socket.
+# 16. The host keeps the permit helper, its control credential and the Docker socket.
 def active(path):
     return "".join(line for line in open(path) if not line.lstrip().startswith("#"))
 
 for path in sorted(glob.glob("deploy/compose*.yml")):
     if "DP_PAGES_STORE_JVM_TMPDIR" in active(path):
-        failures.append(f"15 {path}: DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands, never to a service")
+        failures.append(f"16 {path}: DP_PAGES_STORE_JVM_TMPDIR belongs to the host's operator commands, never to a service")
 overlay = active(pages_store)
 services = re.findall(r"^  (\S+):$", re.search(r"^services:\n(.*?)(?=^\S|\Z)", overlay, re.M | re.S).group(1), re.M)
 if services != ["pages-wal-custodian"]:
-    failures.append(f"15 {pages_store}: services are {services}, expected the custodian alone — the permit helper runs on the host")
+    failures.append(f"16 {pages_store}: services are {services}, expected the custodian alone — the permit helper runs on the host")
 if "docker.sock" in overlay or "PERMIT_CONTROL" in overlay or "PERMIT_S3" in overlay:
-    failures.append(f"15 {pages_store}: a workload must not see the Docker socket or the permit control store")
+    failures.append(f"16 {pages_store}: a workload must not see the Docker socket or the permit control store")
 socket = re.search(r"- type: bind\n\s+source: \$\{DP_PAGES_PERMIT_SOCKET_DIRECTORY:\?[^}]*\}\n\s+target: /run/dp-pages/permit\n\s+read_only: true\n", overlay)
 if not socket:
-    failures.append(f"15 {pages_store}: the host helper's socket directory must be bound read-only at /run/dp-pages/permit")
+    failures.append(f"16 {pages_store}: the host helper's socket directory must be bound read-only at /run/dp-pages/permit")
 
 # 13. Locale must preserve empty values all the way to startup validation.
 locale_name = "DATAPIPELINES_ORG_LOCALE"
@@ -2133,6 +2149,14 @@ locale_expression = "${DATAPIPELINES_ORG_LOCALE-en-US}"
 if passed.get(locale_name) != locale_expression or bound.get(locale_name) != "en-US":
     failures.append(f"13 {locale_name} must use exactly {locale_expression} with application.yml default en-US "
                     "so an explicit empty locale reaches startup validation")
+
+# 14. Never restore origins the operator explicitly removed.
+origins_name = "DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS"
+origins_default = "https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com"
+origins_expression = "${" + origins_name + "-" + origins_default + "}"
+if passed.get(origins_name) != origins_expression or bound.get(origins_name) != origins_default:
+    failures.append(f"14 {origins_name} must use exactly {origins_expression} and the same application.yml default "
+                    "so an explicit empty list trusts only the issuer origin")
 
 if failures:
     print(f"compose-env-audit: {len(failures)} failure(s)")
@@ -2143,8 +2167,8 @@ print(f"compose-env-audit: OK ({len(bound)} app env vars; {len(passed)} compose 
       f"+ {len(unset_unless_set)} posture keys passed only when set; {len(DECLARED_OVERRIDES)} "
       f"declared compose overrides; {len(FOREIGN_ALLOWLIST)} allowlisted foreign names; "
       f"{len(RENDERER_ENV)} renderer inputs anchored (check 11); renderer image = app image, non-root, "
-      f"in {renderer_checked} compose files (check 12); unset-only locale default (check 13); "
-      f"enrollment reader image = app image in 2 compose files (check 14); custodian overlay isolated (check 15); "
+      f"in {renderer_checked} compose files (check 12); unset-only locale and Google origin defaults (checks 13 and 14); "
+      f"enrollment reader image = app image in 2 compose files (check 15); custodian overlay isolated (check 16); "
       f"one authority each — {len(defaults_active)} active in "
       f"{defaults_env} ({len(DEFAULTS_ENV_OVERRIDES)} declared to differ from application.yml), "
       f"{len(secrets_active)} in {secrets_example}, {len(POSTURE_VARS)} owned by the posture "

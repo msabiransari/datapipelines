@@ -67,13 +67,17 @@ class ExecutionResultReferenceRepositoryIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default')")
         userId = UUID.randomUUID()
         pipelineId = UUID.randomUUID()
-        jdbc.jdbcTemplate.execute(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject)" +
-                " VALUES ('$userId', 'u@example.com', 'Test User', 'google', 'sub')",
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "u@example.com",
+            displayName = "Test User",
+            provider = "google",
+            providerSubject = "sub",
+            id = userId,
         )
         jdbc.jdbcTemplate.execute(
             "INSERT INTO pipelines (id, name, display_name, owner_id, current_version, workspace_id)" +

@@ -207,4 +207,35 @@ class AuthProviderRulesTest {
             .violations
             .filter { it.contains("no OIDC provider is fully configured") } shouldHaveSize 1
     }
+
+    @Test
+    fun `only OIDC entries can approve exact endpoint origins with valid ports`() {
+        val corp = OidcProviderSnapshot(name = "corp", clientId = "id", clientSecret = "secret", issuerUri = "https://idp.example.com")
+        violations(corp).shouldBeEmpty()
+        val valid = listOf("http://127.0.0.1:9000", "http://localhost", "https://h:8443", "https://h", "https://h:1", "https://h:65535")
+        violations(corp.copy(approvedOrigins = valid)).shouldBeEmpty()
+        val invalid =
+            listOf(
+                "https://h/",
+                "https://h/path",
+                "https://user@h",
+                "https://*.h",
+                "http://h",
+                "https://h:0",
+                "https://h:",
+                "https://h:65536",
+                "https://h?x",
+                "https://h#x",
+                "https://",
+                "bad origin",
+            )
+        invalid.forEach { raw ->
+            val problem = violations(corp.copy(approvedOrigins = listOf(raw))).single()
+            problem shouldContain "corp"
+            problem shouldContain "approved-origins"
+        }
+        val problem = violations(github().copy(approvedOrigins = listOf("https://h"))).single()
+        problem shouldContain "github"
+        problem shouldContain "approved-origins"
+    }
 }

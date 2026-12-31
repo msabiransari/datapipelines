@@ -56,14 +56,14 @@ class WorkspaceMembershipIntegrationTest {
         // after every truncate. `demo` is re-seeded here too — not because a migration ships
         // it (V23 deliberately does not; `DemoWorkspaceSeeder` owns it at boot) but because
         // this suite asserts the world a BOOTED deployment has, and it never boots one.
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         DefaultWorkspaceFixture.ensure(jdbc)
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('de000000-0000-0000-0000-000000000001', 'demo', 'Demo')",
         )
-        alice = users.insert("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
-        admin = users.insert("root@company.com", "Root", null, "google", "sub-2", isAdmin = true)
+        alice = users.insertHumanFixture("alice@company.com", "Alice", null, "google", "sub-1", isAdmin = false)
+        admin = users.insertHumanFixture("root@company.com", "Root", null, "google", "sub-2", isAdmin = true)
     }
 
     private fun service(cache: AuthCache = AuthCache(AuthProperties())) =
@@ -138,7 +138,7 @@ class WorkspaceMembershipIntegrationTest {
         val ws = svc.create(principal(admin, superAdmin = true), "acme", "Acme")
         // #208: nobody addresses their OWN row, so the last-admin rule is exercised by a SECOND
         // super admin acting on the workspace's only admin member (the creator).
-        val root2 = users.insert("root2@company.com", "Root Two", null, "google", "sub-9", isAdmin = true)
+        val root2 = users.insertHumanFixture("root2@company.com", "Root Two", null, "google", "sub-9", isAdmin = true)
         val actor = principal(root2, superAdmin = true)
 
         shouldThrow<WorkspaceLastAdminException> { svc.removeMember(actor, "acme", admin.id) }
@@ -252,7 +252,7 @@ class WorkspaceMembershipIntegrationTest {
         val svc = service()
         val root = principal(admin, superAdmin = true)
         // alice is acme's ADMIN and no member of globex; bob is globex's author with a live key.
-        val bob = users.insert("bob@company.com", "Bob", null, "google", "sub-3", isAdmin = false)
+        val bob = users.insertHumanFixture("bob@company.com", "Bob", null, "google", "sub-3", isAdmin = false)
         svc.create(root, "acme", "Acme")
         svc.addMember(root, "acme", alice.email, WorkspaceRole.WORKSPACE_ADMIN)
         val globex = svc.create(root, "globex", "Globex")

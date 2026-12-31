@@ -5,6 +5,7 @@ import co.datapipelines.datasources.LakeRegisteredTable
 import co.datapipelines.datasources.LakeTableCatalog
 import co.datapipelines.datasources.ManagedLakeTable
 import co.datapipelines.web.MetadataLogins
+import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.TestRepoFiles
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -97,9 +98,13 @@ class LakeTableCatalogTransactionBoundsIntegrationTest {
         )
         admin.update(DEFAULT_PROFILE, emptyMap<String, Any>())
         userId = UUID.randomUUID()
-        admin.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
+        SharedPostgres.insertHumanUser(
+            admin,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
         )
         admin.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +

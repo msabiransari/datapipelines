@@ -18,6 +18,7 @@
 # own-module: each reaches the repository root (a settings.gradle.kts marker, user.dir) only to
 # resolve a path inside its own module, so the module's own stage-2 check already covers it.
 own-module      co.datapipelines.application.admission.WriteAdmissionSqlAppendOnlyTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/main/kotlin
+own-module      co.datapipelines.application.configuration.ConfigurationPackagePurityTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/main/kotlin/co/datapipelines/application/configuration
 own-module      co.datapipelines.application.dependencies.ReleaseGoldenGeneratorTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/test/resources/dependencies/release-goldens (ReleaseGoldens.DIR)
 own-module      co.datapipelines.application.dependencies.ReleaseGoldenParityTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/test/resources/dependencies/release-goldens (ReleaseGoldens.DIR)
 own-module      co.datapipelines.application.transition.WriteTransitionSqlAppendOnlyTest  reaches the root (marker,user.dir) to read only its own module: modules/application/src/main/kotlin
@@ -29,6 +30,7 @@ own-module      co.datapipelines.calculators.CalculatorPurityTest  reaches the r
 own-module      co.datapipelines.config.AuthOAuthRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.AuthProviderRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.BusinessConfigValidatorTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
+own-module      co.datapipelines.config.ConfigurationTimerRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorDemoApiTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorEndpointsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorExecutorTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
@@ -41,6 +43,7 @@ own-module      co.datapipelines.config.ConfigValidatorResultRetentionTest  reac
 own-module      co.datapipelines.config.ConfigValidatorSchedulerNotificationsTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ConfigValidatorTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.LakeRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/kotlin/co/datapipelines/config/LakeRules.kt modules/app/src/main/resources/application.yml
+own-module      co.datapipelines.config.ManagementMfaRulesTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ParametersRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.ProcessMemoryAdmissionTest  reaches the root (cwd,marker) through ConfigSnapshots.lakeDefaults to read only its own module: modules/app/src/main/resources/application.yml
 own-module      co.datapipelines.config.SchedulerThreadsRulesTest  reaches the root (marker) to read only its own module: modules/app/src/main/resources/application.yml
@@ -78,6 +81,8 @@ own-module      co.datapipelines.jsrendered.JsRenderedEngineFilesTest  walks up 
 waived-for-cost co.datapipelines.application.transition.TransitionCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.transition.WriteRecoverySweepIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.browser.JsRenderedLineAreaBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
+waived-for-cost co.datapipelines.browser.ConfigurationEditorBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.browser.ConfigurationRolloutBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.browser.ClientLibraryEmbedBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
 waived-for-cost co.datapipelines.browser.PagesSelectionBrowserTest  starts a container or context: GenericContainer, PostgreSQLContainer; deferred coverage tracked by #1003
 own-module      co.datapipelines.datasources.DuckDbMemoryFormParityTest  lists the working directory (Path.of("")) before and after only to prove nothing was written there; reads no repository file
@@ -103,6 +108,12 @@ waived-for-cost co.datapipelines.config.DriverVersionSpecDriftTest  measured 271
 waived-for-cost co.datapipelines.config.MetadataDefaultPrivilegeUpgradeStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.BusinessMetadataStartupIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.ProviderRegistryUpgradeStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.SeveralOriginsStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.ProviderMetadataRenewalStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.EntryApprovalUpgradeStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.LocalMfaStartupTest  starts a container or context: PostgreSQLContainer via SharedPostgres, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.ProviderRegistryInventoryCompletenessStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
+waived-for-cost co.datapipelines.config.ProviderRegistryLossRecoveryStartupTest  starts a container or context: PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.config.MetadataLoginGuardIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataLoginsStartupTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.config.MetadataPrivilegeSplitIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -113,6 +124,11 @@ waived-for-cost co.datapipelines.config.SampleRoleProvisioningIntegrationTest  s
 # the migrations under modules/app. The merge gate and CI run them; follow-up issue named in #995.
 waived-for-cost co.datapipelines.ApplicationSmokeTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.application.admission.WriteAdmissionStoreIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.configuration.ConfigurationConnectionsIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
+waived-for-cost co.datapipelines.application.configuration.ConfigurationObservationsIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
+waived-for-cost co.datapipelines.application.configuration.ConfigurationStoreIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
+waived-for-cost co.datapipelines.application.configuration.ConfigurationWorkBudgetIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
+waived-for-cost co.datapipelines.application.configuration.LocalMfaSettingIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.application.business.BusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessAdministratorInvariantIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -120,14 +136,28 @@ waived-for-cost co.datapipelines.application.business.BusinessCallerAuthorityInt
 waived-for-cost co.datapipelines.application.business.BusinessDefinitionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessGrantResolutionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessIdentityIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.BusinessLinkIntentIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessReductionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.business.BusinessTenantAndSessionIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.BusinessTwoMethodsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.SharedLoginDirectoryCoordinatorIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.business.SystemDirectoryLockOrderIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryClosureIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryClosureEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.BusinessEntryRecheckIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryBoundaryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.EntryWriterIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.LocalSessionRegistryAuthorityIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.SystemEntryRegistryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.SystemProviderReservedNameIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.SystemRegistryBindingPinIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ManagedKeyReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.NativeRedirectApprovalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderAndClientReplayIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderRegistryApplicationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ProviderSnapshotResolveIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.registry.ProviderMetadataRenewalBusinessIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.RegistryAdmissionSessionsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.RegistryAuthorityRulesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.RegistryCallerIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -143,10 +173,16 @@ waived-for-cost co.datapipelines.application.registry.RegistryTerminalOutcomeInt
 waived-for-cost co.datapipelines.application.registry.RegistryValidationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.registry.ServiceKeyPinRulesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.business.BusinessSetupAndRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.business.EntryRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.business.SharedLoginDirectoryRowsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderRegistryRepositoriesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.ConfigImportSeveralOriginsIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.ProviderMetadataRenewalIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinSessionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinSignInIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.ProviderPinTransactionIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.SharedDirectorySignInIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.SharedLoginCallbackIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.web.admin.DpAdminBusinessAuditIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.checks.PipelineCheckRunRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.compatibility.LocalWriteCompatibilityCliIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -193,6 +229,7 @@ waived-for-cost co.datapipelines.application.promotion.PromotionStagedVersionRep
 waived-for-cost co.datapipelines.application.promotion.PromotionStagingApplicationIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.templates.TemplateImplementsIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.visualization.PipelineReleaseFactsReaderRecordIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.web.configuration.ConfigurationSessionAccessIntegrationTest  starts a container or context: PostgreSQLContainer via SharedPostgres
 waived-for-cost co.datapipelines.auth.ApiKeyIssuanceTransactionIntegrationTest  starts a container or context: AnnotationConfigApplicationContext, PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.AuditLogRetentionIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.AuditLoggerBatchingIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -203,6 +240,8 @@ waived-for-cost co.datapipelines.auth.KeyRetentionPurgeIntegrationTest  starts a
 waived-for-cost co.datapipelines.auth.LocalAdminSeederTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.LocalAuthServiceTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.LocalPasswordServiceTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.LocalProviderSignInIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.auth.LocalSessionJudgesIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailSendRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MailNotifierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.MfaCloseExpiredSetupsIntegrationTest  starts a container or context: PostgreSQLContainer
@@ -235,6 +274,7 @@ waived-for-cost co.datapipelines.executor.ResultReuseExecutionIntegrationTest  s
 waived-for-cost co.datapipelines.executor.ParameterBindingIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.PostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.executor.ReadOnlyPostgresSourceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.BrowserEntryApprovalDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.CommitInstanceLossIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DatasourceIncarnationE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DependenciesGoldenE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
@@ -242,6 +282,15 @@ waived-for-cost co.datapipelines.integration.DependenciesUnmetParameterNamesE2eT
 waived-for-cost co.datapipelines.integration.DpAdminBootstrapHookE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.DpAdminCliE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer, SpringApplicationBuilder
 waived-for-cost co.datapipelines.integration.JarSmokeE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationBootstrapIntegrationTest  starts a container or context: PostgreSQLContainer and SpringApplicationBuilder
+waived-for-cost co.datapipelines.integration.ConfigurationAdminApiIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationCommandsIntegrationTest  starts a container or context: PostgreSQLContainer and SpringApplicationBuilder
+waived-for-cost co.datapipelines.integration.ConfigurationFleetIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationHelpIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutPackagedIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationRolloutStateIntegrationTest  starts a container or context: GenericContainer, PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ConfigurationUpgradeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ManagedLakeDeliveryE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.TaxiVsRideshareFourEngineE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WriteRecoveryContractTest  starts a container or context: PostgreSQLContainer
@@ -479,9 +528,19 @@ waived-for-cost co.datapipelines.integration.BenchmarkBusinessMetadataContractTe
 waived-for-cost co.datapipelines.integration.BusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ClosureMatrixProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ConflictRaceProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryBenchmarkProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryCallbackProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryEndProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryReplacementProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryRestoreProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntrySettlementProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryStandaloneProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryTrustProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.EntryWithdrawalProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.FenceIdentityProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ParentChildRaceProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PendingProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.ProviderNamespaceEvidenceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RaceBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ReceiptBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ReductionPinBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
@@ -489,12 +548,23 @@ waived-for-cost co.datapipelines.integration.ReductionRaceBusinessMetadataContra
 waived-for-cost co.datapipelines.integration.RestoreAuthorityProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RestoreBusinessMetadataContractTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.RestoreProviderRegistryContractTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryAcceptanceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryFirstPassIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryLossMatrixIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryPermittedChangesIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryReconciliationIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryRecoveryIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginDirectoryReservedNameIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginInvitationRaceIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.SharedLoginRefusalScopeIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.WorkspacesRekeyMigrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PickerInventoryProcedureTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.MetadataTargetUpgradeE2eTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PagesStoreIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.PagesEditorialIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.integration.ExecutionCommitOutcomeDowngradeBarrierIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.integration.LocalMfaConfigurationE2eTest  starts a container or context: GenericContainer, PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.ChartInventorySourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.NavigationSourceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.pipeline.PipelineRepositoryIntegrationTest  starts a container or context: PostgreSQLContainer

@@ -108,9 +108,15 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                         """ON public.pages_source_certifications TO "$custodianRole"""",
                 )
                 st.execute("INSERT INTO public.workspaces (id, name, display_name) VALUES ('$wsId', 'cust-ws', 'Custody WS')")
-                st.execute(
-                    "INSERT INTO public.users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES ('$seedUserId', 'cust@example.invalid', 'Cust Seed', 'local', '$seedUserId', true, true)",
+                SharedE2e.insertHumanUser(
+                    connection = st.connection,
+                    id = seedUserId,
+                    email = "cust@example.invalid",
+                    displayName = "Cust Seed",
+                    provider = "local",
+                    providerSubject = seedUserId.toString(),
+                    isActive = true,
+                    isAdmin = true,
                 )
                 listOf(
                     "cust_target_1" to ids.inc1,
@@ -1377,12 +1383,15 @@ internal object PagesSourceCustodyAndCutoverScenarios {
                     rig.workspaceId,
                     "cutover-ws",
                 )
-                jt.update(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES (?, ?, 'Cutover Admin', 'local', ?, true, true)",
-                    rig.adminId,
-                    "cutover@example.invalid",
-                    rig.adminId.toString(),
+                SharedE2e.insertHumanUser(
+                    jdbc = jt,
+                    id = rig.adminId,
+                    email = "cutover@example.invalid",
+                    displayName = "Cutover Admin",
+                    provider = "local",
+                    providerSubject = rig.adminId.toString(),
+                    isActive = true,
+                    isAdmin = true,
                 )
                 for ((n, inc) in listOf(dsNameWithdrawn to incWithdrawn, dsNameCurrent to incCurrent)) {
                     val encryptedSecret = encMethod.invoke(encryptor, rig.customerRoPassword, n) as ByteArray

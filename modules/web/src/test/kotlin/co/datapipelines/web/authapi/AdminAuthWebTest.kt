@@ -7,6 +7,7 @@ import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.BusinessVisibleProviderSummary
 import co.datapipelines.application.registry.ClientProfileView
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.ProviderDetailView
 import co.datapipelines.application.registry.ProviderListView
 import co.datapipelines.application.registry.ProviderView
@@ -15,6 +16,7 @@ import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.ServiceProfileView
 import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -26,11 +28,13 @@ import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.ClientAddressResolver
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.business.BusinessAdmissionScopeRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
 import co.datapipelines.auth.business.BusinessClientRow
 import co.datapipelines.auth.business.BusinessCustomRoleRepository
 import co.datapipelines.auth.business.BusinessDefinitionRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -120,7 +124,7 @@ class AdminAuthWebTest {
             RegistryCommandOutcome.Rejected(409, "auth.provider.conflict", "revision_mismatch", "Stale")
 
         controller.list(50, 0).statusCode shouldBe HttpStatus.OK
-        controller.get(id).statusCode shouldBe HttpStatus.OK
+        controller.get(id, MockHttpServletRequest("GET", "/api/system/v1/admin/auth/providers/$id")).statusCode shouldBe HttpStatus.OK
 
         val req =
             MockHttpServletRequest("POST", "/api/system/v1/admin/auth/providers").apply {
@@ -139,9 +143,9 @@ class AdminAuthWebTest {
         created.headers.cacheControl shouldContain "no-store"
 
         // R2-D5: 202, Retry-After, the five keys; the proof only in the first answer's header, never in a body.
-        val disableBody = mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}""")
-        assertPendingUpdate(controller.update(id, disableBody, "k2", req), proof)
-        val replay = controller.update(id, disableBody, "k2", req)
+        val disable = RegistryItemBody(mapper.readTree("""{"expected_revision":1,"state":"DISABLED"}"""), repeatsField = false)
+        assertPendingUpdate(controller.update(id, disable, "k2", req), proof)
+        val replay = controller.update(id, disable, "k2", req)
         replay.statusCode shouldBe HttpStatus.ACCEPTED
         replay.headers.getFirst(RegistryHttpAnswers.TRANSITION_PROOF_HEADER) shouldBe null
         mapper.writeValueAsString(replay.body) shouldContain "\"replayed\":true"
@@ -230,7 +234,7 @@ class AdminAuthWebTest {
                 null,
                 req,
             ).statusCode shouldBe HttpStatus.CREATED
-        controller.updateClient(id, disableBody, null, req).statusCode shouldBe HttpStatus.OK
+        controller.updateClient(id, RegistryItemBody(disableBody, repeatsField = false), null, req).statusCode shouldBe HttpStatus.OK
         controller.revokeClient(id, revokeBody, null, req).statusCode shouldBe HttpStatus.OK
 
         controller.listServices(50, 0, req).statusCode shouldBe HttpStatus.OK
@@ -388,6 +392,7 @@ class AdminAuthWebTest {
                         BusinessAuthWebAutoConfiguration::class.java,
                     ),
                 ).withBean(AuthProviderRepository::class.java, { mockk(relaxed = true) })
+                .withBean(SharedLoginDirectoryPort::class.java, { mockk(relaxed = true) })
                 .withBean(WriteAdmissionRepository::class.java, { mockk(relaxed = true) })
                 .withBean(WriteAdmissionDigests::class.java, { WriteAdmissionDigests(ByteArray(32) { 1 }) })
                 .withBean(RegistryRequestDigester::class.java, { RegistryRequestDigester(ByteArray(32) { 2 }) })
@@ -400,6 +405,10 @@ class AdminAuthWebTest {
                 .withBean(BusinessIdentityRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessGrantRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessProviderRegistryRepository::class.java, { mockk(relaxed = true) })
+                // #1338: the entry reader AuthRegistryConfiguration installs in every mode.
+                .withBean(EntryRegistryRuntime::class.java, { EntryRegistryRuntime.create(mockk(relaxed = true), null) })
+                .withBean(AuthEntryRepository::class.java, { mockk(relaxed = true) })
+                .withBean(BusinessEntryRepository::class.java, { mockk(relaxed = true) })
                 .withBean(ProviderMetadataHttpClient::class.java, { mockk(relaxed = true) })
                 .withBean(ObjectMapper::class.java, { mapper })
                 .withBean("metadataTransactionManager", PlatformTransactionManager::class.java, { mockk(relaxed = true) })

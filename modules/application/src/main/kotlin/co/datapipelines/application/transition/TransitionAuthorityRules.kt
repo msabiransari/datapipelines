@@ -48,11 +48,13 @@ internal sealed interface TargetScopeCheck {
  *
  * A browser closes only its own session. Administrators are people, and they close an authority or reduction only
  * within their own namespace and owning scope:
- * - `"shared"` namespace is restricted solely to `WriteScopeKind.SYSTEM` callers with [AuthorityKind.UPSTREAM].
+ * - `"shared"` namespace is restricted solely to `WriteScopeKind.SYSTEM` callers with [AuthorityKind.UPSTREAM] or
+ *   [AuthorityKind.ENTRY_APPROVAL] (#1338); an entry approval lives nowhere else, so no Business, tenant or workspace
+ *   caller can close one, whichever side it serves.
  * - [AuthorityKind.UPSTREAM] is forbidden for [WriteScopeKind.TENANT] and [WriteScopeKind.WORKSPACE] callers.
  * - `TENANT(T)` in Business namespace `B` covers only `Tenant(B, T)`; `WORKSPACE(W)` in `"system"` covers only
  *   `Workspace(W)`; `BUSINESS` in `B` covers `BusinessWide(B)` and `Tenant(B, *)`; `SYSTEM` in `"system"` covers
- *   `SystemInstance`, `Workspace(*)`, and `SharedUpstream(*)`.
+ *   `SystemInstance`, `Workspace(*)`, `SharedUpstream(*)` and `SharedEntryApproval(*)`.
  */
 internal object TransitionAuthorityRules {
     const val SYSTEM_NAMESPACE = "system"
@@ -61,6 +63,9 @@ internal object TransitionAuthorityRules {
     private val BUSINESS_SCOPES = setOf(WriteScopeKind.BUSINESS, WriteScopeKind.TENANT)
     private val SYSTEM_SCOPES = setOf(WriteScopeKind.SYSTEM, WriteScopeKind.WORKSPACE)
     private val RESTRICTED_SCOPES = setOf(WriteScopeKind.TENANT, WriteScopeKind.WORKSPACE)
+
+    /** The authorities the `"shared"` namespace holds: upstream trust and its exact entry approvals (#1338). */
+    private val SHARED_KINDS = setOf(AuthorityKind.UPSTREAM, AuthorityKind.ENTRY_APPROVAL)
 
     fun permits(
         command: TransitionCommand,
@@ -229,7 +234,11 @@ internal object TransitionAuthorityRules {
             closure.namespace == SHARED_NAMESPACE -> {
                 context.audience == TransitionAudience.SYSTEM &&
                     context.scope == WriteScopeKind.SYSTEM &&
-                    closure.kind == AuthorityKind.UPSTREAM
+                    closure.kind in SHARED_KINDS
+            }
+
+            closure.kind == AuthorityKind.ENTRY_APPROVAL -> {
+                false
             }
 
             closure.kind == AuthorityKind.UPSTREAM && context.scope in RESTRICTED_SCOPES -> {
@@ -266,6 +275,13 @@ internal object TransitionAuthorityRules {
                     target.providerId == authority.ids.single()
             }
 
+            is ResolvedTargetScope.SharedEntryApproval -> {
+                authority.namespace == SHARED_NAMESPACE &&
+                    authority.kind == AuthorityKind.ENTRY_APPROVAL &&
+                    authority.ids.size == 1 &&
+                    target.approvalId == authority.ids.single()
+            }
+
             ResolvedTargetScope.SystemInstance, is ResolvedTargetScope.Workspace -> {
                 authority.namespace == SYSTEM_NAMESPACE
             }
@@ -284,7 +300,7 @@ internal object TransitionAuthorityRules {
         namespace: String,
     ): Boolean =
         when (target) {
-            is ResolvedTargetScope.SharedUpstream -> false
+            is ResolvedTargetScope.SharedUpstream, is ResolvedTargetScope.SharedEntryApproval -> false
             ResolvedTargetScope.SystemInstance, is ResolvedTargetScope.Workspace -> namespace == SYSTEM_NAMESPACE
             is ResolvedTargetScope.BusinessWide -> namespace == target.namespace
             is ResolvedTargetScope.Tenant -> namespace == target.namespace
@@ -342,6 +358,7 @@ internal object TransitionAuthorityRules {
             (
                 target is ResolvedTargetScope.SystemInstance ||
                     target is ResolvedTargetScope.Workspace ||
-                    target is ResolvedTargetScope.SharedUpstream
+                    target is ResolvedTargetScope.SharedUpstream ||
+                    target is ResolvedTargetScope.SharedEntryApproval
             )
 }

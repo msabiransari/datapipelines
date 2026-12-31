@@ -512,9 +512,11 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                             "INSERT INTO workspaces (id, name, display_name) VALUES ('$wsId', '$WS_NAME', 'Depth 291')",
                         )
                         statement.execute(
-                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                                "('$adminId', 'admin@depth291.test', 'admin', 'test', 'depth291-admin', TRUE, FALSE), " +
-                                "('$authorId', 'author@depth291.test', 'author', 'test', 'depth291-author', TRUE, FALSE)",
+                            SharedE2e.withHumanDirectory(
+                                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                    "('$adminId', 'admin@depth291.test', 'admin', 'test', 'depth291-admin', TRUE, FALSE), " +
+                                    "('$authorId', 'author@depth291.test', 'author', 'test', 'depth291-author', TRUE, FALSE)",
+                            ),
                         )
                         statement.execute(
                             "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES " +

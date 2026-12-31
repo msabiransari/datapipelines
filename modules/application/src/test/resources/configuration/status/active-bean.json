@@ -1,0 +1,9 @@
+{
+    "applied": {"status": "applied", "reason_code": null, "actual": 14, "source": "database"},
+    "other_value_in_use": {"status": "failed", "reason_code": "readback_mismatch", "actual": 99, "source": "unknown"},
+    "behind_at_equal_value": {"status": "pending", "reason_code": "awaiting_revision", "actual": 14, "source": "database"},
+    "failed_attempt": {"status": "failed", "reason_code": "bind_failed", "actual": 7, "source": "database"},
+    "unsupported": {"status": "unknown", "reason_code": "unsupported_key", "actual": null, "source": "unknown"},
+    "inactive": {"status": "unknown", "reason_code": "inactive", "actual": null, "source": "unknown"},
+    "expired": {"status": "unknown", "reason_code": "expired", "actual": 14, "source": "database"}
+}

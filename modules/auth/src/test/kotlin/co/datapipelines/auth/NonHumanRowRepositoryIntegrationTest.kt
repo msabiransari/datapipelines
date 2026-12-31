@@ -35,7 +35,7 @@ class NonHumanRowRepositoryIntegrationTest {
         jdbc = NamedParameterJdbcTemplate(SharedPostgres.dataSource())
         users = UserRepository(jdbc)
         identity = users.insert(identityEmail, "nonhuman-$run", null, UserService.KEY_PROVIDER, "dpk_nonhuman$run", false, UserKind.SERVICE)
-        person = users.insert(personEmail, "person-$run", null, "google", "sub-$run", false)
+        person = users.insertHumanFixture(personEmail, "person-$run", null, "google", "sub-$run", false)
         // The staged worst case: both rows hold a password hash.
         users.setPassword(identity.id, "hash-$run", mustChange = false)
         users.setPassword(person.id, "hash-$run", mustChange = false)

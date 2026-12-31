@@ -3,7 +3,9 @@ package co.datapipelines.auth
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * A minimal, in-process JWK Set endpoint (a Keycloak-shaped issuer's `/certs`, #686).
@@ -17,6 +19,7 @@ import java.util.concurrent.Executors
 class JwksStub : AutoCloseable {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val executor = Executors.newCachedThreadPool()
+    private val closing = CountDownLatch(1)
     private val recorded: MutableList<String> = CopyOnWriteArrayList()
 
     /** The issuer URI a test configures on its `ClientRegistration`; the certs URI hangs off it. */
@@ -34,12 +37,14 @@ class JwksStub : AutoCloseable {
     init {
         server.executor = executor
         server.createContext("/") { exchange ->
-            recorded += exchange.requestURI.path
-            Thread.sleep(delayMillis)
-            val body = jwks.toByteArray()
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, body.size.toLong())
-            exchange.responseBody.use { it.write(body) }
+            exchange.use {
+                recorded += exchange.requestURI.path
+                closing.await(delayMillis, TimeUnit.MILLISECONDS)
+                val body = jwks.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { stream -> stream.write(body) }
+            }
         }
         server.start()
     }
@@ -48,6 +53,7 @@ class JwksStub : AutoCloseable {
     fun requestsTo(path: String): List<String> = recorded.filter { it == path }
 
     override fun close() {
+        closing.countDown()
         server.stop(0)
         executor.shutdownNow()
     }

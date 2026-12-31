@@ -43,6 +43,15 @@ class DocRenderer(
         return DocSet(docs)
     }
 
+    /** Adds the shared public projection to an already rendered set of the fixed narrative and catalogs. */
+    fun withConfiguration(
+        fixed: DocSet,
+        fields: List<Map<String, Any>>,
+    ): DocSet {
+        check(fixed.resolve(DocSet.CONFIGURATION_NAME) == null) { "The configuration reference is generated." }
+        return DocSet(fixed.docs + ConfigurationReferenceGenerator.render(fields))
+    }
+
     /** Front matter parse, placeholder substitution, section cutting — one narrative resource. */
     private fun renderNarrative(
         file: String,

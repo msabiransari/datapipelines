@@ -75,7 +75,7 @@ class EndpointVersionLifecycleIntegrationTest {
 
     @BeforeEach
     fun seed() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
         user(userId)
@@ -487,9 +487,13 @@ class EndpointVersionLifecycleIntegrationTest {
         listOf(endpoints.findById(id)?.id, pointer(id), versions.list(id).map { it.version to it.status to it.bodyHash }, bindings())
 
     private fun user(id: UUID) {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to id, "email" to "u$id@example.com", "sub" to "sub-$id"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = id,
+            email = "u$id@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$id",
         )
     }
 

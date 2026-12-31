@@ -8,6 +8,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.sql.DriverManager
+import java.util.Locale
 import java.util.UUID
 import javax.sql.DataSource
 
@@ -65,11 +66,67 @@ internal object SchedulerTestDb {
         jdbc.jdbcTemplate.execute(
             "UPDATE workspaces SET deactivated_at = NULL, is_deleted = FALSE WHERE id IN ('$WORKSPACE', '$OTHER_WORKSPACE')",
         )
+        insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "author@scheduler.test",
+            displayName = "Author",
+            provider = "local",
+            providerSubject = "author@scheduler.test",
+            id = CREATOR,
+        )
         jdbc.jdbcTemplate.execute(
             "INSERT INTO users (id, email, display_name, provider, provider_subject, kind) VALUES " +
-                "('$CREATOR', 'author@scheduler.test', 'Author', 'local', 'author@scheduler.test', 'human'), " +
                 "('$SYSTEM_ACTOR', 'system@scheduler.invalid', 'System', 'system', 'system-scheduler-test', 'system') " +
                 "ON CONFLICT (id) DO NOTHING",
+        )
+    }
+
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: JdbcTemplate,
+        email: String,
+        displayName: String = email.substringBefore('@'),
+        provider: String = "oidc",
+        providerSubject: String = "sub-${email.trim().lowercase(Locale.ROOT)}",
+        id: UUID = UUID.randomUUID(),
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+    ): UUID {
+        val normalized = email.trim().lowercase(Locale.ROOT)
+        val state = if (isActive) "ACTIVE" else "DISABLED"
+        return checkNotNull(
+            jdbc.queryForObject(
+                """
+                WITH identity AS (
+                    INSERT INTO public.auth_identities (
+                        id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+                    ) VALUES (
+                        ?, ?, 'system', ?, ?, TRUE, nextval('public.auth_directory_generation_seq'), 1
+                    )
+                    ON CONFLICT (normalized_email) DO UPDATE SET updated_at = NOW()
+                    RETURNING id, local_account_id
+                )
+                INSERT INTO public.users (
+                    id, email, display_name, provider, provider_subject, is_active, is_admin, kind,
+                    auth_identity_id, auth_identity_side
+                )
+                SELECT identity.local_account_id, ?, ?, ?, ?, ?, ?, 'human', identity.id, 'system'
+                  FROM identity
+                ON CONFLICT (email) DO UPDATE SET updated_at = NOW()
+                RETURNING id
+                """.trimIndent(),
+                UUID::class.java,
+                UUID.randomUUID(),
+                normalized,
+                id,
+                state,
+                normalized,
+                displayName,
+                provider,
+                providerSubject,
+                isActive,
+                isAdmin,
+            ),
         )
     }
 

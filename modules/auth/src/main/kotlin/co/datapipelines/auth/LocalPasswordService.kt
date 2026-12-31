@@ -2,6 +2,8 @@ package co.datapipelines.auth
 
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DuplicateKeyException
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.UUID
@@ -30,8 +32,10 @@ class LocalPasswordService(
     private val authProperties: AuthProperties,
     /** The two §5A.8 hook points hand the credential and the creation here; [MailNotices.NONE] is for test slices only. */
     private val mailNotices: MailNotices = MailNotices.NONE,
+    transactionManager: PlatformTransactionManager? = null,
 ) {
     private val log = LoggerFactory.getLogger(LocalPasswordService::class.java)
+    private val tx = transactionManager?.let(::TransactionTemplate)
 
     sealed interface ChangeResult {
         data object Success : ChangeResult
@@ -63,6 +67,9 @@ class LocalPasswordService(
         ) : CreateResult
 
         data object EmailTaken : CreateResult
+
+        /** The login directory is held or unreadable (#1337); nothing was written and a later retry may succeed. */
+        data object DirectoryUnavailable : CreateResult
     }
 
     /**
@@ -158,31 +165,51 @@ class LocalPasswordService(
         actorId: UUID,
         workspace: String? = null,
     ): CreateResult {
-        val normalized = email.trim().lowercase()
-        // auth.md §4.5: the system service account holds this address and has no credential;
-        // its row already owns the email, so the insert would fail on UNIQUE regardless. The
-        // explicit refusal keeps "login is disabled by construction" true at the ONE path that
-        // could otherwise hand it a password.
-        if (normalized == UserService.SYSTEM_ACTOR_EMAIL) return CreateResult.EmailTaken
+        val normalized = LoginEmailNormalizer.normalizeOrNull(email) ?: return CreateResult.EmailTaken
         val oneTime = generateOneTimePassword()
-        val user =
+        val created =
             try {
-                userService.createLocalAccount(normalized, displayName.trim().ifEmpty { normalized.substringBefore('@') })
-            } catch (duplicate: DuplicateKeyException) {
-                // Check-then-insert raced another creator — losing the race is the
-                // expected outcome, logged so the audit trail of attempts survives.
-                log.debug("local account creation lost the race for {}", normalized, duplicate)
-                return CreateResult.EmailTaken
+                insertWithPassword(normalized, displayName, secretHasher.hash(oneTime), actorId) ?: return CreateResult.EmailTaken
+            } catch (impaired: DirectoryUnavailableException) {
+                // Not the address's fault: the caller must not tell the admin it is taken.
+                log.warn("local account creation held by the shared login directory: reason={}", impaired.reasonCode)
+                return CreateResult.DirectoryUnavailable
             }
-        userRepository.setPassword(user.id, secretHasher.hash(oneTime), mustChange = true)
-        auditLogger.log(
-            "auth.user.created",
-            userId = user.id,
-            details = mapOf("actor" to actorId.toString(), "email" to normalized, "method" to "local"),
-        )
-        mailNotices.welcome(user, oneTime)
-        mailNotices.newUser(user, createdBy = actorLabel(actorId), workspace = workspace?.trim()?.takeIf { it.isNotEmpty() })
-        return CreateResult.Success(user, oneTime)
+        // Welcome and new-user notices run strictly AFTER commit (#1337 §A.2).
+        mailNotices.welcome(created, oneTime)
+        mailNotices.newUser(created, createdBy = actorLabel(actorId), workspace = workspace?.trim()?.takeIf { it.isNotEmpty() })
+        return CreateResult.Success(created, oneTime)
+    }
+
+    /** Reservation, user row, password and audit row in one transaction; null when another writer took the address. */
+    private fun insertWithPassword(
+        email: String,
+        displayName: String,
+        passwordHash: String,
+        actorId: UUID,
+    ): User? {
+        val createTx: () -> User = {
+            val user = userService.createLocalAccount(email, displayName.trim().ifEmpty { email.substringBefore('@') })
+            userRepository.setPassword(user.id, passwordHash, mustChange = true)
+            auditLogger.log(
+                "auth.user.created",
+                userId = user.id,
+                details = mapOf("actor" to actorId.toString(), "method" to "local"),
+            )
+            user
+        }
+        return try {
+            tx?.execute { createTx() } ?: createTx()
+        } catch (duplicate: DuplicateKeyException) {
+            log.debug("local account creation lost the race (duplicate key)", duplicate)
+            null
+        } catch (impaired: DirectoryUnavailableException) {
+            // A kind of refusal too, but not the address's fault: the caller answers it differently.
+            throw impaired
+        } catch (conflict: DirectoryReservationConflictException) {
+            log.debug("local account creation refused by shared directory: reason={}", conflict.reasonCode)
+            null
+        }
     }
 
     /** The acting admin's email for the sys-ops notice; the id when the row is gone (never for a live actor). */

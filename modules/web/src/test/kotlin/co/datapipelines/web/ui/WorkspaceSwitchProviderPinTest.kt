@@ -5,6 +5,7 @@ import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.JwtProperties
 import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.LoginBindingPin
 import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.User
@@ -52,11 +53,23 @@ class WorkspaceSwitchProviderPinTest {
     }
 
     @Test
+    fun `#1337 - a switch of a provider session carries the same binding pin`() {
+        val bound = LoginBindingPin(UUID.randomUUID(), 3L)
+
+        val claims = claimsOf(switchAs(LoginMethod.OIDC, ProviderPin(UUID.randomUUID(), 7L), bound))
+
+        claims[JwtService.BINDING_ID_CLAIM] shouldBe bound.id.toString()
+        (claims[JwtService.BINDING_REV_CLAIM] as Number).toLong() shouldBe 3L
+    }
+
+    @Test
     fun `P6 - a switch of a local password session carries neither claim`() {
         val claims = claimsOf(switchAs(LoginMethod.PWD, pin = null))
 
         claims.containsKey(JwtService.PROVIDER_ID_CLAIM) shouldBe false
         claims.containsKey(JwtService.PROVIDER_REV_CLAIM) shouldBe false
+        claims.containsKey(JwtService.BINDING_ID_CLAIM) shouldBe false
+        claims.containsKey(JwtService.BINDING_REV_CLAIM) shouldBe false
         claims[JwtService.AMR_CLAIM] shouldBe LoginMethod.PWD.amr
     }
 
@@ -73,6 +86,7 @@ class WorkspaceSwitchProviderPinTest {
     private fun switchAs(
         method: LoginMethod,
         pin: ProviderPin?,
+        bindingPin: LoginBindingPin? = null,
     ): String {
         val now = Instant.now().epochSecond
         val principal =
@@ -87,6 +101,7 @@ class WorkspaceSwitchProviderPinTest {
                 mfaEpoch = 1,
                 primaryAtEpochSeconds = now,
                 providerPin = pin,
+                bindingPin = bindingPin,
             )
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
         val user =

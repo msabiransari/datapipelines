@@ -798,6 +798,73 @@ test("D12: the watchdog - a comment keeps a stream alive, three heartbeats of si
   }
 });
 
+test("D12a: the watchdog counts from stream open — three heartbeats with no first byte stall and post the abort (#1338 r9)", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realNow = Date.now;
+  let now = 1_000_000;
+  const timers = new Map();
+  let nextId = 1;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, { at: now + ms, fn });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => timers.delete(id);
+  Date.now = () => now;
+  const advance = (ms) => {
+    const until = now + ms;
+    for (;;) {
+      const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      now = due[1].at;
+      due[1].fn();
+    }
+    now = until;
+  };
+  const drain = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  try {
+    const fetchImpl = fakeFetch();
+    fetchImpl.otherwise("/runtime/visualizations", () => ({
+      ok: true,
+      status: 200,
+      text: async () => "",
+      body: {
+        getReader() {
+          return {
+            read: async () => new Promise(() => {}), // never delivers any byte
+            cancel: async () => {},
+          };
+        },
+      },
+    }));
+    const config = configPayload({
+      timeouts: { refresh_seconds: 300, parameter_lock_seconds: 30, render_seconds: 20, heartbeat_seconds: 10 },
+    });
+    const { instance, adapter } = await boot({ fetch: fetchImpl, config });
+    await instance.refresh({ scope: "all" });
+    await drain();
+    advance(29999);
+    await drain();
+    assert.ok(!adapter.log.includes("notify:transport.stalled"), "no stall before three heartbeat intervals (29,999 ms)");
+    assert.ok(!fetchImpl.calls.some((c) => c.url.includes("/abort")), "no abort posted at 29,999 ms");
+    advance(1);
+    await drain();
+    assert.ok(adapter.log.includes("notify:transport.stalled"), adapter.log.join("|"));
+    assert.ok(fetchImpl.calls.some((c) => c.url.includes("/abort")), "the start-up stall posted the abort at 30,000 ms");
+    assert.ok(adapter.log.includes("status:chart:ready:stale"), "the stalled stream's cards are stale: " + adapter.log.join("|"));
+    instance.dispose();
+    uninstallDom();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    Date.now = realNow;
+  }
+});
+
 test("D13: the dispose abort carries keepalive, and pagehide posts an abort only when not persisted", async () => {
   // A window that records its pagehide listener, and whose document is the container's ownerDocument.
   const listeners = {};

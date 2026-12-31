@@ -14,6 +14,7 @@ import co.datapipelines.auth.Permission.BUSINESS_PROVIDERS_CONFIGURE
 import co.datapipelines.auth.Permission.BUSINESS_SERVICES_MANAGE
 import co.datapipelines.auth.Permission.BUSINESS_TENANTS_MANAGE
 import co.datapipelines.auth.Permission.CALCULATOR_READ
+import co.datapipelines.auth.Permission.CONFIGURATION_MANAGE
 import co.datapipelines.auth.Permission.CONTENT_EDIT
 import co.datapipelines.auth.Permission.CONTENT_PUBLISH
 import co.datapipelines.auth.Permission.CONTENT_READ
@@ -412,6 +413,7 @@ object RolePermissions {
             AUTH_FACTOR_OWN,
             AUTH_FACTOR_RECOVER,
             AUTH_PROVIDERS_MANAGE,
+            CONFIGURATION_MANAGE,
         )
 
     /**
@@ -454,6 +456,7 @@ object RolePermissions {
             USER_IDENTITY_RESET,
             AUTH_FACTOR_RECOVER,
             AUTH_PROVIDERS_MANAGE,
+            CONFIGURATION_MANAGE,
         )
 
     /** Every permission [role] holds — one column of the table. */

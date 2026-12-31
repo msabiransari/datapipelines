@@ -254,6 +254,10 @@ class CommonConventionsPlugin : Plugin<Project> {
 
         project.tasks.withType<Test>().configureEach {
             useJUnitPlatform()
+            // Most tests run the local case (env local, a localhost base URL), which signs in without an
+            // authenticator (#1417). They prove MFA, so every test JVM and each process it starts asks for
+            // it; a test of the local case overrides the setting for its own context.
+            environment("DATAPIPELINES_AUTH_MFA_REQUIRED", "true")
             // Test-JVM parallelism (DEVELOPMENT.md §9.5; the knobs are documented in
             // gradle.properties). Classes are split across `dp.test.forks` JVMs, each with a
             // `dp.test.heap` ceiling. A module that needs something else overrides in its own

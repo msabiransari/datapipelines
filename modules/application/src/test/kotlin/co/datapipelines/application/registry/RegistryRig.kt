@@ -3,6 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.application.authority.AuthorityTransitionRuntime
 import co.datapipelines.application.business.BusinessScenario
 import co.datapipelines.application.business.BusinessTestBed
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -11,7 +12,9 @@ import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SecretSealer
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessProviderRegistryRepository
 import co.datapipelines.authorization.FenceTarget
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -46,6 +49,11 @@ internal class RegistryRig(
     private val named = NamedParameterJdbcTemplate(bed.dataSource)
     val providerRepo = AuthProviderRepository(jdbc, mapper)
     val registryRepo = BusinessProviderRegistryRepository(jdbc)
+    val entryRepo = AuthEntryRepository(jdbc)
+    val businessEntryRepo = BusinessEntryRepository(jdbc)
+
+    /** The Business client registry with the entry registry, as Business mode wires it (#1338). */
+    val clientRegistry = JdbcClientRegistry(registryRepo, JdbcEntryRegistry(entryRepo, businessEntryRepo))
     val digester = RegistryRequestDigester(ByteArray(DIGEST_KEY_BYTES) { (it + 7).toByte() })
 
     /** The discovery endpoint can answer 500, with discovery and key-set requests counted independently. */
@@ -54,6 +62,8 @@ internal class RegistryRig(
     val issuerJwksRequests = AtomicInteger(0)
 
     @Volatile var onIssuerRequest: () -> Unit = {}
+
+    @Volatile var issuerUserInfoPath: String = "/corp/userinfo"
     private val issuer: HttpServer = startIssuer()
     val issuerBase = "http://127.0.0.1:${issuer.address.port}"
     private val httpClient = ProviderMetadataHttpClient(objectMapper = mapper, allowLoopbackHttp = true)
@@ -67,27 +77,37 @@ internal class RegistryRig(
     val business: BusinessAuthRegistryService = businessOver(bed.authority)
     val inactiveBusiness: BusinessAuthRegistryService = businessOver(bed.inactiveAuthority)
 
-    fun systemOver(authority: AuthorityTransitionRuntime) =
-        SystemAuthProviderService(
-            repository = providerRepo,
-            userRepository = UserRepository(named),
-            mfaRepository = MfaRepository(named),
-            metadata =
-                SystemProviderMetadataDeps(
-                    authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
-                    metadataHttpClient = httpClient,
-                    secretSealer = SEALER,
-                    objectMapper = mapper,
-                ),
-            transactionManager = bed.transactionManager,
-            authority = authority,
-            digester = digester,
-        )
+    /**
+     * [repository] may be a spy of [providerRepo], so a case can hold a command after its caller check, and [directory] a
+     * spy of the shared login directory, so a case can count its reads (#1338 r6).
+     */
+    fun systemOver(
+        authority: AuthorityTransitionRuntime,
+        repository: AuthProviderRepository = providerRepo,
+        directory: SharedLoginDirectoryPort? = bed.sharedDirectory,
+    ) = SystemAuthProviderService(
+        repository = repository,
+        userRepository = UserRepository(named),
+        mfaRepository = MfaRepository(named),
+        metadata =
+            SystemProviderMetadataDeps(
+                authProperties = AuthProperties(baseUrl = "https://dp.example.com", local = AuthProperties.Local(enabled = true)),
+                metadataHttpClient = httpClient,
+                secretSealer = SEALER,
+                objectMapper = mapper,
+            ),
+        transactionManager = bed.transactionManager,
+        authority = authority,
+        digester = digester,
+        sharedLoginDirectory = directory,
+        entryRepository = entryRepo,
+    )
 
     /** [trustedOrigins] are the operator's configured key-set and native-redirect origins (R5-D5); none by default. */
     fun businessOver(
         authority: AuthorityTransitionRuntime,
         trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
+        r5Verifier: R5HostVerifier = R5HostVerifier.FAIL_CLOSED,
     ) = BusinessAuthRegistryService(
         authProviderRepo = providerRepo,
         installationRepo = bed.repositories.installation,
@@ -100,16 +120,23 @@ internal class RegistryRig(
         access = bed.runtime.registryAccess,
         digester = digester,
         trustedOrigins = trustedOrigins,
+        entryRepository = businessEntryRepo,
+        entryApprovals = entryRepo,
+        r5Verifier = r5Verifier,
     )
+
+    /** Approves and binds entries through [system] and [business] (#1338). */
+    val entries = EntryFixture(system, business)
 
     fun reset() {
         bed.reset()
-        bed.migrator.execute("TRUNCATE public.users CASCADE")
+        bed.migrator.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, public.users CASCADE")
         bed.controlled.clear()
         issuerFails.set(false)
         issuerRequests.set(0)
         issuerJwksRequests.set(0)
         onIssuerRequest = {}
+        issuerUserInfoPath = "/corp/userinfo"
     }
 
     override fun close() {
@@ -120,12 +147,20 @@ internal class RegistryRig(
 
     fun superAdmin(): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
-        bed.migrator.update(
-            "INSERT INTO public.users (id, email, display_name, is_admin, is_active, kind) VALUES (?, ?, 'Admin', TRUE, TRUE, 'human')",
-            id,
-            "admin-$id@example.com",
+        co.datapipelines.application.SharedPostgres.insertHumanUser(
+            jdbc = bed.migrator,
+            id = id,
+            email = "admin-$id@example.com",
+            displayName = "Admin",
+            isActive = true,
+            isAdmin = true,
         )
-        bed.migrator.update("INSERT INTO public.member_authenticators (member_id, status, epoch) VALUES (?, 'ACTIVE', 1)", id)
+        bed.migrator.update(
+            "INSERT INTO public.member_authenticators " +
+                "(member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step, enrolled_at) " +
+                "VALUES (?, 'ACTIVE', 1, decode('01', 'hex'), 1, 0, NOW())",
+            id,
+        )
         return AuthenticatedPrincipal(
             userId = id,
             email = "admin-$id@example.com",
@@ -188,26 +223,7 @@ internal class RegistryRig(
     ): String? = bed.migrator.queryForList(sql, String::class.java, *args).singleOrNull()
 
     private fun ensureUserAndMfaTables() {
-        bed.migrator.execute(
-            """
-            ALTER TABLE public.users
-                ADD COLUMN IF NOT EXISTS email TEXT,
-                ADD COLUMN IF NOT EXISTS display_name TEXT,
-                ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
-                ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'human',
-                ADD COLUMN IF NOT EXISTS password_hash TEXT,
-                ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-            CREATE TABLE IF NOT EXISTS public.member_authenticators (
-                member_id UUID PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL,
-                epoch INT NOT NULL DEFAULT 1
-            );
-            GRANT SELECT, INSERT, UPDATE, DELETE ON public.users, public.member_authenticators TO dp_runtime;
-            """.trimIndent(),
-        )
+        // Real public.users and public.member_authenticators are migrated by BusinessTestBed.
     }
 
     private fun startIssuer(): HttpServer {
@@ -223,7 +239,7 @@ internal class RegistryRig(
                 } else {
                     """
                     {"issuer":"$base/corp","authorization_endpoint":"$base/corp/auth","token_endpoint":"$base/corp/token",
-                     "userinfo_endpoint":"$base/corp/userinfo","jwks_uri":"$base/corp/jwks"}
+                     "userinfo_endpoint":"$base$issuerUserInfoPath","jwks_uri":"$base/corp/jwks"}
                     """.trimIndent().toByteArray()
                 }
             ex.responseHeaders.add("Content-Type", "application/json")

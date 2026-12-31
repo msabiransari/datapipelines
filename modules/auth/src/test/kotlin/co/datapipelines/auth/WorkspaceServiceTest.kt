@@ -212,6 +212,9 @@ class WorkspaceServiceTest {
 
     // ------------------------------------------------------------ workspaceForLogin
 
+    /** Sign-in completion consumes the invitations first, then asks for the workspace (#1337). */
+    private fun invitationConsumer() = LoginInvitationConsumer(invitationRepository, cache, auditLogger)
+
     @Test
     fun `login stamps the last-used workspace while it is still a membership`() {
         every { lastUsed.lastUsed(userId) } returns "beta"
@@ -344,6 +347,7 @@ class WorkspaceServiceTest {
         // memberships — which now hold the invited workspace.
         principal(memberships = listOf(membership(wsA, role = invitedRole)))
 
+        invitationConsumer().consume(user())
         val stamped =
             service().workspaceForLogin(user(), "alice@company.com", LoginMethod.PWD)
                 ?: error("an invited user's first login must stamp the invited workspace")
@@ -371,6 +375,7 @@ class WorkspaceServiceTest {
         every { lastUsed.lastUsed(userId) } returns null
         principal(memberships = listOf(membership(wsA)))
 
+        invitationConsumer().consume(user())
         service().workspaceForLogin(user(), "  alice@company.com  ", LoginMethod.PWD)
 
         verify {
@@ -582,6 +587,7 @@ class WorkspaceServiceTest {
             )
         every { repository.findByName("alpha") } returns wsA
         every { userRepository.findByEmail("intruder@elsewhere.org") } returns null
+        every { userRepository.findDirectoryHumanForShare("intruder@elsewhere.org") } returns null
 
         val thrown =
             shouldThrow<InvitationDomainNotAllowedException> {
@@ -737,6 +743,7 @@ class WorkspaceServiceTest {
     fun `a non-human row never reaches the login hook - no invitation materialised, no workspace stamped`() {
         listOf(UserKind.SERVICE, UserKind.SYSTEM).forEach { kind ->
             val row = nonHuman(kind)
+            invitationConsumer().consume(row)
             service().workspaceForLogin(row, row.email, LoginMethod.PWD).shouldBeNull()
         }
         verify(exactly = 0) { invitationRepository.materialiseFor(any(), any()) }

@@ -1,10 +1,12 @@
 package co.datapipelines.application
 
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DriverManagerDataSource
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 import java.sql.DriverManager
+import java.util.UUID
 
 /**
  * ONE Postgres container for this module's whole test JVM — the eighth sibling of the
@@ -107,6 +109,66 @@ internal object SharedPostgres {
         JdbcTemplate(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password))
     }
 
+    /**
+     * Seeds one human user fixture paired with its shared-directory reservation in `public.auth_identities` (#1337).
+     */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: JdbcTemplate = ownerJdbc,
+        id: UUID = UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+    ): UUID {
+        val normalized = email.trim().lowercase()
+        val identityId = UUID.randomUUID()
+        val state = if (isActive) "ACTIVE" else "DISABLED"
+        jdbc.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, ?, 'system', ?, ?, TRUE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            normalized,
+            id,
+            state,
+        )
+        jdbc.update(
+            """
+            INSERT INTO public.users (
+                id, email, display_name, provider, provider_subject, is_active, is_admin, kind,
+                auth_identity_id, auth_identity_side
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'human', ?, 'system')
+            """.trimIndent(),
+            id,
+            normalized,
+            displayName,
+            provider,
+            providerSubject,
+            isActive,
+            isAdmin,
+            identityId,
+        )
+        return id
+    }
+
+    /** Convenience overload for [NamedParameterJdbcTemplate] callers. */
+    @Suppress("LongParameterList")
+    fun insertHumanUser(
+        jdbc: NamedParameterJdbcTemplate,
+        id: UUID = UUID.randomUUID(),
+        email: String,
+        displayName: String = "Test User",
+        provider: String = "oidc",
+        providerSubject: String = "sub-$id",
+        isActive: Boolean = true,
+        isAdmin: Boolean = false,
+    ): UUID = insertHumanUser(jdbc.jdbcTemplate, id, email, displayName, provider, providerSubject, isActive, isAdmin)
+
     private fun boot(container: PostgreSQLContainer) {
         container.start()
         // Drop every database this container may still hold (its own first-boot default on a
@@ -128,6 +190,7 @@ internal object SharedPostgres {
         MetadataLogins.provision(container.jdbcUrl, container.username, container.password)
         val jdbc = JdbcTemplate(DriverManagerDataSource(container.jdbcUrl, MetadataLogins.MIGRATOR, container.password))
         ShippedMigrations.paths().forEach { path -> jdbc.execute(MetadataLogins.migration(TestRepoFiles.read(path))) }
+        jdbc.execute(TestRepoFiles.read("modules/app/src/main/resources/db/reconciliation/V78__shared_login_directory_reconcile.sql"))
     }
 
     /** Opens the maintenance database (`postgres`) on [container] as its superuser. */

@@ -54,10 +54,6 @@ class UiConfig {
         uiProperties: UiProperties,
     ): ThemeResolver = ThemeResolver(userRepository, uiProperties)
 
-    /** 033: the memoized in-product spec set (renders once at startup; see [DocsCatalog]). */
-    @Bean
-    fun docsCatalog(): DocsCatalog = DocsCatalog(javaClass.classLoader)
-
     /**
      * 116: the demo-data page's facts — the three vendored sample-data manifests, parsed
      * once at startup and failing fast when one is missing or unparsable (see [SiteDemoData]).

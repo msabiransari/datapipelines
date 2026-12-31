@@ -67,6 +67,7 @@ abstract class AbstractBusinessAuthRegistryController(
         RequestLimits.requestMapper(
             objectMapper.copy().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true),
         )
+    private val entries = BusinessEntryHttp(service)
 
     // ------------------------------------------------------------------ 1. provider-bindings
 
@@ -143,7 +144,12 @@ abstract class AbstractBusinessAuthRegistryController(
     fun getClient(
         @PathVariable id: UUID,
         request: HttpServletRequest,
-    ): ResponseEntity<Any> = respond(service.getClient(requireCaller(request), id))
+    ): ResponseEntity<Any> =
+        if (EntryHttp.accepts(request)) {
+            entries.list(requireCaller(request), id, request)
+        } else {
+            EntryHttp.legacyView(request, respond(service.getClient(requireCaller(request), id)))
+        }
 
     @PostMapping("/clients")
     @RequiredScope(Permission.BUSINESS_CLIENTS_MANAGE)
@@ -172,12 +178,13 @@ abstract class AbstractBusinessAuthRegistryController(
     @RequiredScope(Permission.BUSINESS_CLIENTS_MANAGE)
     fun updateClient(
         @PathVariable id: UUID,
-        @RequestBody body: JsonNode,
+        @RequestBody body: RegistryItemBody,
         @RequestHeader(value = "Idempotency-Key", required = false) idempotencyKey: String?,
         request: HttpServletRequest,
     ): ResponseEntity<Any> {
         sameOriginGuard.requireSameOrigin(request)
-        val dto = parseStrict<ClientUpdateBody>(body) ?: return badRequest("invalid_json")
+        if (EntryHttp.sends(request)) return entries.command(requireCaller(request), id, body, idempotencyKey, request)
+        val dto = parseStrict<ClientUpdateBody>(body.tree) ?: return badRequest("invalid_json")
         val rev = dto.expectedRevision ?: return badRequest("missing_expected_revision")
         val cmd =
             ClientUpdateCmd(

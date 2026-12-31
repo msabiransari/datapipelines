@@ -97,12 +97,15 @@ class SessionLivePreviewAuthorizationPortTest {
     fun seedWorkspaceAndSite() {
         currentMillis = nowSec * 1_000L
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Preview Auth')", workspaceId, "pa-$workspaceId")
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Author', 'local', ?, true, false)",
-            actorId,
-            "author-$actorId@test.local",
-            "sub-$actorId",
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = actorId,
+            email = "author-$actorId@test.local",
+            displayName = "Author",
+            provider = "local",
+            providerSubject = "sub-$actorId",
+            isActive = true,
+            isAdmin = false,
         )
         jdbc.update(
             "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
@@ -145,6 +148,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
+                holdsDirectoryLogin = true,
             )
     }
 
@@ -237,6 +241,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 2,
+                holdsDirectoryLogin = true,
             )
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
 
@@ -249,6 +254,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
+                holdsDirectoryLogin = true,
             )
         currentMillis = (nowSec + 3601L) * 1_000L
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated

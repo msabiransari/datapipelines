@@ -17,8 +17,6 @@ import org.springframework.context.ApplicationContext
 import org.springframework.core.env.Environment
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
-import java.net.Inet4Address
-import java.net.NetworkInterface
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -43,6 +41,8 @@ import java.util.Base64
  * IPv4 (an offline laptop with every interface down) cannot produce a non-loopback address
  * at all, and the suite is skipped there rather than weakened — the rule keeps its unit
  * coverage regardless.
+ * The bridge of a user-defined Docker network does not count as such an address: another test
+ * can remove it during the run (#1389, [LastingHostAddress]).
  */
 @AutoConfigureTestRestTemplate // Boot 4 registers TestRestTemplate only on request (#834)
 @SpringBootTest(
@@ -128,19 +128,15 @@ class ApplicationHardenedSmokeTest {
         private const val ENV_NAME = "prod-us"
 
         /**
-         * A site-local IPv4 of this machine, or null when it has none. Not loopback by any
-         * spelling the validator knows (`localhost`, `127.*`, `::1`), and the containers'
-         * published ports answer on it because Testcontainers publishes on `0.0.0.0`.
+         * A site-local IPv4 of this machine that lasts as long as the run ([LastingHostAddress]), or null when it has
+         * none. Not loopback by any spelling the validator knows (`localhost`, `127.*`, `::1`), and the containers'
+         * published ports answer on it because Testcontainers publishes on `0.0.0.0`. Printed once, at class start, so
+         * a failed run shows which interface it relied on.
          */
         private val siteLocalHost: String? by lazy {
-            NetworkInterface
-                .getNetworkInterfaces()
-                .asSequence()
-                .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
-                .flatMap { it.inetAddresses.asSequence() }
-                .filterIsInstance<Inet4Address>()
-                .firstOrNull { it.isSiteLocalAddress }
-                ?.hostAddress
+            val chosen = LastingHostAddress.choose(LastingHostAddress.candidates())
+            println("event=hardened.host_address interface=${chosen?.interfaceName ?: "(none)"} address=${chosen?.address ?: "(none)"}")
+            chosen?.address
         }
 
         @BeforeAll
@@ -148,7 +144,7 @@ class ApplicationHardenedSmokeTest {
         fun requireANonLoopbackAddress() {
             Assumptions.assumeTrue(
                 siteLocalHost != null,
-                "no site-local IPv4 on this machine, so no non-loopback address exists to satisfy the " +
+                "no lasting site-local IPv4 on this machine, so no non-loopback address exists to satisfy the " +
                     "hardened posture's infrastructure rule (ConfigValidatorTest covers the rule itself)",
             )
         }

@@ -13,6 +13,7 @@ import co.datapipelines.pipeline.release.StoredReleaseRow
 import co.datapipelines.templates.Template
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.typesystem.Dialect
+import co.datapipelines.web.SharedPostgres
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -263,9 +264,13 @@ private class InventoryDatabase {
             .EndpointVersionBody(PIPELINE, 1, 30, "x two")
 
     fun seed() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Inv', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@inventory.test"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@inventory.test",
+            displayName = "Inv",
+            provider = "google",
+            providerSubject = "$actor@inventory.test",
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Inv')",

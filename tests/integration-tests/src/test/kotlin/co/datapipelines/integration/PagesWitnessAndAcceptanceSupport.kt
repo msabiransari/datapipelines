@@ -187,9 +187,15 @@ internal object PagesWitnessAndAcceptanceSupport {
             DriverManager.getConnection(metaUrl, metadataPostgres.username, metadataPostgres.password).use { conn ->
                 conn.createStatement().use { st ->
                     st.execute("INSERT INTO workspaces(id, name, display_name) VALUES ('$wsId', 'pgw-$tag', 'PG Witness WS')")
-                    st.execute(
-                        "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES ('$authorId', '$email', 'PGW Author', 'local', '$email', true, false)",
+                    SharedE2e.insertHumanUser(
+                        connection = conn,
+                        id = authorId,
+                        email = email,
+                        displayName = "PGW Author",
+                        provider = "local",
+                        providerSubject = email,
+                        isActive = true,
+                        isAdmin = false,
                     )
                     st.execute("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$wsId', '$authorId', 'author')")
                 }
@@ -715,12 +721,20 @@ internal object PagesWitnessAndAcceptanceSupport {
             // 4. Preview mint success on mixed host -> capture handoff token and verify ZERO leakage in logs!
             val pvAuthor = UUID.randomUUID()
             val pvEmail = "red-pv-${pvAuthor.toString().take(8)}@pages1354.test"
-            env.jdbc.update(
-                "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                    "VALUES (?, ?, 'Redact PV', 'local', ?, true, false) ON CONFLICT (id) DO NOTHING",
-                pvAuthor,
-                pvEmail,
-                pvEmail,
+            env.jdbc.execute(
+                ConnectionCallback { conn ->
+                    SharedE2e.insertHumanUser(
+                        connection = conn,
+                        id = pvAuthor,
+                        email = pvEmail,
+                        displayName = "Redact PV",
+                        provider = "local",
+                        providerSubject = pvEmail,
+                        isActive = true,
+                        isAdmin = false,
+                        onConflictDoNothing = true,
+                    )
+                },
             )
             env.jdbc.update(
                 "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author') ON CONFLICT DO NOTHING",

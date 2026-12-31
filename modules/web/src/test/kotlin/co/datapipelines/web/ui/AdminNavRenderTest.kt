@@ -91,6 +91,19 @@ class AdminNavRenderTest {
 
     // ----------------------------------------------------------------- fixtures
 
+    @Test
+    fun `Configuration is visible and current only for the admitted session`() {
+        val page = "/admin/configuration"
+        val html = render(users = true, members = false, currentPath = page, configuration = true)
+        html shouldContain "href=\"$page\""
+        adminAnchors(html).single() shouldNotContain "aria-current"
+        val current = Regex("""<a[^>]*data-nav-sub="configuration"[^>]*>""").findAll(html).single().value
+        current shouldContain "aria-current=\"page\""
+        current shouldContain "app-nav-link active"
+        render(users = true, members = false, currentPath = page, configuration = false) shouldNotContain "href=\"$page\""
+        render(users = false, members = true, currentPath = page) shouldNotContain "href=\"$page\""
+    }
+
     private fun adminAnchors(html: String): List<String> =
         Regex("""<a[^>]*data-nav-section="/admin"[^>]*>""").findAll(html).map { it.value }.toList()
 
@@ -98,6 +111,7 @@ class AdminNavRenderTest {
         users: Boolean,
         members: Boolean,
         currentPath: String,
+        configuration: Boolean = false,
     ): String {
         val context =
             WebContext(
@@ -110,6 +124,7 @@ class AdminNavRenderTest {
         context.setVariable("workspaceOptions", emptyList<Any>())
         context.setVariable("activeWorkspace", "acme")
         context.setVariable("activeTheme", "saas")
+        context.setVariable("navConfiguration", configuration)
         context.setVariable("authenticated", true)
         context.setVariable("currentPath", currentPath)
         context.setVariable("navCounts", NavCounts.Counts(1, 1))

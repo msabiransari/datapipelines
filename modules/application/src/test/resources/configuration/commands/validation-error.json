@@ -1,0 +1,9 @@
+{
+    "reason": "invalid_value",
+    "fields": [
+        {
+            "key": "test.window-days",
+            "reason": "invalid_value"
+        }
+    ]
+}

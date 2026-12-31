@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.promotion.BuiltInPromotableFamilies
 import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.DesignTransferStorage
@@ -20,7 +21,6 @@ import co.datapipelines.pages.RefusingProtectedSelectionPort
 import co.datapipelines.pages.witness.RegisteredMigrationPin
 import co.datapipelines.pages.witness.WitnessCoordinates
 import co.datapipelines.pages.witness.WitnessHead
-import io.kotest.matchers.shouldBe
 import io.mockk.mockk
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -120,13 +120,16 @@ internal fun EnrolledPeerRig.Peer.page(
 
 internal fun EnrolledPeerRig.designer(): UUID =
     UUID.randomUUID().also {
-        owner.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Designer', 'test', ?, true, true)",
-            it,
-            "$it@example.invalid",
-            it.toString(),
-        ) shouldBe 1
+        SharedPostgres.insertHumanUser(
+            jdbc = owner,
+            id = it,
+            email = "$it@example.invalid",
+            displayName = "Designer",
+            provider = "test",
+            providerSubject = it.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
     }
 
 /** The released shape that a sample-bearing page pins. */

@@ -1,0 +1,20 @@
+{
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 4,
+    "values": {
+        "test.window-days": 14,
+        "test.window-note": null
+    },
+    "origins": {
+        "test.window-days": {
+            "value": 14,
+            "input_kind": "packaged_default",
+            "alias": null
+        },
+        "test.window-note": {
+            "value": null,
+            "input_kind": "packaged_default",
+            "alias": null
+        }
+    }
+}

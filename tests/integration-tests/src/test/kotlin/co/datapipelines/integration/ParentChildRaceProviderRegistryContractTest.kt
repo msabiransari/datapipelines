@@ -7,10 +7,12 @@ import co.datapipelines.application.registry.ProviderUpdateCommand
 import co.datapipelines.application.registry.RegistryCommandOutcome
 import co.datapipelines.application.registry.ServiceUpdateCmd
 import co.datapipelines.authorization.BusinessScope
+import co.datapipelines.authorization.ClientRegistry
 import co.datapipelines.authorization.ClientResolution
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteFenceTargets
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -174,6 +176,7 @@ class ParentChildRaceProviderRegistryContractTest {
             r2.clientRegistry
                 .resolve(client.id, aud, dep.principalId, BusinessScope.BUSINESS)
                 .shouldBeInstanceOf<ClientResolution.Denied>()
+                .reason shouldNotBe ClientRegistry.ENTRY_SELECTION_REQUIRED
             assertControlBindingOnR2("a5c-bind-c-ctrl")
         }
     }
@@ -269,6 +272,7 @@ class ParentChildRaceProviderRegistryContractTest {
             r2.clientRegistry
                 .resolve(client.id, aud, person, BusinessScope.BUSINESS)
                 .shouldBeInstanceOf<ClientResolution.Denied>()
+                .reason shouldNotBe ClientRegistry.ENTRY_SELECTION_REQUIRED
             assertControlBindingOnR2("a5c-adm-c-ctrl")
         }
     }

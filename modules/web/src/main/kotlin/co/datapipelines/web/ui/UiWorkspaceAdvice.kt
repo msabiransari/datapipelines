@@ -7,6 +7,7 @@ import co.datapipelines.auth.WorkspaceMembership
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pipeline.SearchNeedle
+import co.datapipelines.web.configuration.ConfigurationSessionAccess
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.bind.annotation.ControllerAdvice
@@ -45,6 +46,7 @@ import org.springframework.web.context.request.ServletRequestAttributes
 class UiWorkspaceAdvice(
     private val workspaceService: WorkspaceService,
     private val themeResolver: ThemeResolver,
+    private val configurationAccess: ConfigurationSessionAccess? = null,
 ) {
     /**
      * The switcher's options.
@@ -110,6 +112,13 @@ class UiWorkspaceAdvice(
     @ModelAttribute("navAdminAuth")
     fun navAdminAuth(): Boolean =
         RoleModel.shell(principal()).adminAuth || (currentBusinessPrincipal()?.grantedPermissions?.isNotEmpty() == true)
+
+    @ModelAttribute("navConfiguration")
+    fun navConfiguration(): Boolean =
+        principal()?.let {
+            it.isSuperAdmin && currentBusinessPrincipal() == null && configurationAccess != null &&
+                configurationAccess.refusalNow(it) == null
+        } == true
 
     /** 2026-09-20 — the three rail items that follow a §7.6 row ([RoleModel.Shell]). */
     @ModelAttribute("navExecutions")

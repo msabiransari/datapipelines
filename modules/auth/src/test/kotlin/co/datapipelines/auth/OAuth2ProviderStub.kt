@@ -7,7 +7,9 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * An in-process, GitHub-SHAPED OAuth 2.0 provider (#655) — the oracle for the `protocol: oauth2`
@@ -40,6 +42,9 @@ class OAuth2ProviderStub : AutoCloseable {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val executor = Executors.newCachedThreadPool()
 
+    /** Opened by [close]: a delayed answer still held then is given up, so its delay never lengthens the teardown. */
+    private val closing = CountDownLatch(1)
+
     val recorded: MutableList<Recorded> = CopyOnWriteArrayList()
 
     val base: String get() = "http://127.0.0.1:${server.address.port}"
@@ -52,6 +57,7 @@ class OAuth2ProviderStub : AutoCloseable {
 
     @Volatile var emailsStatus: Int = OK
 
+    /** How long the stub holds the answer of that endpoint; [close] releases it earlier. */
     @Volatile var tokenDelayMillis: Long = 0
 
     @Volatile var userDelayMillis: Long = 0
@@ -71,6 +77,7 @@ class OAuth2ProviderStub : AutoCloseable {
     }
 
     override fun close() {
+        closing.countDown()
         server.stop(0)
         executor.shutdownNow()
     }
@@ -103,7 +110,7 @@ class OAuth2ProviderStub : AutoCloseable {
         status: Int,
         payload: String,
     ) {
-        Thread.sleep(delayMillis)
+        closing.await(delayMillis, TimeUnit.MILLISECONDS)
         json(exchange, status, payload)
     }
 

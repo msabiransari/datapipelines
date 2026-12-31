@@ -305,13 +305,12 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                         "VALUES ('$foreignWs', '$foreignSiteId', '$foreignGrantId', '[]'::jsonb, '$foreignShapeId', 1, " +
                         """'["q"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1) ON CONFLICT DO NOTHING""",
                 )
-                st.execute(
-                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                        "VALUES ('$dualUserId', '$dualEmail', 'Dual Member', 'test', '$dualEmail', true, false, 'human')",
-                )
-                st.execute(
-                    "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
-                        "VALUES ('$superUserId', '$superEmail', 'Acme Super', 'test', '$superEmail', true, true, 'human')",
+                seedDualAndSuperUsers(
+                    conn = conn,
+                    dualUserId = dualUserId,
+                    dualEmail = dualEmail,
+                    superUserId = superUserId,
+                    superEmail = superEmail,
                 )
                 st.execute(
                     "INSERT INTO workspace_members(workspace_id, user_id, role) " +
@@ -325,6 +324,35 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
         }
         E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, dualUserId.toString(), epoch = 1)
         E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, superUserId.toString(), epoch = 1)
+    }
+
+    private fun seedDualAndSuperUsers(
+        conn: java.sql.Connection,
+        dualUserId: UUID,
+        dualEmail: String,
+        superUserId: UUID,
+        superEmail: String,
+    ) {
+        SharedE2e.insertHumanUser(
+            connection = conn,
+            id = dualUserId,
+            email = dualEmail,
+            displayName = "Dual Member",
+            provider = "test",
+            providerSubject = dualEmail,
+            isActive = true,
+            isAdmin = false,
+        )
+        SharedE2e.insertHumanUser(
+            connection = conn,
+            id = superUserId,
+            email = superEmail,
+            displayName = "Acme Super",
+            provider = "test",
+            providerSubject = superEmail,
+            isActive = true,
+            isAdmin = true,
+        )
     }
 
     private fun assertSiteRevisionUnchanged(

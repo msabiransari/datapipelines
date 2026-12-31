@@ -1,0 +1,136 @@
+[
+    {
+        "key": "test.window-days",
+        "policy": "BOTH",
+        "version": 1,
+        "release_json": {
+            "key": "test.window-days",
+            "type": "integer",
+            "unit": "days",
+            "label": "Test window",
+            "owner": "database",
+            "scope": "installation",
+            "policy": "BOTH",
+            "aliases": [
+                "TEST_WINDOW_DAYS",
+                "DP_UPGRADE_WINDOW"
+            ],
+            "default": {
+                "kind": "literal",
+                "value": 14
+            },
+            "example": 7,
+            "version": 1,
+            "category": "Test editing",
+            "apply_mode": "next_request",
+            "change_via": "configuration",
+            "constraints": {
+                "max": 36500,
+                "min": 1
+            },
+            "description": "Counts drafts edted within this many days.",
+            "dependencies": [
+            ],
+            "example_help": "A draft edited 10 days ago drops out.",
+            "minimum_reader_version": 1
+        },
+        "descriptor_json": {
+            "key": "test.window-days",
+            "type": "integer",
+            "unit": "days",
+            "label": "Test window",
+            "owner": "database",
+            "scope": "installation",
+            "aliases": [
+                "TEST_WINDOW_DAYS",
+                "DP_UPGRADE_WINDOW"
+            ],
+            "default": {
+                "kind": "literal",
+                "value": 14
+            },
+            "example": 7,
+            "category": "Test editing",
+            "apply_mode": "next_request",
+            "change_via": "configuration",
+            "constraints": {
+                "max": 36500,
+                "min": 1
+            },
+            "description": "Counts drafts edted within this many days.",
+            "dependencies": [
+            ],
+            "example_help": "A draft edited 10 days ago drops out."
+        },
+        "exact_numbers_json": {
+            "release": {
+                "/constraints/max": "36500e0",
+                "/constraints/min": "1e0"
+            },
+            "descriptor": {
+                "/constraints/max": "36500e0",
+                "/constraints/min": "1e0"
+            }
+        }
+    },
+    {
+        "key": "test.window-note",
+        "policy": "BOTH",
+        "version": 1,
+        "release_json": {
+            "key": "test.window-note",
+            "type": "string",
+            "label": "Test note",
+            "owner": "database",
+            "scope": "installation",
+            "policy": "BOTH",
+            "aliases": [
+            ],
+            "default": {
+                "kind": "absent"
+            },
+            "example": "hello",
+            "version": 1,
+            "category": "Test editing",
+            "apply_mode": "restart",
+            "change_via": "deployment",
+            "constraints": {
+                "max_length": 100,
+                "min_length": 0
+            },
+            "description": "Shown beside the window.",
+            "dependencies": [
+            ],
+            "example_help": "Shows a greeting.",
+            "instructions": "Set it and restart.",
+            "minimum_reader_version": 1
+        },
+        "descriptor_json": {
+            "key": "test.window-note",
+            "type": "string",
+            "label": "Test note",
+            "owner": "database",
+            "scope": "installation",
+            "aliases": [
+            ],
+            "default": {
+                "kind": "absent"
+            },
+            "example": "hello",
+            "category": "Test editing",
+            "apply_mode": "restart",
+            "change_via": "deployment",
+            "constraints": {
+                "max_length": 100,
+                "min_length": 0
+            },
+            "description": "Shown beside the window.",
+            "dependencies": [
+            ],
+            "example_help": "Shows a greeting.",
+            "instructions": "Set it and restart."
+        },
+        "exact_numbers_json": {
+        }
+    }
+]
