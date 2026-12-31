@@ -423,14 +423,28 @@ def private_probes(port, root, address, version, digest, token=None, marker=None
             connection.close()
 
 
+def human_user_sql(user_id, email, display_name, is_admin=False):
+    directory_id = uuid.uuid4()
+    admin_literal = "true" if is_admin else "false"
+    return (
+        "INSERT INTO public.auth_identities"
+        "(id,normalized_email,side,local_account_id,state,ever_active,generation,revision) "
+        f"VALUES ('{directory_id}','{email}','system','{user_id}','ACTIVE',TRUE,"
+        "nextval('public.auth_directory_generation_seq'),1);\n"
+        "INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin,"
+        "kind,auth_identity_id,auth_identity_side) "
+        f"VALUES ('{user_id}','{email}','{display_name}','test','{user_id}',TRUE,{admin_literal},"
+        f"'human','{directory_id}','system');"
+    )
+
+
 def authorize_viewer(db, workspace):
     import base64
     import hmac
     identity = uuid.uuid4()
     email = f"{identity}@example.invalid"
     query(f"""
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active)
-        VALUES ('{identity}','{email}','Viewer','test','{identity}',TRUE);
+        {human_user_sql(identity, email, "Viewer", is_admin=False)}
         INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('{workspace}','{identity}','viewer');
         INSERT INTO member_authenticators(member_id,status,secret_sealed,encryption_key_version,epoch,last_accepted_step,enrolled_at)
         VALUES ('{identity}','ACTIVE',decode('01'||repeat('00',31),'hex'),1,1,0,now());
@@ -535,8 +549,7 @@ def seed_receiver(db: str, case: str) -> None:
         sys.exit("Unexpected quote in receiver fixture")
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Writer','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Writer", is_admin=True)}
     """, db)
     if case == "staged":
         payload = json.dumps({"definition": body, "version": 1, "pins": []}, sort_keys=True, separators=(",", ":")).encode()
@@ -816,8 +829,7 @@ def seed_private(db):
     workspace, actor, design, operation = (uuid.uuid4() for _ in range(4))
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','boot-{workspace}','Receiver');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Private writer','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Private writer", is_admin=True)}
     """, db)
     entry = {"name": "FaqEntry", "fields": [
         {"id": name, "label": name.title(), "type": "STRING", "nullable": False} for name in ("question", "answer")],
@@ -871,8 +883,7 @@ def writer_controls(fixture=None) -> None:
     workspace, actor, page = (uuid.uuid4() for _ in range(3))
     query(f"""
         INSERT INTO workspaces(id,name,display_name) VALUES ('{workspace}','private-{workspace}','Private');
-        INSERT INTO users(id,email,display_name,provider,provider_subject,is_active,is_admin)
-        VALUES ('{actor}','{actor}@example.invalid','Fixture','test','{actor}',true,true);
+        {human_user_sql(actor, f"{actor}@example.invalid", "Fixture", is_admin=True)}
     """, db)
     fleet = json.loads(baseline)
     for group in ("schemas", "writers"):
