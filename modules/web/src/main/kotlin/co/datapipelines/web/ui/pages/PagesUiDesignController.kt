@@ -611,7 +611,9 @@ class PagesUiDesignController(
                         authRelease()
                         ReadLens.Everything
                     })
-                populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, detail.siteRevision)
+                val formSiteRev =
+                    if (verb == DesignTransition.SWITCH && detail.exposedVersion == null) null else detail.siteRevision
+                populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, formSiteRev)
             }
             "pages/lifecycle-confirm"
         } catch (ex: DatapipelinesException) {

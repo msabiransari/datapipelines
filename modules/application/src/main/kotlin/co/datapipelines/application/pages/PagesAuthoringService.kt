@@ -568,6 +568,7 @@ class PagesAuthoringService(
     ): DesignLifecycleReceiptView {
         val siteState = readPageSiteState(address.workspaceId, address.id)
         validatePreTransitionSiteRevision(verb, exposeFirst, siteState, expectedSiteRevision)
+        authorizeWrite()
         if (verb == DesignTransition.RELEASE) {
             return releasePageAtomic(
                 address,

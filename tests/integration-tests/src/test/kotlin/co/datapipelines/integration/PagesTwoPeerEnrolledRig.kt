@@ -87,6 +87,10 @@ internal object PagesTwoPeerEnrolledRig {
     private val activeLogins = AtomicReference<Map<String, StoreLogin>>(emptyMap())
     private val activeWitnessDir = AtomicReference<Path?>(null)
     private val activeWitnessId = AtomicReference<WitnessIdentity?>(null)
+    internal val admissionAcquires = AtomicInteger(0)
+    internal val admissionCloses = AtomicInteger(0)
+    internal val admissionOverride =
+        AtomicReference<co.datapipelines.application.pages.PagesAdmissionAcquireResult?>(null)
 
     @TestConfiguration(proxyBeanMethods = false)
     class PeerAConfig {
@@ -94,6 +98,30 @@ internal object PagesTwoPeerEnrolledRig {
         @Primary
         fun peerAContentStoreCredentials(): ContentStoreCredentials =
             PagesHostDispatchBudgetSeeding.inMemoryCredentials { activeLogins.get() }
+
+        @Bean
+        @Primary
+        fun peerAExecutionAdmission(): co.datapipelines.application.pages.PagesExecutionAdmission =
+            co.datapipelines.application.pages.PagesExecutionAdmission { scope ->
+                admissionAcquires.incrementAndGet()
+                val forced = admissionOverride.get()
+                if (forced != null) {
+                    forced
+                } else {
+                    val id = "adm-${UUID.randomUUID().toString().take(8)}"
+                    val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    co.datapipelines.application.pages.PagesAdmissionAcquireResult.Admitted(
+                        object : co.datapipelines.application.pages.PagesExecutionAdmissionHandle {
+                            override val admissionId: String = id
+                            override val deadlineNanos: Long = scope.deadlineNanos
+                            override fun isCurrent(): Boolean = !closed.get()
+                            override fun close() {
+                                if (closed.compareAndSet(false, true)) admissionCloses.incrementAndGet()
+                            }
+                        },
+                    )
+                }
+            }
 
         @Bean
         @Primary
@@ -302,6 +330,9 @@ internal object PagesTwoPeerEnrolledRig {
             activeReconcile.set { ReconcileAuthority.Decision.UNAVAILABLE }
             activeWitnessDir.set(null)
             activeWitnessId.set(null)
+            admissionOverride.set(null)
+            admissionAcquires.set(0)
+            admissionCloses.set(0)
             runCatching { peerA?.close() }
             runCatching { peerB?.close() }
             runCatching { witnessWriter?.close() }
@@ -737,7 +768,7 @@ internal object PagesTwoPeerEnrolledRig {
         return evidenceId
     }
 
-    private fun <T> runPaused(
+    internal fun <T> runPaused(
         targetUserId: UUID,
         targetCall: Int,
         onPaused: () -> Unit,
@@ -1042,7 +1073,7 @@ internal object PagesTwoPeerEnrolledRig {
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, userId.toString(), epoch = 1)
     }
 
-    private fun setRole(
+    internal fun setRole(
         jdbc: JdbcOperations,
         wsId: UUID,
         userId: UUID,
@@ -1057,13 +1088,13 @@ internal object PagesTwoPeerEnrolledRig {
         name: String,
     ): Int = jdbc.queryForObject("SELECT count(*) FROM pages WHERE workspace_id = ? AND name = ?", Int::class.java, wsId, name) ?: 0
 
-    private fun readSiteRev(
+    internal fun readSiteRev(
         jdbc: JdbcOperations,
         wsId: UUID,
         siteId: UUID,
     ): Long = requireNotNull(jdbc.queryForObject("SELECT revision FROM sites WHERE workspace_id = ? AND id = ?", Long::class.java, wsId, siteId))
 
-    private fun pageJson(
+    internal fun pageJson(
         name: String,
         route: String,
     ): String =
@@ -1072,7 +1103,7 @@ internal object PagesTwoPeerEnrolledRig {
             """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
             """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"$name"}}]},"parameters":{},"bindings":{}}"""
 
-    private fun getSys(
+    internal fun getSys(
         port: Int,
         wsId: UUID,
         suffix: String,
@@ -1085,7 +1116,7 @@ internal object PagesTwoPeerEnrolledRig {
             .then()
             .extract()
 
-    private fun postSys(
+    internal fun postSys(
         port: Int,
         wsId: UUID,
         suffix: String,
@@ -1101,7 +1132,7 @@ internal object PagesTwoPeerEnrolledRig {
             .then()
             .extract()
 
-    private fun putSys(
+    internal fun putSys(
         port: Int,
         wsId: UUID,
         suffix: String,
@@ -1117,7 +1148,7 @@ internal object PagesTwoPeerEnrolledRig {
             .then()
             .extract()
 
-    private fun getUi(
+    internal fun getUi(
         port: Int,
         wsId: UUID,
         suffix: String,

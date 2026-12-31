@@ -425,6 +425,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    fun `two-peer real HTTP JSON and CSRF coupled release and switch matrix proves atomic rollback and exposure controls`() {
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { cluster ->
+            PagesCoupledTransitionSupport.verifyCoupledReleaseAndSwitchMatrix(cluster)
+        }
+    }
+
+    @Test
     @Suppress("LongMethod")
     fun `pipeline removal conceals site exposure grants from author and reveals them only to verified site manage admin`() {
         val (pipeId, siteId, grantId) = seedPinnedSiteExposureGrant()
