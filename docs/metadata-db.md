@@ -3225,6 +3225,9 @@ metadata epoch and optional binding and generation. Under its workspace lock, ap
 `site_operations` receipt for each consumed sequence. The runtime login can read and
 insert receipts. It cannot delete sites, bindings or continuity markers.
 
+A binding row's `epoch` carries the content epoch of its workspace's last settled marker. The settlement that appends
+the receipt updates it in the same transaction. A reconciliation refuses a workspace whose row and marker differ.
+
 **The record of a first use (#1431, V84).** A `site_continuity` row is one of two things. `first_use_fence BIGINT` and
 `first_use_operation_id UUID` tell them apart:
 
