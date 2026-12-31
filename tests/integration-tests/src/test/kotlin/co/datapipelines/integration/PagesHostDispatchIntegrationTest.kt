@@ -659,6 +659,7 @@ class PagesHostDispatchIntegrationTest {
             val env = productionPreviewEnv()
             PagesHostDispatchProductionPreviewSupport.verifyNormalMixedBindings(env)
             PagesHostDispatchProductionPreviewSupport.verifyTwoSiteGrantsAndWorkingMode(env)
+            PagesHostDispatchProductionPreviewSupport.verifyPreviewSelectorAndCanonicalReviewUrl(env)
         } finally {
             TestAuthorityConfig.useProductionAuth.set(false)
         }

@@ -359,6 +359,111 @@ internal object PagesAuthoringQueries {
             ).orEmpty()
     }
 
+    /**
+     * Resolves an addressed `DISCARDED` version solely for authorized `restore` confirmation forms (#1354-r2.6).
+     * Never widens ordinary `getDesign`, list, sample, or Promoter reads.
+     */
+    fun loadRestoreTarget(
+        db: Connection,
+        workspaceId: UUID,
+        kind: DesignKind,
+        id: UUID,
+        version: Int,
+    ): RestoreTargetView {
+        val headTable = if (kind == DesignKind.PAGE) "pages" else "shapes"
+        val verTable = if (kind == DesignKind.PAGE) "page_versions" else "shape_versions"
+        val sql =
+            """
+            SELECT h.name, h.revision, v.version, v.body_hash
+              FROM $headTable h
+              JOIN $verTable v ON v.workspace_id = h.workspace_id AND v.object_id = h.id
+             WHERE h.workspace_id = ? AND h.id = ? AND v.version = ? AND v.status = 'DISCARDED'
+            """.trimIndent()
+        return db.prepareStatement(sql).use { st ->
+            st.setObject(1, workspaceId)
+            st.setObject(2, id)
+            st.setInt(3, version)
+            st.executeQuery().use { rs ->
+                if (!rs.next()) throw designNotFound(kind)
+                val siteRev = if (kind == DesignKind.PAGE) readPageSiteStateInTx(db, workspaceId, id)?.revision else null
+                RestoreTargetView(
+                    id = id,
+                    name = rs.getString("name"),
+                    version = rs.getInt("version"),
+                    hash = rs.getString("body_hash"),
+                    revision = rs.getLong("revision"),
+                    siteRevision = siteRev,
+                )
+            }
+        }
+    }
+
+    /**
+     * Shared visible-version selector for both `GET /pages-admin/{ws}/pages/{id}/preview` and
+     * `LivePreviewCommand.mint` (#1354-r2.7): prefers accessible `DRAFT` when `canReadDrafts && authoringEnabled`,
+     * otherwise `current_version`, when `requestedVersion` is omitted.
+     */
+    @Suppress("LongParameterList", "ReturnCount")
+    fun selectVisiblePreviewVersion(
+        db: Connection,
+        repo: PostgresDesignRepository,
+        address: DesignAddress,
+        requestedVersion: Int?,
+        canReadDrafts: Boolean,
+        authoringEnabled: Boolean,
+        visiblePageNames: Set<String>?,
+    ): PreviewVersionSelection {
+        val draftsPermitted = authoringEnabled && canReadDrafts
+        val chosen =
+            if (requestedVersion != null) {
+                repo.find(address, requestedVersion)
+            } else {
+                findDefaultPreviewVersion(db, repo, address, draftsPermitted)
+            } ?: return PreviewVersionSelection.NotFound
+        if (chosen.status == DesignStatus.DISCARDED) return PreviewVersionSelection.NotFound
+        if (visiblePageNames != null && chosen.head.name !in visiblePageNames) return PreviewVersionSelection.NotFound
+        if (chosen.status == DesignStatus.DRAFT && !authoringEnabled) return PreviewVersionSelection.AuthoringDisabled
+        if (chosen.status == DesignStatus.DRAFT && !canReadDrafts) return PreviewVersionSelection.NotFound
+        return PreviewVersionSelection.Selected(chosen)
+    }
+
+    private fun findDefaultPreviewVersion(
+        db: Connection,
+        repo: PostgresDesignRepository,
+        address: DesignAddress,
+        draftsPermitted: Boolean,
+    ): co.datapipelines.pages.DesignVersion? {
+        if (draftsPermitted) {
+            val draftVer =
+                db.prepareStatement(
+                    "SELECT version FROM page_versions WHERE workspace_id = ? AND object_id = ? AND status = 'DRAFT' " +
+                        "ORDER BY version DESC LIMIT 1",
+                ).use { st ->
+                    st.setObject(1, address.workspaceId)
+                    st.setObject(2, address.id)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
+                }
+            if (draftVer != null) return repo.find(address, draftVer)
+        }
+        val currentVer =
+            db.prepareStatement("SELECT current_version FROM pages WHERE workspace_id = ? AND id = ?").use { st ->
+                st.setObject(1, address.workspaceId)
+                st.setObject(2, address.id)
+                st.executeQuery().use { rs -> if (rs.next()) (rs.getObject(1) as? Number)?.toInt() else null }
+            } ?: return null
+        return repo.find(address, currentVer)
+    }
+
+    internal sealed interface PreviewVersionSelection {
+        data class Selected(
+            val version: co.datapipelines.pages.DesignVersion,
+        ) : PreviewVersionSelection
+
+        data object NotFound : PreviewVersionSelection
+
+        data object AuthoringDisabled : PreviewVersionSelection
+    }
+
     private fun designNotFound(kind: DesignKind): DatapipelinesException {
         val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
         return DatapipelinesException(code, "Design not found")

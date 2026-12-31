@@ -5,10 +5,14 @@
   <section hx-history="false" data-pages-site-reconcile>
     <h1 th:text="${t.heldHeading}">Workspace recovery hold</h1>
     <p th:text="${t.heldSummary}"></p>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+    </div>
     <p data-held-revision th:text="${held.revision}"></p>
     <p data-held-generation th:text="${held.holdGeneration}"></p>
     <form method="post" hx-boost="false" th:action="${'/pages-admin/' + workspaceId + '/sites/' + held.id + '/reconcile'}">
-      <input type="hidden" name="expected_revision" th:value="${held.revision}" />
+      <input type="hidden" name="expected_revision" th:value="${expectedRevision != null ? expectedRevision : held.revision}" />
       <div>
         <label for="evidence-id" th:text="${t.fieldEvidenceId}">Recovery evidence ID</label>
         <input id="evidence-id" type="text" name="evidence_id" th:value="${evidenceIdValue}" />

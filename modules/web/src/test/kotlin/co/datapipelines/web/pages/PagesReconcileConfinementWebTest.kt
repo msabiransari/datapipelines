@@ -211,6 +211,83 @@ class PagesReconcileConfinementWebTest {
         val redirect = uiResult as org.springframework.http.ResponseEntity<*>
         redirect.statusCode.value() shouldBe 303
         redirect.headers.location.toString() shouldBe "/pages-admin/$localWs/sites/${localSite.id}"
+
+        // Invalid evidence_id on held site redisplays pages/site-reconcile with preserved input & bound error (#1354-r2.8)!
+        holdWorkspace(identity, peer, localWs)
+        val badResp = MockHttpServletResponse()
+        val badModel = ExtendedModelMap()
+        val badView = uiCtrl.reconcileSubmit(localWs, localSite.id, nextRev, "not-a-uuid", badResp, badModel)
+        badView shouldBe "pages/site-reconcile"
+        badResp.status shouldBe 400
+        badModel["evidenceIdValue"] shouldBe "not-a-uuid"
+        (badModel["held"] != null) shouldBe true
+        (badModel["error"] != null) shouldBe true
+    }
+
+    @Test
+    fun `site UI populates current keyed values, localizes all site labels via PagesTextProvider, and matches System JSON status`() {
+        val journal = Files.createDirectory(tempDir.resolve("j2-${UUID.randomUUID()}"))
+        Files.createFile(journal.resolve("writer.lock"))
+        val identity = WitnessIdentity(UUID.randomUUID(), UUID.randomUUID())
+        val witness = DirectoryWitness(journal, identity).also { it.provision(1L, "enrolled".toByteArray()) }
+        val peer = WorkspaceAuthority(witness)
+        val continuity =
+            WorkspaceContinuity(
+                identity.installation,
+                peer::observe,
+                { key ->
+                    checkNotNull(
+                        jdbc.execute(ConnectionCallback { db -> ServingParticipants.captured(db, identity.installation, key.workspaceId) }),
+                    )
+                },
+            )
+        val rules =
+            DesignCompatibility(
+                PagesCapabilities.decode(
+                    requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() },
+                ),
+                continuity,
+                peer,
+            )
+        val writer = DesignWriter(MetadataWriterGuard.NONE, tx, jdbc, DesignFleetFence(jdbc, 4), rules)
+        val customText = PagesTextProvider { key, _ -> "CUSTOM:${key.key}" }
+        val (sysCtrl, uiCtrl, sitesSvc) =
+            buildControllers(rules, continuity, peer, writer, ReconcileAuthority { ReconcileAuthority.Decision.UNAVAILABLE }, CountingEvidence(), customText)
+        val site = sitesSvc.createSite(localWs, "keyed-site") {}
+        setPrincipal(adminId, localWs, WorkspaceRole.WORKSPACE_ADMIN)
+
+        // Create two keyed policies, verify no-op repeat, delete second policy, verify UI edit form populates exact current value!
+        val rev1 =
+            (sysCtrl.setPolicy(localWs, site.id, "alpha", """{"expected_revision":1,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
+                .toLong()
+        val rev2 =
+            (sysCtrl.setPolicy(localWs, site.id, "beta", """{"expected_revision":$rev1,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
+                .toLong()
+        val revNoop =
+            (sysCtrl.setPolicy(localWs, site.id, "alpha", """{"expected_revision":$rev2,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
+                .toLong()
+        revNoop shouldBe rev2
+        val revDel =
+            (sysCtrl.setPolicy(localWs, site.id, "beta", """{"expected_revision":$rev2,"value":null}""").body?.data?.get("revision") as Number)
+                .toLong()
+
+        val editModel = ExtendedModelMap()
+        val editView = uiCtrl.policyEdit(localWs, site.id, "alpha", MockHttpServletResponse(), editModel)
+        editView shouldBe "pages/site-setting-form"
+        editModel["currentValue"] shouldBe "public"
+        editModel["expectedRevision"] shouldBe revDel
+
+        // Verify custom PagesTextProvider stamps every localized site section & store label (no hardcoded "Store").
+        val detailModel = ExtendedModelMap()
+        uiCtrl.detail(localWs, site.id, MockHttpServletResponse(), detailModel) shouldBe "pages/site-detail"
+        @Suppress("UNCHECKED_CAST")
+        val tMap = detailModel["t"] as Map<String, String>
+        tMap["fieldStore"] shouldBe "CUSTOM:pages.ui.field.store"
+        tMap["sectionPolicies"] shouldBe "CUSTOM:pages.ui.site.policies"
+        tMap["sectionGrants"] shouldBe "CUSTOM:pages.ui.site.grants"
+        tMap["sectionEditorShapes"] shouldBe "CUSTOM:pages.ui.site.editor_shapes"
+        tMap["diagnosticsPending"] shouldBe "CUSTOM:pages.ui.site.diagnostics_pending"
+        tMap["actionOpenRecords"] shouldBe "CUSTOM:pages.ui.action.open_records"
     }
 
     private fun holdWorkspace(
@@ -230,6 +307,7 @@ class PagesReconcileConfinementWebTest {
         writer: DesignWriter,
         reconcileAuthority: ReconcileAuthority,
         evidence: RecoveryEvidence,
+        textProvider: PagesTextProvider = PagesTextProvider { key, args -> PagesText.english(key, args) },
     ): Triple<PagesSystemSiteController, PagesUiSiteController, SiteManagementService> {
         val userRepo = mockk<UserRepository>()
         val wsRepo = mockk<WorkspaceRepository>()
@@ -304,7 +382,7 @@ class PagesReconcileConfinementWebTest {
             )
         return Triple(
             PagesSystemSiteController(svc, reader, sessionAuth),
-            PagesUiSiteController(svc, reader, sessionAuth, rules, PagesTextProvider { key, args -> PagesText.english(key, args) }),
+            PagesUiSiteController(svc, reader, sessionAuth, rules, textProvider),
             svc,
         )
     }

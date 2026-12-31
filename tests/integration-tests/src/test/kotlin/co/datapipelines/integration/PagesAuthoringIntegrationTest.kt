@@ -171,11 +171,12 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         path: String,
         hash: String,
         expectedRevision: Long,
+        version: Int = 1,
     ): Long {
         val resp =
             systemPost(
                 path,
-                """{"version":1,"expected_hash":"$hash","expected_revision":$expectedRevision}""",
+                """{"version":$version,"expected_hash":"$hash","expected_revision":$expectedRevision}""",
                 authorJwt(),
             )
         resp.statusCode() shouldBe 200
@@ -488,6 +489,105 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         val deactivatedGet = systemGet("/pages", peerJwt)
         (deactivatedGet.statusCode() in listOf(401, 403)) shouldBe true
         deactivatedGet.asString() shouldNotContain "ExampleWelcome"
+    }
+
+    @Test
+    fun `addressed discarded page and shape restore confirmation form works while ordinary reads remain 404`() {
+        verifyAddressedRestoreLifecycle(
+            family = "pages",
+            v1Body =
+                """{"name":"RestorePage1354","site":"community","route":"/restore-1354","title":"V1",""" +
+                    """"metadata":{"description":"V1","index":false},"layout":"single-column@1",""" +
+                    """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                    """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"V1"}}]},"parameters":{},"bindings":{}}""",
+            v2Body =
+                """{"name":"RestorePage1354","site":"community","route":"/restore-1354-v2","title":"V2",""" +
+                    """"metadata":{"description":"V2","index":false},"layout":"single-column@1",""" +
+                    """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                    """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"V2"}}]},"parameters":{},"bindings":{}}""",
+        )
+        verifyAddressedRestoreLifecycle(
+            family = "shapes",
+            v1Body =
+                """{"name":"RestoreShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],""" +
+                    """"projections":{"public":["q"],"editor":["q"]}}""",
+            v2Body =
+                """{"name":"RestoreShape1354","fields":[{"id":"q","label":"Q2","type":"STRING","nullable":false}],""" +
+                    """"projections":{"public":["q"],"editor":["q"]}}""",
+        )
+    }
+
+    private fun verifyAddressedRestoreLifecycle(
+        family: String,
+        v1Body: String,
+        v2Body: String,
+    ) {
+        val c1 = mapper.readTree(systemPost("/$family", """{"body":$v1Body}""", authorJwt()).asString()).path("data")
+        val id = c1.path("id").asText()
+        val h1 = c1.path("hash").asText()
+        val r1 = postLifecycle("/$family/$id/release", h1, c1.path("revision").asLong())
+
+        val c2Resp =
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .contentType(ContentType.JSON)
+                .body("""{"body":$v2Body}""")
+                .put("/api/system/v1/workspaces/$wsId/$family/$id")
+                .then()
+                .extract()
+        c2Resp.statusCode() shouldBe 200
+        val c2 = mapper.readTree(c2Resp.asString()).path("data")
+        val r2 = postLifecycle("/$family/$id/release", c2.path("hash").asText(), c2.path("revision").asLong(), version = 2)
+        val rDiscard = postLifecycle("/$family/$id/discard", h1, r2, version = 1)
+
+        // Ordinary JSON & UI reads of DISCARDED version 1 MUST remain opaque 404.
+        systemGet("/$family/$id?version=1", authorJwt()).statusCode() shouldBe 404
+        given().port(port).asSession(authorJwt()).get("/pages-admin/$wsId/$family/$id?version=1").statusCode() shouldBe 404
+
+        // Addressed GET .../restore?version=1 returns 200 confirmation form with hidden expected_hash & expected_revision!
+        val restoreForm =
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .get("/pages-admin/$wsId/$family/$id/restore?version=1")
+                .then()
+                .extract()
+        restoreForm.statusCode() shouldBe 200
+        val html = restoreForm.asString()
+        val renderedHash = Regex("""name="expected_hash"\s+value="([0-9a-f]{64})"""").find(html)?.groupValues?.get(1)
+        val renderedRev = Regex("""name="expected_revision"\s+value="(\d+)"""").find(html)?.groupValues?.get(1)
+        renderedHash shouldBe h1
+        renderedRev shouldBe rDiscard.toString()
+
+        // Stale hash & competing revision refuse 409.
+        systemPost(
+            "/$family/$id/restore",
+            """{"version":1,"expected_hash":"${"0".repeat(64)}","expected_revision":$renderedRev}""",
+            authorJwt(),
+        ).statusCode() shouldBe 409
+        systemPost(
+            "/$family/$id/restore",
+            """{"version":1,"expected_hash":"$h1","expected_revision":999}""",
+            authorJwt(),
+        ).statusCode() shouldBe 409
+
+        // Real UI CSRF form POST restore using extracted hidden inputs succeeds (303) and restores version 1 readback!
+        val restorePost =
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .redirects()
+                .follow(false)
+                .contentType(ContentType.URLENC)
+                .formParam("version", "1")
+                .formParam("expected_hash", renderedHash)
+                .formParam("expected_revision", renderedRev)
+                .post("/pages-admin/$wsId/$family/$id/restore")
+                .then()
+                .extract()
+        restorePost.statusCode() shouldBe 303
+        systemGet("/$family/$id?version=1", viewerJwt()).statusCode() shouldBe 200
     }
 
     private fun cleanupPinnedSiteExposureGrant(

@@ -604,12 +604,13 @@ class SiteStatusReader(
                 buildList {
                     while (rs.next()) {
                         val bindingId = rs.getObject("binding_id", UUID::class.java)
-                        val internalSources = parseInternalSources(rs.getString("sources_text"))
+                        val sourcesText = rs.getString("sources_text")
+                        val internalSources = parseInternalSources(sourcesText)
                         val shapeRef = "${rs.getString("shape_name")}@${rs.getInt("shape_version")}"
                         val fields = parseStringList(rs.getString("fields_text"))
                         val pinText = rs.getString("pin_text")
                         val predicateText = rs.getString("predicate_text")
-                        val source = parseGrantSource(bindingId, pinText, predicateText)
+                        val source = parseGrantSource(bindingId, pinText, predicateText, sourcesText)
                         val predicate = parseGrantPredicate(bindingId, predicateText)
                         add(
                             RawGrant(
@@ -765,14 +766,14 @@ class SiteStatusReader(
         bindingId: UUID?,
         pinText: String?,
         predicateText: String?,
+        sourcesText: String? = null,
     ): String {
         if (bindingId != null) {
             val predNode = predicateText?.let { runCatching { JSON.readTree(it) }.getOrNull() }
-            return predNode
-                ?.get("record_type")
-                ?.takeIf { it.isTextual }
-                ?.asText()
-                .orEmpty()
+            val fromPred = predNode?.get("record_type")?.takeIf { it.isTextual }?.asText()
+            if (!fromPred.isNullOrBlank()) return fromPred
+            val srcNode = sourcesText?.let { runCatching { JSON.readTree(it) }.getOrNull() }
+            return (srcNode?.get("type") ?: srcNode?.get("source"))?.takeIf { it.isTextual }?.asText().orEmpty()
         }
         val pinNode = pinText?.let { runCatching { JSON.readTree(it) }.getOrNull() }
         return when {

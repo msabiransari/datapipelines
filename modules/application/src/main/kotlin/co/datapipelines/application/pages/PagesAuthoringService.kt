@@ -115,6 +115,30 @@ data class DesignLifecycleReceiptView(
     val unmetRequirements: List<String> = emptyList(),
 )
 
+/** Addressed `DISCARDED` version metadata used strictly by authorized `restore` confirmation forms (#1354-r2.6). */
+data class RestoreTargetView(
+    val id: UUID,
+    val name: String,
+    val version: Int,
+    val hash: String,
+    val revision: Long,
+    val siteRevision: Long? = null,
+)
+
+/** Selected visible preview version metadata shared with `LivePreviewCommand` (#1354-r2.7). */
+data class PreviewTargetView(
+    val id: UUID,
+    val name: String,
+    val version: Int,
+    val hash: String,
+)
+
+/** Caller access snapshot for live-preview target resolution (#1354-r2.7). */
+data class PreviewTargetAccess(
+    val canReadDrafts: Boolean,
+    val visiblePageNames: Set<String>? = null,
+)
+
 /**
  * Shared Application orchestration for System JSON and UI design authoring, validation, catalog reads,
  * and lifecycle verbs (`release`, `switch`, `discard`, `restore`, `purge`) (#1354 A1/A2).
@@ -265,6 +289,109 @@ class PagesAuthoringService(
             detail
         }
     }
+
+    /**
+     * Continuity-fenced lookup of an addressed `DISCARDED` version strictly for `GET .../restore?version={v}` (#1354-r2.6).
+     * Ordinary `getDesign`, list, sample, and Promoter views remain opaque 404 on `DISCARDED` versions.
+     */
+    @Suppress("LongParameterList")
+    fun getRestoreTarget(
+        workspaceId: UUID,
+        kind: DesignKind,
+        id: UUID,
+        version: Int,
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
+        authorize: () -> Unit,
+    ): RestoreTargetView {
+        if (version <= 0) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Version must be a positive integer")
+        }
+        return withContinuityRetry(deadlineMs) {
+            authorize()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val target =
+                checkNotNull(
+                    jdbc.execute(
+                        ConnectionCallback { db ->
+                            PagesAuthoringQueries.loadRestoreTarget(db, workspaceId, kind, id, version)
+                        },
+                    ),
+                )
+            authorize()
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            target
+        }
+    }
+
+    /**
+     * Continuity-fenced visible-version selection for `GET /pages-admin/{ws}/pages/{id}/preview`,
+     * using the exact same selector as [LivePreviewCommand] (#1354-r2.7).
+     */
+    @Suppress("LongParameterList")
+    fun getPreviewTarget(
+        workspaceId: UUID,
+        id: UUID,
+        requestedVersion: Int?,
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
+        resolveAccess: () -> PreviewTargetAccess,
+    ): PreviewTargetView {
+        if (requestedVersion != null && requestedVersion <= 0) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Version must be a positive integer")
+        }
+        return withContinuityRetry(deadlineMs) {
+            val initialAccess = resolveAccess()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val chosen = queryPreviewTarget(workspaceId, id, requestedVersion, initialAccess)
+            val finalAccess = resolveAccess()
+            val result =
+                if (finalAccess != initialAccess) {
+                    queryPreviewTarget(workspaceId, id, requestedVersion, finalAccess)
+                } else {
+                    chosen
+                }
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            result
+        }
+    }
+
+    private fun queryPreviewTarget(
+        workspaceId: UUID,
+        id: UUID,
+        requestedVersion: Int?,
+        access: PreviewTargetAccess,
+    ): PreviewTargetView =
+        checkNotNull(
+            jdbc.execute(
+                ConnectionCallback { db ->
+                    val address = DesignAddress(workspaceId, DesignKind.PAGE, id)
+                    val repo = PostgresDesignRepository(db, compatibility, false)
+                    when (
+                        val sel =
+                            PagesAuthoringQueries.selectVisiblePreviewVersion(
+                                db = db,
+                                repo = repo,
+                                address = address,
+                                requestedVersion = requestedVersion,
+                                canReadDrafts = access.canReadDrafts,
+                                authoringEnabled = authoringEnabled,
+                                visiblePageNames = access.visiblePageNames,
+                            )
+                    ) {
+                        is PagesAuthoringQueries.PreviewVersionSelection.Selected -> {
+                            PreviewTargetView(id, sel.version.head.name, sel.version.version, sel.version.digest)
+                        }
+
+                        PagesAuthoringQueries.PreviewVersionSelection.AuthoringDisabled -> {
+                            throw DatapipelinesException(PagesErrorCodes.PAGE_AUTHORING_DISABLED, "Authoring disabled")
+                        }
+
+                        PagesAuthoringQueries.PreviewVersionSelection.NotFound -> {
+                            throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Page not found")
+                        }
+                    }
+                },
+            ),
+        )
 
     /** Read-only continuity-fenced validation (`POST /{family}/validate`). Zero writes, zero reservations, zero probes. */
     fun validateDesign(

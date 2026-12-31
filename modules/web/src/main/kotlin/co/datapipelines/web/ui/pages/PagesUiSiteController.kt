@@ -253,7 +253,7 @@ class PagesUiSiteController(
         @PathVariable grantId: UUID,
         response: HttpServletResponse,
         model: Model,
-    ): String = ordinarySettingForm(workspaceId, site, "grant", "/grants/$grantId/save", response, model)
+    ): String = ordinarySettingForm(workspaceId, site, "grant", "/grants/$grantId/save", response, model, settingKey = grantId.toString())
 
     @PostMapping("/{site}/grants/{grantId}/save")
     @Suppress("LongParameterList")
@@ -285,7 +285,7 @@ class PagesUiSiteController(
         @PathVariable name: String,
         response: HttpServletResponse,
         model: Model,
-    ): String = ordinarySettingForm(workspaceId, site, "policy", "/policies/$name/save", response, model)
+    ): String = ordinarySettingForm(workspaceId, site, "policy", "/policies/$name/save", response, model, settingKey = name)
 
     @PostMapping("/{site}/policies/{name}/save")
     @Suppress("LongParameterList")
@@ -310,7 +310,7 @@ class PagesUiSiteController(
         @PathVariable type: String,
         response: HttpServletResponse,
         model: Model,
-    ): String = ordinarySettingForm(workspaceId, site, "editor-shape", "/editor-shapes/$type/save", response, model)
+    ): String = ordinarySettingForm(workspaceId, site, "editor-shape", "/editor-shapes/$type/save", response, model, settingKey = type)
 
     @PostMapping("/{site}/editor-shapes/{type}/save")
     @Suppress("LongParameterList")
@@ -466,11 +466,23 @@ class PagesUiSiteController(
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$site")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
-            model.addAttribute("workspaceId", workspaceId)
-            model.addAttribute("siteId", site)
-            model.addAttribute("expectedRevision", expectedRevision)
-            model.addAttribute("evidenceIdValue", evidenceIdRaw)
-            "pages/error"
+            if (ex.code == PagesErrorCodes.PAGE_NOT_FOUND ||
+                ex.code == EditorialSessionAuthority.AUTH_FORBIDDEN ||
+                ex.code == EditorialSessionAuthority.AUTH_SESSION_REQUIRED ||
+                ex.code == EditorialSessionAuthority.AUTH_MFA_REQUIRED ||
+                ex.code == EditorialSessionAuthority.WORKSPACE_NOT_FOUND
+            ) {
+                "pages/error"
+            } else {
+                val held =
+                    runCatching { statusReader.readHeldRecoveryStatus(workspaceId, site, beforeDisclosure = siteAuth(principal, workspaceId)) }
+                        .getOrElse { SiteStatusOutcome.HeldRecovery(site, site.toString(), expectedRevision, null, null) }
+                model.addAttribute("workspaceId", workspaceId)
+                model.addAttribute("held", held)
+                model.addAttribute("expectedRevision", expectedRevision)
+                model.addAttribute("evidenceIdValue", evidenceIdRaw)
+                "pages/site-reconcile"
+            }
         }
     }
 
@@ -482,6 +494,7 @@ class PagesUiSiteController(
         actionSuffix: String,
         response: HttpServletResponse,
         model: Model,
+        settingKey: String? = null,
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
@@ -504,7 +517,7 @@ class PagesUiSiteController(
                 settingKind,
                 actionSuffix,
                 status.revision,
-                currentSettingValue(status, settingKind),
+                currentSettingValue(status, settingKind, settingKey),
             )
             "pages/site-setting-form"
         } catch (ex: DatapipelinesException) {
@@ -627,11 +640,50 @@ class PagesUiSiteController(
     private fun currentSettingValue(
         status: SiteStatusOutcome.Ready,
         settingKind: String,
+        settingKey: String?,
     ): String =
         when (settingKind) {
-            "origin" -> status.origin.orEmpty()
-            "enabled" -> status.enabled.toString()
-            "branding" -> (status.settings["branding"] as? Map<*, *>)?.get("alt")?.toString().orEmpty()
-            else -> ""
+            "origin" -> {
+                status.origin.orEmpty()
+            }
+
+            "enabled" -> {
+                status.enabled.toString()
+            }
+
+            "branding" -> {
+                (status.settings["branding"] as? Map<*, *>)?.get("alt")?.toString().orEmpty()
+            }
+
+            "store" -> {
+                status.settings["store_binding_id"]
+                    ?.toString()
+                    ?.let { JSON.writeValueAsString(mapOf("binding_id" to it)) }
+                    .orEmpty()
+            }
+
+            "policy" -> {
+                val entry = settingKey?.let { (status.settings["policies"] as? Map<*, *>)?.get(it) }
+                (entry as? Map<*, *>)?.get("mode")?.toString() ?: entry?.toString().orEmpty()
+            }
+
+            "grant" -> {
+                settingKey
+                    ?.let { (status.settings["grants"] as? Map<*, *>)?.get(it) }
+                    ?.let { JSON.writeValueAsString(it) }
+                    .orEmpty()
+            }
+
+            "editor-shape" -> {
+                settingKey?.let { (status.settings["editor_shapes"] as? Map<*, *>)?.get(it)?.toString() }.orEmpty()
+            }
+
+            else -> {
+                ""
+            }
         }
+
+    private companion object {
+        val JSON = com.fasterxml.jackson.databind.ObjectMapper()
+    }
 }

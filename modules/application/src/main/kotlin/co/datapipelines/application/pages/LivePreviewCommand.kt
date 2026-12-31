@@ -487,55 +487,30 @@ class LivePreviewCommand(
     ): VersionLookup {
         val address = DesignAddress(request.workspaceId, DesignKind.PAGE, request.pageId)
         val repo = PostgresDesignRepository(db, compatibility, false)
-        val draftsPermitted = authoringEnabled && caller.canReadDrafts
-        val chosen =
-            if (request.requestedVersion != null) {
-                repo.find(address, request.requestedVersion)
-            } else {
-                findDefaultVersion(db, repo, address, draftsPermitted)
-            } ?: return VersionLookup.Failed(notFound())
+        return when (
+            val selected =
+                PagesAuthoringQueries.selectVisiblePreviewVersion(
+                    db = db,
+                    repo = repo,
+                    address = address,
+                    requestedVersion = request.requestedVersion,
+                    canReadDrafts = caller.canReadDrafts,
+                    authoringEnabled = authoringEnabled,
+                    visiblePageNames = caller.visiblePageNames,
+                )
+        ) {
+            is PagesAuthoringQueries.PreviewVersionSelection.Selected -> {
+                VersionLookup.Found(selected.version)
+            }
 
-        if (chosen.status == DesignStatus.DISCARDED) return VersionLookup.Failed(notFound())
-        val visible = caller.visiblePageNames
-        if (visible != null && chosen.head.name !in visible) {
-            return VersionLookup.Failed(notFound())
-        }
-        if (chosen.status == DesignStatus.DRAFT && !authoringEnabled) {
-            return VersionLookup.Failed(refused(HTTP_FORBIDDEN, PagesErrorCodes.PAGE_AUTHORING_DISABLED, "Authoring disabled"))
-        }
-        if (chosen.status == DesignStatus.DRAFT && !caller.canReadDrafts) {
-            return VersionLookup.Failed(notFound())
-        }
-        return VersionLookup.Found(chosen)
-    }
+            PagesAuthoringQueries.PreviewVersionSelection.AuthoringDisabled -> {
+                VersionLookup.Failed(refused(HTTP_FORBIDDEN, PagesErrorCodes.PAGE_AUTHORING_DISABLED, "Authoring disabled"))
+            }
 
-    private fun findDefaultVersion(
-        db: Connection,
-        repo: PostgresDesignRepository,
-        address: DesignAddress,
-        draftsPermitted: Boolean,
-    ): DesignVersion? {
-        val sql =
-            """
-            SELECT h.current_version,
-                   (SELECT v.version FROM page_versions v
-                     WHERE v.workspace_id = h.workspace_id AND v.object_id = h.id AND v.status = 'DRAFT'
-                     ORDER BY v.version DESC LIMIT 1) AS draft_version
-              FROM pages h
-             WHERE h.workspace_id = ? AND h.id = ?
-            """.trimIndent()
-        val targetVersion =
-            db.prepareStatement(sql).use { st ->
-                st.setObject(1, address.workspaceId)
-                st.setObject(2, address.id)
-                st.executeQuery().use { rs ->
-                    if (!rs.next()) return null
-                    val draft = rs.getObject("draft_version") as? Number
-                    val current = rs.getObject("current_version") as? Number
-                    if (draftsPermitted && draft != null) draft.toInt() else current?.toInt()
-                }
-            } ?: return null
-        return repo.find(address, targetVersion)
+            PagesAuthoringQueries.PreviewVersionSelection.NotFound -> {
+                VersionLookup.Failed(notFound())
+            }
+        }
     }
 
     private fun siteMatchesLogicalSite(

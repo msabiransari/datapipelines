@@ -340,6 +340,41 @@ class PagesAuthoringServicePostgresTest {
     }
 
     @Test
+    fun `shared preview selector matches authoringEnabled and canReadDrafts rules and restore target isolates discarded versions`() {
+        val svc = authoringService(authoringEnabled = true)
+        val p1 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("SelPg", "/sel-pg").toByteArray()) {}
+        val r1 = transition(svc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision)
+        val v2 = svc.replaceDesign(workspaceId, DesignKind.PAGE, p1.id, actorId, pageBody("SelPg", "/sel-pg-2").toByteArray(), null) {}
+
+        // With authoringEnabled + canReadDrafts -> omitted version selects DRAFT v2.
+        svc.getPreviewTarget(workspaceId, p1.id, null) { PreviewTargetAccess(canReadDrafts = true) }.version shouldBe 2
+        // Without canReadDrafts -> omitted version selects current v1; explicit DRAFT v2 -> 404.
+        svc.getPreviewTarget(workspaceId, p1.id, null) { PreviewTargetAccess(canReadDrafts = false) }.version shouldBe 1
+        shouldThrow<DatapipelinesException> {
+            svc.getPreviewTarget(workspaceId, p1.id, 2) { PreviewTargetAccess(canReadDrafts = false) }
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+
+        // With authoringEnabled = false -> omitted version selects current v1; explicit DRAFT v2 -> 403 authoring_disabled.
+        val offSvc = authoringService(authoringEnabled = false)
+        offSvc.getPreviewTarget(workspaceId, p1.id, null) { PreviewTargetAccess(canReadDrafts = true) }.version shouldBe 1
+        shouldThrow<DatapipelinesException> {
+            offSvc.getPreviewTarget(workspaceId, p1.id, 2) { PreviewTargetAccess(canReadDrafts = true) }
+        }.code shouldBe PagesErrorCodes.PAGE_AUTHORING_DISABLED
+
+        // Restore target refuses active RELEASED v1 (404), admits only DISCARDED v1 after release v2 + discard v1.
+        shouldThrow<DatapipelinesException> {
+            svc.getRestoreTarget(workspaceId, DesignKind.PAGE, p1.id, 1) {}
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        val r2 = transition(svc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
+        transition(svc, DesignKind.PAGE, p1.id, DesignTransition.DISCARD, 1, p1.hash, r2.designRevision)
+        val restoredTarget = svc.getRestoreTarget(workspaceId, DesignKind.PAGE, p1.id, 1) {}
+        restoredTarget.version shouldBe 1
+        restoredTarget.hash shouldBe p1.hash
+        restoredTarget.revision shouldBe (r2.designRevision + 1L)
+        r1.currentVersion shouldBe 1
+    }
+
+    @Test
     fun `protected selection refusals map conflict, unavailable, and unresolved requirement on exposed switch`() {
         createSite("community")
         val approved = authoringService(policyApproved = true)

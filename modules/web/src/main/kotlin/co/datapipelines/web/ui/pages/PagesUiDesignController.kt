@@ -423,12 +423,14 @@ class PagesUiDesignController(
         }
         val principal = currentPrincipal()
         return try {
-            val detail =
-                authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, {
-                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_PREVIEW)
-                    ReadLens.Everything
-                })
-            populatePreviewForm(model, workspaceId, id, detail.name, detail.version, detail.hash, "published", "{}")
+            val target =
+                authoring.getPreviewTarget(workspaceId, id, version) {
+                    val fresh = sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_PREVIEW)
+                    co.datapipelines.application.pages.PreviewTargetAccess(
+                        canReadDrafts = fresh.holds(Permission.PAGE_EDIT),
+                    )
+                }
+            populatePreviewForm(model, workspaceId, id, target.name, target.version, target.hash, "published", "{}")
             "pages/preview-form"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -456,6 +458,21 @@ class PagesUiDesignController(
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
+        val trimmedHash = expectedHash.trim()
+        if (trimmedHash.isEmpty()) {
+            PagesUiSupport.applyError(
+                model,
+                response,
+                DatapipelinesException(
+                    PagesErrorCodes.PAGE_INVALID_REQUEST,
+                    "Field 'expected_hash' is required",
+                    mapOf("field" to "expected_hash"),
+                ),
+                text,
+            )
+            populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
+            return "pages/preview-form"
+        }
         val parsed =
             try {
                 parsePreviewSubmission(records, inputsJson)
@@ -491,7 +508,7 @@ class PagesUiDesignController(
                     siteId = siteId,
                     pageId = id,
                     requestedVersion = version,
-                    expectedBodyHash = expectedHash.takeIf { it.isNotBlank() },
+                    expectedBodyHash = trimmedHash,
                     rawQuery = parsed.second,
                     detail = detailSlug?.takeIf { it.isNotBlank() },
                     sessionId = sessionId,
@@ -586,12 +603,22 @@ class PagesUiDesignController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            val detail =
-                authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, {
-                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
-                    ReadLens.Everything
-                })
-            populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, detail.siteRevision)
+            val authRelease = {
+                PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+            }
+            if (verb == DesignTransition.RESTORE) {
+                val targetVersion =
+                    version ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Discarded version required")
+                val target = authoring.getRestoreTarget(workspaceId, DesignKind.PAGE, id, targetVersion, authorize = authRelease)
+                populateLifecycleModel(model, workspaceId, id, verb, target.version, target.hash, target.revision, target.siteRevision)
+            } else {
+                val detail =
+                    authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, {
+                        authRelease()
+                        ReadLens.Everything
+                    })
+                populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, detail.siteRevision)
+            }
             "pages/lifecycle-confirm"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)

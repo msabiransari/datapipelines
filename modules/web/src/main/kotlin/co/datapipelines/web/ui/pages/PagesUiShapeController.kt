@@ -7,6 +7,7 @@ import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pages.PagesTextProvider
 import co.datapipelines.pipeline.PipelineErrorCodes
@@ -355,12 +356,22 @@ class PagesUiShapeController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            val detail =
-                authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, {
-                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
-                    ReadLens.Everything
-                })
-            populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision)
+            val authRelease = {
+                PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
+            }
+            if (verb == DesignTransition.RESTORE) {
+                val targetVersion =
+                    version ?: throw DatapipelinesException(PagesErrorCodes.SHAPE_NOT_FOUND, "Discarded version required")
+                val target = authoring.getRestoreTarget(workspaceId, DesignKind.SHAPE, id, targetVersion, authorize = authRelease)
+                populateLifecycleModel(model, workspaceId, id, verb, target.version, target.hash, target.revision)
+            } else {
+                val detail =
+                    authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, {
+                        authRelease()
+                        ReadLens.Everything
+                    })
+                populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision)
+            }
             "pages/lifecycle-confirm"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)

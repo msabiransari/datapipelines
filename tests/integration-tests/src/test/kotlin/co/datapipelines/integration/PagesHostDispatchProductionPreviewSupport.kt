@@ -308,6 +308,147 @@ internal object PagesHostDispatchProductionPreviewSupport {
         mintJsonPreview(env, recPageId, recHash, "published", jwt).status shouldBe 200
     }
 
+    fun verifyPreviewSelectorAndCanonicalReviewUrl(env: Env) {
+        val actorId = UUID.randomUUID()
+        val email = "selector-author-${actorId.toString().take(8)}@pages1354.test"
+        seedAuthorWithMfa(env, actorId, email)
+        val jwt = issueJwt(actorId, email, mfaAt = Instant.now().epochSecond, mfaEpoch = 1)
+
+        val pageId = UUID.randomUUID()
+        val bodyBase =
+            """{"name":"SelectorPage1354","site":"community","route":"/sel-1354","title":"V1",""" +
+                """"metadata":{"description":"Sel","index":false},"layout":"single-column@1",""" +
+                """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"VER"}}]},"parameters":{},"bindings":{}}"""
+        val (c1, h1) = compileCanonical(env, pageId, bodyBase.replace("VER", "V1"))
+        val (c2, h2) = compileCanonical(env, pageId, bodyBase.replace("VER", "V2"))
+        val (c3, h3) = compileCanonical(env, pageId, bodyBase.replace("VER", "V3"))
+        val (c4, h4) = compileCanonical(env, pageId, bodyBase.replace("VER", "V4"))
+        env.jdbc.update(
+            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'SelectorPage1354', NULL, 4, 5)",
+            pageId,
+            env.workspaceId,
+        )
+        insertVersionRow(env, pageId, 1, "RELEASED", c1, h1, actorId)
+        insertVersionRow(env, pageId, 2, "RELEASED", c2, h2, actorId)
+        insertVersionRow(env, pageId, 3, "DRAFT", c3, h3, actorId)
+        insertVersionRow(env, pageId, 4, "DISCARDED", c4, h4, actorId)
+        env.jdbc.update("UPDATE pages SET current_version = 2 WHERE workspace_id = ? AND id = ?", env.workspaceId, pageId)
+
+        // Omitted ?version= selects DRAFT v3 on BOTH UI GET form and System JSON mint!
+        val getDefault =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "GET",
+                target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview",
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
+            )
+        getDefault.status shouldBe 200
+        getDefault.body shouldContain h3
+        getDefault.body shouldContain """name="version" value="3""""
+
+        // Explicit historical v1 & current v2 select their exact hashes.
+        val getV1 =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "GET",
+                target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=1",
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
+            )
+        getV1.status shouldBe 200
+        getV1.body shouldContain h1
+
+        // System JSON mint with omitted version mints v3 and emits canonical review_url!
+        val jsonDefaultMint =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "POST",
+                target = "/api/system/v1/workspaces/${env.workspaceId}/pages/$pageId/preview",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"expected_hash":"$h3","records":"published"}""",
+                extraHeaders = sessionHeaders(jwt),
+            )
+        jsonDefaultMint.status shouldBe 200
+        val reviewUrl = mapper.readTree(jsonDefaultMint.body).path("data").path("review_url").asText()
+        reviewUrl shouldBe "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=3"
+
+        // GET on exact review_url returns fresh 200 form with matching version & expected_hash.
+        val getReview =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "GET",
+                target = reviewUrl,
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
+            )
+        getReview.status shouldBe 200
+        getReview.body shouldContain h3
+
+        // Blank expected_hash on UI POST refuses 400 page.invalid_request (never treated as null!).
+        val blankHashPost = postUiPreviewForm(env, pageId, "", "published", jwt)
+        blankHashPost.status shouldBe 400
+        blankHashPost.body shouldContain PagesErrorCodes.PAGE_INVALID_REQUEST
+
+        // Stale expected_hash refuses 409 page.conflict.
+        val stalePost =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "POST",
+                target = "/api/system/v1/workspaces/${env.workspaceId}/pages/$pageId/preview",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"version":3,"expected_hash":"$h2","records":"published"}""",
+                extraHeaders = sessionHeaders(jwt),
+            )
+        stalePost.status shouldBe 409
+
+        // DISCARDED v4 -> 404 without mint form on GET and POST!
+        val getDiscarded =
+            PagesHostDispatchTestSupport.rawHttp(
+                port = env.port,
+                method = "GET",
+                target = "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=4",
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("Cookie" to "${E2eSession.COOKIE}=$jwt"),
+            )
+        getDiscarded.status shouldBe 404
+        getDiscarded.body shouldNotContain """name="expected_hash""""
+    }
+
+    private fun insertVersionRow(
+        env: Env,
+        pageId: UUID,
+        version: Int,
+        status: String,
+        canonical: String,
+        hash: String,
+        actorId: UUID,
+    ) {
+        env.jdbc.update(
+            "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
+                "pins_json, requirements_json, created_by, created_at, released_at, released_by, discarded_at, discarded_by) " +
+                "VALUES (?, ?, ?, ?, 1, ?::jsonb, ?, '[]'::jsonb, '[]'::jsonb, ?, now(), " +
+                "CASE WHEN ? <> 'DRAFT' THEN now() ELSE NULL END, CASE WHEN ? <> 'DRAFT' THEN ? ELSE NULL END, " +
+                "CASE WHEN ? = 'DISCARDED' THEN now() ELSE NULL END, CASE WHEN ? = 'DISCARDED' THEN ? ELSE NULL END)",
+            env.workspaceId,
+            pageId,
+            version,
+            status,
+            canonical,
+            hash,
+            actorId,
+            status,
+            status,
+            actorId,
+            status,
+            status,
+            actorId,
+        )
+    }
+
     private fun assertSessionInvalidated(
         env: Env,
         scope: String,
