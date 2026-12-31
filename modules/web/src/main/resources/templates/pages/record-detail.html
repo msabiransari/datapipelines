@@ -23,6 +23,12 @@
         <dd th:attr="data-field-value=${entry.key}" th:text="${entry.value}"></dd>
       </th:block>
     </dl>
+    <dl th:if="${record.published != null}" data-published-values>
+      <th:block th:each="entry : ${record.published.values.entrySet()}">
+        <dt th:text="${entry.key}"></dt>
+        <dd th:attr="data-published-field-value=${entry.key}" th:text="${entry.value}"></dd>
+      </th:block>
+    </dl>
   </section>
 </th:block>
 </html>

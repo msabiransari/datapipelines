@@ -169,27 +169,36 @@ class PagesUiRecordController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         val preservedKey = idempotencyKey.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-        val activeShape = loadActiveShape(workspaceId, site, type)
-        val values = extractFormValues(activeShape?.fields.orEmpty(), request)
+        var activeShape: ActiveShapeMeta? = null
+        var values: Map<String, Any?> = emptyMap()
+        var authorized = false
         return handleEditorialCall(
             model,
             response,
             onError = {
-                populateRecordForm(
-                    model,
-                    workspaceId,
-                    site,
-                    type,
-                    null,
-                    slug,
-                    shapeVersion,
-                    null,
-                    preservedKey,
-                    buildFormFields(activeShape?.fields.orEmpty(), values),
-                )
-                "pages/record-form"
+                if (!authorized) {
+                    "pages/error"
+                } else {
+                    populateRecordForm(
+                        model,
+                        workspaceId,
+                        site,
+                        type,
+                        null,
+                        slug,
+                        shapeVersion,
+                        null,
+                        preservedKey,
+                        buildFormFields(activeShape?.fields.orEmpty(), values),
+                    )
+                    "pages/record-form"
+                }
             },
         ) {
+            sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
+            authorized = true
+            activeShape = loadActiveShape(workspaceId, site, type)
+            values = extractFormValues(activeShape?.fields.orEmpty(), request)
             val wireBody =
                 PagesSystemJsonSupport.requestMapper.writeValueAsBytes(
                     mapOf("slug" to slug, "shape_version" to shapeVersion, "values" to values),
@@ -261,27 +270,36 @@ class PagesUiRecordController(
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
-        val activeShape = loadActiveShape(workspaceId, site, type)
-        val values = extractFormValues(activeShape?.fields.orEmpty(), request)
+        var activeShape: ActiveShapeMeta? = null
+        var values: Map<String, Any?> = emptyMap()
+        var authorized = false
         return handleEditorialCall(
             model,
             response,
             onError = {
-                populateRecordForm(
-                    model,
-                    workspaceId,
-                    site,
-                    type,
-                    id,
-                    slug,
-                    shapeVersion,
-                    expectedRevision,
-                    "",
-                    buildFormFields(activeShape?.fields.orEmpty(), values),
-                )
-                "pages/record-form"
+                if (!authorized) {
+                    "pages/error"
+                } else {
+                    populateRecordForm(
+                        model,
+                        workspaceId,
+                        site,
+                        type,
+                        id,
+                        slug,
+                        shapeVersion,
+                        expectedRevision,
+                        "",
+                        buildFormFields(activeShape?.fields.orEmpty(), values),
+                    )
+                    "pages/record-form"
+                }
             },
         ) {
+            sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
+            authorized = true
+            activeShape = loadActiveShape(workspaceId, site, type)
+            values = extractFormValues(activeShape?.fields.orEmpty(), request)
             val wireBody =
                 PagesSystemJsonSupport.requestMapper.writeValueAsBytes(
                     mapOf(

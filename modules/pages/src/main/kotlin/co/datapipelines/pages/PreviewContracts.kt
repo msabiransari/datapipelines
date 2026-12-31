@@ -8,14 +8,16 @@ import java.util.UUID
 
 /** Outcome of live-preview caller authorization (P7 A3, B §8). */
 sealed interface LivePreviewAuthResult {
-    data class Admitted(
-        val actorId: UUID,
-        val sessionId: String,
-        val channel: PagesChannel,
-        val canReadDrafts: Boolean,
-        val visiblePageNames: Set<String>?,
-        val sessionExpiresAtEpochSeconds: Long? = null,
-    ) : LivePreviewAuthResult
+    data class Admitted
+        @JvmOverloads
+        constructor(
+            val actorId: UUID,
+            val sessionId: String,
+            val channel: PagesChannel,
+            val canReadDrafts: Boolean,
+            val visiblePageNames: Set<String>?,
+            val sessionExpiresAtEpochSeconds: Long? = null,
+        ) : LivePreviewAuthResult
 
     data object Unauthenticated : LivePreviewAuthResult
 

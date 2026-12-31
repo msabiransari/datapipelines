@@ -72,6 +72,23 @@ internal class BrowserPreviewAuthInitializer : ApplicationContextInitializer<Con
                 }
             }
         applicationContext.beanFactory.registerSingleton("browserTestLivePreviewAuthorizationPort", proxy)
+        val adapterClass = Class.forName("co.datapipelines.application.pages.ContentStoreCredentialAdapter")
+        val encryptorClass = Class.forName("co.datapipelines.datasources.crypto.CredentialEncryptor")
+        val adapterCtor = adapterClass.getDeclaredConstructor(encryptorClass, Path::class.java)
+        applicationContext.beanFactory.addBeanPostProcessor(
+            object : org.springframework.beans.factory.config.BeanPostProcessor {
+                override fun postProcessAfterInitialization(
+                    bean: Any,
+                    beanName: String,
+                ): Any {
+                    if (beanName == "contentStoreCredentials") {
+                        val enc = applicationContext.getBean(encryptorClass)
+                        return adapterCtor.newInstance(enc, PagesDeliveryBrowserTest.secretsDir())
+                    }
+                    return bean
+                }
+            },
+        )
     }
 }
 
@@ -91,6 +108,7 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
     val ingressDir: Path = Files.createDirectories(fixtureDir.resolve("i"))
     val witnessDir: Path = Files.createDirectories(fixtureDir.resolve("w"))
     val custodyDir: Path = Files.createDirectories(fixtureDir.resolve("c"))
+    val secretsDir: Path = Files.createDirectories(fixtureDir.resolve("s")).toRealPath()
     val enrollmentFile: Path = custodyDir.resolve("enrollment.json")
     val fleetFile: Path = fixtureDir.resolve("fleet.json")
     val fleetSha: String
@@ -129,9 +147,16 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         PagesDeliveryBrowserWitnessSupport.setPosixMode(caddyHostsFile, "rw-r--r--")
 
         fleetSha = PagesDeliveryBrowserWitnessSupport.writeFleetCapabilities(fleetFile)
-        witnessWriter = PagesDeliveryBrowserWitnessSupport.provisionEnrolledWitness(INSTALLATION_ID, witnessDir, enrollmentFile)
-
         postgres.start()
+        val contentSpec = provisionBrowserContentStore()
+        witnessWriter =
+            PagesDeliveryBrowserWitnessSupport.provisionEnrolledWitness(
+                INSTALLATION_ID,
+                witnessDir,
+                enrollmentFile,
+                contentSpec,
+            )
+
         redis =
             GenericContainer(DockerImageName.parse("redis:7-alpine"))
                 .withExposedPorts(6379)
@@ -181,7 +206,235 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         val shapeId = seedReleasedShape(context)
         val (pageId, bodyHash) = seedReleasedPageablePage(context, pipeInfo.first)
         seedSiteAndExposureGrant(context, dsIncarnation, shapeId, pageId)
+        attachEditorialFaqFixture(context, api, jwt)
         return SeededBrowserPage(pageId, bodyHash, "/preview/$pageId/$bodyHash")
+    }
+
+    private fun provisionBrowserContentStore(): BrowserContentBindingSpec {
+        val schema = CONTENT_SCHEMA
+        val systemId =
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute("""CREATE ROLE "$CONTENT_MIG_ROLE" LOGIN PASSWORD '$CONTENT_ROLE_PASS'""")
+                    st.execute("""CREATE ROLE "$CONTENT_READER_ROLE" LOGIN PASSWORD '$CONTENT_ROLE_PASS'""")
+                    st.execute("""CREATE ROLE "$CONTENT_WRITER_ROLE" LOGIN PASSWORD '$CONTENT_ROLE_PASS'""")
+                    st.execute("""GRANT CREATE ON DATABASE "${postgres.databaseName}" TO "$CONTENT_MIG_ROLE"""")
+                    st.execute("""GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "$CONTENT_MIG_ROLE"""")
+                    st.executeQuery("SELECT system_identifier::text FROM pg_catalog.pg_control_system()").use { rs ->
+                        check(rs.next())
+                        rs.getString(1)
+                    }
+                }
+            }
+        val installSql = findInstallSqlPath()
+        val rawSql = Files.readString(installSql)
+        val checksum = sha256Hex(rawSql.toByteArray(Charsets.UTF_8))
+        val ddl =
+            rawSql
+                .replace("\${contentSchema}", schema)
+                .replace("\${readerRole}", CONTENT_READER_ROLE)
+                .replace("\${writerRole}", CONTENT_WRITER_ROLE)
+                .replace("\${workspaceId}", WORKSPACE_ID.toString())
+                .replace("\${bindingId}", CONTENT_BINDING_ID.toString())
+                .replace("\${schemaChecksum}", checksum)
+        DriverManager.getConnection(postgres.jdbcUrl, CONTENT_MIG_ROLE, CONTENT_ROLE_PASS).use { conn ->
+            conn.createStatement().use { it.execute(ddl) }
+        }
+        Files.writeString(
+            secretsDir.resolve("r_faq"),
+            """{"username":"$CONTENT_READER_ROLE","password":"$CONTENT_ROLE_PASS"}""",
+        )
+        Files.writeString(
+            secretsDir.resolve("w_faq"),
+            """{"username":"$CONTENT_WRITER_ROLE","password":"$CONTENT_ROLE_PASS"}""",
+        )
+        return BrowserContentBindingSpec(
+            workspaceId = WORKSPACE_ID,
+            bindingId = CONTENT_BINDING_ID,
+            host = postgres.host,
+            port = postgres.firstMappedPort,
+            database = postgres.databaseName,
+            schema = schema,
+            systemIdentifier = systemId,
+        )
+    }
+
+    private fun findInstallSqlPath(): Path {
+        var dir = Path.of(System.getProperty("user.dir")).toAbsolutePath()
+        while (dir.parent != null && !Files.exists(dir.resolve("settings.gradle.kts"))) {
+            dir = dir.parent
+        }
+        val path = dir.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql")
+        check(Files.exists(path)) { "install.sql not found at $path" }
+        return path
+    }
+
+    private fun attachEditorialFaqFixture(
+        context: ApplicationContext,
+        api: APIRequestContext,
+        adminJwt: String,
+    ) {
+        seedViewerUserRow()
+        val faqShapeId = seedReleasedFaqShape(context)
+        val compat = context.getBean("designCompatibility")
+        val stores = checkNotNull(compat.javaClass.getMethod("getContentStores").invoke(compat)) { "contentStores null" }
+        val fleet = compat.javaClass.getMethod("getFleet").invoke(compat)
+        val siteRev =
+            DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+                conn.prepareStatement("SELECT revision FROM sites WHERE workspace_id = ? AND id = ?").use { ps ->
+                    ps.setObject(1, WORKSPACE_ID)
+                    ps.setObject(2, SITE_ID)
+                    ps.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.getLong(1)
+                    }
+                }
+            }
+        val attachReqClass = Class.forName("co.datapipelines.pages.ContentStoreAttachRequest")
+        val attachReq =
+            attachReqClass
+                .getDeclaredConstructor(
+                    UUID::class.java,
+                    UUID::class.java,
+                    Long::class.javaPrimitiveType,
+                    UUID::class.java,
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                ).newInstance(
+                    WORKSPACE_ID,
+                    SITE_ID,
+                    siteRev,
+                    CONTENT_BINDING_ID,
+                    postgres.host,
+                    postgres.firstMappedPort,
+                    postgres.databaseName,
+                    CONTENT_SCHEMA,
+                    "r_faq",
+                    "w_faq",
+                )
+        val fleetClass = Class.forName("co.datapipelines.pages.PagesCapabilities")
+        val noopAuth: () -> Unit = {}
+        val nextRev =
+            stores.javaClass
+                .getMethod("attach", attachReqClass, fleetClass, Function0::class.java)
+                .invoke(stores, attachReq, fleet, noopAuth) as Long
+        val mapResp =
+            api.put(
+                "$platformOrigin/api/system/v1/workspaces/$WORKSPACE_ID/sites/$SITE_ID/editor-shapes/faq",
+                RequestOptions
+                    .create()
+                    .setHeader("Content-Type", "application/json")
+                    .setHeader("Cookie", "dp_session=$adminJwt; dp_csrf=$CSRF_TOKEN")
+                    .setHeader("DP-CSRF-Token", CSRF_TOKEN)
+                    .setHeader("X-DP-Workspace", WORKSPACE_NAME)
+                    .setData("""{"expected_revision":$nextRev,"value":{"shape":"FaqEntry@1"}}"""),
+            )
+        check(mapResp.status() == 200) {
+            "Set editor shape mapping failed (${mapResp.status()}, faqShapeId=$faqShapeId): ${mapResp.text()}"
+        }
+    }
+
+    private fun seedViewerUserRow() {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+            conn
+                .prepareStatement(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                        "VALUES (?, ?, 'Browser Viewer', 'local', ?, true, false) ON CONFLICT DO NOTHING",
+                ).use { ps ->
+                    ps.setObject(1, VIEWER_ID)
+                    ps.setString(2, VIEWER_EMAIL)
+                    ps.setString(3, VIEWER_ID.toString())
+                    ps.executeUpdate()
+                }
+            conn
+                .prepareStatement(
+                    "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer') ON CONFLICT DO NOTHING",
+                ).use { ps ->
+                    ps.setObject(1, WORKSPACE_ID)
+                    ps.setObject(2, VIEWER_ID)
+                    ps.executeUpdate()
+                }
+            conn
+                .prepareStatement(
+                    """
+                    INSERT INTO public.member_authenticators (
+                        member_id, status, secret_sealed, encryption_key_version, epoch, last_accepted_step, enrolled_at
+                    ) VALUES (?, 'ACTIVE', ?, 1, 1, 0, NOW()) ON CONFLICT (member_id) DO NOTHING
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setObject(1, VIEWER_ID)
+                    ps.setBytes(2, ByteArray(32).also { it[0] = 2 })
+                    ps.executeUpdate()
+                }
+        }
+    }
+
+    private fun seedReleasedFaqShape(context: ApplicationContext): UUID {
+        val shapeId = UUID.randomUUID()
+        val bodyJson =
+            """
+            {"name":"FaqEntry","fields":[
+              {"id":"question","label":"Question","type":"STRING","nullable":false},
+              {"id":"featured","label":"Featured","type":"BOOLEAN","nullable":false}],
+             "projections":{"public":["question","featured"],"editor":["question","featured"]}}
+            """.trimIndent()
+        val (canonical, digest, pinsJson) = compileDesignReflective(context, "SHAPE", shapeId, bodyJson)
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+            conn
+                .prepareStatement(
+                    "INSERT INTO shapes (id, workspace_id, name, current_version, revision, next_version) " +
+                        "VALUES (?, ?, 'FaqEntry', NULL, 1, 2)",
+                ).use {
+                    it.setObject(1, shapeId)
+                    it.setObject(2, WORKSPACE_ID)
+                    it.executeUpdate()
+                }
+            conn
+                .prepareStatement(
+                    """
+                    INSERT INTO shape_versions (
+                        workspace_id, object_id, version, status, schema_format,
+                        body_json, body_hash, pins_json, requirements_json,
+                        created_by, created_at, released_at, released_by
+                    ) VALUES (?, ?, 1, 'RELEASED', 1, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?, now(), now(), ?)
+                    """.trimIndent(),
+                ).use {
+                    it.setObject(1, WORKSPACE_ID)
+                    it.setObject(2, shapeId)
+                    it.setString(3, canonical)
+                    it.setString(4, digest)
+                    it.setString(5, pinsJson)
+                    it.setObject(6, ADMIN_ID)
+                    it.setObject(7, ADMIN_ID)
+                    it.executeUpdate()
+                }
+            conn.prepareStatement("UPDATE shapes SET current_version = 1 WHERE id = ?").use {
+                it.setObject(1, shapeId)
+                it.executeUpdate()
+            }
+        }
+        return shapeId
+    }
+
+    internal fun buildViewerJwt(): String {
+        val now = Instant.now().epochSecond
+        val header = b64Url("""{"alg":"HS256","typ":"JWT"}""")
+        val payload =
+            b64Url(
+                """{"sub":"$VIEWER_ID","email":"$VIEWER_EMAIL","name":"Browser Viewer","iss":"datapipelines",""" +
+                    """"iat":$now,"exp":${now + 3600},"active_workspace":"$WORKSPACE_NAME",""" +
+                    """"mfa_at":$now,"mfa_epoch":1,"primary_at":$now}""",
+            )
+        val sig =
+            Mac.getInstance("HmacSHA256").run {
+                init(SecretKeySpec(Base64.getDecoder().decode(JWT_SECRET), "HmacSHA256"))
+                b64Url(doFinal("$header.$payload".toByteArray(Charsets.UTF_8)))
+            }
+        return "$header.$payload.$sig"
     }
 
     fun mintPreviewHandoff(
@@ -631,7 +884,7 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         return api.post("$platformOrigin$path", opts)
     }
 
-    private fun buildAdminJwt(): String {
+    internal fun buildAdminJwt(): String {
         val now = Instant.now().epochSecond
         val header = b64Url("""{"alg":"HS256","typ":"JWT"}""")
         val payload =
@@ -715,11 +968,19 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         val WORKSPACE_ID: UUID = UUID.fromString("22222222-3333-4444-8555-666666666666")
         val SITE_ID: UUID = UUID.fromString("33333333-4444-4555-8666-777777777777")
         val ADMIN_ID: UUID = UUID.fromString("44444444-5555-4666-8777-888888888888")
+        val VIEWER_ID: UUID = UUID.fromString("55555555-6666-4777-8888-999999999999")
+        val CONTENT_BINDING_ID: UUID = UUID.fromString("66666666-7777-4888-8999-aaaaaaaaaaaa")
         const val WORKSPACE_NAME = "pages-browser-ws"
         const val ADMIN_EMAIL = "pages-browser-admin@example.invalid"
+        const val VIEWER_EMAIL = "pages-browser-viewer@example.invalid"
+        private const val CONTENT_SCHEMA = "cs_browser_faq"
+        private const val CONTENT_MIG_ROLE = "dp_mig_browser_faq"
+        private const val CONTENT_READER_ROLE = "dp_rdr_browser_faq"
+        private const val CONTENT_WRITER_ROLE = "dp_wtr_browser_faq"
+        private const val CONTENT_ROLE_PASS = "browser_cs_pass_1354"
         const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTMtYWE="
         const val DB_ENCRYPTION_KEY = "dGVzdC1kYi1lbmNyeXB0aW9uLWtleS0zMi1ieXRlcyE="
-        private const val CSRF_TOKEN = "browser-1353-csrf"
+        internal const val CSRF_TOKEN = "browser-1353-csrf"
         private const val HANDOFF_PASSWORD = "handoff-browser-secret-1353"
         private const val RECOVERY_PASSWORD = "recovery-browser-secret-1353"
         private const val STAFF_RO_ROLE = "dp_browser_staff_ro"

@@ -357,6 +357,10 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             badJson.statusCode() shouldBe 400
             val logged = appender.messages().joinToString("\n")
             logged shouldNotContain marker
+            // Reversible negative control: verify SnapshotListAppender detects an injected sentinel on this logger!
+            val sentinel = "LEAK_PLANT_SENTINEL_1354_${UUID.randomUUID()}"
+            logger.info("sentinel_check={}", sentinel)
+            appender.messages().joinToString("\n") shouldContain sentinel
         } finally {
             logger.detachAppender(appender)
             appender.stop()

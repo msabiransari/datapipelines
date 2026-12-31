@@ -37,6 +37,7 @@ class SiteCommands(
     private val policyPort: PolicyPort = RefusingPolicyPort(),
     private val originVerifier: OriginVerificationPort = DEFAULT_ORIGIN_VERIFIER,
 ) {
+    @JvmOverloads
     fun createDisabled(
         workspaceId: UUID,
         name: String,

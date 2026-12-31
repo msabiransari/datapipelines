@@ -581,7 +581,7 @@ class PagesHostDispatchIntegrationTest {
         platformForm.status shouldBe 413
         platformForm.body shouldContain """"code":"page.limit_exceeded""""
 
-        // Non-platform host bypasses PagesRequestBodyCap (customer chain refuses non-GET with 405).
+        // Non-platform host bypasses PagesRequestBodyCap (customer/preview/unknown chains keep own dispatch).
         val customerPost =
             rawHttp(
                 method = "POST",
@@ -591,6 +591,59 @@ class PagesHostDispatchIntegrationTest {
                 body = "body=%7B%7D",
             )
         customerPost.status shouldBe 405
+
+        // Preview and unknown hosts do not hit PagesRequestBodyCap either.
+        val previewPut =
+            rawHttp(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PREVIEW_HOST,
+                contentType = "application/json",
+                body = "{}",
+            )
+        (previewPut.status in listOf(404, 405)) shouldBe true
+        val unknownPost =
+            rawHttp(
+                method = "POST",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages",
+                host = "unknown.invalid",
+                contentType = "application/json",
+                body = "{}",
+            )
+        unknownPost.status shouldBe 404
+
+        // Anonymous chunked JSON PUT within cap (with CSRF pair) refuses 401 before controller;
+        // without CSRF it refuses 403 auth.csrf.invalid; /api/v1 keeps request.body_too_large.
+        val anonChunkedNoCsrf =
+            rawHttpChunked(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"body":{}}""",
+            )
+        anonChunkedNoCsrf.status shouldBe 403
+        val anonChunkedPut =
+            rawHttpChunked(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"body":{}}""",
+                extraHeaders = mapOf("Cookie" to "dp_csrf=wirecap-csrf", "DP-CSRF-Token" to "wirecap-csrf"),
+            )
+        anonChunkedPut.status shouldBe 401
+        val apiV1Over =
+            rawHttp(
+                method = "POST",
+                target = "/api/v1/pipelines",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        apiV1Over.status shouldBe 413
+        apiV1Over.body shouldContain "request.body_too_large"
     }
 
     @Test
@@ -697,7 +750,8 @@ class PagesHostDispatchIntegrationTest {
         host: String,
         contentType: String,
         body: String,
-    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttpChunked(port, method, target, host, contentType, body)
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttpChunked(port, method, target, host, contentType, body, extraHeaders)
 
     @TestConfiguration
     class TestAuthorityConfig {

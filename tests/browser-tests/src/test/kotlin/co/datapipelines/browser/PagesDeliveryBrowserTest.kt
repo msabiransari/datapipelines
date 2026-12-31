@@ -120,30 +120,78 @@ class PagesDeliveryBrowserTest {
     }
 
     @Test
-    fun `previewExchangeRedaction - exchange leaks zero handoff tokens across URLs, referer, console, storage, and cookies`() {
+    fun `previewExchangeRedaction - real UI CSRF preview form over Caddy HTTPS exchanges into isolated iframe, retires consumed token, supports top-level fallback, and passes sink redaction plus sentinel control`() {
         newHttpsContext().use { ctx ->
+            val adminJwt = fixture.buildAdminJwt()
+            ctx.addCookies(
+                listOf(
+                    com.microsoft.playwright.options.Cookie("dp_session", adminJwt)
+                        .setUrl(fixture.platformOrigin),
+                    com.microsoft.playwright.options.Cookie("dp_csrf", PagesDeliveryBrowserFixture.CSRF_TOKEN)
+                        .setUrl(fixture.platformOrigin),
+                ),
+            )
             val page = ctx.newPage()
             val urls = CopyOnWriteArrayList<String>()
             val referers = CopyOnWriteArrayList<String>()
             val consoleAll = CopyOnWriteArrayList<String>()
+            val exchangedHandoffs = CopyOnWriteArrayList<String>()
             page.onRequest { req ->
                 urls += req.url()
                 req.headers()["referer"]?.let { referers += it }
+                if (req.url().endsWith("/preview/exchange") && req.method() == "POST") {
+                    req.postData()?.substringAfter("handoff=")?.substringBefore("&")?.takeIf { it.isNotBlank() }?.let {
+                        exchangedHandoffs += it
+                    }
+                }
             }
             page.onConsoleMessage { msg -> consoleAll += msg.text() }
 
-            val mintedSecrets = performRealPreviewExchange(ctx, fixture.previewOrigin)
-            val resp = checkNotNull(page.navigate("${fixture.previewOrigin}${seededPage.previewScope}"))
-            resp.status() shouldBe 200
-            page.waitForLoadState()
+            // 1. Open real platform UI preview form (GET does NOT mint any handoff).
+            val previewFormUrl =
+                "${fixture.platformOrigin}/pages-admin/${PagesDeliveryBrowserFixture.WORKSPACE_ID}/pages/${seededPage.pageId}/preview"
+            val getFormResp = checkNotNull(page.navigate(previewFormUrl))
+            getFormResp.status() shouldBe 200
+            page.locator("""input[name="expected_hash"]""").inputValue() shouldBe seededPage.bodyHash
+            exchangedHandoffs.isEmpty() shouldBe true
 
-            val localDump =
-                page.evaluate("() => JSON.stringify(Object.entries(window.localStorage))") as String
-            val sessionDump =
-                page.evaluate("() => JSON.stringify(Object.entries(window.sessionStorage))") as String
-            localDump shouldBe "[]"
+            // 2. Submit the real CSRF-protected preview form on platform origin -> preview-exchange.html -> auto iframe exchange!
+            page.locator("""[data-pages-preview-form] button[type="submit"]""").click()
+            page.waitForSelector("""iframe[name="pages-live-preview-frame"]""")
+            val previewFrame = page.frameLocator("""iframe[name="pages-live-preview-frame"]""")
+            previewFrame.getByText("marker-1353-row-1").waitFor()
 
-            val html = page.content()
+            // 3. Verify pages-preview-exchange.js retired/cleared the consumed token form immediately.
+            page.locator("""form[data-preview-exchange-form]""").getAttribute("data-preview-consumed") shouldBe "true"
+            page.waitForFunction(
+                """() => {
+                    const inp = document.querySelector("form[data-preview-exchange-form] input[name='handoff']");
+                    return !!inp && inp.disabled && inp.value === "";
+                }""",
+            )
+            page.locator("""form[data-preview-exchange-form] input[name="handoff"]""").inputValue() shouldBe ""
+            page.locator("""form[data-preview-exchange-form] input[name="handoff"]""").isDisabled shouldBe true
+
+            // 4. Verify single-use handoff replay refusal (404, 0 Set-Cookie) and sibling-scope confinement (404).
+            exchangedHandoffs.size shouldBe 1
+            val consumedHandoff = exchangedHandoffs.single()
+            val replayResp =
+                ctx.request().post(
+                    "${fixture.previewOrigin}/preview/exchange",
+                    RequestOptions
+                        .create()
+                        .setMaxRedirects(0)
+                        .setHeader("Content-Type", "application/x-www-form-urlencoded")
+                        .setData("handoff=$consumedHandoff"),
+                )
+            replayResp.status() shouldBe 404
+            replayResp.headers()["set-cookie"] shouldBe null
+
+            val siblingScopeResp =
+                ctx.request().get("${fixture.previewOrigin}/preview/${java.util.UUID.randomUUID()}/${"0".repeat(64)}")
+            siblingScopeResp.status() shouldBe 404
+
+            // 5. Verify B:481 host-only dp_pages_preview cookie attributes.
             val cookies = ctx.cookies()
             val previewCookie = cookies.single { it.name == PagesMixedHandlers.PREVIEW_COOKIE_NAME }
             previewCookie.httpOnly shouldBe true
@@ -151,16 +199,179 @@ class PagesDeliveryBrowserTest {
             previewCookie.path shouldBe "/preview"
             previewCookie.domain.startsWith(".") shouldBe false
 
-            for (secret in mintedSecrets) {
-                page.url() shouldNotContain secret
-                html shouldNotContain secret
-                localDump shouldNotContain secret
-                sessionDump shouldNotContain secret
-                urls.joinToString("\n") shouldNotContain secret
-                referers.joinToString("\n") shouldNotContain secret
-                consoleAll.joinToString("\n") shouldNotContain secret
+            // 6. Full browser sink redaction scan across platform & iframe + reversible sentinel negative control!
+            val secrets = listOf(consumedHandoff, previewCookie.value)
+            val sinkText = collectBrowserSinks(page, urls, referers, consoleAll)
+            for (secret in secrets) {
+                sinkText shouldNotContain secret
             }
+            val sentinel = "SENTINEL_TOKEN_1354_${java.util.UUID.randomUUID()}"
+            page.evaluate("s => { window.name = s; }", sentinel)
+            try {
+                collectBrowserSinks(page, urls, referers, consoleAll) shouldContain sentinel
+            } finally {
+                page.evaluate("() => { window.name = ''; }")
+            }
+
+            // 7. Exercise localized top-level fallback control end-to-end (navigates cleanly to reviewUrl without replaying token!).
+            val fallbackLink = page.locator("""a[data-preview-fallback-link]""")
+            fallbackLink.waitFor()
+            fallbackLink.click()
+            page.waitForURL("**/pages-admin/${PagesDeliveryBrowserFixture.WORKSPACE_ID}/pages/${seededPage.pageId}/preview?version=1")
+            page.locator("""input[name="expected_hash"]""").inputValue() shouldBe seededPage.bodyHash
+            exchangedHandoffs.size shouldBe 1
         }
+    }
+
+    @Test
+    fun `generated operator record forms verify error redisplay, preserved idempotency key, checkbox parity, working vs published values, keyboard, and viewer refusal`() {
+        val basePath = "/pages-admin/${PagesDeliveryBrowserFixture.WORKSPACE_ID}/sites/${PagesDeliveryBrowserFixture.SITE_ID}/types/faq/records"
+        newHttpsContext().use { ctx ->
+            addPlatformSessionCookies(ctx, fixture.buildAdminJwt())
+            val page = ctx.newPage()
+            val createResp = checkNotNull(page.navigate("${fixture.platformOrigin}$basePath/new"))
+            createResp.status() shouldBe 200
+            val initialKey = page.locator("""input[name="idempotency_key"]""").inputValue()
+            initialKey.isNotBlank() shouldBe true
+
+            // Invalid slug redisplays form with error alert, preserved hidden idempotency_key, and typed values.
+            page.fill("#record-slug", "Bad Slug!")
+            page.fill("#field-question", "First draft?")
+            page.check("#field-featured")
+            val invalidResp = page.waitForResponse({ r -> r.url().endsWith(basePath) && r.request().method() == "POST" }) {
+                page.locator("""[data-pages-record-form] form button[type="submit"]""").click()
+            }
+            invalidResp.status() shouldBe 400
+            page.locator("[data-form-error]").waitFor()
+            page.locator("[data-form-error]").isVisible shouldBe true
+            page.locator("""input[name="idempotency_key"]""").inputValue() shouldBe initialKey
+            page.locator("#field-question").inputValue() shouldBe "First draft?"
+            page.locator("#field-featured").isChecked shouldBe true
+
+            // Fix slug and submit via keyboard Enter -> creates record with featured=true.
+            page.locator("#record-slug").focus()
+            page.locator("#record-slug").fill("first-faq")
+            page.keyboard().press("Enter")
+            page.waitForURL("**$basePath/*")
+            page.locator("[data-edit-revision]").innerText().trim() shouldBe "1"
+            page.locator("[data-published-revision]").innerText().trim() shouldBe "null"
+            page.locator("""[data-field-value="question"]""").innerText() shouldContain "First draft?"
+            page.locator("""[data-field-value="featured"]""").innerText() shouldContain "true"
+
+            val recordUrl = page.url()
+            editPublishAndVerifyWorkingVsPublished(page, recordUrl)
+            withdrawAndArchiveRecord(page, recordUrl)
+        }
+        verifyViewerRecordNegativeControl(basePath)
+    }
+
+    private fun addPlatformSessionCookies(
+        ctx: BrowserContext,
+        jwt: String,
+    ) {
+        ctx.addCookies(
+            listOf(
+                com.microsoft.playwright.options
+                    .Cookie("dp_session", jwt)
+                    .setUrl(fixture.platformOrigin),
+                com.microsoft.playwright.options
+                    .Cookie("dp_csrf", PagesDeliveryBrowserFixture.CSRF_TOKEN)
+                    .setUrl(fixture.platformOrigin),
+            ),
+        )
+    }
+
+    private fun editPublishAndVerifyWorkingVsPublished(
+        page: com.microsoft.playwright.Page,
+        recordUrl: String,
+    ) {
+        // Edit rev 1 -> uncheck boolean checkbox (explicit false parity!) + update question.
+        page.navigate("$recordUrl/edit")
+        page.locator("""input[name="expected_revision"]""").inputValue() shouldBe "1"
+        page.fill("#field-question", "Published v1?")
+        page.uncheck("#field-featured")
+        page.locator("""[data-pages-record-form] form button[type="submit"]""").click()
+        page.waitForURL(recordUrl)
+        page.locator("[data-edit-revision]").innerText().trim() shouldBe "2"
+        page.locator("""[data-field-value="featured"]""").innerText() shouldContain "false"
+
+        // Publish -> both working and published values visible at rev 2.
+        page.navigate("$recordUrl/publish")
+        page.locator("""[data-pages-record-confirm] form button[type="submit"]""").click()
+        page.waitForURL(recordUrl)
+        page.locator("[data-published-revision]").innerText().trim() shouldBe "2"
+        page.locator("""[data-published-field-value="question"]""").innerText() shouldContain "Published v1?"
+
+        // Edit rev 3 (after publish bumped edit_revision 2->3) -> working diverges to "Working v3?" while published stays "Published v1?".
+        page.navigate("$recordUrl/edit")
+        page.fill("#field-question", "Working v3?")
+        page.locator("""[data-pages-record-form] form button[type="submit"]""").click()
+        page.waitForURL(recordUrl)
+        page.locator("[data-edit-revision]").innerText().trim() shouldBe "4"
+        page.locator("""[data-field-value="question"]""").innerText() shouldContain "Working v3?"
+        page.locator("""[data-published-field-value="question"]""").innerText() shouldContain "Published v1?"
+    }
+
+    private fun withdrawAndArchiveRecord(
+        page: com.microsoft.playwright.Page,
+        recordUrl: String,
+    ) {
+        page.navigate("$recordUrl/withdraw")
+        page.locator("""[data-pages-record-confirm] form button[type="submit"]""").click()
+        page.waitForURL(recordUrl)
+        page.locator("[data-published-revision]").innerText().trim() shouldBe "null"
+
+        page.navigate("$recordUrl/archive")
+        page.locator("""[data-pages-record-confirm] form button[type="submit"]""").click()
+        page.waitForURL(recordUrl)
+        page.locator("[data-published-revision]").innerText().trim() shouldBe "null"
+    }
+
+    private fun verifyViewerRecordNegativeControl(basePath: String) {
+        newHttpsContext().use { viewerCtx ->
+            val viewerJwt = fixture.buildViewerJwt()
+            addPlatformSessionCookies(viewerCtx, viewerJwt)
+            val viewerPage = viewerCtx.newPage()
+            val listResp = checkNotNull(viewerPage.navigate("${fixture.platformOrigin}$basePath"))
+            listResp.status() shouldBe 403
+            viewerPage.locator("[data-pages-records-list]").count() shouldBe 0
+            viewerPage.locator("""a[href="$basePath/new"]""").count() shouldBe 0
+
+            val postResp =
+                viewerCtx.request().post(
+                    "${fixture.platformOrigin}$basePath",
+                    RequestOptions
+                        .create()
+                        .setHeader("Content-Type", "application/x-www-form-urlencoded")
+                        .setHeader("Cookie", "dp_session=$viewerJwt; dp_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}")
+                        .setData(
+                            "_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}&slug=forbidden-slug&shape_version=FaqEntry@1&field_question=Nope",
+                        ),
+                )
+            postResp.status() shouldBe 403
+            postResp.text() shouldNotContain "data-pages-record-form"
+        }
+    }
+
+    private fun collectBrowserSinks(
+        page: com.microsoft.playwright.Page,
+        urls: List<String>,
+        referers: List<String>,
+        consoleAll: List<String>,
+    ): String {
+        val domSinks =
+            page.evaluate(
+                """() => JSON.stringify({
+                    href: window.location.href,
+                    cookie: document.cookie,
+                    local: Object.entries(window.localStorage),
+                    session: Object.entries(window.sessionStorage),
+                    name: window.name,
+                    perf: performance.getEntries().map(e => e.name)
+                })""",
+            ) as String
+        return listOf(domSinks, page.content(), urls.joinToString("\n"), referers.joinToString("\n"), consoleAll.joinToString("\n"))
+            .joinToString("\n")
     }
 
     @Suppress("LongParameterList")
@@ -467,6 +678,8 @@ class PagesDeliveryBrowserTest {
         private const val EXPECTED_PAGE_MAX_INLINE = "1152px"
 
         private val fixture = PagesDeliveryBrowserFixture()
+
+        internal fun secretsDir(): java.nio.file.Path = fixture.secretsDir
 
         @JvmStatic
         @DynamicPropertySource
