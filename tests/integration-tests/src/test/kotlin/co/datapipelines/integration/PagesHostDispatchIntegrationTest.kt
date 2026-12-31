@@ -29,10 +29,10 @@ import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
 import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
-import co.datapipelines.web.config.PagesAdmissionConfiguration
 import co.datapipelines.pages.StaticSelection
 import co.datapipelines.pages.StaticSizeKey
 import co.datapipelines.web.config.IngressOriginVerificationPort
+import co.datapipelines.web.config.PagesAdmissionConfiguration
 import co.datapipelines.web.config.PagesRateLimitOutcome
 import co.datapipelines.web.config.RedisPagesExecutionAdmission
 import co.datapipelines.web.ui.PagesHtmxRuntime
@@ -554,6 +554,7 @@ class PagesHostDispatchIntegrationTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `platform Pages wire cap enforces 413 page limit_exceeded on platform host and bypasses customer host`() {
         val overCapBytes = 5_000_000
         val platformPut =

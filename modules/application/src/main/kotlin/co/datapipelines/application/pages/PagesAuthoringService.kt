@@ -143,13 +143,14 @@ data class PreviewTargetAccess(
  * Shared Application orchestration for System JSON and UI design authoring, validation, catalog reads,
  * and lifecycle verbs (`release`, `switch`, `discard`, `restore`, `purge`) (#1354 A1/A2).
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class PagesAuthoringService(
     private val jdbc: JdbcOperations,
     private val designCommands: DesignCommands,
     private val selectionService: SelectionService,
     private val compilation: DesignCompilation,
     private val compatibility: DesignCompatibility,
+    @Suppress("UnusedPrivateProperty")
     private val writer: DesignWriter,
     private val policyPort: PolicyPort,
     private val protectedSelection: ProtectedSelectionPort,
@@ -203,7 +204,16 @@ class PagesAuthoringService(
                 checkNotNull(
                     jdbc.execute(
                         ConnectionCallback { db ->
-                            PagesAuthoringQueries.queryDesignPage(db, workspaceId, kind, actorId, initialLens, limit, cursor, authoringEnabled)
+                            PagesAuthoringQueries.queryDesignPage(
+                                db,
+                                workspaceId,
+                                kind,
+                                actorId,
+                                initialLens,
+                                limit,
+                                cursor,
+                                authoringEnabled,
+                            )
                         },
                     ),
                 )
@@ -214,7 +224,16 @@ class PagesAuthoringService(
                     checkNotNull(
                         jdbc.execute(
                             ConnectionCallback { db ->
-                                PagesAuthoringQueries.queryDesignPage(db, workspaceId, kind, actorId, finalLens, limit, cursor, authoringEnabled)
+                                PagesAuthoringQueries.queryDesignPage(
+                                    db,
+                                    workspaceId,
+                                    kind,
+                                    actorId,
+                                    finalLens,
+                                    limit,
+                                    cursor,
+                                    authoringEnabled,
+                                )
                             },
                         ),
                     )
@@ -523,10 +542,29 @@ class PagesAuthoringService(
         val siteState = readPageSiteState(address.workspaceId, address.id)
         validatePreTransitionSiteRevision(verb, exposeFirst, siteState, expectedSiteRevision)
         if (verb == DesignTransition.RELEASE) {
-            return releasePageAtomic(address, expected, siteState, expectedSiteRevision, exposeFirst, probeInputs, actorId, beforeTransitionCommit, authorizeWrite)
+            return releasePageAtomic(
+                address,
+                expected,
+                siteState,
+                expectedSiteRevision,
+                exposeFirst,
+                probeInputs,
+                actorId,
+                beforeTransitionCommit,
+                authorizeWrite,
+            )
         }
         if (verb == DesignTransition.SWITCH) {
-            return switchPageAtomic(address, expected, siteState, expectedSiteRevision, probeInputs, actorId, beforeTransitionCommit, authorizeWrite)
+            return switchPageAtomic(
+                address,
+                expected,
+                siteState,
+                expectedSiteRevision,
+                probeInputs,
+                actorId,
+                beforeTransitionCommit,
+                authorizeWrite,
+            )
         }
         val receipt =
             selectionService.commit(
@@ -627,7 +665,12 @@ class PagesAuthoringService(
         exposeFirst: Boolean,
         candidate: CompileResult.Compiled,
     ): CoupledSiteTransitionPlan {
-        val unmet = candidate.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        val unmet =
+            candidate.plan
+                ?.let(presentation::unmetRequirements)
+                .orEmpty()
+                .map { it.setting }
+                .distinct()
         val coupleFirstExposure = exposeFirst && siteState != null && siteState.exposedVersion == null
         return CoupledSiteTransitionPlan(
             preProbeCheck = { db ->
@@ -638,7 +681,9 @@ class PagesAuthoringService(
             previewCheck = { db, compiled ->
                 if (coupleFirstExposure && expectedSiteRevision != null) {
                     requireSiteRevision(db, address.workspaceId, siteState.siteId, expectedSiteRevision)
-                    if (unmet.isEmpty() && isFirstExposurePolicyApproved(address, siteState.siteId, expected.version, compiled.design.digest)) {
+                    if (unmet.isEmpty() &&
+                        isFirstExposurePolicyApproved(address, siteState.siteId, expected.version, compiled.design.digest)
+                    ) {
                         val route = requireNotNull(compiled.design.pageSummary).route
                         checkRouteSkeletonFree(db, siteState.siteId, address.id, routeSkeleton(route))
                     }
@@ -661,9 +706,15 @@ class PagesAuthoringService(
         finalCompiled: CompileResult.Compiled,
         head: co.datapipelines.pages.DesignHead,
     ): CoupledPageTransition {
-        val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        val finalUnmet =
+            finalCompiled.plan
+                ?.let(presentation::unmetRequirements)
+                .orEmpty()
+                .map { it.setting }
+                .distinct()
         val currentSite = PagesAuthoringQueries.readPageSiteStateInTx(db, address.workspaceId, address.id)
-        if (!exposeFirst || siteState == null || currentSite == null || currentSite.exposedVersion != null) {
+        val canExpose = exposeFirst && siteState != null && currentSite != null && currentSite.exposedVersion == null
+        if (!canExpose) {
             return CoupledPageTransition(head, currentSite?.exposedVersion, currentSite?.revision, null, finalUnmet)
         }
         val targetRev =
@@ -681,7 +732,8 @@ class PagesAuthoringService(
             return CoupledPageTransition(head, null, targetRev, null, listOf("policy"))
         }
         val route = requireNotNull(finalCompiled.design.pageSummary).route
-        val nextRev = upsertSiteRouteAndAdvanceRevision(db, address.workspaceId, siteState.siteId, address.id, expected.version, route, targetRev)
+        val nextRev =
+            upsertSiteRouteAndAdvanceRevision(db, address.workspaceId, siteState.siteId, address.id, expected.version, route, targetRev)
         return CoupledPageTransition(head, expected.version, nextRev, nextRev, emptyList())
     }
 
@@ -735,7 +787,12 @@ class PagesAuthoringService(
         expectedSiteRevision: Long,
         candidate: CompileResult.Compiled,
     ): CoupledSiteTransitionPlan {
-        val unmet = candidate.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+        val unmet =
+            candidate.plan
+                ?.let(presentation::unmetRequirements)
+                .orEmpty()
+                .map { it.setting }
+                .distinct()
         return CoupledSiteTransitionPlan(
             preProbeCheck = { db ->
                 if (unmet.isNotEmpty()) {
@@ -756,7 +813,12 @@ class PagesAuthoringService(
                 checkRouteSkeletonFree(db, siteState.siteId, address.id, routeSkeleton(route))
             },
             applyInTransaction = { db, finalCompiled, head ->
-                val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+                val finalUnmet =
+                    finalCompiled.plan
+                        ?.let(presentation::unmetRequirements)
+                        .orEmpty()
+                        .map { it.setting }
+                        .distinct()
                 if (finalUnmet.isNotEmpty()) {
                     throw DatapipelinesException(
                         PagesErrorCodes.PAGE_REQUIREMENT_MISSING,
@@ -800,7 +862,12 @@ class PagesAuthoringService(
                     )
                 }
                 val afterSite = PagesAuthoringQueries.readPageSiteStateInTx(db, address.workspaceId, address.id)
-                val finalUnmet = finalCompiled.plan?.let(presentation::unmetRequirements).orEmpty().map { it.setting }.distinct()
+                val finalUnmet =
+                    finalCompiled.plan
+                        ?.let(presentation::unmetRequirements)
+                        .orEmpty()
+                        .map { it.setting }
+                        .distinct()
                 CoupledPageTransition(head, afterSite?.exposedVersion, afterSite?.revision, null, finalUnmet)
             },
         )

@@ -120,14 +120,17 @@ class PagesDeliveryBrowserTest {
     }
 
     @Test
-    fun `previewExchangeRedaction - real UI CSRF preview form over Caddy HTTPS exchanges into isolated iframe, retires consumed token, supports top-level fallback, and passes sink redaction plus sentinel control`() {
+    @Suppress("LongMethod")
+    fun `previewExchangeRedaction exercises CSRF preview form, iframe, fallback, and sink redaction`() {
         newHttpsContext().use { ctx ->
             val adminJwt = fixture.buildAdminJwt()
             ctx.addCookies(
                 listOf(
-                    com.microsoft.playwright.options.Cookie("dp_session", adminJwt)
+                    com.microsoft.playwright.options
+                        .Cookie("dp_session", adminJwt)
                         .setUrl(fixture.platformOrigin),
-                    com.microsoft.playwright.options.Cookie("dp_csrf", PagesDeliveryBrowserFixture.CSRF_TOKEN)
+                    com.microsoft.playwright.options
+                        .Cookie("dp_csrf", PagesDeliveryBrowserFixture.CSRF_TOKEN)
                         .setUrl(fixture.platformOrigin),
                 ),
             )
@@ -224,8 +227,10 @@ class PagesDeliveryBrowserTest {
     }
 
     @Test
-    fun `generated operator record forms verify error redisplay, preserved idempotency key, checkbox parity, working vs published values, keyboard, and viewer refusal`() {
-        val basePath = "/pages-admin/${PagesDeliveryBrowserFixture.WORKSPACE_ID}/sites/${PagesDeliveryBrowserFixture.SITE_ID}/types/faq/records"
+    fun `generated operator record forms verify error redisplay, checkbox parity, working vs published, and viewer refusal`() {
+        val ws = PagesDeliveryBrowserFixture.WORKSPACE_ID
+        val site = PagesDeliveryBrowserFixture.SITE_ID
+        val basePath = "/pages-admin/$ws/sites/$site/types/faq/records"
         newHttpsContext().use { ctx ->
             addPlatformSessionCookies(ctx, fixture.buildAdminJwt())
             val page = ctx.newPage()
@@ -238,9 +243,10 @@ class PagesDeliveryBrowserTest {
             page.fill("#record-slug", "Bad Slug!")
             page.fill("#field-question", "First draft?")
             page.check("#field-featured")
-            val invalidResp = page.waitForResponse({ r -> r.url().endsWith(basePath) && r.request().method() == "POST" }) {
-                page.locator("""[data-pages-record-form] form button[type="submit"]""").click()
-            }
+            val invalidResp =
+                page.waitForResponse({ r -> r.url().endsWith(basePath) && r.request().method() == "POST" }) {
+                    page.locator("""[data-pages-record-form] form button[type="submit"]""").click()
+                }
             invalidResp.status() shouldBe 400
             page.locator("[data-form-error]").waitFor()
             page.locator("[data-form-error]").isVisible shouldBe true
@@ -345,7 +351,8 @@ class PagesDeliveryBrowserTest {
                         .setHeader("Content-Type", "application/x-www-form-urlencoded")
                         .setHeader("Cookie", "dp_session=$viewerJwt; dp_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}")
                         .setData(
-                            "_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}&slug=forbidden-slug&shape_version=FaqEntry@1&field_question=Nope",
+                            "_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}&slug=forbidden-slug" +
+                                "&shape_version=FaqEntry@1&field_question=Nope",
                         ),
                 )
             postResp.status() shouldBe 403

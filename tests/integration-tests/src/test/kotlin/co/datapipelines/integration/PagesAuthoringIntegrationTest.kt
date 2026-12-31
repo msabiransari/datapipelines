@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit
  * Extends [SharedTwoProviderHighRateLimitE2eBase] so it reuses the shared Tier-2 application context.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass")
 class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     @LocalServerPort
     private var port: Int = 0
@@ -469,7 +470,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
 
         // Warm AuthCache via normal reads and form GET.
         systemGet("/pages", peerJwt).statusCode() shouldBe 200
-        given().port(port).asSession(peerJwt).get("/pages-admin/$wsId/pages/new").statusCode() shouldBe 200
+        given()
+            .port(port)
+            .asSession(peerJwt)
+            .get("/pages-admin/$wsId/pages/new")
+            .statusCode() shouldBe 200
 
         // Peer B directly demotes role in primary PostgreSQL WITHOUT evicting AuthCache!
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
@@ -479,7 +484,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         }
         val demotedPost = systemPost("/pages", """{"body":$body}""", peerJwt)
         demotedPost.statusCode() shouldBe 403
-        given().port(port).asSession(peerJwt).get("/pages-admin/$wsId/pages/new").statusCode() shouldBe 403
+        given()
+            .port(port)
+            .asSession(peerJwt)
+            .get("/pages-admin/$wsId/pages/new")
+            .statusCode() shouldBe 403
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
                 st.executeQuery("SELECT count(*) FROM pages WHERE workspace_id = '$wsId' AND name = 'WarmCachePage1354'").use { rs ->
@@ -521,6 +530,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         )
     }
 
+    @Suppress("LongMethod")
     private fun verifyAddressedRestoreLifecycle(
         family: String,
         v1Body: String,
@@ -529,7 +539,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         val c1 = mapper.readTree(systemPost("/$family", """{"body":$v1Body}""", authorJwt()).asString()).path("data")
         val id = c1.path("id").asText()
         val h1 = c1.path("hash").asText()
-        val r1 = postLifecycle("/$family/$id/release", h1, c1.path("revision").asLong())
+        postLifecycle("/$family/$id/release", h1, c1.path("revision").asLong())
 
         val c2Resp =
             given()
@@ -547,7 +557,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
 
         // Ordinary JSON & UI reads of DISCARDED version 1 MUST remain opaque 404.
         systemGet("/$family/$id?version=1", authorJwt()).statusCode() shouldBe 404
-        given().port(port).asSession(authorJwt()).get("/pages-admin/$wsId/$family/$id?version=1").statusCode() shouldBe 404
+        given()
+            .port(port)
+            .asSession(authorJwt())
+            .get("/pages-admin/$wsId/$family/$id?version=1")
+            .statusCode() shouldBe 404
 
         // Addressed GET .../restore?version=1 returns 200 confirmation form with hidden expected_hash & expected_revision!
         val restoreForm =

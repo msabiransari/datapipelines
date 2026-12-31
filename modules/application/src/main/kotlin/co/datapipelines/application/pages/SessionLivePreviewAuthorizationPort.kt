@@ -200,10 +200,12 @@ class SessionLivePreviewAuthorizationPort(
         if (claims.workspaceId != workspaceId) return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
         val liveSessionError = verifyLiveSessionAssurance(claims)
         if (liveSessionError != null) return StandingCheck.Denied(liveSessionError)
-        val user = userRepository.findById(actorId)?.takeIf { it.isActive }
-            ?: return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
-        val workspace = workspaceRepository.findById(workspaceId)?.takeIf { it.isActive }
-            ?: return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
+        val user =
+            userRepository.findById(actorId)?.takeIf { it.isActive }
+                ?: return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
+        val workspace =
+            workspaceRepository.findById(workspaceId)?.takeIf { it.isActive }
+                ?: return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
         val memberRole = workspaceRepository.membershipsOf(actorId).firstOrNull { it.workspaceId == workspaceId }?.role
         if (memberRole == null && !user.isAdmin) return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
         return StandingCheck.Valid(VerifiedStanding(claims, workspace.id, memberRole, user.isAdmin))

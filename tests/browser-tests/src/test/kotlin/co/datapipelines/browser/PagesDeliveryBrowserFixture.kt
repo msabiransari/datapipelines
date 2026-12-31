@@ -92,7 +92,7 @@ internal class BrowserPreviewAuthInitializer : ApplicationContextInitializer<Con
     }
 }
 
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal class PagesDeliveryBrowserFixture : AutoCloseable {
     val fixtureDir: Path =
         Files.createDirectories(
@@ -269,6 +269,7 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         return path
     }
 
+    @Suppress("LongMethod")
     private fun attachEditorialFaqFixture(
         context: ApplicationContext,
         api: APIRequestContext,

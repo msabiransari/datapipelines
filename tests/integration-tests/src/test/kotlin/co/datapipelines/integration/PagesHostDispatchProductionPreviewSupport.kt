@@ -197,6 +197,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         mintJsonPreview(env, env.pageId, env.bodyHash, "published", expiredJwt).status shouldBe 401
     }
 
+    @Suppress("LongMethod")
     fun verifyTwoSiteGrantsAndWorkingMode(env: Env) {
         val actorId = UUID.randomUUID()
         val email = "grants-author-${actorId.toString().take(8)}@pages1354.test"
@@ -308,6 +309,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         mintJsonPreview(env, recPageId, recHash, "published", jwt).status shouldBe 200
     }
 
+    @Suppress("LongMethod")
     fun verifyPreviewSelectorAndCanonicalReviewUrl(env: Env) {
         val actorId = UUID.randomUUID()
         val email = "selector-author-${actorId.toString().take(8)}@pages1354.test"
@@ -325,7 +327,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val (c3, h3) = compileCanonical(env, pageId, bodyBase.replace("VER", "V3"))
         val (c4, h4) = compileCanonical(env, pageId, bodyBase.replace("VER", "V4"))
         env.jdbc.update(
-            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'SelectorPage1354', NULL, 4, 5)",
+            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) " +
+                "VALUES (?, ?, 'SelectorPage1354', NULL, 4, 5)",
             pageId,
             env.workspaceId,
         )
@@ -372,7 +375,12 @@ internal object PagesHostDispatchProductionPreviewSupport {
                 extraHeaders = sessionHeaders(jwt),
             )
         jsonDefaultMint.status shouldBe 200
-        val reviewUrl = mapper.readTree(jsonDefaultMint.body).path("data").path("review_url").asText()
+        val reviewUrl =
+            mapper
+                .readTree(jsonDefaultMint.body)
+                .path("data")
+                .path("review_url")
+                .asText()
         reviewUrl shouldBe "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=3"
 
         // GET on exact review_url returns fresh 200 form with matching version & expected_hash.
@@ -506,17 +514,29 @@ internal object PagesHostDispatchProductionPreviewSupport {
         email: String,
     ): String {
         val now = Instant.now().epochSecond
-        val enc = java.util.Base64.getUrlEncoder().withoutPadding()
+        val enc =
+            java.util.Base64
+                .getUrlEncoder()
+                .withoutPadding()
         val header = enc.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
         val payload =
             enc.encodeToString(
-                ("""{"sub":"$actorId","email":"$email","name":"Expired","iss":"datapipelines",""" +
-                    """"iat":${now - 7200},"exp":${now - 60},"active_workspace":"$WS_NAME",""" +
-                    """"mfa_at":${now - 7200},"mfa_epoch":1,"primary_at":${now - 7200}}""").toByteArray(StandardCharsets.UTF_8),
+                (
+                    """{"sub":"$actorId","email":"$email","name":"Expired","iss":"datapipelines",""" +
+                        """"iat":${now - 7200},"exp":${now - 60},"active_workspace":"$WS_NAME",""" +
+                        """"mfa_at":${now - 7200},"mfa_epoch":1,"primary_at":${now - 7200}}"""
+                ).toByteArray(StandardCharsets.UTF_8),
             )
         val mac =
             javax.crypto.Mac.getInstance("HmacSHA256").apply {
-                init(javax.crypto.spec.SecretKeySpec(java.util.Base64.getDecoder().decode(JWT_SECRET), "HmacSHA256"))
+                init(
+                    javax.crypto.spec.SecretKeySpec(
+                        java.util.Base64
+                            .getDecoder()
+                            .decode(JWT_SECRET),
+                        "HmacSHA256",
+                    ),
+                )
             }
         val sig = enc.encodeToString(mac.doFinal("$header.$payload".toByteArray(StandardCharsets.UTF_8)))
         return "$header.$payload.$sig"
@@ -581,7 +601,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
         env.jdbc.update(
             "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                 "pins_json, requirements_json, created_by, created_at, released_at, released_by) " +
-                "VALUES (?, ?, 1, ?, ?, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?, now(), CASE WHEN ? = 'RELEASED' THEN now() ELSE NULL END, ?)",
+                "VALUES (?, ?, 1, ?, ?, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?, now(), " +
+                "CASE WHEN ? = 'RELEASED' THEN now() ELSE NULL END, ?)",
             env.workspaceId,
             pageId,
             status,

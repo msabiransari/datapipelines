@@ -85,7 +85,7 @@ object PreviewSessionBinding {
         val jwtIatSec = (claims["iat"] as? Number)?.toLong() ?: return null
         val expMillis = claims.expiration?.time ?: return null
         val nowMillis = clock.millis()
-        val nowSec = nowMillis / 1_000L
+        val nowSec = nowMillis / MILLIS_PER_SECOND
         val maxAgeSec = (authProperties?.jwt?.ttlHours ?: DEFAULT_TTL_HOURS) * SECONDS_PER_HOUR
         val validTiming =
             mfaEpoch >= 1 &&
@@ -123,8 +123,16 @@ object PreviewSessionBinding {
     ): String {
         val ch = if (claims.channel == PagesChannel.REST) "R" else "U"
         val lm = if (claims.loginMethod == LoginMethod.OIDC) "O" else "P"
-        val pId = claims.providerPin?.id?.let(::encodeUuid).orEmpty()
-        val pRev = claims.providerPin?.revision?.toString().orEmpty()
+        val pId =
+            claims.providerPin
+                ?.id
+                ?.let(::encodeUuid)
+                .orEmpty()
+        val pRev =
+            claims.providerPin
+                ?.revision
+                ?.toString()
+                .orEmpty()
         val payload =
             listOf(
                 VERSION,
@@ -163,37 +171,55 @@ object PreviewSessionBinding {
     private fun decodeParts(parts: List<String>): PreviewSessionClaims? {
         val actorId = decodeUuid(parts[1]) ?: return null
         val workspaceId = decodeUuid(parts[2]) ?: return null
-        val channel =
-            when (parts[3]) {
-                "U" -> PagesChannel.UI
-                "R" -> PagesChannel.REST
-                else -> return null
-            }
-        val loginMethod =
-            when (parts[4]) {
-                "P" -> LoginMethod.PWD
-                "O" -> LoginMethod.OIDC
-                else -> return null
-            }
+        val channel = decodeChannel(parts[3]) ?: return null
+        val loginMethod = decodeLoginMethod(parts[4]) ?: return null
         val mfaEpoch = parts[5].toIntOrNull()?.takeIf { it >= 1 } ?: return null
-        val mfaAtSec = parts[6].toLongOrNull() ?: return null
-        val jwtIatSec = parts[7].toLongOrNull() ?: return null
-        val sessionAuthAtSec = parts[8].toLongOrNull() ?: return null
-        val sessionExpiresAtMillis = parts[9].toLongOrNull() ?: return null
-        val providerPin = decodeProviderPin(parts[10], parts[11]) ?: if (parts[10].isEmpty() && parts[11].isEmpty()) null else return null
+        val timestamps = decodeTimestamps(parts) ?: return null
+        val providerPin = decodeOptionalProviderPin(parts[10], parts[11])
+        if (providerPin == INVALID_PIN_SENTINEL) return null
         return PreviewSessionClaims(
             actorId = actorId,
             workspaceId = workspaceId,
             channel = channel,
             loginMethod = loginMethod,
             mfaEpoch = mfaEpoch,
-            mfaAtSec = mfaAtSec,
-            jwtIatSec = jwtIatSec,
-            sessionAuthAtSec = sessionAuthAtSec,
-            sessionExpiresAtMillis = sessionExpiresAtMillis,
-            providerPin = providerPin,
+            mfaAtSec = timestamps[0],
+            jwtIatSec = timestamps[1],
+            sessionAuthAtSec = timestamps[2],
+            sessionExpiresAtMillis = timestamps[3],
+            providerPin = providerPin as ProviderPin?,
         )
     }
+
+    private fun decodeChannel(raw: String): PagesChannel? =
+        when (raw) {
+            "U" -> PagesChannel.UI
+            "R" -> PagesChannel.REST
+            else -> null
+        }
+
+    private fun decodeLoginMethod(raw: String): LoginMethod? =
+        when (raw) {
+            "P" -> LoginMethod.PWD
+            "O" -> LoginMethod.OIDC
+            else -> null
+        }
+
+    @Suppress("MagicNumber")
+    private fun decodeTimestamps(parts: List<String>): LongArray? {
+        val parsed = (6..9).mapNotNull { parts[it].toLongOrNull() }
+        return if (parsed.size == 4) parsed.toLongArray() else null
+    }
+
+    private fun decodeOptionalProviderPin(
+        rawId: String,
+        rawRev: String,
+    ): Any? =
+        if (rawId.isEmpty() && rawRev.isEmpty()) {
+            null
+        } else {
+            decodeProviderPin(rawId, rawRev) ?: INVALID_PIN_SENTINEL
+        }
 
     private fun decodeProviderPin(
         rawId: String,
@@ -230,4 +256,6 @@ object PreviewSessionBinding {
 
     private const val MAX_LENGTH = 256
     private const val DEFAULT_TTL_HOURS = 8L
+    private const val MILLIS_PER_SECOND = 1_000L
+    private val INVALID_PIN_SENTINEL = Any()
 }

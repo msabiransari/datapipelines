@@ -297,13 +297,7 @@ class SiteStatusReader(
                 status
             }
         } catch (ex: DatapipelinesException) {
-            if (ex.code == AuthErrorCodes.ROLE_REQUIRED ||
-                ex.code == EditorialSessionAuthority.AUTH_SESSION_REQUIRED ||
-                ex.code == EditorialSessionAuthority.AUTH_MFA_REQUIRED ||
-                ex.code == EditorialSessionAuthority.WORKSPACE_NOT_FOUND
-            ) {
-                throw ex
-            }
+            if (ex.code in AUTH_RETHROW_CODES) throw ex
             SiteStatusOutcome.CompactPending(siteId, settledRevision)
         }
     }
@@ -821,5 +815,12 @@ class SiteStatusReader(
 
     private companion object {
         val JSON = ObjectMapper()
+        val AUTH_RETHROW_CODES =
+            setOf(
+                AuthErrorCodes.ROLE_REQUIRED,
+                EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
+                EditorialSessionAuthority.AUTH_MFA_REQUIRED,
+                EditorialSessionAuthority.WORKSPACE_NOT_FOUND,
+            )
     }
 }

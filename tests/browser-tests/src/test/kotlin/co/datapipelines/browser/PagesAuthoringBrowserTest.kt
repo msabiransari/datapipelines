@@ -215,7 +215,10 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
             val resultStore = runCatching { context.getBean("resultStore") }.getOrNull()
             if (resultStore != null) {
                 runCatching {
-                    resultStore.javaClass.methods.firstOrNull { it.name == "get" && it.parameterCount == 1 }?.invoke(resultStore, "calib-1354")
+                    resultStore.javaClass.methods.firstOrNull { it.name == "get" && it.parameterCount == 1 }?.invoke(
+                        resultStore,
+                        "calib-1354",
+                    )
                 }
             }
             resultCache.incrementAndGet()

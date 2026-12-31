@@ -212,44 +212,22 @@ class PagesSystemDesignController(
         request: HttpServletRequest,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
-        val version = PagesSystemJsonSupport.optionalInt(root, "version")
-        val expectedHash = PagesSystemJsonSupport.requireString(root, "expected_hash")
-        val recordsRaw = PagesSystemJsonSupport.optionalString(root, "records")
-        val recordsMode =
-            PreviewRecordsMode.parseOrNull(recordsRaw)
-                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Field 'records' must be 'published' or 'working'")
-        val rawQuery = PagesSystemJsonSupport.parseRawQueryMap(root)
-        val detail = PagesSystemJsonSupport.optionalString(root, "detail")
-        val siteId =
-            PagesSystemJsonSupport
-                .optionalString(root, "site_id")
-                ?.let { PagesSystemJsonSupport.parseCanonicalUuid(it, "site_id") }
-                ?: resolveSiteForPage(workspaceId, id, version)
-        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
-        val sessionId =
-            PreviewSessionBinding.bindFromSessionCookie(
-                rawJwt = rawSessionJwt,
-                principal = principal,
-                workspaceId = workspaceId,
-                channel = PagesChannel.REST,
-                jwtService = jwtService,
-                authProperties = authProperties,
-            ) ?: throw DatapipelinesException(co.datapipelines.auth.AuthErrorCodes.SESSION_INVALID, "Valid interactive session required")
+        val parsed = parsePreviewRequest(workspaceId, id, rawBody)
+        val sessionId = bindRestPreviewSession(request, principal, workspaceId)
         val outcome =
             livePreview.mint(
                 LivePreviewMintRequest(
                     workspaceId = workspaceId,
-                    siteId = siteId,
+                    siteId = parsed.siteId,
                     pageId = id,
-                    requestedVersion = version,
-                    expectedBodyHash = expectedHash,
-                    rawQuery = rawQuery,
-                    detail = detail,
+                    requestedVersion = parsed.version,
+                    expectedBodyHash = parsed.expectedHash,
+                    rawQuery = parsed.rawQuery,
+                    detail = parsed.detail,
                     sessionId = sessionId,
                     actorId = principal.userId,
                     channel = PagesChannel.REST,
-                    recordsMode = recordsMode,
+                    recordsMode = parsed.recordsMode,
                 ),
             )
         return when (outcome) {
@@ -273,6 +251,52 @@ class PagesSystemDesignController(
                 throw DatapipelinesException(outcome.code, outcome.message, details)
             }
         }
+    }
+
+    private data class ParsedPreviewRequest(
+        val version: Int?,
+        val expectedHash: String,
+        val recordsMode: PreviewRecordsMode,
+        val rawQuery: Map<String, List<String>>,
+        val detail: String?,
+        val siteId: UUID,
+    )
+
+    private fun parsePreviewRequest(
+        workspaceId: UUID,
+        id: UUID,
+        rawBody: String,
+    ): ParsedPreviewRequest {
+        val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
+        val version = PagesSystemJsonSupport.optionalInt(root, "version")
+        val expectedHash = PagesSystemJsonSupport.requireString(root, "expected_hash")
+        val recordsMode =
+            PreviewRecordsMode.parseOrNull(PagesSystemJsonSupport.optionalString(root, "records"))
+                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Field 'records' must be 'published' or 'working'")
+        val rawQuery = PagesSystemJsonSupport.parseRawQueryMap(root)
+        val detail = PagesSystemJsonSupport.optionalString(root, "detail")
+        val siteId =
+            PagesSystemJsonSupport
+                .optionalString(root, "site_id")
+                ?.let { PagesSystemJsonSupport.parseCanonicalUuid(it, "site_id") }
+                ?: resolveSiteForPage(workspaceId, id, version)
+        return ParsedPreviewRequest(version, expectedHash, recordsMode, rawQuery, detail, siteId)
+    }
+
+    private fun bindRestPreviewSession(
+        request: HttpServletRequest,
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): String {
+        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        return PreviewSessionBinding.bindFromSessionCookie(
+            rawJwt = rawSessionJwt,
+            principal = principal,
+            workspaceId = workspaceId,
+            channel = PagesChannel.REST,
+            jwtService = jwtService,
+            authProperties = authProperties,
+        ) ?: throw DatapipelinesException(co.datapipelines.auth.AuthErrorCodes.SESSION_INVALID, "Valid interactive session required")
     }
 
     private fun lifecycle(
@@ -315,7 +339,8 @@ class PagesSystemDesignController(
         workspaceId: UUID,
     ): ReadLens {
         sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
-        val view = access.view(workspaceId, Permission.PAGE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+        val view =
+            access.view(workspaceId, Permission.PAGE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
         if (!view.pagesAvailable) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
         }
@@ -345,11 +370,12 @@ class PagesSystemDesignController(
              )) DESC, (r.page_id IS NOT NULL) DESC, s.id
              LIMIT 1
             """.trimIndent()
-        val params = buildMap<String, Any> {
-            put("ws", workspaceId)
-            put("pageId", pageId)
-            if (requestedVersion != null) put("ver", requestedVersion)
-        }
+        val params =
+            buildMap<String, Any> {
+                put("ws", workspaceId)
+                put("pageId", pageId)
+                if (requestedVersion != null) put("ver", requestedVersion)
+            }
         return jdbc
             .query(sql, params) { rs, _ -> rs.getObject(1, UUID::class.java) }
             .firstOrNull()

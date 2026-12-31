@@ -174,6 +174,7 @@ internal object PagesUiSupport {
             }
         }
 
+    @Suppress("LongMethod")
     internal fun buildTextMap(text: PagesTextProvider): Map<String, String> =
         mapOf(
             "pagesTitle" to text.text(PagesTextKey.PAGES_TITLE),

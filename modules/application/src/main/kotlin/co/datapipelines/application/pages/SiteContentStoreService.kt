@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit
  * bound session settlement, bound recovery, and startup physical-schema admission probes across metadata, witness,
  * and content store while holding zero metadata locks across witness or content-store calls.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "LargeClass")
 class SiteContentStoreService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,

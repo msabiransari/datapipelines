@@ -255,6 +255,7 @@ class SessionLivePreviewAuthorizationPortTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `OIDC provider pin revocation and compiled scope grants enforce logical site, current incarnations, and working mappings`() {
         every { userRepo.findById(actorId) } returns user(isActive = true, isAdmin = false)
         every { wsRepo.findById(workspaceId) } returns workspace(isActive = true)
@@ -410,7 +411,8 @@ class SessionLivePreviewAuthorizationPortTest {
         ) shouldBe LivePreviewAuthResult.NotVisible
 
         // Live working preview grant + mapping callback tracks DB state.
-        val workScope = WorkingPreviewScope(workspaceId, siteId, "article", RecordShapePin(shapeId, 1, "Article", shapeHash), listOf("title"))
+        val workScope =
+            WorkingPreviewScope(workspaceId, siteId, "article", RecordShapePin(shapeId, 1, "Article", shapeHash), listOf("title"))
         port.checkWorkingPreviewGrantAndMapping(workspaceId, siteId, workScope) shouldBe true
         jdbc.update("DELETE FROM site_editor_shapes WHERE workspace_id = ? AND site_id = ?", workspaceId, siteId)
         port.checkWorkingPreviewGrantAndMapping(workspaceId, siteId, workScope) shouldBe false

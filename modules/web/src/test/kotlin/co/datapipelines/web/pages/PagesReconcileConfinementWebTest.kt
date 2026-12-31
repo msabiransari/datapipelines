@@ -121,6 +121,7 @@ class PagesReconcileConfinementWebTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `JSON and UI reconcile confine foreign held and absent sites with zero ReconcileAuthority calls and honor 503, 403, and 200-303`() {
         val journal = Files.createDirectory(tempDir.resolve("j-${UUID.randomUUID()}"))
         Files.createFile(journal.resolve("writer.lock"))
@@ -225,6 +226,7 @@ class PagesReconcileConfinementWebTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `site UI populates current keyed values, localizes all site labels via PagesTextProvider, and matches System JSON status`() {
         val journal = Files.createDirectory(tempDir.resolve("j2-${UUID.randomUUID()}"))
         Files.createFile(journal.resolve("writer.lock"))
@@ -252,24 +254,70 @@ class PagesReconcileConfinementWebTest {
         val writer = DesignWriter(MetadataWriterGuard.NONE, tx, jdbc, DesignFleetFence(jdbc, 4), rules)
         val customText = PagesTextProvider { key, _ -> "CUSTOM:${key.key}" }
         val (sysCtrl, uiCtrl, sitesSvc) =
-            buildControllers(rules, continuity, peer, writer, ReconcileAuthority { ReconcileAuthority.Decision.UNAVAILABLE }, CountingEvidence(), customText)
+            buildControllers(
+                rules,
+                continuity,
+                peer,
+                writer,
+                ReconcileAuthority {
+                    ReconcileAuthority.Decision.UNAVAILABLE
+                },
+                CountingEvidence(),
+                customText,
+            )
         val site = sitesSvc.createSite(localWs, "keyed-site") {}
         setPrincipal(adminId, localWs, WorkspaceRole.WORKSPACE_ADMIN)
 
         // Create two keyed policies, verify no-op repeat, delete second policy, verify UI edit form populates exact current value!
         val rev1 =
-            (sysCtrl.setPolicy(localWs, site.id, "alpha", """{"expected_revision":1,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
-                .toLong()
+            (
+                sysCtrl
+                    .setPolicy(
+                        localWs,
+                        site.id,
+                        "alpha",
+                        """{"expected_revision":1,"value":{"mode":"public"}}""",
+                    ).body
+                    ?.data
+                    ?.get("revision") as Number
+            ).toLong()
         val rev2 =
-            (sysCtrl.setPolicy(localWs, site.id, "beta", """{"expected_revision":$rev1,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
-                .toLong()
+            (
+                sysCtrl
+                    .setPolicy(
+                        localWs,
+                        site.id,
+                        "beta",
+                        """{"expected_revision":$rev1,"value":{"mode":"public"}}""",
+                    ).body
+                    ?.data
+                    ?.get("revision") as Number
+            ).toLong()
         val revNoop =
-            (sysCtrl.setPolicy(localWs, site.id, "alpha", """{"expected_revision":$rev2,"value":{"mode":"public"}}""").body?.data?.get("revision") as Number)
-                .toLong()
+            (
+                sysCtrl
+                    .setPolicy(
+                        localWs,
+                        site.id,
+                        "alpha",
+                        """{"expected_revision":$rev2,"value":{"mode":"public"}}""",
+                    ).body
+                    ?.data
+                    ?.get("revision") as Number
+            ).toLong()
         revNoop shouldBe rev2
         val revDel =
-            (sysCtrl.setPolicy(localWs, site.id, "beta", """{"expected_revision":$rev2,"value":null}""").body?.data?.get("revision") as Number)
-                .toLong()
+            (
+                sysCtrl
+                    .setPolicy(
+                        localWs,
+                        site.id,
+                        "beta",
+                        """{"expected_revision":$rev2,"value":null}""",
+                    ).body
+                    ?.data
+                    ?.get("revision") as Number
+            ).toLong()
 
         val editModel = ExtendedModelMap()
         val editView = uiCtrl.policyEdit(localWs, site.id, "alpha", MockHttpServletResponse(), editModel)
@@ -300,6 +348,7 @@ class PagesReconcileConfinementWebTest {
         return checkNotNull(peer.observe(scope).holdGeneration)
     }
 
+    @Suppress("LongParameterList", "LongMethod")
     private fun buildControllers(
         rules: DesignCompatibility,
         continuity: WorkspaceContinuity,

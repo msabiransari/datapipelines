@@ -224,7 +224,8 @@ class SiteManagementAndStatusPostgresTest {
                     .first(),
                 "nope",
             )
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) {} }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) {} }.code shouldBe
+            PagesErrorCodes.PAGE_CONFLICT
 
         val badRec = SiteGrantInput("BAD NAME", null, UUID.randomUUID(), shapeRef, listOf("title"), "published_records", "public", true)
         shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, badRec) {} }.code shouldBe
@@ -268,7 +269,8 @@ class SiteManagementAndStatusPostgresTest {
 
         every { dsRegistry.checkCertifiedSources(workspaceId, any(), any(), any()) } returns
             ScopedCertificationBatchResult.RegisterUnavailable
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe
+            PagesErrorCodes.PAGE_UNAVAILABLE
     }
 
     private fun seedRichStatusRows(
@@ -351,7 +353,8 @@ class SiteManagementAndStatusPostgresTest {
         reconcileDecision = ReconcileAuthority.Decision.NOT_ADMINISTRATOR
         shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
         reconcileDecision = ReconcileAuthority.Decision.UNAVAILABLE
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe
+            PagesErrorCodes.PAGE_UNAVAILABLE
         site2.id shouldNotBe null
 
         // Reconcile unavailable when null
@@ -360,6 +363,7 @@ class SiteManagementAndStatusPostgresTest {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `activation guards, array-format grants, missing site, and confined foreign reconcile refusals hold`() {
         val dsRegistry = mockk<DatasourceRegistry>()
         every { dsRegistry.checkCertifiedSources(workspaceId, any(), any(), any()) } returns

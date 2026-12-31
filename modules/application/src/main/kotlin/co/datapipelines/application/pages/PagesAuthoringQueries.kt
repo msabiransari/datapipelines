@@ -382,7 +382,7 @@ internal object PagesAuthoringQueries {
         return db.prepareStatement(sql).use { st ->
             st.setObject(1, workspaceId)
             st.setObject(2, id)
-            st.setInt(3, version)
+            st.setInt(PARAM_VERSION, version)
             st.executeQuery().use { rs ->
                 if (!rs.next()) throw designNotFound(kind)
                 val siteRev = if (kind == DesignKind.PAGE) readPageSiteStateInTx(db, workspaceId, id)?.revision else null
@@ -433,26 +433,35 @@ internal object PagesAuthoringQueries {
         address: DesignAddress,
         draftsPermitted: Boolean,
     ): co.datapipelines.pages.DesignVersion? {
-        if (draftsPermitted) {
-            val draftVer =
-                db.prepareStatement(
-                    "SELECT version FROM page_versions WHERE workspace_id = ? AND object_id = ? AND status = 'DRAFT' " +
-                        "ORDER BY version DESC LIMIT 1",
-                ).use { st ->
-                    st.setObject(1, address.workspaceId)
-                    st.setObject(2, address.id)
-                    st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
-                }
-            if (draftVer != null) return repo.find(address, draftVer)
-        }
-        val currentVer =
-            db.prepareStatement("SELECT current_version FROM pages WHERE workspace_id = ? AND id = ?").use { st ->
-                st.setObject(1, address.workspaceId)
-                st.setObject(2, address.id)
-                st.executeQuery().use { rs -> if (rs.next()) (rs.getObject(1) as? Number)?.toInt() else null }
-            } ?: return null
+        val draftVer = if (draftsPermitted) findLatestDraftVersion(db, address) else null
+        if (draftVer != null) return repo.find(address, draftVer)
+        val currentVer = findCurrentPageVersion(db, address) ?: return null
         return repo.find(address, currentVer)
     }
+
+    private fun findLatestDraftVersion(
+        db: Connection,
+        address: DesignAddress,
+    ): Int? {
+        val sql =
+            "SELECT version FROM page_versions WHERE workspace_id = ? AND object_id = ? " +
+                "AND status = 'DRAFT' ORDER BY version DESC LIMIT 1"
+        return db.prepareStatement(sql).use { st ->
+            st.setObject(1, address.workspaceId)
+            st.setObject(2, address.id)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
+        }
+    }
+
+    private fun findCurrentPageVersion(
+        db: Connection,
+        address: DesignAddress,
+    ): Int? =
+        db.prepareStatement("SELECT current_version FROM pages WHERE workspace_id = ? AND id = ?").use { st ->
+            st.setObject(1, address.workspaceId)
+            st.setObject(2, address.id)
+            st.executeQuery().use { rs -> if (rs.next()) (rs.getObject(1) as? Number)?.toInt() else null }
+        }
 
     internal sealed interface PreviewVersionSelection {
         data class Selected(
@@ -468,6 +477,8 @@ internal object PagesAuthoringQueries {
         val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_NOT_FOUND else PagesErrorCodes.SHAPE_NOT_FOUND
         return DatapipelinesException(code, "Design not found")
     }
+
+    private const val PARAM_VERSION = 3
 
     private fun parseStringArray(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()

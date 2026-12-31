@@ -171,11 +171,10 @@ class EditorialSessionAuthority(
             throw DatapipelinesException(AuthErrorCodes.SESSION_EXPIRED, "Session expired")
         }
         if (principal.loginMethod == LoginMethod.OIDC && providerRepository != null) {
-            val pin =
-                principal.providerPin
-                    ?: throw DatapipelinesException(AuthErrorCodes.SESSION_INVALID, "OIDC session lacks provider pin")
-            val live = providerRepository.findProviderById(pin.id)
-            if (live == null || !live.isUsableForSystem(clock.instant()) || live.revision != pin.revision) {
+            val pin = principal.providerPin
+            val live = pin?.let { providerRepository.findProviderById(it.id) }
+            val active = pin != null && live != null && live.isUsableForSystem(clock.instant()) && live.revision == pin.revision
+            if (!active) {
                 throw DatapipelinesException(AuthErrorCodes.SESSION_INVALID, "Identity provider bound to this session is no longer active")
             }
         }

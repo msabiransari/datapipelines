@@ -80,7 +80,7 @@ data class EditorialHooks(
  * diagnostics, decoding bounded wire inputs once, and propagating remaining monotonic lock/statement
  * deadlines across all content and metadata transactions.
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class EditorialRecordService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,

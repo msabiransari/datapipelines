@@ -175,7 +175,13 @@ class PagesAuthoringServicePostgresTest {
         val moneyShape = noCurrencySvc.createDesign(workspaceId, DesignKind.SHAPE, actorId, moneyShapeBody("Price").toByteArray()) {}
         transition(noCurrencySvc, DesignKind.SHAPE, moneyShape.id, DesignTransition.RELEASE, 1, moneyShape.hash, moneyShape.revision)
 
-        val moneyPage = noCurrencySvc.createDesign(workspaceId, DesignKind.PAGE, actorId, moneyPageBody("Prices", "/prices").toByteArray()) {}
+        val moneyPage =
+            noCurrencySvc.createDesign(
+                workspaceId,
+                DesignKind.PAGE,
+                actorId,
+                moneyPageBody("Prices", "/prices").toByteArray(),
+            ) {}
         val unexposed =
             transition(
                 noCurrencySvc,
@@ -215,7 +221,15 @@ class PagesAuthoringServicePostgresTest {
         exposed.siteRevision shouldBe 2L
         approvedSvc.getDesign(workspaceId, DesignKind.PAGE, p2.id, null, { ReadLens.Everything }).siteId shouldBe siteId
 
-        val v2 = approvedSvc.replaceDesign(workspaceId, DesignKind.PAGE, p2.id, actorId, pageBody("About", "/about-v2").toByteArray(), null) {}
+        val v2 =
+            approvedSvc.replaceDesign(
+                workspaceId,
+                DesignKind.PAGE,
+                p2.id,
+                actorId,
+                pageBody("About", "/about-v2").toByteArray(),
+                null,
+            ) {}
         val relV2 = transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
         // Later private RELEASE leaves prior site_routes exposure untouched.
         relV2.exposedVersion shouldBe 1
@@ -232,14 +246,28 @@ class PagesAuthoringServicePostgresTest {
     }
 
     @Test
-    fun `atomic coupled release and switch roll back both design and site pointers on missing rev, stale rev, route conflict, revocation, and concurrent exposure`() {
+    @Suppress("LongMethod")
+    fun `atomic coupled release and switch roll back both design and site pointers on conflict and revocation`() {
         val siteId = createSite("community")
         val svc = authoringService(policyApproved = true)
         val p1 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomOne", "/atom-one").toByteArray()) {}
 
         // 1. Omitted expected_site_revision on RELEASE + expose_first=true -> 400 before any commit.
         shouldThrow<DatapipelinesException> {
-            svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision, null, true, null, actorId) {}
+            svc.lifecycleTransition(
+                workspaceId,
+                DesignKind.PAGE,
+                p1.id,
+                DesignTransition.RELEASE,
+                1,
+                p1.hash,
+                p1.revision,
+                null,
+                true,
+                null,
+                actorId,
+            ) {
+            }
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
         jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p1.id) shouldBe null
         jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe 1L
@@ -264,18 +292,45 @@ class PagesAuthoringServicePostgresTest {
             ) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p1.id) shouldBe null
-        jdbc.queryForObject("SELECT status FROM page_versions WHERE object_id = ? AND version = 1", String::class.java, p1.id) shouldBe "DRAFT"
+        jdbc.queryForObject("SELECT status FROM page_versions WHERE object_id = ? AND version = 1", String::class.java, p1.id) shouldBe
+            "DRAFT"
         jdbc.queryForObject("SELECT count(*) FROM site_routes WHERE page_id = ?", Int::class.java, p1.id) shouldBe 0
 
         // 3. Valid coupled RELEASE + expose_first at rev 2 succeeds atomically (rev -> 3).
-        val exposed = svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision, 2L, true, null, actorId) {}
+        val exposed =
+            svc.lifecycleTransition(
+                workspaceId,
+                DesignKind.PAGE,
+                p1.id,
+                DesignTransition.RELEASE,
+                1,
+                p1.hash,
+                p1.revision,
+                2L,
+                true,
+                null,
+                actorId,
+            ) {
+            }
         exposed.exposedVersion shouldBe 1
         exposed.siteRevision shouldBe 3L
 
         // 4. Late route skeleton conflict on RELEASE + expose_first of a second page targeting same route rolls back BOTH!
         val p2 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomTwo", "/atom-one").toByteArray()) {}
         shouldThrow<DatapipelinesException> {
-            svc.lifecycleTransition(workspaceId, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, 1, p2.hash, p2.revision, 3L, true, null, actorId) {}
+            svc.lifecycleTransition(
+                workspaceId,
+                DesignKind.PAGE,
+                p2.id,
+                DesignTransition.RELEASE,
+                1,
+                p2.hash,
+                p2.revision,
+                3L,
+                true,
+                null,
+                actorId,
+            ) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         jdbc.queryForObject("SELECT current_version FROM pages WHERE id = ?", Int::class.java, p2.id) shouldBe null
         jdbc.queryForObject("SELECT revision FROM sites WHERE id = ?", Long::class.java, siteId) shouldBe 3L
@@ -308,8 +363,16 @@ class PagesAuthoringServicePostgresTest {
 
         // 6. Concurrent exposure racing a design-only SWITCH (expectedSiteRevision == null) rolls back design SWITCH!
         val p3 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("AtomThree", "/atom-three").toByteArray()) {}
-        val p3r1 = transition(svc, DesignKind.PAGE, p3.id, DesignTransition.RELEASE, 1, p3.hash, p3.revision)
-        val p3v2 = svc.replaceDesign(workspaceId, DesignKind.PAGE, p3.id, actorId, pageBody("AtomThree", "/atom-three-2").toByteArray(), null) {}
+        transition(svc, DesignKind.PAGE, p3.id, DesignTransition.RELEASE, 1, p3.hash, p3.revision)
+        val p3v2 =
+            svc.replaceDesign(
+                workspaceId,
+                DesignKind.PAGE,
+                p3.id,
+                actorId,
+                pageBody("AtomThree", "/atom-three-2").toByteArray(),
+                null,
+            ) {}
         val p3r2 = transition(svc, DesignKind.PAGE, p3.id, DesignTransition.RELEASE, p3v2.version, p3v2.hash, p3v2.revision)
         shouldThrow<DatapipelinesException> {
             svc.lifecycleTransition(

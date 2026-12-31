@@ -31,7 +31,7 @@ import java.util.UUID
 @Controller
 @RequestMapping("/pages-admin/{workspaceId}/sites")
 @RequiredScope(Permission.SITE_MANAGE)
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 class PagesUiSiteController(
     private val sites: SiteManagementService,
     private val statusReader: SiteStatusReader,
@@ -325,7 +325,16 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "editor-shape", "/editor-shapes/$type/save", expectedRevision, shape.orEmpty(), response, model) { _ ->
+        submitSetting(
+            workspaceId,
+            site,
+            "editor-shape",
+            "/editor-shapes/$type/save",
+            expectedRevision,
+            shape.orEmpty(),
+            response,
+            model,
+        ) { _ ->
             val principal = currentPrincipal()
             val fields =
                 approvedFields
@@ -466,17 +475,17 @@ class PagesUiSiteController(
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$site")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
-            if (ex.code == PagesErrorCodes.PAGE_NOT_FOUND ||
-                ex.code == EditorialSessionAuthority.AUTH_FORBIDDEN ||
-                ex.code == EditorialSessionAuthority.AUTH_SESSION_REQUIRED ||
-                ex.code == EditorialSessionAuthority.AUTH_MFA_REQUIRED ||
-                ex.code == EditorialSessionAuthority.WORKSPACE_NOT_FOUND
-            ) {
+            if (ex.code in RECONCILE_FATAL_ERROR_CODES) {
                 "pages/error"
             } else {
                 val held =
-                    runCatching { statusReader.readHeldRecoveryStatus(workspaceId, site, beforeDisclosure = siteAuth(principal, workspaceId)) }
-                        .getOrElse { SiteStatusOutcome.HeldRecovery(site, site.toString(), expectedRevision, null, null) }
+                    runCatching {
+                        statusReader.readHeldRecoveryStatus(
+                            workspaceId,
+                            site,
+                            beforeDisclosure = siteAuth(principal, workspaceId),
+                        )
+                    }.getOrElse { SiteStatusOutcome.HeldRecovery(site, site.toString(), expectedRevision, null, null) }
                 model.addAttribute("workspaceId", workspaceId)
                 model.addAttribute("held", held)
                 model.addAttribute("expectedRevision", expectedRevision)
@@ -643,47 +652,57 @@ class PagesUiSiteController(
         settingKey: String?,
     ): String =
         when (settingKind) {
-            "origin" -> {
-                status.origin.orEmpty()
-            }
+            "origin" -> status.origin.orEmpty()
+            "enabled" -> status.enabled.toString()
+            "branding" -> (status.settings["branding"] as? Map<*, *>)?.get("alt")?.toString().orEmpty()
+            "store" -> currentStoreSettingValue(status)
+            "policy", "grant", "editor-shape" -> currentKeyedSettingValue(status, settingKind, settingKey)
+            else -> ""
+        }
 
-            "enabled" -> {
-                status.enabled.toString()
-            }
+    private fun currentStoreSettingValue(status: SiteStatusOutcome.Ready): String =
+        status.settings["store_binding_id"]
+            ?.toString()
+            ?.let { JSON.writeValueAsString(mapOf("binding_id" to it)) }
+            .orEmpty()
 
-            "branding" -> {
-                (status.settings["branding"] as? Map<*, *>)?.get("alt")?.toString().orEmpty()
-            }
-
-            "store" -> {
-                status.settings["store_binding_id"]
-                    ?.toString()
-                    ?.let { JSON.writeValueAsString(mapOf("binding_id" to it)) }
-                    .orEmpty()
-            }
-
+    private fun currentKeyedSettingValue(
+        status: SiteStatusOutcome.Ready,
+        settingKind: String,
+        settingKey: String?,
+    ): String {
+        val key = settingKey ?: return ""
+        return when (settingKind) {
             "policy" -> {
-                val entry = settingKey?.let { (status.settings["policies"] as? Map<*, *>)?.get(it) }
+                val entry = (status.settings["policies"] as? Map<*, *>)?.get(key)
                 (entry as? Map<*, *>)?.get("mode")?.toString() ?: entry?.toString().orEmpty()
             }
 
             "grant" -> {
-                settingKey
-                    ?.let { (status.settings["grants"] as? Map<*, *>)?.get(it) }
-                    ?.let { JSON.writeValueAsString(it) }
-                    .orEmpty()
+                (status.settings["grants"] as? Map<*, *>)?.get(key)?.let { JSON.writeValueAsString(it) }.orEmpty()
             }
 
             "editor-shape" -> {
-                settingKey?.let { (status.settings["editor_shapes"] as? Map<*, *>)?.get(it)?.toString() }.orEmpty()
+                (status.settings["editor_shapes"] as? Map<*, *>)?.get(key)?.toString().orEmpty()
             }
 
             else -> {
                 ""
             }
         }
+    }
 
     private companion object {
-        val JSON = com.fasterxml.jackson.databind.ObjectMapper()
+        val JSON =
+            com.fasterxml.jackson.databind
+                .ObjectMapper()
+        val RECONCILE_FATAL_ERROR_CODES =
+            setOf(
+                PagesErrorCodes.PAGE_NOT_FOUND,
+                EditorialSessionAuthority.AUTH_FORBIDDEN,
+                EditorialSessionAuthority.AUTH_SESSION_REQUIRED,
+                EditorialSessionAuthority.AUTH_MFA_REQUIRED,
+                EditorialSessionAuthority.WORKSPACE_NOT_FOUND,
+            )
     }
 }

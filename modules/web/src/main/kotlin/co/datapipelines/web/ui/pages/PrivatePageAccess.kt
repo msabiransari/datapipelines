@@ -26,11 +26,12 @@ class PrivatePageAccess(
         permission: Permission = Permission.PAGE_READ,
     ): LensedView? {
         val principal = currentPrincipal()
-        val selection = principal.workspace ?: return null
-        if (selection.id != workspace || principal.authMethod != AuthMethod.OIDC) return null
-        if (!liveSession(principal)) return null
-        val fresh = freshPrincipal(principal, workspace, permission) ?: return null
-        return lens.viewFor(fresh)
+        val eligible =
+            principal.workspace?.id == workspace &&
+                principal.authMethod == AuthMethod.OIDC &&
+                liveSession(principal)
+        val fresh = if (eligible) freshPrincipal(principal, workspace, permission) else null
+        return fresh?.let(lens::viewFor)
     }
 
     private fun liveSession(principal: AuthenticatedPrincipal): Boolean {
@@ -45,15 +46,15 @@ class PrivatePageAccess(
         workspace: UUID,
         permission: Permission,
     ): AuthenticatedPrincipal? {
-        val session = LiveSessionAssurance.check(factors, principal.userId, principal.mfaEpoch)
-        if (session !is LiveSessionAuthorityOutcome.Valid) return null
-        val ws = workspaces.findById(workspace)?.takeIf { it.isActive } ?: return null
+        val session = LiveSessionAssurance.check(factors, principal.userId, principal.mfaEpoch) as? LiveSessionAuthorityOutcome.Valid
+        val ws = session?.let { workspaces.findById(workspace)?.takeIf { w -> w.isActive } } ?: return null
         val liveRole = workspaces.roleOf(workspace, principal.userId)
         val liveSuperAdmin = session.authority.isAdmin
-        if (liveRole == null && !liveSuperAdmin) return null
-        if (!co.datapipelines.auth.PermissionResolution.resolver.holds(workspace, liveRole, liveSuperAdmin, permission)) {
-            return null
-        }
+        val allowed =
+            (liveRole != null || liveSuperAdmin) &&
+                co.datapipelines.auth.PermissionResolution.resolver
+                    .holds(workspace, liveRole, liveSuperAdmin, permission)
+        if (!allowed) return null
         val freshContext =
             co.datapipelines.auth.WorkspaceContext(
                 id = ws.id,

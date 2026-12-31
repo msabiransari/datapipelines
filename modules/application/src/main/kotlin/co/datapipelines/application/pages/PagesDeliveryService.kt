@@ -100,7 +100,7 @@ data class SitemapLimits(
  * Coordinates customer & preview rendering, immutable asset authorization, and bounded zero-render
  * `sitemap.xml` generation over P1–P6 seams (#1353).
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class PagesDeliveryService(
     private val jdbc: JdbcOperations,
     private val compilation: DesignCompilation,
@@ -173,46 +173,53 @@ class PagesDeliveryService(
     ): LivePreviewAuthResult {
         val effectiveDeadline = deadline ?: newRenderDeadline()
         return try {
-            val loaded = loadSavedPreviewDesign(snapshot, effectiveDeadline) ?: return LivePreviewAuthResult.NotVisible
-            val (saved, compiledScope) = loaded
+            val (saved, compiledScope) =
+                loadSavedPreviewDesign(snapshot, effectiveDeadline) ?: return LivePreviewAuthResult.NotVisible
             if (saved.status == DesignStatus.DISCARDED) return LivePreviewAuthResult.NotVisible
-            val auth =
-                if (authPort is LivePreviewModeAuthorizationPort) {
-                    authPort.authorizeForCompiledScope(
-                        workspaceId = snapshot.workspaceId,
-                        siteId = snapshot.siteId,
-                        pageId = snapshot.pageId,
-                        pageVersion = snapshot.pageVersion,
-                        bodyHash = snapshot.bodyHash,
-                        sessionId = snapshot.sessionId,
-                        actorId = snapshot.actorId,
-                        recordsMode = snapshot.recordsMode,
-                        scope = compiledScope,
-                    )
-                } else {
-                    authPort.authorize(
-                        snapshot.workspaceId,
-                        snapshot.siteId,
-                        snapshot.pageId,
-                        snapshot.sessionId,
-                        snapshot.actorId,
-                    )
-                }
-            if (auth !is LivePreviewAuthResult.Admitted) return auth
-            val sessionExp = auth.sessionExpiresAtEpochSeconds
-            if (sessionExp != null && nowEpochSeconds >= sessionExp) {
-                return LivePreviewAuthResult.Unauthenticated
-            }
-            val visible = auth.visiblePageNames
-            if (visible != null && saved.head.name !in visible) return LivePreviewAuthResult.NotVisible
-            if (saved.status == DesignStatus.DRAFT && (!authoringEnabled || !auth.canReadDrafts)) {
-                return LivePreviewAuthResult.NotVisible
-            }
-            auth
+            val auth = authorizePreviewSnapshot(authPort, snapshot, compiledScope)
+            evaluatePreviewAdmission(auth, saved, nowEpochSeconds)
         } catch (failure: Exception) {
             if (!EditorialSqlDeadlines.isPgTimeout(failure)) throw failure
             LivePreviewAuthResult.Unavailable
         }
+    }
+
+    private fun authorizePreviewSnapshot(
+        authPort: LivePreviewAuthorizationPort,
+        snapshot: PreviewSnapshot,
+        compiledScope: PreviewCompiledScope,
+    ): LivePreviewAuthResult =
+        if (authPort is LivePreviewModeAuthorizationPort) {
+            authPort.authorizeForCompiledScope(
+                workspaceId = snapshot.workspaceId,
+                siteId = snapshot.siteId,
+                pageId = snapshot.pageId,
+                pageVersion = snapshot.pageVersion,
+                bodyHash = snapshot.bodyHash,
+                sessionId = snapshot.sessionId,
+                actorId = snapshot.actorId,
+                recordsMode = snapshot.recordsMode,
+                scope = compiledScope,
+            )
+        } else {
+            authPort.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
+        }
+
+    @Suppress("ReturnCount")
+    private fun evaluatePreviewAdmission(
+        auth: LivePreviewAuthResult,
+        saved: co.datapipelines.pages.DesignVersion,
+        nowEpochSeconds: Long,
+    ): LivePreviewAuthResult {
+        if (auth !is LivePreviewAuthResult.Admitted) return auth
+        val sessionExp = auth.sessionExpiresAtEpochSeconds
+        if (sessionExp != null && nowEpochSeconds >= sessionExp) return LivePreviewAuthResult.Unauthenticated
+        val visible = auth.visiblePageNames
+        if (visible != null && saved.head.name !in visible) return LivePreviewAuthResult.NotVisible
+        if (saved.status == DesignStatus.DRAFT && (!authoringEnabled || !auth.canReadDrafts)) {
+            return LivePreviewAuthResult.NotVisible
+        }
+        return auth
     }
 
     private fun loadSavedPreviewDesign(
@@ -223,8 +230,9 @@ class PagesDeliveryService(
             jdbc,
             ConnectionCallback { db ->
                 val addr = DesignAddress(snapshot.workspaceId, DesignKind.PAGE, snapshot.pageId)
-                val saved = PostgresDesignRepository(db, compatibility, false).find(addr, snapshot.pageVersion)
-                    ?: return@ConnectionCallback null
+                val saved =
+                    PostgresDesignRepository(db, compatibility, false).find(addr, snapshot.pageVersion)
+                        ?: return@ConnectionCallback null
                 if (saved.digest != snapshot.bodyHash || saved.status == DesignStatus.DISCARDED) {
                     return@ConnectionCallback null
                 }
@@ -366,23 +374,7 @@ class PagesDeliveryService(
             } else {
                 null
             }
-        val workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { _ ->
-            verifyPreviewSnapshot(snapshot, previewAuth, deadline = deadline) is LivePreviewAuthResult.Admitted
-        }
-        val workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { scope ->
-            val port = previewAuth
-            if (port is SessionLivePreviewAuthorizationPort) {
-                port.checkWorkingPreviewGrantAndMapping(snapshot.workspaceId, snapshot.siteId, scope)
-            } else {
-                SessionPreviewGrantVerifier.verifyWorkingPreviewScope(
-                    jdbc,
-                    JdbcWorkingEditorMappingLookup(jdbc),
-                    snapshot.workspaceId,
-                    snapshot.siteId,
-                    scope,
-                )
-            }
-        }
+        val (workingPreviewAuthorized, workingPreviewGrantApproved) = buildWorkingPreviewCallbacks(snapshot, deadline)
         val bindingValues =
             loadBindingValues(
                 snapshot.workspaceId,
@@ -418,6 +410,30 @@ class PagesDeliveryService(
         if (nanoClock() >= deadline) return unavailable()
         if (!revalidatePin(pin) || !isWorkspaceActive(deadline, snapshot.workspaceId)) return notFound()
         return PagesDeliveryServiceSupport.mapRenderResult(rendered)
+    }
+
+    private fun buildWorkingPreviewCallbacks(
+        snapshot: PreviewSnapshot,
+        deadline: Long,
+    ): Pair<(WorkingPreviewScope) -> Boolean, (WorkingPreviewScope) -> Boolean> {
+        val authorized: (WorkingPreviewScope) -> Boolean = { _ ->
+            verifyPreviewSnapshot(snapshot, previewAuth, deadline = deadline) is LivePreviewAuthResult.Admitted
+        }
+        val grantApproved: (WorkingPreviewScope) -> Boolean = { scope ->
+            val port = previewAuth
+            if (port is SessionLivePreviewAuthorizationPort) {
+                port.checkWorkingPreviewGrantAndMapping(snapshot.workspaceId, snapshot.siteId, scope)
+            } else {
+                SessionPreviewGrantVerifier.verifyWorkingPreviewScope(
+                    jdbc,
+                    JdbcWorkingEditorMappingLookup(jdbc),
+                    snapshot.workspaceId,
+                    snapshot.siteId,
+                    scope,
+                )
+            }
+        }
+        return authorized to grantApproved
     }
 
     @Suppress("TooGenericExceptionCaught") // Spring wraps timeouts and the JDBC driver may report them directly.

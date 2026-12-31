@@ -76,7 +76,17 @@ internal object PagesDeliveryBrowserWitnessSupport {
         val dirLocClass = Class.forName("co.datapipelines.pages.witness.WitnessLocation\$Directory")
         val location = dirLocClass.getDeclaredConstructor(Path::class.java).newInstance(witnessPath)
         val (pins, finalPin) = writeRegistryGenerations(installationId, registryPath, location, contentBinding)
-        provisionDirectoryWitness(installationId, witnessId, witnessPath, registryPath, identity, location, pins.first, pins.second, finalPin)
+        provisionDirectoryWitness(
+            installationId,
+            witnessId,
+            witnessPath,
+            registryPath,
+            identity,
+            location,
+            pins.first,
+            pins.second,
+            finalPin,
+        )
         return startWitnessWriterDaemon(dirLocClass, identityClass, witnessPath, location, identity)
     }
 
@@ -143,7 +153,7 @@ internal object PagesDeliveryBrowserWitnessSupport {
         return mapOf(tuple to ordinary)
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private fun provisionDirectoryWitness(
         installationId: UUID,
         witnessId: UUID,
