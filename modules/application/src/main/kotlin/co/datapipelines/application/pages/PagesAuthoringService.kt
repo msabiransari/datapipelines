@@ -27,6 +27,7 @@ import co.datapipelines.pages.ReadPurpose
 import co.datapipelines.pages.SelectionDecision
 import co.datapipelines.pages.SelectionMode
 import co.datapipelines.pages.SelectionRequest
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pipeline.PipelineErrorCodes
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
@@ -35,6 +36,7 @@ import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import java.sql.Connection
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /** Shipped component and layout catalog returned by `GET /pages/catalog` (B 231, 291). */
 data class PagesCatalogView(
@@ -133,89 +135,135 @@ class PagesAuthoringService(
 ) {
     /**
      * Continuity-fenced catalog read (B 231, 439, 486-488).
-     * Never consults promotion targets; pins ready before reading and rechecks immediately before disclosure.
+     * Never consults promotion targets; pins ready before reading and rechecks authority + continuity
+     * immediately before disclosure, retrying within deadline on superseded head.
      */
     fun catalog(
         workspaceId: UUID,
-        beforeDisclosure: () -> Unit = {},
-    ): PagesCatalogView {
-        val pin = compatibility.continuity?.pin(workspaceId)
-        val result =
-            PagesCatalogView(
-                formatVersion = 1,
-                layouts = Pages.catalogLayouts(),
-                components = Pages.catalogComponents(),
-                types = PagesType.entries.map { it.name },
-            )
-        beforeDisclosure()
-        if (pin != null) compatibility.continuity.revalidate(pin)
-        return result
-    }
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
+        beforeDisclosure: () -> Unit,
+    ): PagesCatalogView =
+        withContinuityRetry(deadlineMs) {
+            beforeDisclosure()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val result =
+                PagesCatalogView(
+                    formatVersion = 1,
+                    layouts = Pages.catalogLayouts(),
+                    components = Pages.catalogComponents(),
+                    types = PagesType.entries.map { it.name },
+                )
+            beforeDisclosure()
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            result
+        }
 
-    /** Continuity-fenced paginated list of pages or shapes ordered by ID with caller/lens-bound cursor. */
+    /** Continuity-fenced paginated list of pages or shapes ordered by ID with fresh-authority lens evaluation. */
     @Suppress("LongParameterList")
     fun listDesigns(
         workspaceId: UUID,
         kind: DesignKind,
         actorId: UUID,
-        lens: ReadLens,
+        resolveLens: () -> ReadLens,
         limit: Int = DEFAULT_LIMIT,
         cursor: String? = null,
-        beforeDisclosure: () -> Unit = {},
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
     ): DesignListPage {
         if (limit !in 1..MAX_LIMIT) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Limit must be between 1 and $MAX_LIMIT")
         }
-        val pin = compatibility.continuity?.pin(workspaceId)
-        val page =
-            checkNotNull(
-                jdbc.execute(
-                    ConnectionCallback { db ->
-                        PagesAuthoringQueries.queryDesignPage(db, workspaceId, kind, actorId, lens, limit, cursor, authoringEnabled)
-                    },
-                ),
-            )
-        beforeDisclosure()
-        if (pin != null) compatibility.continuity.revalidate(pin)
-        return page
+        return withContinuityRetry(deadlineMs) {
+            val initialLens = resolveLens()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val page =
+                checkNotNull(
+                    jdbc.execute(
+                        ConnectionCallback { db ->
+                            PagesAuthoringQueries.queryDesignPage(db, workspaceId, kind, actorId, initialLens, limit, cursor, authoringEnabled)
+                        },
+                    ),
+                )
+            val finalLens = resolveLens()
+            if (finalLens != initialLens) {
+                // Re-read under narrowed/changed lens before disclosure so stale projection is never leaked.
+                val reread =
+                    checkNotNull(
+                        jdbc.execute(
+                            ConnectionCallback { db ->
+                                PagesAuthoringQueries.queryDesignPage(db, workspaceId, kind, actorId, finalLens, limit, cursor, authoringEnabled)
+                            },
+                        ),
+                    )
+                if (pin != null) compatibility.continuity.revalidate(pin)
+                return@withContinuityRetry reread
+            }
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            page
+        }
     }
 
-    /** Continuity-fenced versioned detail read with lens enforcement and current deployment requirements. */
+    /** Continuity-fenced versioned detail read with fresh-authority lens enforcement and current deployment requirements. */
     @Suppress("LongParameterList")
     fun getDesign(
         workspaceId: UUID,
         kind: DesignKind,
         id: UUID,
         requestedVersion: Int?,
-        lens: ReadLens,
-        beforeDisclosure: () -> Unit = {},
+        resolveLens: () -> ReadLens,
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
     ): DesignDetailView {
         if (requestedVersion != null && requestedVersion <= 0) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Version must be a positive integer")
         }
-        val pin = compatibility.continuity?.pin(workspaceId)
-        val detail =
-            checkNotNull(
-                jdbc.execute(
-                    ConnectionCallback { db ->
-                        PagesAuthoringQueries.loadDesignDetail(
-                            db = db,
-                            workspaceId = workspaceId,
-                            kind = kind,
-                            id = id,
-                            requestedVersion = requestedVersion,
-                            lens = lens,
-                            compilation = compilation,
-                            compatibility = compatibility,
-                            presentation = presentation,
-                            authoringEnabled = authoringEnabled,
-                        )
-                    },
-                ),
-            )
-        beforeDisclosure()
-        if (pin != null) compatibility.continuity.revalidate(pin)
-        return detail
+        return withContinuityRetry(deadlineMs) {
+            val initialLens = resolveLens()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val detail =
+                checkNotNull(
+                    jdbc.execute(
+                        ConnectionCallback { db ->
+                            PagesAuthoringQueries.loadDesignDetail(
+                                db = db,
+                                workspaceId = workspaceId,
+                                kind = kind,
+                                id = id,
+                                requestedVersion = requestedVersion,
+                                lens = initialLens,
+                                compilation = compilation,
+                                compatibility = compatibility,
+                                presentation = presentation,
+                                authoringEnabled = authoringEnabled,
+                            )
+                        },
+                    ),
+                )
+            val finalLens = resolveLens()
+            if (finalLens != initialLens) {
+                val reread =
+                    checkNotNull(
+                        jdbc.execute(
+                            ConnectionCallback { db ->
+                                PagesAuthoringQueries.loadDesignDetail(
+                                    db = db,
+                                    workspaceId = workspaceId,
+                                    kind = kind,
+                                    id = id,
+                                    requestedVersion = requestedVersion,
+                                    lens = finalLens,
+                                    compilation = compilation,
+                                    compatibility = compatibility,
+                                    presentation = presentation,
+                                    authoringEnabled = authoringEnabled,
+                                )
+                            },
+                        ),
+                    )
+                if (pin != null) compatibility.continuity.revalidate(pin)
+                return@withContinuityRetry reread
+            }
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            detail
+        }
     }
 
     /** Read-only continuity-fenced validation (`POST /{family}/validate`). Zero writes, zero reservations, zero probes. */
@@ -223,23 +271,27 @@ class PagesAuthoringService(
         workspaceId: UUID,
         kind: DesignKind,
         rawBodyBytes: ByteArray,
-        beforeDisclosure: () -> Unit = {},
+        deadlineMs: Long = DEFAULT_READ_DEADLINE_MS,
+        beforeDisclosure: () -> Unit,
     ): DesignValidationView {
         checkDesignByteLimit(rawBodyBytes)
-        val pin = compatibility.continuity?.pin(workspaceId)
-        val address = DesignAddress(workspaceId, kind, UUID.randomUUID())
-        val result =
-            checkNotNull(
-                jdbc.execute(
-                    ConnectionCallback { db ->
-                        compilation.compile(db, address, DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, rawBodyBytes)
-                    },
-                ),
-            )
-        val view = toValidationView(result)
-        beforeDisclosure()
-        if (pin != null) compatibility.continuity.revalidate(pin)
-        return view
+        return withContinuityRetry(deadlineMs) {
+            beforeDisclosure()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val address = DesignAddress(workspaceId, kind, UUID.randomUUID())
+            val result =
+                checkNotNull(
+                    jdbc.execute(
+                        ConnectionCallback { db ->
+                            compilation.compile(db, address, DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, rawBodyBytes)
+                        },
+                    ),
+                )
+            val view = toValidationView(result)
+            beforeDisclosure()
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            view
+        }
     }
 
     /** Creates a new page or shape draft (`POST /{family}`). */
@@ -248,15 +300,18 @@ class PagesAuthoringService(
         kind: DesignKind,
         actorId: UUID,
         rawBodyBytes: ByteArray,
+        authorizeWrite: () -> Unit,
     ): DesignMutationReceiptView {
+        authorizeWrite()
         checkDesignByteLimit(rawBodyBytes)
         val id = UUID.randomUUID()
         val address = DesignAddress(workspaceId, kind, id)
-        val head = designCommands.save(DesignEdit(address, actorId, expectedDigest = null), rawBodyBytes)
+        val head = designCommands.save(DesignEdit(address, actorId, expectedDigest = null), rawBodyBytes, authorizeWrite)
         return PagesAuthoringQueries.buildSaveReceipt(jdbc, workspaceId, kind, head)
     }
 
     /** Replaces an existing page or shape draft, or opens a new draft on a released design (`PUT /{family}/{id}`). */
+    @Suppress("LongParameterList")
     fun replaceDesign(
         workspaceId: UUID,
         kind: DesignKind,
@@ -264,10 +319,12 @@ class PagesAuthoringService(
         actorId: UUID,
         rawBodyBytes: ByteArray,
         expectedHash: String?,
+        authorizeWrite: () -> Unit,
     ): DesignMutationReceiptView {
+        authorizeWrite()
         checkDesignByteLimit(rawBodyBytes)
         val address = DesignAddress(workspaceId, kind, id)
-        val head = designCommands.save(DesignEdit(address, actorId, expectedDigest = expectedHash), rawBodyBytes)
+        val head = designCommands.save(DesignEdit(address, actorId, expectedDigest = expectedHash), rawBodyBytes, authorizeWrite)
         return PagesAuthoringQueries.buildSaveReceipt(jdbc, workspaceId, kind, head)
     }
 
@@ -285,11 +342,13 @@ class PagesAuthoringService(
         exposeFirst: Boolean,
         probeInputs: Map<String, String>?,
         actorId: UUID,
+        authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
+        authorizeWrite()
         val address = DesignAddress(workspaceId, kind, id)
         val expected = ExpectedDesign(version, expectedHash, expectedRevision)
         if (kind == DesignKind.SHAPE) {
-            val receipt = selectionService.commit(SelectionCommand(address, verb, expected, actorId))
+            val receipt = selectionService.commit(SelectionCommand(address, verb, expected, actorId, beforeWrite = authorizeWrite))
             return DesignLifecycleReceiptView(receipt.id, receipt.currentVersion, receipt.designRevision)
         }
         return pageLifecycleTransition(
@@ -300,7 +359,24 @@ class PagesAuthoringService(
             exposeFirst = exposeFirst,
             probeInputs = probeInputs,
             actorId = actorId,
+            authorizeWrite = authorizeWrite,
         )
+    }
+
+    private inline fun <T> withContinuityRetry(
+        deadlineMs: Long,
+        attempt: () -> T,
+    ): T {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
+        while (true) {
+            try {
+                return attempt()
+            } catch (_: WitnessHeadChangedException) {
+                if (System.nanoTime() >= deadlineNanos) {
+                    throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Continuity moving at request deadline")
+                }
+            }
+        }
     }
 
     @Suppress("LongParameterList", "ReturnCount")
@@ -312,6 +388,7 @@ class PagesAuthoringService(
         exposeFirst: Boolean,
         probeInputs: Map<String, String>?,
         actorId: UUID,
+        authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
         val siteState = readPageSiteState(address.workspaceId, address.id)
         validatePreTransitionSiteRevision(verb, exposeFirst, siteState, expectedSiteRevision)
@@ -322,7 +399,7 @@ class PagesAuthoringService(
                         PagesErrorCodes.PAGE_CONFLICT,
                         "Expected site revision required for exposed page switch",
                     )
-            return switchExposedPage(address, expected, siteState, requiredRev, probeInputs, actorId)
+            return switchExposedPage(address, expected, siteState, requiredRev, probeInputs, actorId, authorizeWrite)
         }
         val approvedSources = siteState?.let { loadApprovedSourcesForSite(address.workspaceId, it.siteId) }
         val receipt =
@@ -334,10 +411,11 @@ class PagesAuthoringService(
                     actor = actorId,
                     probeInputs = probeInputs,
                     approvedSources = approvedSources,
+                    beforeWrite = authorizeWrite,
                 ),
             )
         if (shouldAttemptFirstExposure(verb, exposeFirst, siteState)) {
-            return attemptFirstExposure(address, receipt, checkNotNull(siteState), expectedSiteRevision, probeInputs)
+            return attemptFirstExposure(address, receipt, checkNotNull(siteState), expectedSiteRevision, probeInputs, authorizeWrite)
         }
         val afterSite = readPageSiteState(address.workspaceId, address.id)
         return DesignLifecycleReceiptView(
@@ -388,6 +466,7 @@ class PagesAuthoringService(
         expectedSiteRevision: Long,
         probeInputs: Map<String, String>?,
         actorId: UUID,
+        authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
         val candidate = loadAndCompileStoredPage(address, expected.version, expected.digest)
         val plan = requireNotNull(candidate.plan)
@@ -408,7 +487,10 @@ class PagesAuthoringService(
                 probeInputs = probeInputs,
                 approvedSources = approvedSources,
             ).use { session ->
-                val designReceipt = selectionService.commit(SelectionCommand(address, DesignTransition.SWITCH, expected, actorId))
+                val designReceipt =
+                    selectionService.commit(
+                        SelectionCommand(address, DesignTransition.SWITCH, expected, actorId, beforeWrite = authorizeWrite),
+                    )
                 val newSiteRev =
                     commitSiteRouteVersion(
                         workspaceId = address.workspaceId,
@@ -417,7 +499,10 @@ class PagesAuthoringService(
                         version = expected.version,
                         route = requireNotNull(candidate.design.pageSummary).route,
                         expectedSiteRevision = expectedSiteRevision,
-                        verifyFinal = { compilation.verifyFinalReleaseAuthority(address, candidate, session) },
+                        verifyFinal = {
+                            authorizeWrite()
+                            compilation.verifyFinalReleaseAuthority(address, candidate, session)
+                        },
                     )
                 DesignLifecycleReceiptView(
                     id = designReceipt.id,
@@ -429,13 +514,14 @@ class PagesAuthoringService(
             }
     }
 
-    @Suppress("ReturnCount")
+    @Suppress("ReturnCount", "LongParameterList")
     private fun attemptFirstExposure(
         address: DesignAddress,
         receipt: DesignReceipt,
         siteState: PageSiteState,
         expectedSiteRevision: Long?,
         probeInputs: Map<String, String>?,
+        authorizeWrite: () -> Unit,
     ): DesignLifecycleReceiptView {
         val releasedVersion = receipt.currentVersion ?: return DesignLifecycleReceiptView(receipt.id, null, receipt.designRevision)
         val compiled = loadAndCompileStoredPage(address, releasedVersion, expectedDigest = null)
@@ -457,7 +543,10 @@ class PagesAuthoringService(
                     version = releasedVersion,
                     route = requireNotNull(compiled.design.pageSummary).route,
                     expectedSiteRevision = targetRev,
-                    verifyFinal = { compilation.verifyFinalReleaseAuthority(address, compiled, session) },
+                    verifyFinal = {
+                        authorizeWrite()
+                        compilation.verifyFinalReleaseAuthority(address, compiled, session)
+                    },
                 )
             }
         return DesignLifecycleReceiptView(
@@ -745,6 +834,7 @@ class PagesAuthoringService(
     companion object {
         const val DEFAULT_LIMIT = 20
         const val MAX_LIMIT = 100
+        const val DEFAULT_READ_DEADLINE_MS = 3_000L
 
         fun issueToMap(issue: DesignIssue): Map<String, Any?> =
             buildMap {

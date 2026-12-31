@@ -14,6 +14,7 @@ sealed interface LivePreviewAuthResult {
         val channel: PagesChannel,
         val canReadDrafts: Boolean,
         val visiblePageNames: Set<String>?,
+        val sessionExpiresAtEpochSeconds: Long? = null,
     ) : LivePreviewAuthResult
 
     data object Unauthenticated : LivePreviewAuthResult
@@ -74,6 +75,13 @@ fun interface LivePreviewAuthorizationPort {
     ): LivePreviewAuthResult
 }
 
+/** Exact compiled source/record grant requirements for a saved page version (#1354-r2.2). */
+data class PreviewCompiledScope(
+    val logicalSiteName: String,
+    val pipelineBindings: List<PipelineBindingDescriptor> = emptyList(),
+    val recordBindings: List<RecordBindingDescriptor> = emptyList(),
+)
+
 /**
  * Mode- and grant-aware extension implemented by P8's session adapter (#1354 A3, P-7).
  * Keeps P7's 5-arg [LivePreviewAuthorizationPort] SAM and reflection proxies compatible.
@@ -90,6 +98,30 @@ interface LivePreviewModeAuthorizationPort : LivePreviewAuthorizationPort {
         requiredTypes: Set<String> = emptySet(),
         requiredSources: Set<String> = emptySet(),
     ): LivePreviewAuthResult
+
+    @Suppress("LongParameterList")
+    fun authorizeForCompiledScope(
+        workspaceId: UUID,
+        siteId: UUID,
+        pageId: UUID,
+        pageVersion: Int,
+        bodyHash: String,
+        sessionId: String?,
+        actorId: UUID?,
+        recordsMode: PreviewRecordsMode,
+        scope: PreviewCompiledScope,
+    ): LivePreviewAuthResult =
+        authorizeForMode(
+            workspaceId = workspaceId,
+            siteId = siteId,
+            pageId = pageId,
+            sessionId = sessionId,
+            actorId = actorId,
+            recordsMode = recordsMode,
+            requiredTypes = scope.recordBindings.mapTo(linkedSetOf()) { it.recordType },
+            requiredSources =
+                scope.pipelineBindings.mapTo(linkedSetOf()) { "${it.pipelinePin.name}@${it.pipelinePin.version}" },
+        )
 }
 
 /** Stock closed live-preview authorization binding. */

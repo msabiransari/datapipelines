@@ -97,8 +97,39 @@ class SiteReconciliation(
         expectedRevision: Long,
         evidenceId: UUID,
     ): Result {
-        // C1: site lookup
+        // Legacy compatibility overload for P3 unit fixtures: resolves workspace from siteId first.
         val (workspaceId, revision) = site(siteId) ?: throw notFound()
+        return executeReconcile(workspaceId, siteId, revision, expectedRevision, evidenceId) {}
+    }
+
+    /**
+     * Workspace-confined reconciliation entry point (#1354-r2.4, B 225, A2):
+     * verifies `sites.workspace_id = expectedWorkspaceId AND sites.id = siteId` BEFORE invoking
+     * [ReconcileAuthority.decide], [RecoveryEvidence], or any hold lookup, and rechecks
+     * `workspace_id = expectedWorkspaceId` under the marker lock in C8.
+     */
+    fun reconcile(
+        expectedWorkspaceId: UUID,
+        siteId: UUID,
+        expectedRevision: Long,
+        evidenceId: UUID,
+        beforeAction: () -> Unit = {},
+    ): Result {
+        // C1: confined site lookup before authority, witness, or evidence reads.
+        val revision = confinedSiteRevision(expectedWorkspaceId, siteId) ?: throw notFound()
+        beforeAction()
+        return executeReconcile(expectedWorkspaceId, siteId, revision, expectedRevision, evidenceId, beforeAction)
+    }
+
+    @Suppress("LongParameterList")
+    private fun executeReconcile(
+        workspaceId: UUID,
+        siteId: UUID,
+        revision: Long,
+        expectedRevision: Long,
+        evidenceId: UUID,
+        beforeAction: () -> Unit,
+    ): Result {
         // C2: independent workspace-wide administrator authority
         authorize(workspaceId)
         val scope = ContinuityScope(continuity.installation, workspaceId)
@@ -112,11 +143,12 @@ class SiteReconciliation(
         refuseUnless(report.consumedBy == null || report.consumedBy == interrupted) { recoveryHold() }
         // C6 (F-4 c1): read-only active-participant & marker pre-check before begin
         verifyParticipantsReadOnly(workspaceId, held, report)
+        beforeAction()
         // C7: journal pending reconciliation (R2)
         val operation = mappedWitness { evidence.begin(report, siteId, expectedRevision, interrupted ?: UUID.randomUUID()) }
         refuseUnless(interrupted == null || operation == interrupted) { recoveryHold() }
         // C8: locked metadata/site/captured recheck + unlocked active-B content probe
-        verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held, report)
+        verifyUnderMarkerLock(workspaceId, siteId, expectedRevision, held, report, beforeAction)
         // C9: consume report (R4)
         if (report.consumedBy == null) mappedWitness { evidence.consume(evidenceId, operation) }
         // C10 (F-4 c2, c3): reconciled release via E-9 port + L1-checked committed_prefix verification
@@ -195,12 +227,14 @@ class SiteReconciliation(
     }
 
     /** C8: locked C8a marker/store -> C8b site/revision -> C8c captured, then post-lock C8d active-B probe. */
+    @Suppress("LongParameterList")
     private fun verifyUnderMarkerLock(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
         held: WorkspacePrefix,
         report: RecoveryReport,
+        beforeAction: () -> Unit,
     ) {
         verifyActiveParticipantsAgainstHold(report, held)
         checkNotNull(
@@ -210,6 +244,7 @@ class SiteReconciliation(
                         compareMetadataAndStore(db, workspaceId, held, lock = true)
                         val revisions = siteRevisions(db, workspaceId)
                         val locked = revisions[siteId] ?: throw notFound()
+                        beforeAction()
                         refuseUnless(locked == expectedRevision) { conflict() }
                         val captured = ServingParticipants.captured(db, continuity.installation, workspaceId)
                         refuseUnless(captured.isNotEmpty() && captured[workspaceId] == held.markers?.metadata) { recoveryHold() }
@@ -341,6 +376,18 @@ class SiteReconciliation(
                 buildMap { while (rows.next()) put(rows.getObject(1, UUID::class.java), rows.getLong(2)) }
             }
         }
+
+    private fun confinedSiteRevision(
+        expectedWorkspaceId: UUID,
+        siteId: UUID,
+    ): Long? =
+        jdbc
+            .query(
+                "SELECT revision FROM sites WHERE workspace_id = ? AND id = ?",
+                { rows, _ -> rows.getLong(1) },
+                expectedWorkspaceId,
+                siteId,
+            ).firstOrNull()
 
     private fun site(siteId: UUID): Pair<UUID, Long>? =
         jdbc

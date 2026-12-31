@@ -70,39 +70,39 @@ class PagesAuthoringServicePostgresTest {
     @Test
     fun `catalog, validate, create, replace, list pagination, lens filtering, and detail reads work end to end`() {
         val svc = authoringService()
-        val catalog = svc.catalog(workspaceId)
+        val catalog = svc.catalog(workspaceId) {}
         catalog.formatVersion shouldBe 1
         catalog.layouts.isNotEmpty() shouldBe true
         catalog.components.isNotEmpty() shouldBe true
 
-        val valid = svc.validateDesign(workspaceId, DesignKind.SHAPE, shapeBody("Faq").toByteArray())
+        val valid = svc.validateDesign(workspaceId, DesignKind.SHAPE, shapeBody("Faq").toByteArray()) {}
         valid.valid shouldBe true
 
-        val invalid = svc.validateDesign(workspaceId, DesignKind.SHAPE, """{"name":"Bad"}""".toByteArray())
+        val invalid = svc.validateDesign(workspaceId, DesignKind.SHAPE, """{"name":"Bad"}""".toByteArray()) {}
         invalid.valid shouldBe false
         invalid.issues.isNotEmpty() shouldBe true
 
         shouldThrow<DatapipelinesException> {
-            svc.validateDesign(workspaceId, DesignKind.SHAPE, ByteArray(1_048_577) { ' '.code.toByte() })
+            svc.validateDesign(workspaceId, DesignKind.SHAPE, ByteArray(1_048_577) { ' '.code.toByte() }) {}
         }.code shouldBe PagesErrorCodes.PAGE_LIMIT_EXCEEDED
 
-        val s1 = svc.createDesign(workspaceId, DesignKind.SHAPE, actorId, shapeBody("ShapeA").toByteArray())
-        val s2 = svc.createDesign(workspaceId, DesignKind.SHAPE, actorId, shapeBody("ShapeB").toByteArray())
-        val replaced = svc.replaceDesign(workspaceId, DesignKind.SHAPE, s1.id, actorId, shapeBody("ShapeA").toByteArray(), s1.hash)
+        val s1 = svc.createDesign(workspaceId, DesignKind.SHAPE, actorId, shapeBody("ShapeA").toByteArray()) {}
+        val s2 = svc.createDesign(workspaceId, DesignKind.SHAPE, actorId, shapeBody("ShapeB").toByteArray()) {}
+        val replaced = svc.replaceDesign(workspaceId, DesignKind.SHAPE, s1.id, actorId, shapeBody("ShapeA").toByteArray(), s1.hash) {}
         replaced.version shouldBe s1.version
 
-        val page1 = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, ReadLens.Everything, limit = 1)
+        val page1 = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, { ReadLens.Everything }, limit = 1)
         page1.items.size shouldBe 1
         page1.nextCursor shouldNotBe null
-        val page2 = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, ReadLens.Everything, limit = 1, cursor = page1.nextCursor)
+        val page2 = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, { ReadLens.Everything }, limit = 1, cursor = page1.nextCursor)
         page2.items.size shouldBe 1
         page2.nextCursor shouldBe null
 
         shouldThrow<DatapipelinesException> {
-            svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, ReadLens.Everything, limit = 0)
+            svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, { ReadLens.Everything }, limit = 0)
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
         shouldThrow<DatapipelinesException> {
-            svc.getDesign(workspaceId, DesignKind.SHAPE, s1.id, requestedVersion = 0, lens = ReadLens.Everything)
+            svc.getDesign(workspaceId, DesignKind.SHAPE, s1.id, requestedVersion = 0, resolveLens = { ReadLens.Everything })
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
 
         // Release s1 so promoter lens sees only released ShapeA and hides draft ShapeB.
@@ -118,23 +118,64 @@ class PagesAuthoringServicePostgresTest {
             false,
             null,
             actorId,
-        )
-        val promoterList = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, ReadLens.Only(setOf("ShapeA")), limit = 10)
+        ) {}
+        val promoterList = svc.listDesigns(workspaceId, DesignKind.SHAPE, actorId, { ReadLens.Only(setOf("ShapeA")) }, limit = 10)
         promoterList.items.map { it.name } shouldBe listOf("ShapeA")
         shouldThrow<DatapipelinesException> {
-            svc.getDesign(workspaceId, DesignKind.SHAPE, s2.id, null, ReadLens.Only(setOf("ShapeA")))
+            svc.getDesign(workspaceId, DesignKind.SHAPE, s2.id, null, { ReadLens.Only(setOf("ShapeA")) })
         }.code shouldBe PagesErrorCodes.SHAPE_NOT_FOUND
-        svc.getDesign(workspaceId, DesignKind.SHAPE, s1.id, 1, ReadLens.Only(setOf("ShapeA"))).status shouldBe DesignStatus.RELEASED
+        svc.getDesign(workspaceId, DesignKind.SHAPE, s1.id, 1, { ReadLens.Only(setOf("ShapeA")) }).status shouldBe DesignStatus.RELEASED
+    }
+
+    @Test
+    fun `mid-flight authority revocation before write effect or disclosure blocks mutation and private reads`() {
+        val svc = authoringService()
+        val created = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("MidRevoke1354", "/mid-rev").toByteArray()) {}
+
+        var calls = 0
+        shouldThrow<DatapipelinesException> {
+            svc.replaceDesign(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = created.id,
+                actorId = actorId,
+                rawBodyBytes = pageBody("MidRevoke1354", "/mid-rev-v2").toByteArray(),
+                expectedHash = created.hash,
+                authorizeWrite = {
+                    calls++
+                    if (calls >= 2) throw DatapipelinesException("auth.role_required", "Demoted mid-flight")
+                },
+            )
+        }.code shouldBe "auth.role_required"
+        (calls >= 2) shouldBe true
+        jdbc.queryForObject(
+            "SELECT count(*) FROM page_versions WHERE workspace_id = ? AND object_id = ?",
+            Int::class.java,
+            workspaceId,
+            created.id,
+        ) shouldBe 1
+
+        shouldThrow<DatapipelinesException> {
+            svc.getDesign(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = created.id,
+                requestedVersion = 1,
+                resolveLens = {
+                    throw DatapipelinesException("auth.role_required", "Demoted before disclosure")
+                },
+            )
+        }.code shouldBe "auth.role_required"
     }
 
     @Test
     fun `first exposure honors local-money currency requirements and policy approval`() {
         createSite("community")
         val noCurrencySvc = authoringService(presentation = PagesPresentations.productionDefault(null), policyApproved = true)
-        val moneyShape = noCurrencySvc.createDesign(workspaceId, DesignKind.SHAPE, actorId, moneyShapeBody("Price").toByteArray())
+        val moneyShape = noCurrencySvc.createDesign(workspaceId, DesignKind.SHAPE, actorId, moneyShapeBody("Price").toByteArray()) {}
         transition(noCurrencySvc, DesignKind.SHAPE, moneyShape.id, DesignTransition.RELEASE, 1, moneyShape.hash, moneyShape.revision)
 
-        val moneyPage = noCurrencySvc.createDesign(workspaceId, DesignKind.PAGE, actorId, moneyPageBody("Prices", "/prices").toByteArray())
+        val moneyPage = noCurrencySvc.createDesign(workspaceId, DesignKind.PAGE, actorId, moneyPageBody("Prices", "/prices").toByteArray()) {}
         val unexposed =
             transition(
                 noCurrencySvc,
@@ -149,11 +190,11 @@ class PagesAuthoringServicePostgresTest {
             )
         unexposed.exposedVersion shouldBe null
         unexposed.unmetRequirements shouldContain "datapipelines.org.currency.code"
-        noCurrencySvc.getDesign(workspaceId, DesignKind.PAGE, moneyPage.id, null, ReadLens.Everything).unmetRequirements shouldContain
+        noCurrencySvc.getDesign(workspaceId, DesignKind.PAGE, moneyPage.id, null, { ReadLens.Everything }).unmetRequirements shouldContain
             "datapipelines.org.currency.code"
 
         val deniedPolicySvc = authoringService(policyApproved = false)
-        val p1 = deniedPolicySvc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("Home", "/home").toByteArray())
+        val p1 = deniedPolicySvc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("Home", "/home").toByteArray()) {}
         val relDenied =
             transition(deniedPolicySvc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision, 1L, true)
         relDenied.exposedVersion shouldBe null
@@ -164,7 +205,7 @@ class PagesAuthoringServicePostgresTest {
     fun `approved first exposure and exposed page switch advance site revision and require expected site revision`() {
         val siteId = createSite("community")
         val approvedSvc = authoringService(policyApproved = true)
-        val p2 = approvedSvc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("About", "/about").toByteArray())
+        val p2 = approvedSvc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("About", "/about").toByteArray()) {}
         shouldThrow<DatapipelinesException> {
             transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, 1, p2.hash, p2.revision, 99L, true)
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
@@ -172,9 +213,9 @@ class PagesAuthoringServicePostgresTest {
         val exposed = transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, 1, p2.hash, p2.revision, 1L, true)
         exposed.exposedVersion shouldBe 1
         exposed.siteRevision shouldBe 2L
-        approvedSvc.getDesign(workspaceId, DesignKind.PAGE, p2.id, null, ReadLens.Everything).siteId shouldBe siteId
+        approvedSvc.getDesign(workspaceId, DesignKind.PAGE, p2.id, null, { ReadLens.Everything }).siteId shouldBe siteId
 
-        val v2 = approvedSvc.replaceDesign(workspaceId, DesignKind.PAGE, p2.id, actorId, pageBody("About", "/about-v2").toByteArray(), null)
+        val v2 = approvedSvc.replaceDesign(workspaceId, DesignKind.PAGE, p2.id, actorId, pageBody("About", "/about-v2").toByteArray(), null) {}
         val relV2 = transition(approvedSvc, DesignKind.PAGE, p2.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
 
         shouldThrow<DatapipelinesException> {
@@ -190,9 +231,9 @@ class PagesAuthoringServicePostgresTest {
     fun `protected selection refusals map conflict, unavailable, and unresolved requirement on exposed switch`() {
         createSite("community")
         val approved = authoringService(policyApproved = true)
-        val p = approved.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("News", "/news").toByteArray())
+        val p = approved.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("News", "/news").toByteArray()) {}
         val rel1 = transition(approved, DesignKind.PAGE, p.id, DesignTransition.RELEASE, 1, p.hash, p.revision, 1L, true)
-        val v2 = approved.replaceDesign(workspaceId, DesignKind.PAGE, p.id, actorId, pageBody("News", "/news-2").toByteArray(), null)
+        val v2 = approved.replaceDesign(workspaceId, DesignKind.PAGE, p.id, actorId, pageBody("News", "/news-2").toByteArray(), null) {}
         val rel2 = transition(approved, DesignKind.PAGE, p.id, DesignTransition.RELEASE, v2.version, v2.hash, v2.revision)
 
         val conflictSvc = authoringService(selectionDecision = SelectionDecision.ActivationConflict(mockk<SelectionImpact>(relaxed = true)))
@@ -215,7 +256,7 @@ class PagesAuthoringServicePostgresTest {
     fun `live preview working-mode enforces mode authorization and pre-write recheck under continuity`() {
         val siteId = createSite("community")
         val approved = authoringService(policyApproved = true)
-        val p = approved.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("PreviewPage", "/preview-p").toByteArray())
+        val p = approved.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("PreviewPage", "/preview-p").toByteArray()) {}
         val compilation =
             DesignCompilation(
                 Pages.compiler(),
@@ -301,15 +342,15 @@ class PagesAuthoringServicePostgresTest {
                 true,
             )
         every { mockComp.compile(any(), any(), any(), any(), any()) } returns CompileResult.Conflict(emptyList())
-        svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()).valid shouldBe false
+        svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) {}.valid shouldBe false
         every { mockComp.compile(any(), any(), any(), any(), any()) } returns CompileResult.Incompatible(emptyList())
-        svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()).valid shouldBe false
+        svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) {}.valid shouldBe false
         every { mockComp.compile(any(), any(), any(), any(), any()) } returns
             CompileResult.LimitRefused(LimitSetting.MAX_DESIGN_BYTES, 1L)
-        shouldThrow<DatapipelinesException> { svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) {} }.code shouldBe
             PagesErrorCodes.PAGE_LIMIT_EXCEEDED
         every { mockComp.compile(any(), any(), any(), any(), any()) } returns CompileResult.ProviderUnavailable
-        shouldThrow<DatapipelinesException> { svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.validateDesign(workspaceId, DesignKind.PAGE, "{}".toByteArray()) {} }.code shouldBe
             PagesErrorCodes.PAGE_UNAVAILABLE
     }
 
@@ -317,9 +358,9 @@ class PagesAuthoringServicePostgresTest {
     fun `plain preview authorization port in working mode enforces active editorial mappings`() {
         val siteId = createSite("community")
         val realSvc = authoringService(policyApproved = true)
-        val sh = realSvc.createDesign(workspaceId, DesignKind.SHAPE, actorId, moneyShapeBody("Price").toByteArray())
+        val sh = realSvc.createDesign(workspaceId, DesignKind.SHAPE, actorId, moneyShapeBody("Price").toByteArray()) {}
         transition(realSvc, DesignKind.SHAPE, sh.id, DesignTransition.RELEASE, 1, sh.hash, sh.revision)
-        val pg = realSvc.createDesign(workspaceId, DesignKind.PAGE, actorId, moneyPageBody("MapPage", "/map-page").toByteArray())
+        val pg = realSvc.createDesign(workspaceId, DesignKind.PAGE, actorId, moneyPageBody("MapPage", "/map-page").toByteArray()) {}
         val plainPort =
             LivePreviewAuthorizationPort { _, _, _, _, _ ->
                 LivePreviewAuthResult.Admitted(actorId, "s", PagesChannel.UI, true, null)
@@ -355,7 +396,7 @@ class PagesAuthoringServicePostgresTest {
         siteRevision: Long? = null,
         exposeFirst: Boolean = false,
     ): DesignLifecycleReceiptView =
-        svc.lifecycleTransition(workspaceId, kind, id, verb, version, hash, revision, siteRevision, exposeFirst, null, actorId)
+        svc.lifecycleTransition(workspaceId, kind, id, verb, version, hash, revision, siteRevision, exposeFirst, null, actorId) {}
 
     private fun createSite(name: String): UUID {
         val cmds = SiteCommands(rig.writer, PagesWriterInventory.empty())

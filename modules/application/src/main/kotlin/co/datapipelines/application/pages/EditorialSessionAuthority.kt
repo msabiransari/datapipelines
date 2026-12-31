@@ -3,36 +3,44 @@ package co.datapipelines.application.pages
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthErrorCodes
 import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthorityOutcome
+import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PermissionResolution
 import co.datapipelines.auth.UserRepository
+import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.auth.WorkspaceRole
 import co.datapipelines.pages.EditorialCapability
 import co.datapipelines.pages.EditorialLimits
 import co.datapipelines.pages.ScopedActor
 import co.datapipelines.typesystem.DatapipelinesException
+import java.time.Clock
 import java.util.UUID
 
 /**
- * Translates an authenticated SESSION [AuthenticatedPrincipal] into a Pages-owned [ScopedActor] for the
- * exact operation, site and record type (B §8, P8 Roles).
+ * Translates an authenticated SESSION [AuthenticatedPrincipal] into a Pages-owned [ScopedActor] or
+ * freshly revalidated [AuthenticatedPrincipal] for the exact operation, workspace, site and record type
+ * (B §8, P8 Roles, #1354-r2.3).
  *
- * Derives scoped capabilities from [PermissionResolution.resolver] using the verified workspace ID,
- * current membership role, current super-admin status, and the registered `CONTENT_READ`, `CONTENT_EDIT`,
- * `CONTENT_PUBLISH`, and `SITE_MANAGE` catalog permissions while preserving workspace confinement, active
- * membership/instance authority, live MFA epoch, and human-only publication, withdrawal, archive and site
- * management rules.
+ * Always reads primary PostgreSQL directly (`UserRepository`, `WorkspaceRepository`, `MfaRepository`,
+ * and optional `AuthProviderRepository`) — bypassing [AuthCache] so peer role demotions, membership
+ * removals, user/workspace deactivations, MFA factor resets, and OIDC provider revocations take effect
+ * immediately at admission, writer reservation, pre-effect commit, receipt replay, and final disclosure.
  */
+@Suppress("LongParameterList", "TooManyFunctions")
 class EditorialSessionAuthority(
     private val userRepository: UserRepository,
     private val workspaceRepository: WorkspaceRepository,
     private val mfaRepository: MfaRepository,
-    private val authCache: AuthCache,
+    @Suppress("UnusedPrivateProperty")
+    private val authCache: AuthCache? = null,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     /**
      * Authorizes [principal] for [required] on `(workspaceId, siteId, recordType)`.
@@ -45,12 +53,13 @@ class EditorialSessionAuthority(
         siteId: UUID,
         recordType: String,
         required: EditorialCapability,
+        insideTransaction: Boolean = false,
     ): ScopedActor {
-        val (currentRole, isAdmin) = liveRole(principal, workspaceId)
-        val capabilities = resolveCapabilities(workspaceId, currentRole, isAdmin)
+        val state = liveStanding(principal, workspaceId)
+        val capabilities = resolveCapabilities(workspaceId, state.memberRole, state.isSuperAdmin)
         if (required !in capabilities) roleRequired("Role lacks required editorial capability $required")
-        if (required == EditorialCapability.EDIT || required == EditorialCapability.PUBLISH) {
-            verifyLiveMfa(principal)
+        if (required == EditorialCapability.EDIT || required == EditorialCapability.PUBLISH || principal.mfaEpoch != null) {
+            verifyLiveMfa(principal, insideTransaction)
         }
         return ScopedActor(
             workspaceId = workspaceId,
@@ -67,15 +76,15 @@ class EditorialSessionAuthority(
     fun authorizeSiteManage(
         principal: AuthenticatedPrincipal?,
         workspaceId: UUID,
-    ): AuthenticatedPrincipal {
-        if (principal == null) throw DatapipelinesException(AUTH_SESSION_REQUIRED, "Interactive session required")
-        val (role, admin) = liveRole(principal, workspaceId)
-        if (!holdsPermission(workspaceId, role, admin, Permission.SITE_MANAGE)) {
-            roleRequired("Site management requires site.manage permission")
-        }
-        verifyLiveMfa(principal)
-        return principal
-    }
+        insideTransaction: Boolean = false,
+    ): AuthenticatedPrincipal =
+        authorizeWorkspacePermission(
+            principal = principal,
+            workspaceId = workspaceId,
+            permission = Permission.SITE_MANAGE,
+            requireLiveMfa = true,
+            insideTransaction = insideTransaction,
+        )
 
     /** Non-throwing verification of `site.manage` + human MFA assurance for pipeline pin disclosure (#1354 A2). */
     fun hasVerifiedSiteManage(
@@ -89,42 +98,87 @@ class EditorialSessionAuthority(
             false
         }
 
-    /** Verifies interactive session, workspace confinement, active user/workspace, permission and optional live MFA. */
+    /**
+     * Verifies interactive session, workspace confinement, session expiry, live OIDC provider pin,
+     * uncached user/workspace/membership standing, [permission], and live MFA assurance; returns a
+     * refreshed [AuthenticatedPrincipal] carrying the current live [WorkspaceContext] so downstream
+     * promoter-lens evaluations never trust a stale precomputed role.
+     */
     fun authorizeWorkspacePermission(
         principal: AuthenticatedPrincipal?,
         workspaceId: UUID,
         permission: Permission,
         requireLiveMfa: Boolean = false,
+        insideTransaction: Boolean = false,
     ): AuthenticatedPrincipal {
         if (principal == null) throw DatapipelinesException(AUTH_SESSION_REQUIRED, "Interactive session required")
-        val (role, admin) = liveRole(principal, workspaceId)
-        if (!holdsPermission(workspaceId, role, admin, permission)) {
+        val state = liveStanding(principal, workspaceId)
+        if (!holdsPermission(workspaceId, state.memberRole, state.isSuperAdmin, permission)) {
             roleRequired("Role lacks required permission ${permission.wire}")
         }
-        if (requireLiveMfa) verifyLiveMfa(principal)
-        return principal
+        if (requireLiveMfa || principal.mfaEpoch != null) {
+            verifyLiveMfa(principal, insideTransaction)
+        }
+        val freshContext =
+            WorkspaceContext(
+                id = state.workspaceId,
+                name = state.workspaceName,
+                role = state.memberRole ?: WorkspaceRole.VIEWER,
+                superAdmin = state.isSuperAdmin,
+                implicit = if (state.memberRole == null && state.isSuperAdmin) (principal.workspace?.implicit ?: true) else false,
+            )
+        return principal.copy(
+            workspaceName = state.workspaceName,
+            workspace = freshContext,
+            superAdmin = state.isSuperAdmin,
+        )
     }
 
-    private fun liveRole(
+    private data class LiveStanding(
+        val workspaceId: UUID,
+        val workspaceName: String,
+        val memberRole: WorkspaceRole?,
+        val isSuperAdmin: Boolean,
+    )
+
+    private fun liveStanding(
         principal: AuthenticatedPrincipal,
         workspaceId: UUID,
-    ): Pair<WorkspaceRole?, Boolean> {
+    ): LiveStanding {
         requireInteractiveSessionChannel(principal)
         if (principal.workspace?.id != workspaceId) workspaceNotFound()
+        verifySessionFreshness(principal)
         val liveUser =
-            authCache.user(principal.userId, userRepository::findById)
+            userRepository.findById(principal.userId)
                 ?: roleRequired("Authenticated user not found")
         if (!liveUser.isActive) roleRequired("Authenticated user is inactive")
         val liveWorkspace =
-            authCache.workspaceById(workspaceId, workspaceRepository::findById)
+            workspaceRepository.findById(workspaceId)
                 ?: workspaceNotFound()
         if (!liveWorkspace.isActive) workspaceNotFound()
-        val currentRole =
-            authCache
-                .memberships(principal.userId, workspaceRepository::membershipsOf)
-                .firstOrNull { it.workspaceId == workspaceId }
-                ?.role
-        return currentRole to liveUser.isAdmin
+        val currentRole = workspaceRepository.membershipsOf(principal.userId).firstOrNull { it.workspaceId == workspaceId }?.role
+        return LiveStanding(
+            workspaceId = liveWorkspace.id,
+            workspaceName = liveWorkspace.name,
+            memberRole = currentRole,
+            isSuperAdmin = liveUser.isAdmin,
+        )
+    }
+
+    private fun verifySessionFreshness(principal: AuthenticatedPrincipal) {
+        val expiresAt = principal.sessionExpiresAtMillis
+        if (expiresAt != null && clock.millis() >= expiresAt) {
+            throw DatapipelinesException(AuthErrorCodes.SESSION_EXPIRED, "Session expired")
+        }
+        if (principal.loginMethod == LoginMethod.OIDC && providerRepository != null) {
+            val pin =
+                principal.providerPin
+                    ?: throw DatapipelinesException(AuthErrorCodes.SESSION_INVALID, "OIDC session lacks provider pin")
+            val live = providerRepository.findProviderById(pin.id)
+            if (live == null || !live.isUsableForSystem(clock.instant()) || live.revision != pin.revision) {
+                throw DatapipelinesException(AuthErrorCodes.SESSION_INVALID, "Identity provider bound to this session is no longer active")
+            }
+        }
     }
 
     private fun requireInteractiveSessionChannel(principal: AuthenticatedPrincipal) {
@@ -166,8 +220,16 @@ class EditorialSessionAuthority(
         }
     }
 
-    private fun verifyLiveMfa(principal: AuthenticatedPrincipal) {
-        val outcome = LiveSessionAssurance.check(mfaRepository, principal.userId, principal.mfaEpoch)
+    private fun verifyLiveMfa(
+        principal: AuthenticatedPrincipal,
+        insideTransaction: Boolean,
+    ) {
+        val outcome =
+            if (insideTransaction) {
+                LiveSessionAssurance.checkForShare(mfaRepository, principal.userId, principal.mfaEpoch)
+            } else {
+                LiveSessionAssurance.check(mfaRepository, principal.userId, principal.mfaEpoch)
+            }
         if (outcome !is LiveSessionAuthorityOutcome.Valid) {
             throw DatapipelinesException(AUTH_MFA_REQUIRED, "Live session MFA assurance invalid or revoked")
         }

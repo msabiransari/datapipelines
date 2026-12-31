@@ -444,6 +444,52 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         }
     }
 
+    @Test
+    fun `warm AuthCache two-peer demotion and deactivation immediately refuse authoring writes and forms without cache eviction`() {
+        val peerUserId = UUID.randomUUID()
+        val peerEmail = "warm-cache-peer-${peerUserId.toString().take(8)}@pages1354.test"
+        val pg = SharedE2e.postgres
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                seedUser(st, peerUserId, peerEmail, "Warm Peer", false)
+                seedMember(st, wsId, peerUserId, "author")
+            }
+        }
+        val peerJwt = E2eSession.jwt(SharedApp.jwtSecret, peerUserId.toString(), peerEmail, workspace = WS_NAME)
+        val body =
+            """{"name":"WarmCachePage1354","site":"community","route":"/warm-cache-1354","title":"Warm",""" +
+                """"metadata":{"description":"Warm","index":false},"layout":"single-column@1",""" +
+                """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"Warm"}}]},"parameters":{},"bindings":{}}"""
+
+        // Warm AuthCache via normal reads and form GET.
+        systemGet("/pages", peerJwt).statusCode() shouldBe 200
+        given().port(port).asSession(peerJwt).get("/pages-admin/$wsId/pages/new").statusCode() shouldBe 200
+
+        // Peer B directly demotes role in primary PostgreSQL WITHOUT evicting AuthCache!
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = '$wsId' AND user_id = '$peerUserId'")
+            }
+        }
+        val demotedPost = systemPost("/pages", """{"body":$body}""", peerJwt)
+        demotedPost.statusCode() shouldBe 403
+        given().port(port).asSession(peerJwt).get("/pages-admin/$wsId/pages/new").statusCode() shouldBe 403
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT count(*) FROM pages WHERE workspace_id = '$wsId' AND name = 'WarmCachePage1354'").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getInt(1) shouldBe 0
+                }
+                // Deactivate user in primary PostgreSQL while AuthCache still holds active entry.
+                st.execute("UPDATE users SET is_active = false WHERE id = '$peerUserId'")
+            }
+        }
+        val deactivatedGet = systemGet("/pages", peerJwt)
+        (deactivatedGet.statusCode() in listOf(401, 403)) shouldBe true
+        deactivatedGet.asString() shouldNotContain "ExampleWelcome"
+    }
+
     private fun cleanupPinnedSiteExposureGrant(
         pipeId: UUID,
         siteId: UUID,

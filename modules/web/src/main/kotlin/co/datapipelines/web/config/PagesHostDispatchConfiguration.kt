@@ -136,11 +136,13 @@ class PagesHostDispatchConfiguration {
         fingerprint: PagesPresentationFingerprint,
         properties: PagesProperties,
         org: OrgContext,
+        guard: AuthoringGuard,
         editorialRecords: ObjectProvider<EditorialRecordService>,
         previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
     ): PagesDeliveryService {
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
-        val sessionPort = previewAuth.ifAvailable as? SessionLivePreviewAuthorizationPort
+        val authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort
+        val sessionPort = authPort as? SessionLivePreviewAuthorizationPort
         return PagesDeliveryService(
             jdbc = jdbc.jdbcOperations,
             compilation = compilation,
@@ -153,7 +155,9 @@ class PagesHostDispatchConfiguration {
             maxResponseBytes = properties.maxResponseBytes,
             readLimits = properties.readLimits(),
             editorialRecords = editorialRecords.ifAvailable,
-            workingPrincipalResolver = { ws, actor -> sessionPort?.resolveWorkingPrincipal(ws, actor) },
+            workingPrincipalResolver = { ws, actor, sessId -> sessionPort?.resolveWorkingPrincipal(ws, actor, sessId) },
+            previewAuth = authPort,
+            authoringEnabled = guard.developmentPosture,
         )
     }
 

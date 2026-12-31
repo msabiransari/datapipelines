@@ -6,6 +6,10 @@ import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.LivePreviewMintOutcome
 import co.datapipelines.application.pages.LivePreviewMintRequest
 import co.datapipelines.application.pages.PagesAuthoringService
+import co.datapipelines.application.pages.PreviewSessionBinding
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.DesignKind
@@ -47,6 +51,8 @@ class PagesUiDesignController(
     private val livePreview: LivePreviewCommand,
     private val compatibility: DesignCompatibility,
     private val ingress: ObjectProvider<PagesIngressConfig>,
+    private val jwtService: JwtService,
+    private val authProperties: AuthProperties,
     private val text: PagesTextProvider,
     private val jdbc: NamedParameterJdbcTemplate,
 ) : ShellPage {
@@ -60,8 +66,13 @@ class PagesUiDesignController(
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         model.addAttribute("pagesRoot", "/pages-admin/$workspaceId/pages")
+        val principal = currentPrincipal()
         return try {
-            model.addAttribute("catalog", authoring.catalog(workspaceId))
+            val cat =
+                authoring.catalog(workspaceId) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
+                }
+            model.addAttribute("catalog", cat)
             "pages/catalog"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -78,8 +89,13 @@ class PagesUiDesignController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            compatibility.continuity?.pin(workspaceId)
+            sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+            val continuity = compatibility.continuity
+            val pin = continuity?.pin(workspaceId)
+            sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+            if (pin != null) continuity.revalidate(pin)
             populateDesignForm(model, workspaceId, null, "", "", null)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
@@ -102,7 +118,10 @@ class PagesUiDesignController(
         val principal = currentPrincipal()
         return try {
             val payload = parseAndMergeDesignForm(body, demo, DesignKind.PAGE)
-            val receipt = authoring.createDesign(workspaceId, DesignKind.PAGE, principal.userId, payload)
+            val receipt =
+                authoring.createDesign(workspaceId, DesignKind.PAGE, principal.userId, payload) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                }
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/pages/${receipt.id}?version=${receipt.version}")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -121,8 +140,13 @@ class PagesUiDesignController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, null, ReadLens.Everything)
+            val detail =
+                authoring.getDesign(workspaceId, DesignKind.PAGE, id, null, {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                    ReadLens.Everything
+                })
             populateDesignForm(model, workspaceId, id, detail.rawBody, "", detail.hash)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
@@ -155,7 +179,9 @@ class PagesUiDesignController(
                     principal.userId,
                     payload,
                     expectedHash.takeIf { it.isNotBlank() },
-                )
+                ) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                }
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/pages/$id?version=${receipt.version}")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -175,9 +201,13 @@ class PagesUiDesignController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
             val payload = parseAndMergeDesignForm(body, demo, DesignKind.PAGE)
-            val result = authoring.validateDesign(workspaceId, DesignKind.PAGE, payload)
+            val result =
+                authoring.validateDesign(workspaceId, DesignKind.PAGE, payload) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                }
             populateDesignForm(model, workspaceId, null, body, demo, null)
             model.addAttribute("validation", result)
             "pages/design-form"
@@ -382,7 +412,7 @@ class PagesUiDesignController(
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val cfg = ingress.ifAvailable
-        if (cfg == null || compatibility.continuity == null) {
+        if (cfg == null) {
             PagesUiSupport.applyError(
                 model,
                 response,
@@ -391,8 +421,13 @@ class PagesUiDesignController(
             )
             return "pages/error"
         }
+        val principal = currentPrincipal()
         return try {
-            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, ReadLens.Everything)
+            val detail =
+                authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_PREVIEW)
+                    ReadLens.Everything
+                })
             populatePreviewForm(model, workspaceId, id, detail.name, detail.version, detail.hash, "published", "{}")
             "pages/preview-form"
         } catch (ex: DatapipelinesException) {
@@ -429,8 +464,26 @@ class PagesUiDesignController(
                 populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
                 return "pages/preview-form"
             }
-        val siteId = siteIdParam ?: resolveSiteId(workspaceId, id)
-        val sessionId = request.getSession(false)?.id ?: principal.userId.toString()
+        val siteId = siteIdParam ?: resolveSiteId(workspaceId, id, version)
+        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        val sessionId =
+            PreviewSessionBinding.bindFromSessionCookie(
+                rawJwt = rawSessionJwt,
+                principal = principal,
+                workspaceId = workspaceId,
+                channel = PagesChannel.UI,
+                jwtService = jwtService,
+                authProperties = authProperties,
+            )
+        if (sessionId == null) {
+            PagesUiSupport.applyError(
+                model,
+                response,
+                DatapipelinesException(co.datapipelines.auth.AuthErrorCodes.SESSION_INVALID, "Valid interactive session required"),
+                text,
+            )
+            return "pages/error"
+        }
         val outcome =
             livePreview.mint(
                 LivePreviewMintRequest(
@@ -531,8 +584,13 @@ class PagesUiDesignController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, ReadLens.Everything)
+            val detail =
+                authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, {
+                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+                    ReadLens.Everything
+                })
             populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, detail.siteRevision)
             "pages/lifecycle-confirm"
         } catch (ex: DatapipelinesException) {
@@ -559,7 +617,10 @@ class PagesUiDesignController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+            val authWrite = {
+                PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+            }
+            authWrite()
             val probeInputs = parseOptionalInputs(inputsJson)
             val receipt =
                 authoring.lifecycleTransition(
@@ -574,6 +635,7 @@ class PagesUiDesignController(
                     exposeFirst = exposeFirst,
                     probeInputs = probeInputs,
                     actorId = principal.userId,
+                    authorizeWrite = authWrite,
                 )
             val target =
                 if (verb == DesignTransition.PURGE && receipt.currentVersion == null) {
@@ -628,17 +690,33 @@ class PagesUiDesignController(
     private fun resolveSiteId(
         workspaceId: UUID,
         pageId: UUID,
+        requestedVersion: Int? = null,
     ): UUID {
+        val versionFilter = if (requestedVersion != null) "AND pv.version = :ver" else ""
         val sql =
             """
             SELECT s.id FROM sites s
               LEFT JOIN site_routes r ON r.workspace_id = s.workspace_id AND r.site_id = s.id AND r.page_id = :pageId
              WHERE s.workspace_id = :ws
-             ORDER BY (r.page_id IS NOT NULL) DESC, s.id
+               AND (r.page_id IS NOT NULL OR s.name = (
+                   SELECT pv.body_json->>'site' FROM page_versions pv
+                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
+                    ORDER BY pv.version DESC LIMIT 1
+               ))
+             ORDER BY (s.name = (
+                   SELECT pv.body_json->>'site' FROM page_versions pv
+                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
+                    ORDER BY pv.version DESC LIMIT 1
+             )) DESC, (r.page_id IS NOT NULL) DESC, s.id
              LIMIT 1
             """.trimIndent()
+        val params = buildMap<String, Any> {
+            put("ws", workspaceId)
+            put("pageId", pageId)
+            if (requestedVersion != null) put("ver", requestedVersion)
+        }
         return jdbc
-            .query(sql, mapOf("ws" to workspaceId, "pageId" to pageId)) { rs, _ -> rs.getObject(1, UUID::class.java) }
+            .query(sql, params) { rs, _ -> rs.getObject(1, UUID::class.java) }
             .firstOrNull()
             ?: UUID(0L, 0L)
     }

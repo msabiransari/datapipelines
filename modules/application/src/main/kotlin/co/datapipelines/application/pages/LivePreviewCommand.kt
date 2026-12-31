@@ -18,6 +18,7 @@ import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
 import co.datapipelines.pages.PreviewRecordsMode
@@ -118,24 +119,86 @@ class LivePreviewCommand(
                 is LoadedDesign.Ready -> loaded
             }
         request.beforeFinalAuthorityCheck?.invoke()
-        val preWriteRefusal = recheckBeforeWrite(request, validated, pin)
-        if (preWriteRefusal != null) return preWriteRefusal
-        return persistSnapshot(request, caller, validated, instId, origin, store, generation)
+        val refreshedCaller =
+            when (val preWrite = recheckBeforeWrite(request, validated, pin)) {
+                is RecheckOutcome.Refused -> return preWrite.refusal
+                is RecheckOutcome.Allowed -> preWrite.admitted
+            }
+        return persistSnapshot(request, refreshedCaller, validated, instId, origin, store, generation)
     }
 
+    private sealed interface RecheckOutcome {
+        data class Allowed(
+            val admitted: LivePreviewAuthResult.Admitted,
+        ) : RecheckOutcome
+
+        data class Refused(
+            val refusal: LivePreviewMintOutcome.Refused,
+        ) : RecheckOutcome
+    }
+
+    @Suppress("ReturnCount")
     private fun recheckBeforeWrite(
         request: LivePreviewMintRequest,
         validated: LoadedDesign.Ready,
         pin: WorkspaceReadPin?,
-    ): LivePreviewMintOutcome.Refused? {
-        // Pre-write authorization and continuity recheck before writing handoff snapshot into Redis.
-        val recheck =
-            authorizeCaller(request, validated.recordTypes, validated.requiredPipelineSources) ?: return unavailable()
-        if (recheck is AuthCheck.Denied) return recheck.refusal
-        return revalidateContinuity(pin)
+    ): RecheckOutcome {
+        // Pre-write authorization, saved-version/hash/draft-visibility, and continuity recheck before Redis write.
+        val recheck = authorizeCaller(request, validated.version, validated.compiledScope) ?: return RecheckOutcome.Refused(unavailable())
+        if (recheck is AuthCheck.Denied) return RecheckOutcome.Refused(recheck.refusal)
+        val refreshed = (recheck as AuthCheck.Allowed).admitted
+        val visibilityRefusal = verifyVersionEligibility(validated.version, refreshed)
+        if (visibilityRefusal != null) return RecheckOutcome.Refused(visibilityRefusal)
+        val persistedRefusal = verifyPersistedVersionUnchanged(request, validated)
+        if (persistedRefusal != null) return RecheckOutcome.Refused(persistedRefusal)
+        val pinRefusal = revalidateContinuity(pin)
+        if (pinRefusal != null) return RecheckOutcome.Refused(pinRefusal)
+        return RecheckOutcome.Allowed(refreshed)
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("ReturnCount")
+    private fun verifyVersionEligibility(
+        saved: DesignVersion,
+        caller: LivePreviewAuthResult.Admitted,
+    ): LivePreviewMintOutcome.Refused? {
+        if (saved.status == DesignStatus.DISCARDED) return notFound()
+        val visible = caller.visiblePageNames
+        if (visible != null && saved.head.name !in visible) return notFound()
+        if (saved.status == DesignStatus.DRAFT && !authoringEnabled) {
+            return refused(HTTP_FORBIDDEN, PagesErrorCodes.PAGE_AUTHORING_DISABLED, "Authoring disabled")
+        }
+        if (saved.status == DesignStatus.DRAFT && !caller.canReadDrafts) return notFound()
+        return null
+    }
+
+    private fun verifyPersistedVersionUnchanged(
+        request: LivePreviewMintRequest,
+        validated: LoadedDesign.Ready,
+    ): LivePreviewMintOutcome.Refused? =
+        jdbc.execute(
+            ConnectionCallback { db ->
+                if (!siteMatchesLogicalSite(db, request.workspaceId, request.siteId, validated.compiledScope.logicalSiteName)) {
+                    return@ConnectionCallback notFound()
+                }
+                val address = DesignAddress(request.workspaceId, DesignKind.PAGE, request.pageId)
+                val current = PostgresDesignRepository(db, compatibility, false).find(address, validated.version.version)
+                when {
+                    current == null || current.status == DesignStatus.DISCARDED -> {
+                        notFound()
+                    }
+
+                    current.digest != validated.version.digest || current.status != validated.version.status -> {
+                        refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_CONFLICT, "Page version changed before preview mint")
+                    }
+
+                    else -> {
+                        null
+                    }
+                }
+            },
+        )
+
+    @Suppress("LongParameterList", "ReturnCount")
     private fun persistSnapshot(
         request: LivePreviewMintRequest,
         caller: LivePreviewAuthResult.Admitted,
@@ -146,7 +209,12 @@ class LivePreviewCommand(
         generation: Long,
     ): LivePreviewMintOutcome {
         val now = nowEpochSeconds()
-        val ttl = request.ttlSeconds.coerceIn(1L, MAX_HANDOFF_TTL_SECONDS)
+        val requestedTtl = request.ttlSeconds.coerceIn(1L, MAX_HANDOFF_TTL_SECONDS)
+        val sessionRemaining = caller.sessionExpiresAtEpochSeconds?.let { it - now }
+        if (sessionRemaining != null && sessionRemaining <= 0L) {
+            return refused(HTTP_UNAUTHORIZED, "auth.session.invalid", "Sign in")
+        }
+        val ttl = if (sessionRemaining != null) minOf(requestedTtl, sessionRemaining) else requestedTtl
         val snapshot =
             PreviewSnapshot(
                 handoffId = UUID.randomUUID(),
@@ -230,33 +298,49 @@ class LivePreviewCommand(
     @Suppress("ReturnCount")
     private fun authorizeCaller(
         request: LivePreviewMintRequest,
-        requiredTypes: Set<String> = emptySet(),
-        requiredSources: Set<String> = emptySet(),
+        version: DesignVersion? = null,
+        compiledScope: PreviewCompiledScope? = null,
     ): AuthCheck? {
         val auth =
-            if (authPort is LivePreviewModeAuthorizationPort) {
-                authPort.authorizeForMode(
-                    workspaceId = request.workspaceId,
-                    siteId = request.siteId,
-                    pageId = request.pageId,
-                    sessionId = request.sessionId,
-                    actorId = request.actorId,
-                    recordsMode = request.recordsMode,
-                    requiredTypes = requiredTypes,
-                    requiredSources = requiredSources,
-                )
-            } else {
-                authPort.authorize(
-                    request.workspaceId,
-                    request.siteId,
-                    request.pageId,
-                    request.sessionId,
-                    request.actorId,
-                )
+            when {
+                authPort is LivePreviewModeAuthorizationPort && version != null && compiledScope != null -> {
+                    authPort.authorizeForCompiledScope(
+                        workspaceId = request.workspaceId,
+                        siteId = request.siteId,
+                        pageId = request.pageId,
+                        pageVersion = version.version,
+                        bodyHash = version.digest,
+                        sessionId = request.sessionId,
+                        actorId = request.actorId,
+                        recordsMode = request.recordsMode,
+                        scope = compiledScope,
+                    )
+                }
+
+                authPort is LivePreviewModeAuthorizationPort -> {
+                    authPort.authorizeForMode(
+                        workspaceId = request.workspaceId,
+                        siteId = request.siteId,
+                        pageId = request.pageId,
+                        sessionId = request.sessionId,
+                        actorId = request.actorId,
+                        recordsMode = request.recordsMode,
+                    )
+                }
+
+                else -> {
+                    authPort.authorize(
+                        request.workspaceId,
+                        request.siteId,
+                        request.pageId,
+                        request.sessionId,
+                        request.actorId,
+                    )
+                }
             }
         return when (auth) {
             is LivePreviewAuthResult.Admitted -> AuthCheck.Allowed(auth)
-            LivePreviewAuthResult.Unauthenticated -> AuthCheck.Denied(refused(HTTP_UNAUTHORIZED, "auth.session.required", "Sign in"))
+            LivePreviewAuthResult.Unauthenticated -> AuthCheck.Denied(refused(HTTP_UNAUTHORIZED, "auth.session.invalid", "Sign in"))
             LivePreviewAuthResult.RoleDenied -> AuthCheck.Denied(refused(HTTP_FORBIDDEN, "auth.role_required", "Role required"))
             is LivePreviewAuthResult.DelegatedDenied -> AuthCheck.Denied(refused(auth.status, auth.code, auth.message))
             LivePreviewAuthResult.NotVisible -> AuthCheck.Denied(notFound())
@@ -269,8 +353,7 @@ class LivePreviewCommand(
             val version: DesignVersion,
             val canonicalQuery: Map<String, String>,
             val pages: Map<String, Int>,
-            val recordTypes: Set<String>,
-            val requiredPipelineSources: Set<String>,
+            val compiledScope: PreviewCompiledScope,
         ) : LoadedDesign
 
         data class Failed(
@@ -329,17 +412,20 @@ class LivePreviewCommand(
             return LoadedDesign.Failed(refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_REQUEST, queryCheck.reason))
         }
         val validQuery = queryCheck as LiveQueryValidationResult.Valid
-        val route = requireNotNull(result.design.pageSummary).route
-        val detailError = checkDetailSlug(request.detail, route)
+        val pageSummary = requireNotNull(result.design.pageSummary)
+        if (!siteMatchesLogicalSite(db, request.workspaceId, request.siteId, pageSummary.site)) {
+            return LoadedDesign.Failed(notFound())
+        }
+        val detailError = checkDetailSlug(request.detail, pageSummary.route)
         if (detailError != null) return LoadedDesign.Failed(detailError)
         val catalog = PagesSourceDescriptors.from(result)
-        val recordTypes = catalog?.recordBindings.orEmpty().mapTo(linkedSetOf()) { it.recordType }
-        val requiredSources =
-            catalog
-                ?.pipelineBindings
-                .orEmpty()
-                .filter { it.required }
-                .mapTo(linkedSetOf()) { "${it.pipelinePin.name}@${it.pipelinePin.version}" }
+        val compiledScope =
+            PreviewCompiledScope(
+                logicalSiteName = pageSummary.site,
+                pipelineBindings = catalog?.pipelineBindings.orEmpty(),
+                recordBindings = catalog?.recordBindings.orEmpty(),
+            )
+        val recordTypes = compiledScope.recordBindings.mapTo(linkedSetOf()) { it.recordType }
         if (authPort !is LivePreviewModeAuthorizationPort &&
             request.recordsMode == PreviewRecordsMode.WORKING &&
             !editorialMappingsVisible(db, request.workspaceId, request.siteId, recordTypes)
@@ -347,7 +433,7 @@ class LivePreviewCommand(
             return LoadedDesign.Failed(notFound())
         }
         val flatQuery = request.rawQuery.entries.associate { (k, v) -> k to v.firstOrNull().orEmpty() }
-        return LoadedDesign.Ready(saved, flatQuery, validQuery.pages, recordTypes, requiredSources)
+        return LoadedDesign.Ready(saved, flatQuery, validQuery.pages, compiledScope)
     }
 
     private fun checkDetailSlug(
@@ -451,6 +537,28 @@ class LivePreviewCommand(
             } ?: return null
         return repo.find(address, targetVersion)
     }
+
+    private fun siteMatchesLogicalSite(
+        db: Connection,
+        workspaceId: UUID,
+        siteId: UUID,
+        logicalSiteName: String,
+    ): Boolean =
+        db
+            .prepareStatement(
+                """
+                SELECT 1 FROM sites s
+                  JOIN workspaces w ON w.id = s.workspace_id
+                 WHERE s.workspace_id = ? AND s.id = ? AND s.name = ?
+                   AND NOT w.is_deleted AND w.deactivated_at IS NULL
+                """.trimIndent(),
+            ).use { st ->
+                var idx = 1
+                st.setObject(idx++, workspaceId)
+                st.setObject(idx++, siteId)
+                st.setString(idx, logicalSiteName)
+                st.executeQuery().use { it.next() }
+            }
 
     private fun siteAndWorkspaceActive(
         db: Connection,

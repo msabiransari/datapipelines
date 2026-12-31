@@ -21,12 +21,16 @@ class PrivatePageAccess(
     private val providers: AuthProviderRepository,
     private val lens: PromoterLens,
 ) {
-    fun view(workspace: UUID): LensedView? {
+    fun view(
+        workspace: UUID,
+        permission: Permission = Permission.PAGE_READ,
+    ): LensedView? {
         val principal = currentPrincipal()
         val selection = principal.workspace ?: return null
-        if (selection.id != workspace || principal.authMethod != AuthMethod.OIDC || !principal.holds(Permission.PAGE_READ)) return null
-        if (!liveSession(principal) || !stillSelected(principal, workspace)) return null
-        return lens.viewFor(principal)
+        if (selection.id != workspace || principal.authMethod != AuthMethod.OIDC) return null
+        if (!liveSession(principal)) return null
+        val fresh = freshPrincipal(principal, workspace, permission) ?: return null
+        return lens.viewFor(fresh)
     }
 
     private fun liveSession(principal: AuthenticatedPrincipal): Boolean {
@@ -36,14 +40,28 @@ class PrivatePageAccess(
         return expires > System.currentTimeMillis() && issuer.revision == pin.revision && issuer.isUsableForSystem(Instant.now())
     }
 
-    private fun stillSelected(
+    private fun freshPrincipal(
         principal: AuthenticatedPrincipal,
         workspace: UUID,
-    ): Boolean {
+        permission: Permission,
+    ): AuthenticatedPrincipal? {
         val session = LiveSessionAssurance.check(factors, principal.userId, principal.mfaEpoch)
-        if (session !is LiveSessionAuthorityOutcome.Valid) return false
-        if (workspaces.findById(workspace)?.isActive != true) return false
-        if (principal.isSuperAdmin) return session.authority.isAdmin
-        return workspaces.roleOf(workspace, principal.userId) == principal.workspaceRole
+        if (session !is LiveSessionAuthorityOutcome.Valid) return null
+        val ws = workspaces.findById(workspace)?.takeIf { it.isActive } ?: return null
+        val liveRole = workspaces.roleOf(workspace, principal.userId)
+        val liveSuperAdmin = session.authority.isAdmin
+        if (liveRole == null && !liveSuperAdmin) return null
+        if (!co.datapipelines.auth.PermissionResolution.resolver.holds(workspace, liveRole, liveSuperAdmin, permission)) {
+            return null
+        }
+        val freshContext =
+            co.datapipelines.auth.WorkspaceContext(
+                id = ws.id,
+                name = ws.name,
+                role = liveRole ?: co.datapipelines.auth.WorkspaceRole.VIEWER,
+                superAdmin = liveSuperAdmin,
+                implicit = liveRole == null && liveSuperAdmin,
+            )
+        return principal.copy(workspaceName = ws.name, workspace = freshContext, superAdmin = liveSuperAdmin)
     }
 }

@@ -43,8 +43,11 @@ class PagesSystemSiteController(
         @RequestParam(required = false) cursor: String?,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
-        val page = statusReader.listSites(workspaceId, principal.userId, limit, cursor)
+        val auth = {
+            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            Unit
+        }
+        val page = statusReader.listSites(workspaceId, principal.userId, limit, cursor, beforeDisclosure = auth)
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.siteListToMap(page))
     }
 
@@ -54,8 +57,11 @@ class PagesSystemSiteController(
         @PathVariable site: UUID,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
-        val status = statusReader.readSiteStatus(workspaceId, site)
+        val auth = {
+            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            Unit
+        }
+        val status = statusReader.readSiteStatus(workspaceId, site, beforeDisclosure = auth)
         return PagesSystemJsonSupport.okNoStore(statusToMap(status))
     }
 
@@ -65,10 +71,11 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val name = PagesSystemJsonSupport.requireString(root, "name")
-        val created = sites.createSite(workspaceId, name)
+        val created = sites.createSite(workspaceId, name, auth)
         return PagesSystemJsonSupport.createdNoStore(
             mapOf(
                 "id" to created.id.toString(),
@@ -86,15 +93,16 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         if (!root.has("value")) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Missing required 'value' field")
         }
         val origin = PagesSystemJsonSupport.optionalString(root, "value")
-        val rev = sites.setOrigin(workspaceId, site, expectedRevision, origin)
-        return statusResponse(workspaceId, site, rev)
+        val rev = sites.setOrigin(workspaceId, site, expectedRevision, origin, auth)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/enabled")
@@ -104,12 +112,13 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val enabled = PagesSystemJsonSupport.requireBoolean(root, "value")
-        val rev = sites.setEnabled(workspaceId, site, expectedRevision, enabled)
-        return statusResponse(workspaceId, site, rev)
+        val rev = sites.setEnabled(workspaceId, site, expectedRevision, enabled, auth)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/branding")
@@ -119,7 +128,8 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val valueNode =
@@ -127,16 +137,16 @@ class PagesSystemSiteController(
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Missing required 'value' field")
         val rev =
             if (valueNode.isNull) {
-                sites.setBranding(workspaceId, site, expectedRevision, null, null)
+                sites.setBranding(workspaceId, site, expectedRevision, null, null, auth)
             } else {
                 if (!valueNode.isObject) {
                     throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Branding value must be a JSON object")
                 }
                 val alt = PagesSystemJsonSupport.requireString(valueNode, "alt")
                 val png = PagesSystemJsonSupport.requireString(valueNode, "png_base64")
-                sites.setBranding(workspaceId, site, expectedRevision, alt, png)
+                sites.setBranding(workspaceId, site, expectedRevision, alt, png, auth)
             }
-        return statusResponse(workspaceId, site, rev)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/store")
@@ -146,7 +156,8 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val valueNode =
@@ -158,8 +169,8 @@ class PagesSystemSiteController(
             } else {
                 PagesSystemJsonSupport.parseStoreAttachRequest(workspaceId, site, expectedRevision, valueNode)
             }
-        val rev = sites.setStore(workspaceId, site, expectedRevision, req)
-        return statusResponse(workspaceId, site, rev)
+        val rev = sites.setStore(workspaceId, site, expectedRevision, req, auth)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/grants/{grantId}")
@@ -170,15 +181,16 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val valueNode =
             root.get("value")
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Missing required 'value' field")
         val input = if (valueNode.isNull) null else PagesSystemJsonSupport.parseGrantInput(valueNode)
-        val rev = sites.setGrant(workspaceId, site, grantId, expectedRevision, input)
-        return statusResponse(workspaceId, site, rev)
+        val rev = sites.setGrant(workspaceId, site, grantId, expectedRevision, input, auth)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/policies/{name}")
@@ -189,7 +201,8 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val valueNode =
@@ -204,8 +217,8 @@ class PagesSystemSiteController(
                 }
                 PagesSystemJsonSupport.requireString(valueNode, "mode")
             }
-        val rev = sites.setPolicy(workspaceId, site, name, expectedRevision, mode)
-        return statusResponse(workspaceId, site, rev)
+        val rev = sites.setPolicy(workspaceId, site, name, expectedRevision, mode, auth)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PutMapping("/{site}/editor-shapes/{type}")
@@ -216,7 +229,8 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val valueNode =
@@ -240,7 +254,7 @@ class PagesSystemSiteController(
                 shape to approved
             }
         val rev = sites.setEditorShape(principal, workspaceId, site, type, expectedRevision, shapeRef, approvedFields)
-        return statusResponse(workspaceId, site, rev)
+        return statusResponse(workspaceId, site, rev, auth)
     }
 
     @PostMapping("/{site}/pages/{id}/activate")
@@ -251,12 +265,13 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val version = PagesSystemJsonSupport.requireInt(root, "version")
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val probeInputs = PagesSystemJsonSupport.optionalStringMap(root, "inputs")
-        val receipt = sites.activatePage(workspaceId, site, id, version, expectedRevision, probeInputs)
+        val receipt = sites.activatePage(workspaceId, site, id, version, expectedRevision, probeInputs, auth)
         return PagesSystemJsonSupport.okNoStore(
             mapOf(
                 "site_id" to receipt.siteId.toString(),
@@ -275,11 +290,12 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val version = PagesSystemJsonSupport.requireInt(root, "version")
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
-        val receipt = sites.deactivatePage(workspaceId, site, id, version, expectedRevision)
+        val receipt = sites.deactivatePage(workspaceId, site, id, version, expectedRevision, auth)
         return PagesSystemJsonSupport.okNoStore(
             mapOf(
                 "site_id" to receipt.siteId.toString(),
@@ -297,20 +313,32 @@ class PagesSystemSiteController(
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val auth = siteAuth(principal, workspaceId)
+        auth()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val expectedRevision = PagesSystemJsonSupport.requireLong(root, "expected_revision")
         val evidenceId = PagesSystemJsonSupport.requireUuid(root, "evidence_id")
-        val outcome = sites.reconcile(workspaceId, site, expectedRevision, evidenceId)
+        val outcome = sites.reconcile(workspaceId, site, expectedRevision, evidenceId, auth)
         return PagesSystemJsonSupport.okNoStore(statusToMap(outcome))
     }
+
+    private fun siteAuth(
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): () -> Unit =
+        {
+            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        }
 
     private fun statusResponse(
         workspaceId: UUID,
         siteId: UUID,
         settledRevision: Long,
+        authorize: () -> Unit,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> =
-        PagesSystemJsonSupport.okNoStore(statusToMap(statusReader.statusOrCompactReceipt(workspaceId, siteId, settledRevision)))
+        PagesSystemJsonSupport.okNoStore(
+            statusToMap(statusReader.statusOrCompactReceipt(workspaceId, siteId, settledRevision, beforeDisclosure = authorize)),
+        )
 
     private fun statusToMap(outcome: SiteStatusOutcome): Map<String, Any?> =
         when (outcome) {

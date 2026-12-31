@@ -18,6 +18,7 @@ data class SelectionCommand(
     val preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
     val beforeTransitionCommit: (() -> Unit)? = null,
     val onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+    val beforeWrite: () -> Unit = {},
 )
 
 /** The private deployment has no site tenant. A later operational assembly must own both pointers. */
@@ -57,17 +58,18 @@ class SelectionService(
                                 preAcquiredAdmission = request.preAcquiredAdmission,
                                 beforeTransitionCommit = request.beforeTransitionCommit,
                                 onSliceDispatched = request.onSliceDispatched,
+                                beforeWrite = request.beforeWrite,
                             )
                         }
 
                         DesignKind.SHAPE -> {
-                            shapes.release(address.workspaceId, address.id, expected, actor)
+                            shapes.release(address.workspaceId, address.id, expected, actor, request.beforeWrite)
                         }
                     }
                 }
 
                 else -> {
-                    commands.change(address, expected, request.operation, actor)
+                    commands.change(address, expected, request.operation, actor, request.beforeWrite)
                 }
             }
         return head.receipt()

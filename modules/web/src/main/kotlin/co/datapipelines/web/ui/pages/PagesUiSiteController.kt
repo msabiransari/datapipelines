@@ -51,8 +51,8 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            val page = statusReader.listSites(workspaceId, principal.userId, limit, cursor)
+            val auth = siteAuth(principal, workspaceId)
+            val page = statusReader.listSites(workspaceId, principal.userId, limit, cursor, beforeDisclosure = auth)
             model.addAttribute("workspaceId", workspaceId)
             model.addAttribute("items", page.items)
             model.addAttribute("nextCursor", page.nextCursor)
@@ -73,8 +73,12 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            compatibility.continuity?.pin(workspaceId)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
+            val continuity = compatibility.continuity
+            val pin = continuity?.pin(workspaceId)
+            auth()
+            if (pin != null) continuity.revalidate(pin)
             model.addAttribute("workspaceId", workspaceId)
             model.addAttribute("nameValue", "")
             "pages/site-new"
@@ -95,8 +99,9 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            val created = sites.createSite(workspaceId, name)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
+            val created = sites.createSite(workspaceId, name, auth)
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/${created.id}")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -117,9 +122,9 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            val auth = siteAuth(principal, workspaceId)
             model.addAttribute("workspaceId", workspaceId)
-            when (val status = statusReader.readSiteStatus(workspaceId, site)) {
+            when (val status = statusReader.readSiteStatus(workspaceId, site, beforeDisclosure = auth)) {
                 is SiteStatusOutcome.Ready -> {
                     model.addAttribute("site", status)
                     "pages/site-detail"
@@ -159,8 +164,8 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "origin", "/origin/save", expectedRevision, value.orEmpty(), response, model) {
-            sites.setOrigin(workspaceId, site, expectedRevision, if (remove) null else value)
+        submitSetting(workspaceId, site, "origin", "/origin/save", expectedRevision, value.orEmpty(), response, model) { auth ->
+            sites.setOrigin(workspaceId, site, expectedRevision, if (remove) null else value, auth)
         }
 
     @GetMapping("/{site}/enabled/edit")
@@ -180,8 +185,8 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "enabled", "/enabled/save", expectedRevision, enabled.toString(), response, model) {
-            sites.setEnabled(workspaceId, site, expectedRevision, enabled)
+        submitSetting(workspaceId, site, "enabled", "/enabled/save", expectedRevision, enabled.toString(), response, model) { auth ->
+            sites.setEnabled(workspaceId, site, expectedRevision, enabled, auth)
         }
 
     @GetMapping("/{site}/branding/edit")
@@ -204,11 +209,11 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "branding", "/branding/save", expectedRevision, alt.orEmpty(), response, model) {
+        submitSetting(workspaceId, site, "branding", "/branding/save", expectedRevision, alt.orEmpty(), response, model) { auth ->
             if (remove) {
-                sites.setBranding(workspaceId, site, expectedRevision, null, null)
+                sites.setBranding(workspaceId, site, expectedRevision, null, null, auth)
             } else {
-                sites.setBranding(workspaceId, site, expectedRevision, alt, pngBase64)
+                sites.setBranding(workspaceId, site, expectedRevision, alt, pngBase64, auth)
             }
         }
 
@@ -230,7 +235,7 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "store", "/store/save", expectedRevision, valueJson, response, model) {
+        submitSetting(workspaceId, site, "store", "/store/save", expectedRevision, valueJson, response, model) { auth ->
             val req =
                 if (remove) {
                     null
@@ -238,7 +243,7 @@ class PagesUiSiteController(
                     val node = PagesSystemJsonSupport.parseObject(valueJson, PagesErrorCodes.PAGE_INVALID_REQUEST)
                     PagesSystemJsonSupport.parseStoreAttachRequest(workspaceId, site, expectedRevision, node)
                 }
-            sites.setStore(workspaceId, site, expectedRevision, req)
+            sites.setStore(workspaceId, site, expectedRevision, req, auth)
         }
 
     @GetMapping("/{site}/grants/{grantId}/edit")
@@ -262,7 +267,7 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "grant", "/grants/$grantId/save", expectedRevision, valueJson, response, model) {
+        submitSetting(workspaceId, site, "grant", "/grants/$grantId/save", expectedRevision, valueJson, response, model) { auth ->
             val input =
                 if (remove) {
                     null
@@ -270,7 +275,7 @@ class PagesUiSiteController(
                     val node = PagesSystemJsonSupport.parseObject(valueJson, PagesErrorCodes.PAGE_INVALID_REQUEST)
                     PagesSystemJsonSupport.parseGrantInput(node)
                 }
-            sites.setGrant(workspaceId, site, grantId, expectedRevision, input)
+            sites.setGrant(workspaceId, site, grantId, expectedRevision, input, auth)
         }
 
     @GetMapping("/{site}/policies/{name}/edit")
@@ -294,8 +299,8 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "policy", "/policies/$name/save", expectedRevision, mode.orEmpty(), response, model) {
-            sites.setPolicy(workspaceId, site, name, expectedRevision, if (remove) null else mode)
+        submitSetting(workspaceId, site, "policy", "/policies/$name/save", expectedRevision, mode.orEmpty(), response, model) { auth ->
+            sites.setPolicy(workspaceId, site, name, expectedRevision, if (remove) null else mode, auth)
         }
 
     @GetMapping("/{site}/editor-shapes/{type}/edit")
@@ -320,7 +325,7 @@ class PagesUiSiteController(
         response: HttpServletResponse,
         model: Model,
     ): Any =
-        submitSetting(workspaceId, site, "editor-shape", "/editor-shapes/$type/save", expectedRevision, shape.orEmpty(), response, model) {
+        submitSetting(workspaceId, site, "editor-shape", "/editor-shapes/$type/save", expectedRevision, shape.orEmpty(), response, model) { _ ->
             val principal = currentPrincipal()
             val fields =
                 approvedFields
@@ -358,13 +363,14 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
             val probeInputs =
                 inputsJson?.takeIf { it.isNotBlank() }?.let { raw ->
                     val node = PagesSystemJsonSupport.parseObject(raw, PagesErrorCodes.PAGE_INVALID_REQUEST)
                     buildMap { for ((k, v) in node.properties()) if (!v.isNull) put(k, v.asText()) }
                 }
-            sites.activatePage(workspaceId, site, id, version, expectedRevision, probeInputs)
+            sites.activatePage(workspaceId, site, id, version, expectedRevision, probeInputs, auth)
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$site")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -397,8 +403,9 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            sites.deactivatePage(workspaceId, site, id, version, expectedRevision)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
+            sites.deactivatePage(workspaceId, site, id, version, expectedRevision, auth)
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$site")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -418,8 +425,8 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            val held = statusReader.readHeldRecoveryStatus(workspaceId, site)
+            val auth = siteAuth(principal, workspaceId)
+            val held = statusReader.readHeldRecoveryStatus(workspaceId, site, beforeDisclosure = auth)
             model.addAttribute("workspaceId", workspaceId)
             model.addAttribute("held", held)
             model.addAttribute("evidenceIdValue", "")
@@ -443,7 +450,8 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
             val evidenceId =
                 try {
                     UUID.fromString(evidenceIdRaw.trim())
@@ -454,7 +462,7 @@ class PagesUiSiteController(
                         mapOf("field" to "evidence_id"),
                     )
                 }
-            sites.reconcile(workspaceId, site, expectedRevision, evidenceId)
+            sites.reconcile(workspaceId, site, expectedRevision, evidenceId, auth)
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$site")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -479,13 +487,15 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
             val continuity = compatibility.continuity
             val pin = continuity?.pin(workspaceId)
-            val status = statusReader.readSiteStatus(workspaceId, siteId)
+            val status = statusReader.readSiteStatus(workspaceId, siteId, beforeDisclosure = auth)
             if (status !is SiteStatusOutcome.Ready) {
                 throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Site setting edits are blocked during recovery hold")
             }
+            auth()
             if (pin != null) continuity.revalidate(pin)
             populateSettingModel(
                 model,
@@ -513,14 +523,15 @@ class PagesUiSiteController(
         submittedValue: String,
         response: HttpServletResponse,
         model: Model,
-        action: () -> Long,
+        action: (() -> Unit) -> Long,
     ): Any {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
-            action()
+            val auth = siteAuth(principal, workspaceId)
+            auth()
+            action(auth)
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/sites/$siteId")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -543,13 +554,15 @@ class PagesUiSiteController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+            val auth = siteAuth(principal, workspaceId)
+            auth()
             val continuity = compatibility.continuity
             val pin = continuity?.pin(workspaceId)
-            val status = statusReader.readSiteStatus(workspaceId, siteId)
+            val status = statusReader.readSiteStatus(workspaceId, siteId, beforeDisclosure = auth)
             if (status !is SiteStatusOutcome.Ready) {
                 throw DatapipelinesException(PagesErrorCodes.PAGE_RECOVERY_HOLD, "Exposure actions are blocked during recovery hold")
             }
+            auth()
             if (pin != null) continuity.revalidate(pin)
             val resolvedVersion =
                 version
@@ -562,6 +575,14 @@ class PagesUiSiteController(
             "pages/error"
         }
     }
+
+    private fun siteAuth(
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): () -> Unit =
+        {
+            sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        }
 
     @Suppress("LongParameterList")
     private fun populateSettingModel(

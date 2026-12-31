@@ -49,8 +49,15 @@ class PagesUiShapeController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            val lens = resolveShapeLens(workspaceId)
-            val page = authoring.listDesigns(workspaceId, DesignKind.SHAPE, principal.userId, lens, limit, cursor)
+            val page =
+                authoring.listDesigns(
+                    workspaceId = workspaceId,
+                    kind = DesignKind.SHAPE,
+                    actorId = principal.userId,
+                    resolveLens = { resolveShapeLens(principal, workspaceId) },
+                    limit = limit,
+                    cursor = cursor,
+                )
             model.addAttribute("workspaceId", workspaceId)
             model.addAttribute("items", page.items)
             model.addAttribute("nextCursor", page.nextCursor)
@@ -72,9 +79,16 @@ class PagesUiShapeController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            val lens = resolveShapeLens(workspaceId)
-            val view = authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, lens)
+            val view =
+                authoring.getDesign(
+                    workspaceId = workspaceId,
+                    kind = DesignKind.SHAPE,
+                    id = id,
+                    requestedVersion = version,
+                    resolveLens = { resolveShapeLens(principal, workspaceId) },
+                )
             model.addAttribute("workspaceId", workspaceId)
             model.addAttribute("shape", view)
             "pages/shape-detail"
@@ -93,8 +107,13 @@ class PagesUiShapeController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            compatibility.continuity?.pin(workspaceId)
+            sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+            val continuity = compatibility.continuity
+            val pin = continuity?.pin(workspaceId)
+            sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+            if (pin != null) continuity.revalidate(pin)
             populateForm(model, workspaceId, null, "", null)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
@@ -116,7 +135,10 @@ class PagesUiShapeController(
         val principal = currentPrincipal()
         return try {
             val payload = PagesUiDesignController.parseAndMergeDesignForm(body, "", DesignKind.SHAPE)
-            val receipt = authoring.createDesign(workspaceId, DesignKind.SHAPE, principal.userId, payload)
+            val receipt =
+                authoring.createDesign(workspaceId, DesignKind.SHAPE, principal.userId, payload) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+                }
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/shapes/${receipt.id}?version=${receipt.version}")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -135,8 +157,13 @@ class PagesUiShapeController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            val detail = authoring.getDesign(workspaceId, DesignKind.SHAPE, id, null, ReadLens.Everything)
+            val detail =
+                authoring.getDesign(workspaceId, DesignKind.SHAPE, id, null, {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+                    ReadLens.Everything
+                })
             populateForm(model, workspaceId, id, detail.rawBody, detail.hash)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
@@ -168,7 +195,9 @@ class PagesUiShapeController(
                     principal.userId,
                     payload,
                     expectedHash.takeIf { it.isNotBlank() },
-                )
+                ) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+                }
             PagesUiSupport.seeOther("/pages-admin/$workspaceId/shapes/$id?version=${receipt.version}")
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -187,9 +216,13 @@ class PagesUiShapeController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
             val payload = PagesUiDesignController.parseAndMergeDesignForm(body, "", DesignKind.SHAPE)
-            val result = authoring.validateDesign(workspaceId, DesignKind.SHAPE, payload)
+            val result =
+                authoring.validateDesign(workspaceId, DesignKind.SHAPE, payload) {
+                    sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+                }
             populateForm(model, workspaceId, null, body, null)
             model.addAttribute("validation", result)
             "pages/design-form"
@@ -320,8 +353,13 @@ class PagesUiShapeController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return try {
-            val detail = authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, ReadLens.Everything)
+            val detail =
+                authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, {
+                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
+                    ReadLens.Everything
+                })
             populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision)
             "pages/lifecycle-confirm"
         } catch (ex: DatapipelinesException) {
@@ -345,7 +383,10 @@ class PagesUiShapeController(
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
-            PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
+            val authWrite = {
+                PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
+            }
+            authWrite()
             val receipt =
                 authoring.lifecycleTransition(
                     workspaceId = workspaceId,
@@ -359,6 +400,7 @@ class PagesUiShapeController(
                     exposeFirst = false,
                     probeInputs = null,
                     actorId = principal.userId,
+                    authorizeWrite = authWrite,
                 )
             val target =
                 if (verb == DesignTransition.PURGE && receipt.currentVersion == null) {
@@ -421,8 +463,13 @@ class PagesUiShapeController(
         model.addAttribute("allowInputs", false)
     }
 
-    private fun resolveShapeLens(workspaceId: UUID): ReadLens {
-        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+    private fun resolveShapeLens(
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): ReadLens {
+        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_READ)
+        val view =
+            access.view(workspaceId, Permission.SHAPE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
         if (!view.shapesAvailable) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
         }

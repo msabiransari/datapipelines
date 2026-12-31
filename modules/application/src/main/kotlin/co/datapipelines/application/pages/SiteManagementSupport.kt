@@ -149,7 +149,7 @@ internal object SiteManagementSupport {
         checkNoDuplicateGrant(db, workspaceId, siteId, grantId, null, submittedBinding, shapeId, shapeVersion, predicateJson)
         return ValidatedGrant(
             bindingId = submittedBinding,
-            sourcesJson = "{}",
+            sourcesJson = JSON.writeValueAsString(mapOf("type" to input.source)),
             internalSources = emptyMap(),
             shapeId = shapeId,
             shapeVersion = shapeVersion,

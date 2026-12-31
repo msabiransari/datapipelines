@@ -1,36 +1,56 @@
 package co.datapipelines.application.pages
 
 import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.LiveSessionAssurance
+import co.datapipelines.auth.LiveSessionAuthorityOutcome
+import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.PermissionResolution
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.WorkspaceContext
 import co.datapipelines.auth.WorkspaceRepository
+import co.datapipelines.auth.WorkspaceRole
+import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewModeAuthorizationPort
-import co.datapipelines.pages.PagesChannel
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.WorkingEditorMappingLookup
-import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
+import java.time.Clock
 import java.util.UUID
 
 /**
- * Production session live-preview authorization adapter (#1354 A3, Roles, P-7).
+ * Production session live-preview authorization adapter (#1354-r2.1, #1354-r2.2, A3, Roles, P-7).
  *
- * Rechecks the original actor's live user record (`UserRepository.findById`), fresh workspace membership
- * (`WorkspaceRepository.membershipsOf`), active workspace state, `PermissionResolution.resolver.holds`
- * (`PAGE_PREVIEW`, plus `CONTENT_READ` for working records), required `site_exposure_grants` approvals,
- * and active `(site, type)` editor mappings via [editorMappingLookup].
+ * Authenticates and revalidates the compact MAC-authenticated [PreviewSessionBinding] (original actor,
+ * selected workspace, `UI`/`REST` channel, MFA epoch, optional OIDC [AuthProviderRepository] pin,
+ * session expiry deadline, and absence of keyless actor `auth.logout` at or after `sessionAuthAtSec`),
+ * uncached user/workspace/membership standing, `PAGE_PREVIEW`/`CONTENT_READ`/`PAGE_EDIT` permissions,
+ * exact current `site_exposure_grants` identity and datasource incarnations, and active `(site, type)`
+ * editor mappings via [editorMappingLookup].
  */
+@Suppress("LongParameterList", "TooManyFunctions")
 class SessionLivePreviewAuthorizationPort(
     private val userRepository: UserRepository,
     private val workspaceRepository: WorkspaceRepository,
     private val jdbc: JdbcOperations,
+    private val mfaRepository: MfaRepository,
+    private val jwtService: JwtService,
+    private val providerRepository: AuthProviderRepository? = null,
+    private val datasourceRegistry: DatasourceRegistry? = null,
+    private val graphAdmission: PagesGraphAdmission? = null,
+    private val authoringEnabled: Boolean = true,
     private val editorMappingLookup: WorkingEditorMappingLookup = JdbcWorkingEditorMappingLookup(jdbc),
+    private val clock: Clock = Clock.systemUTC(),
 ) : LivePreviewModeAuthorizationPort {
+    private val subkey: ByteArray = PreviewSessionBinding.subkey(jwtService)
+
     override fun authorize(
         workspaceId: UUID,
         siteId: UUID,
@@ -58,65 +78,71 @@ class SessionLivePreviewAuthorizationPort(
         requiredTypes: Set<String>,
         requiredSources: Set<String>,
     ): LivePreviewAuthResult {
-        if (actorId == null || sessionId.isNullOrBlank()) return LivePreviewAuthResult.Unauthenticated
-        val user = userRepository.findById(actorId)?.takeIf { it.isActive } ?: return LivePreviewAuthResult.Unauthenticated
-        val workspace = workspaceRepository.findById(workspaceId)?.takeIf { it.isActive } ?: return LivePreviewAuthResult.NotVisible
-        val memberRole = workspaceRepository.membershipsOf(actorId).firstOrNull { it.workspaceId == workspaceId }?.role
-        if (memberRole == null && !user.isAdmin) return LivePreviewAuthResult.NotVisible
-        val refusal =
-            checkPermissionsAndSources(
-                workspaceId = workspace.id,
-                siteId = siteId,
-                memberRole = memberRole,
-                superAdmin = user.isAdmin,
-                recordsMode = recordsMode,
-                requiredTypes = requiredTypes,
-                requiredSources = requiredSources,
-            )
-        if (refusal != null) return refusal
-        val canReadDrafts = PermissionResolution.resolver.holds(workspace.id, memberRole, user.isAdmin, Permission.PAGE_EDIT)
-        return LivePreviewAuthResult.Admitted(
-            actorId = actorId,
-            sessionId = sessionId,
-            channel = PagesChannel.UI,
-            canReadDrafts = canReadDrafts,
-            visiblePageNames = null,
-        )
-    }
-
-    @Suppress("LongParameterList", "ReturnCount")
-    private fun checkPermissionsAndSources(
-        workspaceId: UUID,
-        siteId: UUID,
-        memberRole: co.datapipelines.auth.WorkspaceRole?,
-        superAdmin: Boolean,
-        recordsMode: PreviewRecordsMode,
-        requiredTypes: Set<String>,
-        requiredSources: Set<String>,
-    ): LivePreviewAuthResult? {
-        val resolver = PermissionResolution.resolver
-        if (!resolver.holds(workspaceId, memberRole, superAdmin, Permission.PAGE_PREVIEW)) {
-            return LivePreviewAuthResult.RoleDenied
-        }
-        if (recordsMode == PreviewRecordsMode.WORKING &&
-            !resolver.holds(workspaceId, memberRole, superAdmin, Permission.CONTENT_READ)
-        ) {
-            return LivePreviewAuthResult.RoleDenied
-        }
-        if (requiredSources.isNotEmpty() && !requiredPipelineGrantsApproved(workspaceId, siteId, requiredSources)) {
-            return LivePreviewAuthResult.NotVisible
-        }
+        val verified = verifySessionAndStanding(workspaceId, sessionId, actorId)
+        if (verified is StandingCheck.Denied) return verified.result
+        val standing = (verified as StandingCheck.Valid).standing
+        val permRefusal = checkPermissions(workspaceId, standing.memberRole, standing.isSuperAdmin, recordsMode)
+        if (permRefusal != null) return permRefusal
+        val sourcesOk =
+            SessionPreviewGrantVerifier.verifyNamedPipelineGrants(jdbc, datasourceRegistry, workspaceId, siteId, requiredSources)
+        if (!sourcesOk) return LivePreviewAuthResult.NotVisible
         val missingMapping =
             recordsMode == PreviewRecordsMode.WORKING &&
                 requiredTypes.any { type -> !editorMappingLookup.hasActiveMapping(workspaceId, siteId, type) }
-        return if (missingMapping) LivePreviewAuthResult.NotVisible else null
+        if (missingMapping) return LivePreviewAuthResult.NotVisible
+        return toAdmitted(standing, sessionId!!)
     }
 
-    /** Reconstructs a live session principal for `EditorialRecordService.readWorkingPreview`. */
+    @Suppress("LongParameterList", "ReturnCount")
+    override fun authorizeForCompiledScope(
+        workspaceId: UUID,
+        siteId: UUID,
+        pageId: UUID,
+        pageVersion: Int,
+        bodyHash: String,
+        sessionId: String?,
+        actorId: UUID?,
+        recordsMode: PreviewRecordsMode,
+        scope: PreviewCompiledScope,
+    ): LivePreviewAuthResult {
+        val verified = verifySessionAndStanding(workspaceId, sessionId, actorId)
+        if (verified is StandingCheck.Denied) return verified.result
+        val standing = (verified as StandingCheck.Valid).standing
+        val permRefusal = checkPermissions(workspaceId, standing.memberRole, standing.isSuperAdmin, recordsMode)
+        if (permRefusal != null) return permRefusal
+        val scopeOk =
+            SessionPreviewGrantVerifier.verifyCompiledScopeGrants(
+                jdbc = jdbc,
+                datasourceRegistry = datasourceRegistry,
+                graphAdmission = graphAdmission,
+                editorMappingLookup = editorMappingLookup,
+                workspaceId = workspaceId,
+                siteId = siteId,
+                recordsMode = recordsMode,
+                scope = scope,
+            )
+        if (!scopeOk) return LivePreviewAuthResult.NotVisible
+        return toAdmitted(standing, sessionId!!)
+    }
+
+    /** Live grant + active `(site, type)` mapping recheck used by `EditorialRecordService.readWorkingPreview`. */
+    fun checkWorkingPreviewGrantAndMapping(
+        workspaceId: UUID,
+        siteId: UUID,
+        scope: WorkingPreviewScope,
+    ): Boolean = SessionPreviewGrantVerifier.verifyWorkingPreviewScope(jdbc, editorMappingLookup, workspaceId, siteId, scope)
+
+    /** Reconstructs a fully assured live session principal from the MAC-authenticated [sessionId] binding. */
+    @Suppress("ReturnCount")
     fun resolveWorkingPrincipal(
         workspaceId: UUID,
         actorId: UUID,
+        sessionId: String? = null,
     ): AuthenticatedPrincipal? {
+        val claims = PreviewSessionBinding.verify(sessionId, subkey) ?: return null
+        if (claims.actorId != actorId || claims.workspaceId != workspaceId) return null
+        if (clock.millis() >= claims.sessionExpiresAtMillis) return null
+        if (SessionPreviewGrantVerifier.hasKeylessLogoutAtOrAfter(jdbc, actorId, claims.sessionAuthAtSec)) return null
         val user = userRepository.findById(actorId)?.takeIf { it.isActive } ?: return null
         val workspace = workspaceRepository.findById(workspaceId)?.takeIf { it.isActive } ?: return null
         val role = workspaceRepository.membershipsOf(actorId).firstOrNull { it.workspaceId == workspaceId }?.role
@@ -125,7 +151,7 @@ class SessionLivePreviewAuthorizationPort(
             WorkspaceContext(
                 id = workspace.id,
                 name = workspace.name,
-                role = role ?: co.datapipelines.auth.WorkspaceRole.VIEWER,
+                role = role ?: WorkspaceRole.VIEWER,
                 superAdmin = user.isAdmin,
                 implicit = role == null && user.isAdmin,
             )
@@ -136,53 +162,113 @@ class SessionLivePreviewAuthorizationPort(
             authMethod = AuthMethod.OIDC,
             workspaceName = workspace.name,
             workspace = context,
+            loginMethod = claims.loginMethod,
+            superAdmin = user.isAdmin,
+            sessionExpiresAtMillis = claims.sessionExpiresAtMillis,
+            mfaAtEpochSeconds = claims.mfaAtSec,
+            mfaEpoch = claims.mfaEpoch,
+            providerPin = claims.providerPin,
         )
     }
 
-    private fun requiredPipelineGrantsApproved(
+    private data class VerifiedStanding(
+        val claims: PreviewSessionClaims,
+        val workspaceId: UUID,
+        val memberRole: WorkspaceRole?,
+        val isSuperAdmin: Boolean,
+    )
+
+    private sealed interface StandingCheck {
+        data class Valid(
+            val standing: VerifiedStanding,
+        ) : StandingCheck
+
+        data class Denied(
+            val result: LivePreviewAuthResult,
+        ) : StandingCheck
+    }
+
+    @Suppress("ReturnCount")
+    private fun verifySessionAndStanding(
         workspaceId: UUID,
-        siteId: UUID,
-        requiredSources: Set<String>,
-    ): Boolean =
-        jdbc.execute(
-            ConnectionCallback { db ->
-                val sql =
-                    """
-                    SELECT pipeline_pin_json::text
-                      FROM site_exposure_grants
-                     WHERE workspace_id = ? AND site_id = ? AND enabled = true AND binding_id IS NULL
-                    """.trimIndent()
-                val approved = mutableSetOf<String>()
-                db.prepareStatement(sql).use { st ->
-                    st.setObject(1, workspaceId)
-                    st.setObject(2, siteId)
-                    st.executeQuery().use { rs ->
-                        while (rs.next()) {
-                            parsePipelineSourceRef(rs.getString(1))?.let { approved += it }
-                        }
-                    }
-                }
-                requiredSources.all { it in approved }
-            },
-        ) == true
+        sessionId: String?,
+        actorId: UUID?,
+    ): StandingCheck {
+        if (actorId == null || sessionId.isNullOrBlank()) return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
+        val claims = PreviewSessionBinding.verify(sessionId, subkey) ?: return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
+        if (claims.actorId != actorId) return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
+        if (claims.workspaceId != workspaceId) return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
+        val liveSessionError = verifyLiveSessionAssurance(claims)
+        if (liveSessionError != null) return StandingCheck.Denied(liveSessionError)
+        val user = userRepository.findById(actorId)?.takeIf { it.isActive }
+            ?: return StandingCheck.Denied(LivePreviewAuthResult.Unauthenticated)
+        val workspace = workspaceRepository.findById(workspaceId)?.takeIf { it.isActive }
+            ?: return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
+        val memberRole = workspaceRepository.membershipsOf(actorId).firstOrNull { it.workspaceId == workspaceId }?.role
+        if (memberRole == null && !user.isAdmin) return StandingCheck.Denied(LivePreviewAuthResult.NotVisible)
+        return StandingCheck.Valid(VerifiedStanding(claims, workspace.id, memberRole, user.isAdmin))
+    }
 
-    private fun parsePipelineSourceRef(raw: String?): String? {
-        val node = raw?.takeIf { it.isNotBlank() }?.let { runCatching { MAPPER.readTree(it) }.getOrNull() } ?: return null
-        return when {
-            node.isTextual -> {
-                node.asText().takeIf { it.isNotBlank() }
-            }
-
-            else -> {
-                val name = node.get("name")?.takeIf { it.isTextual }?.asText() ?: return null
-                val version = node.get("version")?.takeIf { it.isInt }?.asInt()
-                if (version != null) "$name@$version" else name
+    @Suppress("ReturnCount")
+    private fun verifyLiveSessionAssurance(claims: PreviewSessionClaims): LivePreviewAuthResult? {
+        if (clock.millis() >= claims.sessionExpiresAtMillis) return LivePreviewAuthResult.Unauthenticated
+        val mfa = LiveSessionAssurance.check(mfaRepository, claims.actorId, claims.mfaEpoch)
+        if (mfa !is LiveSessionAuthorityOutcome.Valid) return LivePreviewAuthResult.Unauthenticated
+        if (claims.loginMethod == LoginMethod.OIDC && providerRepository != null) {
+            val pin = claims.providerPin ?: return LivePreviewAuthResult.Unauthenticated
+            val live = providerRepository.findProviderById(pin.id)
+            if (live == null || !live.isUsableForSystem(clock.instant()) || live.revision != pin.revision) {
+                return LivePreviewAuthResult.Unauthenticated
             }
         }
+        if (SessionPreviewGrantVerifier.hasKeylessLogoutAtOrAfter(jdbc, claims.actorId, claims.sessionAuthAtSec)) {
+            return LivePreviewAuthResult.Unauthenticated
+        }
+        return null
+    }
+
+    private fun checkPermissions(
+        workspaceId: UUID,
+        memberRole: WorkspaceRole?,
+        superAdmin: Boolean,
+        recordsMode: PreviewRecordsMode,
+    ): LivePreviewAuthResult? {
+        val resolver = PermissionResolution.resolver
+        if (!resolver.holds(workspaceId, memberRole, superAdmin, Permission.PAGE_PREVIEW)) {
+            return LivePreviewAuthResult.RoleDenied
+        }
+        if (recordsMode == PreviewRecordsMode.WORKING &&
+            !resolver.holds(workspaceId, memberRole, superAdmin, Permission.CONTENT_READ)
+        ) {
+            return LivePreviewAuthResult.RoleDenied
+        }
+        return null
+    }
+
+    private fun toAdmitted(
+        standing: VerifiedStanding,
+        sessionId: String,
+    ): LivePreviewAuthResult.Admitted {
+        val canReadDrafts =
+            authoringEnabled &&
+                PermissionResolution.resolver.holds(
+                    standing.workspaceId,
+                    standing.memberRole,
+                    standing.isSuperAdmin,
+                    Permission.PAGE_EDIT,
+                )
+        return LivePreviewAuthResult.Admitted(
+            actorId = standing.claims.actorId,
+            sessionId = sessionId,
+            channel = standing.claims.channel,
+            canReadDrafts = canReadDrafts,
+            visiblePageNames = null,
+            sessionExpiresAtEpochSeconds = standing.claims.sessionExpiresAtMillis / MILLIS_PER_SECOND,
+        )
     }
 
     private companion object {
-        val MAPPER = ObjectMapper()
+        const val MILLIS_PER_SECOND = 1_000L
     }
 }
 

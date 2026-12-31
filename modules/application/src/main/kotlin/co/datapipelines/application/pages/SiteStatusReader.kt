@@ -6,6 +6,7 @@ import co.datapipelines.pages.DesignLimits
 import co.datapipelines.pages.PagesCursorCodec
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
+import co.datapipelines.pages.witness.WitnessHeadChangedException
 import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.typesystem.DatapipelinesException
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -103,13 +104,15 @@ class SiteStatusReader(
     private val presentation: PagesPresentation,
     private val nanoClock: () -> Long = System::nanoTime,
 ) {
-    /** Ordinary continuity-fenced `GET /sites` list. */
+    /** Ordinary continuity-fenced `GET /sites` list with mandatory fresh-authority disclosure recheck. */
+    @Suppress("LongParameterList")
     fun listSites(
         workspaceId: UUID,
         actorId: UUID,
         limit: Int = PagesAuthoringService.DEFAULT_LIMIT,
         cursor: String? = null,
-        beforeDisclosure: () -> Unit = {},
+        deadlineMs: Long = PagesCertificationLookupService.DEFAULT_DEADLINE_MS,
+        beforeDisclosure: () -> Unit,
     ): SiteListPage {
         if (limit !in 1..PagesAuthoringService.MAX_LIMIT) {
             throw DatapipelinesException(
@@ -117,34 +120,38 @@ class SiteStatusReader(
                 "Limit must be between 1 and ${PagesAuthoringService.MAX_LIMIT}",
             )
         }
-        val pin = compatibility.continuity?.pin(workspaceId)
-        val rows =
-            checkNotNull(
-                jdbc.execute(
-                    ConnectionCallback { db -> loadSites(db, workspaceId) },
-                ),
-            )
-        val binding =
-            PagesCursorCodec.Binding(
-                workspaceId = workspaceId,
-                actorId = actorId,
-                scope = "sites",
-                filterFingerprint = "limit=$limit",
-                revisionFingerprint = rows.joinToString(",") { "${it.id}:${it.revision}" },
-                visibilityFingerprint = "site.manage",
-            )
-        val afterId = cursor?.let { PagesCursorCodec.decode(it, binding) }
-        val filtered = if (afterId == null) rows else rows.filter { it.id.toString() > afterId.toString() }
-        val items = filtered.take(limit)
-        val next = if (filtered.size > limit && items.isNotEmpty()) PagesCursorCodec.encode(binding, items.last().id) else null
-        beforeDisclosure()
-        if (pin != null) compatibility.continuity.revalidate(pin)
-        return SiteListPage(items, next)
+        val deadlineNanos = nanoClock() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
+        return withContinuityRetry(deadlineNanos) {
+            beforeDisclosure()
+            val pin = compatibility.continuity?.pin(workspaceId)
+            val rows =
+                checkNotNull(
+                    jdbc.execute(
+                        ConnectionCallback { db -> loadSites(db, workspaceId) },
+                    ),
+                )
+            val binding =
+                PagesCursorCodec.Binding(
+                    workspaceId = workspaceId,
+                    actorId = actorId,
+                    scope = "sites",
+                    filterFingerprint = "limit=$limit",
+                    revisionFingerprint = rows.joinToString(",") { "${it.id}:${it.revision}" },
+                    visibilityFingerprint = "site.manage",
+                )
+            val afterId = cursor?.let { PagesCursorCodec.decode(it, binding) }
+            val filtered = if (afterId == null) rows else rows.filter { it.id.toString() > afterId.toString() }
+            val items = filtered.take(limit)
+            val next = if (filtered.size > limit && items.isNotEmpty()) PagesCursorCodec.encode(binding, items.last().id) else null
+            beforeDisclosure()
+            if (pin != null) compatibility.continuity.revalidate(pin)
+            SiteListPage(items, next)
+        }
     }
 
     /**
      * Authorized `GET /sites/{site}`:
-     * - Under confirmed hold -> independent [reconcileAuthority] check (403/503/redacted recovery, ZERO P6 calls).
+     * - Under confirmed hold -> confined site check + independent [reconcileAuthority] check (403/503/redacted recovery, ZERO P6 calls).
      * - Under pending/unavailable continuity -> 503 `page.unavailable`.
      * - Under ready -> full redacted status with batched P6 certification lookup (503 on register outage/timeout).
      */
@@ -153,52 +160,59 @@ class SiteStatusReader(
         workspaceId: UUID,
         siteId: UUID,
         deadlineMs: Long = PagesCertificationLookupService.DEFAULT_DEADLINE_MS,
-        beforeDisclosure: () -> Unit = {},
+        beforeDisclosure: () -> Unit,
     ): SiteStatusOutcome {
         val deadlineNanos = nanoClock() + TimeUnit.MILLISECONDS.toNanos(deadlineMs.coerceAtLeast(1L))
         val continuity = compatibility.continuity
-        val pin =
-            if (continuity != null) {
-                try {
-                    continuity.pin(workspaceId)
-                } catch (ex: DatapipelinesException) {
-                    if (ex.code == PagesErrorCodes.PAGE_RECOVERY_HOLD) {
-                        return readHeldRecoveryStatus(workspaceId, siteId)
+        return withContinuityRetry(deadlineNanos) {
+            beforeDisclosure()
+            val pin =
+                if (continuity != null) {
+                    try {
+                        continuity.pin(workspaceId)
+                    } catch (ex: DatapipelinesException) {
+                        if (ex.code == PagesErrorCodes.PAGE_RECOVERY_HOLD) {
+                            return@withContinuityRetry readHeldRecoveryStatus(workspaceId, siteId, beforeDisclosure)
+                        }
+                        throw ex
                     }
-                    throw ex
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
-        val status =
-            buildReadyStatus(
-                workspaceId,
-                siteId,
-                pin
-                    ?.ready
-                    ?.markers
-                    ?.metadata
-                    ?.committedSequence,
-                deadlineNanos,
-            )
-        beforeDisclosure()
-        if (pin != null) continuity?.revalidate(pin)
-        return status
+            val status =
+                buildReadyStatus(
+                    workspaceId,
+                    siteId,
+                    pin
+                        ?.ready
+                        ?.markers
+                        ?.metadata
+                        ?.committedSequence,
+                    deadlineNanos,
+                )
+            beforeDisclosure()
+            if (pin != null) continuity?.revalidate(pin)
+            status
+        }
     }
 
-    /** Independently authorized redacted recovery view for held `GET /sites/{site}/reconcile` form. */
+    /** Independently authorized redacted recovery view for held `GET /sites/{site}/reconcile` form (confined before authority). */
     fun readHeldRecoveryStatus(
         workspaceId: UUID,
         siteId: UUID,
+        beforeDisclosure: () -> Unit,
     ): SiteStatusOutcome.HeldRecovery {
+        beforeDisclosure()
+        // Confine (workspaceId, siteId) BEFORE consulting ReconcileAuthority or hold state (#1354-r2.4).
+        val site =
+            jdbc.execute(ConnectionCallback { db -> loadBasicSite(db, workspaceId, siteId) })
+                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
         val continuity =
             compatibility.continuity
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED, "Enrollment required")
         val observed = continuity.observe(ContinuityScope(continuity.installation, workspaceId))
         requireHeldAndAuthorized(workspaceId, observed.state)
-        val site =
-            jdbc.execute(ConnectionCallback { db -> loadBasicSite(db, workspaceId, siteId) })
-                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
+        beforeDisclosure()
         return SiteStatusOutcome.HeldRecovery(
             id = site.id,
             name = site.name,
@@ -206,6 +220,21 @@ class SiteStatusReader(
             holdGeneration = observed.holdGeneration,
             witnessRevision = observed.markers?.metadata?.committedSequence,
         )
+    }
+
+    private inline fun <T> withContinuityRetry(
+        deadlineNanos: Long,
+        attempt: () -> T,
+    ): T {
+        while (true) {
+            try {
+                return attempt()
+            } catch (_: WitnessHeadChangedException) {
+                if (nanoClock() >= deadlineNanos) {
+                    throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Continuity moving at request deadline")
+                }
+            }
+        }
     }
 
     private fun requireHeldAndAuthorized(
@@ -244,8 +273,10 @@ class SiteStatusReader(
         siteId: UUID,
         settledRevision: Long,
         deadlineNanos: Long = nanoClock() + TimeUnit.MILLISECONDS.toNanos(PagesCertificationLookupService.DEFAULT_DEADLINE_MS),
-    ): SiteStatusOutcome =
-        try {
+        beforeDisclosure: () -> Unit,
+    ): SiteStatusOutcome {
+        beforeDisclosure()
+        return try {
             val pin = compatibility.continuity?.pin(workspaceId)
             val status =
                 buildReadyStatus(
@@ -258,15 +289,24 @@ class SiteStatusReader(
                         ?.committedSequence,
                     deadlineNanos,
                 )
+            beforeDisclosure()
             if (pin != null) compatibility.continuity.revalidate(pin)
             if (status.revision != settledRevision) {
                 SiteStatusOutcome.CompactPending(siteId, settledRevision)
             } else {
                 status
             }
-        } catch (_: DatapipelinesException) {
+        } catch (ex: DatapipelinesException) {
+            if (ex.code == AuthErrorCodes.ROLE_REQUIRED ||
+                ex.code == EditorialSessionAuthority.AUTH_SESSION_REQUIRED ||
+                ex.code == EditorialSessionAuthority.AUTH_MFA_REQUIRED ||
+                ex.code == EditorialSessionAuthority.WORKSPACE_NOT_FOUND
+            ) {
+                throw ex
+            }
             SiteStatusOutcome.CompactPending(siteId, settledRevision)
         }
+    }
 
     private fun buildReadyStatus(
         workspaceId: UUID,

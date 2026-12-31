@@ -11,7 +11,7 @@ import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.IngressListener
 import co.datapipelines.pages.LivePreviewAuthResult
-import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.MeasurementDeployment
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.OriginVerificationPort
@@ -24,9 +24,12 @@ import co.datapipelines.pages.PagesIngressCodec
 import co.datapipelines.pages.PagesIngressConfig
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
+import co.datapipelines.web.config.PagesAdmissionConfiguration
 import co.datapipelines.pages.StaticSelection
 import co.datapipelines.pages.StaticSizeKey
 import co.datapipelines.web.config.IngressOriginVerificationPort
@@ -639,6 +642,45 @@ class PagesHostDispatchIntegrationTest {
         originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) shouldBe OriginVerificationResult.Verified
     }
 
+    @Test
+    fun `production live preview enforces real session logout non-resurrection, MFA reset, role demotion, and hash drift`() {
+        TestAuthorityConfig.useProductionAuth.set(true)
+        try {
+            PagesHostDispatchProductionPreviewSupport.verifyLiveSessionLogoutAndRevocation(productionPreviewEnv())
+        } finally {
+            TestAuthorityConfig.useProductionAuth.set(false)
+        }
+    }
+
+    @Test
+    fun `enrolled mixed boot keeps stock authority ports closed and enforces two-site published vs working grants`() {
+        TestAuthorityConfig.useProductionAuth.set(true)
+        try {
+            val env = productionPreviewEnv()
+            PagesHostDispatchProductionPreviewSupport.verifyNormalMixedBindings(env)
+            PagesHostDispatchProductionPreviewSupport.verifyTwoSiteGrantsAndWorkingMode(env)
+        } finally {
+            TestAuthorityConfig.useProductionAuth.set(false)
+        }
+    }
+
+    private fun productionPreviewEnv(): PagesHostDispatchProductionPreviewSupport.Env =
+        PagesHostDispatchProductionPreviewSupport.Env(
+            port = port,
+            context = context,
+            dataSource = dataSource,
+            jdbc = jdbc,
+            compilation = designCompilation,
+            workspaceId = WORKSPACE_ID,
+            siteId = SITE_ID,
+            pageId = seededPageId,
+            bodyHash = seededBodyHash,
+            logoHash = seededLogoHash,
+            pgUrl = postgres.jdbcUrl,
+            pgUser = postgres.username,
+            pgPass = postgres.password,
+        )
+
     private fun rawHttp(
         method: String,
         target: String,
@@ -660,17 +702,84 @@ class PagesHostDispatchIntegrationTest {
     class TestAuthorityConfig {
         @Bean
         @Primary
-        fun testLivePreviewAuthorizationPort(): LivePreviewAuthorizationPort =
-            LivePreviewAuthorizationPort { _, _, _, sessionId, actorId ->
-                if (admitted.get()) {
-                    LivePreviewAuthResult.Admitted(actorId ?: UUID.randomUUID(), sessionId ?: "sess-1353", PagesChannel.UI, true, null)
-                } else {
-                    LivePreviewAuthResult.NotVisible
-                }
+        fun testLivePreviewAuthorizationPort(
+            context: ApplicationContext,
+            config: PagesAdmissionConfiguration,
+        ): LivePreviewModeAuthorizationPort {
+            val production by lazy { config.buildSessionLivePreviewAuthorizationPort(context) }
+            return object : LivePreviewModeAuthorizationPort {
+                override fun authorize(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    } else if (admitted.get()) {
+                        LivePreviewAuthResult.Admitted(actorId ?: UUID.randomUUID(), sessionId ?: "sess-1353", PagesChannel.UI, true, null)
+                    } else {
+                        LivePreviewAuthResult.NotVisible
+                    }
+
+                override fun authorizeForMode(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    requiredTypes: Set<String>,
+                    requiredSources: Set<String>,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorizeForMode(
+                            workspaceId,
+                            siteId,
+                            pageId,
+                            sessionId,
+                            actorId,
+                            recordsMode,
+                            requiredTypes,
+                            requiredSources,
+                        )
+                    } else {
+                        authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    }
+
+                override fun authorizeForCompiledScope(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    pageVersion: Int,
+                    bodyHash: String,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    scope: PreviewCompiledScope,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorizeForCompiledScope(
+                            workspaceId,
+                            siteId,
+                            pageId,
+                            pageVersion,
+                            bodyHash,
+                            sessionId,
+                            actorId,
+                            recordsMode,
+                            scope,
+                        )
+                    } else {
+                        authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    }
             }
+        }
 
         companion object {
             val admitted = AtomicBoolean(true)
+            val useProductionAuth = AtomicBoolean(false)
         }
     }
 

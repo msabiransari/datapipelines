@@ -394,6 +394,8 @@ internal object PagesDeliveryServiceSupport {
         selectedTargets: List<RecordBindingDescriptor>? = null,
         recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
         workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): PagesDeliveryOutcome.Refused? {
         val targets =
             selectedTargets ?: run {
@@ -423,6 +425,8 @@ internal object PagesDeliveryServiceSupport {
                     nanoClock = nanoClock,
                     recordsMode = recordsMode,
                     workingPrincipal = workingPrincipal,
+                    workingPreviewAuthorized = workingPreviewAuthorized,
+                    workingPreviewGrantApproved = workingPreviewGrantApproved,
                 )
             if (failure != null) return failure
         }
@@ -445,6 +449,8 @@ internal object PagesDeliveryServiceSupport {
         nanoClock: () -> Long = System::nanoTime,
         recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
         workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): PagesDeliveryOutcome.Refused? {
         if (nanoClock() >= deadlineNanos) {
             return PagesDeliveryOutcome.Refused(HTTP_SERVICE_UNAVAILABLE, PagesErrorCodes.PAGE_UNAVAILABLE)
@@ -470,6 +476,8 @@ internal object PagesDeliveryServiceSupport {
             out,
             recordsMode,
             workingPrincipal,
+            workingPreviewAuthorized,
+            workingPreviewGrantApproved,
         )
     }
 
@@ -516,6 +524,8 @@ internal object PagesDeliveryServiceSupport {
         out: MutableMap<String, BindingValues>,
         recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
         workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): PagesDeliveryOutcome.Refused? =
         try {
             val res =
@@ -527,8 +537,8 @@ internal object PagesDeliveryServiceSupport {
                         principal = principal,
                         workspaceId = workspaceId,
                         query = query,
-                        previewAuthorized = { true },
-                        previewGrantApproved = { true },
+                        previewAuthorized = workingPreviewAuthorized,
+                        previewGrantApproved = workingPreviewGrantApproved,
                         deadlineMs = readLimits.deadlineMs,
                         deadlineNanos = deadlineNanos,
                     )

@@ -182,8 +182,10 @@ class SiteContentStoreService(
     fun attach(
         request: ContentStoreAttachRequest,
         fleet: PagesCapabilities,
+        authorize: () -> Unit = {},
     ): Long {
         outside()
+        authorize()
         val record = registryReader()
         val tuple =
             ContentStoreProbe.requireReservedTuple(
@@ -208,11 +210,12 @@ class SiteContentStoreService(
         return try {
             val probe = pools.attach(tuple, credGen, fleet, reader, writer)
             everAttached.add(request.bindingId)
+            authorize()
             val revision =
                 if (isSibling) {
-                    attachSibling(request, tuple, existing, probe.marker)
+                    attachSibling(request, tuple, existing, probe.marker, authorize)
                 } else {
-                    attachFirst(request, tuple, probe.schemaVersion, probe.marker, reader, writer)
+                    attachFirst(request, tuple, probe.schemaVersion, probe.marker, reader, writer, authorize)
                 }
             succeeded = true
             revision
@@ -278,14 +281,17 @@ class SiteContentStoreService(
         siteId: UUID,
         expectedRevision: Long,
         deadlineMs: Long = DEFAULT_DETACH_DEADLINE_MS,
+        authorize: () -> Unit = {},
     ): Long {
         outside()
+        authorize()
         val scope = ContinuityScope(continuity.installation, workspaceId)
         val deadlineNanos =
             System.nanoTime() +
                 java.util.concurrent.TimeUnit.MILLISECONDS
                     .toNanos(deadlineMs.coerceAtLeast(1L))
         var before = waitForReadyDetach(scope, deadlineNanos)
+        authorize()
         val currentStore = before.markers?.metadata?.store
         val binding = repo.loadWorkspaceBinding(workspaceId)
         if (currentStore == null || binding == null || binding.retiredAt != null) {
@@ -307,8 +313,10 @@ class SiteContentStoreService(
         val control = continuity.observe(scope)
         val newRevision =
             try {
+                authorize()
                 verifyDetachContentUnderReservation(binding, siteId, beforeMeta.committedSequence)
                 local { db ->
+                    authorize()
                     repo.verifySiteDetachEligible(db, workspaceId, siteId, expectedRevision, binding.bindingId)
                     val receipt =
                         WorkspaceJournal(db).write(reservation, control.deployment.fence) {
@@ -569,12 +577,14 @@ class SiteContentStoreService(
         observedContent: ContentMarker,
         readerLogin: StoreLogin,
         writerLogin: StoreLogin,
+        authorize: () -> Unit,
     ): Long {
         if (observedContent.committedSequence != 0L || observedContent.epoch != 0L) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "First attach requires pristine (0,0) content store")
         }
         val pin = continuity.pin(request.workspaceId)
         val before = continuity.observe(pin.scope)
+        authorize()
         val beforeMeta = checkNotNull(before.markers?.metadata)
         val participant = StoreParticipant(request.bindingId, 1L)
         val nextSeq = Math.incrementExact(beforeMeta.committedSequence)
@@ -586,13 +596,20 @@ class SiteContentStoreService(
         val readerEnv = credentials.encrypt(request.workspaceId, request.bindingId, 1L, StoreRole.READER, readerLogin)
         val writerEnv = credentials.encrypt(request.workspaceId, request.bindingId, 1L, StoreRole.WRITER, writerLogin)
         val newRevision =
-            local { db ->
-                val receipt =
-                    WorkspaceJournal(db).write(reservation, control.deployment.fence) {
-                        repo.upsertContentStoreRow(db, request, tuple, schemaVersion, readerEnv, writerEnv)
-                        repo.bindSiteRow(db, request.workspaceId, request.siteId, request.expectedRevision, request.bindingId)
-                    }
-                checkNotNull(receipt.resultingSiteRevision)
+            try {
+                local { db ->
+                    authorize()
+                    val receipt =
+                        WorkspaceJournal(db).write(reservation, control.deployment.fence) {
+                            repo.upsertContentStoreRow(db, request, tuple, schemaVersion, readerEnv, writerEnv)
+                            repo.bindSiteRow(db, request.workspaceId, request.siteId, request.expectedRevision, request.bindingId)
+                        }
+                    checkNotNull(receipt.resultingSiteRevision)
+                }
+            } catch (refusal: DatapipelinesException) {
+                val metaReceipt = local { db -> WorkspaceJournal(db).recover(reservation, control.deployment.fence) }
+                authority.settle(control, metaReceipt, ParticipantMarkers(metaReceipt.metadata, null))
+                throw refusal
             }
         withContentTx(request.bindingId) { db ->
             ContentStoreJournal(db, request.schema).advanceFirstAttach(pin.scope, participant, nextSeq, 1L, operationId)
@@ -607,9 +624,11 @@ class SiteContentStoreService(
         tuple: BindingTuple,
         existing: ContentStoreBinding,
         observedContent: ContentMarker,
+        authorize: () -> Unit,
     ): Long {
         val pin = continuity.pin(request.workspaceId)
         val before = continuity.observe(pin.scope)
+        authorize()
         val beforeMarkers = checkNotNull(before.markers)
         val expectedContent = beforeMarkers.content
         if (expectedContent == null || observedContent != expectedContent) {
@@ -623,12 +642,18 @@ class SiteContentStoreService(
         val reservation = authority.reserve(before, operationId, ParticipantMarkers(nextMeta, nextContent))
         val control = continuity.observe(pin.scope)
         val newRevision =
-            local { db ->
-                val receipt =
-                    WorkspaceJournal(db).write(reservation, control.deployment.fence) {
-                        repo.bindSiteRow(db, request.workspaceId, request.siteId, request.expectedRevision, existing.bindingId)
-                    }
-                checkNotNull(receipt.resultingSiteRevision)
+            try {
+                local { db ->
+                    authorize()
+                    val receipt =
+                        WorkspaceJournal(db).write(reservation, control.deployment.fence) {
+                            repo.bindSiteRow(db, request.workspaceId, request.siteId, request.expectedRevision, existing.bindingId)
+                        }
+                    checkNotNull(receipt.resultingSiteRevision)
+                }
+            } catch (refusal: DatapipelinesException) {
+                cancelDetachReservation(reservation, existing, control)
+                throw refusal
             }
         withContentTx(existing.bindingId) { db ->
             ContentStoreJournal(db, tuple.target.server.schema).write(reservation) { null to null }

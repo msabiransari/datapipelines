@@ -38,7 +38,9 @@ import co.datapipelines.application.pages.SiteStatusReader
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthMethod
+import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.WorkspaceLifecycleFence
@@ -218,17 +220,47 @@ class PagesAdmissionConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(LivePreviewAuthorizationPort::class)
+    @Suppress("LongParameterList")
     fun sessionLivePreviewAuthorizationPort(
         userRepository: UserRepository,
         workspaceRepository: WorkspaceRepository,
         jdbc: NamedParameterJdbcTemplate,
+        mfaRepository: MfaRepository,
+        jwtService: JwtService,
+        providerRepository: ObjectProvider<AuthProviderRepository>,
+        datasourceRegistry: DatasourceRegistry,
+        graphAdmission: PagesGraphAdmission,
+        guard: AuthoringGuard,
         editorMappingLookup: WorkingEditorMappingLookup,
-    ): LivePreviewAuthorizationPort =
+    ): SessionLivePreviewAuthorizationPort =
         SessionLivePreviewAuthorizationPort(
             userRepository = userRepository,
             workspaceRepository = workspaceRepository,
             jdbc = jdbc.jdbcOperations,
+            mfaRepository = mfaRepository,
+            jwtService = jwtService,
+            providerRepository = providerRepository.ifAvailable,
+            datasourceRegistry = datasourceRegistry,
+            graphAdmission = graphAdmission,
+            authoringEnabled = guard.developmentPosture,
             editorMappingLookup = editorMappingLookup,
+        )
+
+    /** Resolves a production [SessionLivePreviewAuthorizationPort] from an active [org.springframework.context.ApplicationContext]. */
+    fun buildSessionLivePreviewAuthorizationPort(
+        context: org.springframework.context.ApplicationContext,
+    ): SessionLivePreviewAuthorizationPort =
+        SessionLivePreviewAuthorizationPort(
+            userRepository = context.getBean(UserRepository::class.java),
+            workspaceRepository = context.getBean(WorkspaceRepository::class.java),
+            jdbc = context.getBean(NamedParameterJdbcTemplate::class.java).jdbcOperations,
+            mfaRepository = context.getBean(MfaRepository::class.java),
+            jwtService = context.getBean(JwtService::class.java),
+            providerRepository = context.getBeanProvider(AuthProviderRepository::class.java).ifAvailable,
+            datasourceRegistry = context.getBean(DatasourceRegistry::class.java),
+            graphAdmission = context.getBean(PagesGraphAdmission::class.java),
+            authoringEnabled = context.getBean(AuthoringGuard::class.java).developmentPosture,
+            editorMappingLookup = context.getBean(WorkingEditorMappingLookup::class.java),
         )
 
     @Bean
@@ -397,7 +429,15 @@ class PagesAdmissionConfiguration {
         workspaceRepository: WorkspaceRepository,
         mfaRepository: MfaRepository,
         authCache: AuthCache,
-    ): EditorialSessionAuthority = EditorialSessionAuthority(userRepository, workspaceRepository, mfaRepository, authCache)
+        providerRepository: ObjectProvider<AuthProviderRepository>,
+    ): EditorialSessionAuthority =
+        EditorialSessionAuthority(
+            userRepository = userRepository,
+            workspaceRepository = workspaceRepository,
+            mfaRepository = mfaRepository,
+            authCache = authCache,
+            providerRepository = providerRepository.ifAvailable,
+        )
 
     @Bean
     @Suppress("LongParameterList")

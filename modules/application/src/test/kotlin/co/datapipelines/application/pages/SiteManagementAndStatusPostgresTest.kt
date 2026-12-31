@@ -69,52 +69,52 @@ class SiteManagementAndStatusPostgresTest {
     @Test
     fun `origin, enabled, branding, policy, store, and editor-shape mutations enforce revisions and idempotency`() {
         val (svc, _) = siteServices(policyApproved = true)
-        val site = svc.createSite(workspaceId, "community")
-        val other = svc.createSite(workspaceId, "partners")
+        val site = svc.createSite(workspaceId, "community") {}
+        val other = svc.createSite(workspaceId, "partners") {}
 
         // Origin set, idempotent no-op, conflict on other site, invalid syntax
-        val r2 = svc.setOrigin(workspaceId, site.id, 1L, "https://community.example.test")
+        val r2 = svc.setOrigin(workspaceId, site.id, 1L, "https://community.example.test") {}
         r2 shouldBe 2L
-        svc.setOrigin(workspaceId, site.id, 2L, "https://community.example.test") shouldBe 2L
+        svc.setOrigin(workspaceId, site.id, 2L, "https://community.example.test") {} shouldBe 2L
         shouldThrow<DatapipelinesException> {
-            svc.setOrigin(workspaceId, other.id, 1L, "https://community.example.test")
+            svc.setOrigin(workspaceId, other.id, 1L, "https://community.example.test") {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
         shouldThrow<DatapipelinesException> {
-            svc.setOrigin(workspaceId, site.id, 2L, "not a url")
+            svc.setOrigin(workspaceId, site.id, 2L, "not a url") {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
 
         // Enable, refuse origin remove while enabled, disable, then remove origin
-        val r3 = svc.setEnabled(workspaceId, site.id, 2L, true)
+        val r3 = svc.setEnabled(workspaceId, site.id, 2L, true) {}
         shouldThrow<DatapipelinesException> {
-            svc.setOrigin(workspaceId, site.id, r3, null)
+            svc.setOrigin(workspaceId, site.id, r3, null) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
-        val r4 = svc.setEnabled(workspaceId, site.id, r3, false)
-        val r5 = svc.setOrigin(workspaceId, site.id, r4, null)
+        val r4 = svc.setEnabled(workspaceId, site.id, r3, false) {}
+        val r5 = svc.setOrigin(workspaceId, site.id, r4, null) {}
         r5 shouldBe r4 + 1
 
         // Branding set, idempotent, invalid half-pair, remove
         val png = tinyPngBase64()
-        val r6 = svc.setBranding(workspaceId, site.id, r5, "Logo", png)
+        val r6 = svc.setBranding(workspaceId, site.id, r5, "Logo", png) {}
         r6 shouldBe r5 + 1
-        svc.setBranding(workspaceId, site.id, r6, "Logo", png) shouldBe r6
+        svc.setBranding(workspaceId, site.id, r6, "Logo", png) {} shouldBe r6
         shouldThrow<DatapipelinesException> {
-            svc.setBranding(workspaceId, site.id, r6, "Logo", null)
+            svc.setBranding(workspaceId, site.id, r6, "Logo", null) {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
-        val r7 = svc.setBranding(workspaceId, site.id, r6, null, null)
+        val r7 = svc.setBranding(workspaceId, site.id, r6, null, null) {}
         r7 shouldBe r6 + 1
 
         // Policy set, idempotent, invalid name/mode, remove
-        val r8 = svc.setPolicy(workspaceId, site.id, "public-directory", r7, "public")
+        val r8 = svc.setPolicy(workspaceId, site.id, "public-directory", r7, "public") {}
         r8 shouldBe r7 + 1
-        svc.setPolicy(workspaceId, site.id, "public-directory", r8, "public") shouldBe r8
-        shouldThrow<DatapipelinesException> { svc.setPolicy(workspaceId, site.id, "BAD NAME", r8, "public") }.code shouldBe
+        svc.setPolicy(workspaceId, site.id, "public-directory", r8, "public") {} shouldBe r8
+        shouldThrow<DatapipelinesException> { svc.setPolicy(workspaceId, site.id, "BAD NAME", r8, "public") {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
-        shouldThrow<DatapipelinesException> { svc.setPolicy(workspaceId, site.id, "public-directory", r8, "private") }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setPolicy(workspaceId, site.id, "public-directory", r8, "private") {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
-        svc.setPolicy(workspaceId, site.id, "public-directory", r8, null) shouldBe r8 + 1
+        svc.setPolicy(workspaceId, site.id, "public-directory", r8, null) {} shouldBe r8 + 1
 
         // Store & editor-shape enrollment refusals when null
-        shouldThrow<DatapipelinesException> { svc.setStore(workspaceId, site.id, 99L, null) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setStore(workspaceId, site.id, 99L, null) {} }.code shouldBe
             PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED
         val principal =
             AuthenticatedPrincipal(
@@ -134,7 +134,7 @@ class SiteManagementAndStatusPostgresTest {
         val graphAdmission = mockk<PagesGraphAdmission>()
         val dsRegistry = mockk<DatasourceRegistry>()
         val (svc, _) = siteServices(graphAdmission = graphAdmission, dsRegistry = dsRegistry)
-        val site = svc.createSite(workspaceId, "grants-site")
+        val site = svc.createSite(workspaceId, "grants-site") {}
         val shapeRef = seedReleasedPublicShape("GrantShape", listOf("title", "body"))
 
         // Pipeline grant admission mock
@@ -148,13 +148,13 @@ class SiteManagementAndStatusPostgresTest {
 
         val g1 = UUID.randomUUID()
         val pipeInput = SiteGrantInput("sales/feed@1", listOf("crm"), null, shapeRef, listOf("title"), "all", "public", true)
-        val r2 = svc.setGrant(workspaceId, site.id, g1, 1L, pipeInput)
+        val r2 = svc.setGrant(workspaceId, site.id, g1, 1L, pipeInput) {}
         r2 shouldBe 2L
-        svc.setGrant(workspaceId, site.id, g1, 2L, pipeInput) shouldBe 2L
+        svc.setGrant(workspaceId, site.id, g1, 2L, pipeInput) {} shouldBe 2L
 
         // Duplicate grant refused
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 2L, pipeInput)
+            svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 2L, pipeInput) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         // Expired source refuses replacement until removed
@@ -163,31 +163,31 @@ class SiteManagementAndStatusPostgresTest {
                 mapOf(ExpectedDatasourceIncarnation("crm", dsIncarnation) to ScopedCertificationStatus.SOURCE_STALE),
             )
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g1, 2L, pipeInput.copy(fields = listOf("title", "body")))
+            svc.setGrant(workspaceId, site.id, g1, 2L, pipeInput.copy(fields = listOf("title", "body"))) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         // Remove pipeline grant, then exercise validation refusals
-        val r3 = svc.setGrant(workspaceId, site.id, g1, 2L, null)
+        val r3 = svc.setGrant(workspaceId, site.id, g1, 2L, null) {}
         r3 shouldBe 3L
-        svc.setGrant(workspaceId, site.id, g1, 3L, null) shouldBe 3L
+        svc.setGrant(workspaceId, site.id, g1, 3L, null) {} shouldBe 3L
 
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(audience = "private"))
+            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(audience = "private")) {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(fields = listOf("nonexistent")))
+            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(fields = listOf("nonexistent"))) {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(datasources = listOf("wrong")))
+            svc.setGrant(workspaceId, site.id, g1, 3L, pipeInput.copy(datasources = listOf("wrong"))) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         // Record grant with verified site binding_id
         val bindingId = seedContentStoreBinding(site.id)
         val recInput = SiteGrantInput("article", null, bindingId, shapeRef, listOf("title"), "published_records", "public", true)
-        val r4 = svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 3L, recInput)
+        val r4 = svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 3L, recInput) {}
         r4 shouldBe 4L
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 4L, recInput.copy(storeBindingId = UUID.randomUUID()))
+            svc.setGrant(workspaceId, site.id, UUID.randomUUID(), 4L, recInput.copy(storeBindingId = UUID.randomUUID())) {}
         }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
     }
 
@@ -195,27 +195,27 @@ class SiteManagementAndStatusPostgresTest {
     fun `grant edge cases refuse invalid pins, unsorted datasources, unavailable graph, and record syntax errors`() {
         val graphAdmission = mockk<PagesGraphAdmission>()
         val (svc, _) = siteServices(graphAdmission = graphAdmission)
-        val site = svc.createSite(workspaceId, "edge-site")
+        val site = svc.createSite(workspaceId, "edge-site") {}
         val shapeRef = seedReleasedPublicShape("EdgeShape", listOf("title"))
         val g = UUID.randomUUID()
         val base = SiteGrantInput("sales/feed@1", listOf("crm"), null, shapeRef, listOf("title"), "all", "public", true)
 
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "NoVersion")) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "NoVersion")) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "EdgeShape@0")) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "EdgeShape@0")) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "Missing@1")) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(shape = "Missing@1")) {} }.code shouldBe
             PagesErrorCodes.PAGE_CONFLICT
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(datasources = null)) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(datasources = null)) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g, 1L, base.copy(datasources = listOf("b", "a")))
+            svc.setGrant(workspaceId, site.id, g, 1L, base.copy(datasources = listOf("b", "a"))) {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(predicate = "other")) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base.copy(predicate = "other")) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
 
         every { graphAdmission.resolveGraph(workspaceId, any(), true) } returns GraphAdmissionResult.ProviderUnavailable
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) {} }.code shouldBe
             PagesErrorCodes.PAGE_UNAVAILABLE
 
         every { graphAdmission.resolveGraph(workspaceId, any(), true) } returns
@@ -224,13 +224,13 @@ class SiteManagementAndStatusPostgresTest {
                     .first(),
                 "nope",
             )
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, base) {} }.code shouldBe PagesErrorCodes.PAGE_CONFLICT
 
         val badRec = SiteGrantInput("BAD NAME", null, UUID.randomUUID(), shapeRef, listOf("title"), "published_records", "public", true)
-        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, badRec) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.setGrant(workspaceId, site.id, g, 1L, badRec) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
         shouldThrow<DatapipelinesException> {
-            svc.setGrant(workspaceId, site.id, g, 1L, badRec.copy(source = "article", datasources = listOf("crm")))
+            svc.setGrant(workspaceId, site.id, g, 1L, badRec.copy(source = "article", datasources = listOf("crm"))) {}
         }.code shouldBe PagesErrorCodes.PAGE_INVALID_REQUEST
     }
 
@@ -238,7 +238,7 @@ class SiteManagementAndStatusPostgresTest {
     fun `status reader surfaces grants, editor shapes, static overflows, certification flags, and 503 outages`() {
         val dsRegistry = mockk<DatasourceRegistry>()
         val (svc, reader) = siteServices(policyApproved = true, dsRegistry = dsRegistry)
-        val site = svc.createSite(workspaceId, "rich-status")
+        val site = svc.createSite(workspaceId, "rich-status") {}
         val bindingId = seedContentStoreBinding(site.id)
         val shapeRef = seedReleasedPublicShape("RichShape", listOf("title"))
         val shapeId =
@@ -248,7 +248,7 @@ class SiteManagementAndStatusPostgresTest {
                 workspaceId,
             )!!
         val pageId = seedReleasedPage("RichPage", "/rich")
-        svc.activatePage(workspaceId, site.id, pageId, 1, 1L, null)
+        svc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {}
         seedRichStatusRows(site.id, pageId, shapeId)
         svc.setGrant(
             workspaceId,
@@ -256,19 +256,19 @@ class SiteManagementAndStatusPostgresTest {
             UUID.randomUUID(),
             2L,
             SiteGrantInput("article", null, bindingId, shapeRef, listOf("title"), "published_records", "public", true),
-        )
+        ) {}
 
         val expected = ExpectedDatasourceIncarnation("crm", dsIncarnation)
         every { dsRegistry.checkCertifiedSources(workspaceId, any(), any(), any()) } returns
             ScopedCertificationBatchResult.Resolved(mapOf(expected to ScopedCertificationStatus.CERTIFICATION_MISSING))
-        val ready = reader.readSiteStatus(workspaceId, site.id) as SiteStatusOutcome.Ready
+        val ready = reader.readSiteStatus(workspaceId, site.id) {} as SiteStatusOutcome.Ready
         (ready.settings["editor_shapes"] as Map<*, *>)["article"] shouldBe "RichShape@1"
         (ready.diagnostics["static_overflows"] as List<*>).size shouldBe 1
         (ready.pages.single()["missing_requirements"] as List<*>) shouldContain "source_certification"
 
         every { dsRegistry.checkCertifiedSources(workspaceId, any(), any(), any()) } returns
             ScopedCertificationBatchResult.RegisterUnavailable
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
     }
 
     private fun seedRichStatusRows(
@@ -314,58 +314,58 @@ class SiteManagementAndStatusPostgresTest {
         every { dsRegistry.checkCertifiedSources(workspaceId, any()) } returns ScopedCertificationBatchResult.Resolved(emptyMap())
         var reconcileDecision = ReconcileAuthority.Decision.ADMINISTRATOR
         val (svc, reader) = siteServices(policyApproved = true, dsRegistry = dsRegistry, reconcileDecision = { reconcileDecision })
-        val site = svc.createSite(workspaceId, "status-site")
+        val site = svc.createSite(workspaceId, "status-site") {}
         val pageId = seedReleasedPage("StatusPage", "/status")
 
-        val activated = svc.activatePage(workspaceId, site.id, pageId, 1, 1L, null)
+        val activated = svc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {}
         activated.exposedVersion shouldBe 1
         activated.siteRevision shouldBe 2L
 
         // List sites with cursor pagination
-        val site2 = svc.createSite(workspaceId, "status-site-2")
-        val list1 = reader.listSites(workspaceId, actorId, limit = 1)
+        val site2 = svc.createSite(workspaceId, "status-site-2") {}
+        val list1 = reader.listSites(workspaceId, actorId, limit = 1) {}
         list1.items.size shouldBe 1
         list1.nextCursor shouldNotBe null
-        reader.listSites(workspaceId, actorId, limit = 1, cursor = list1.nextCursor).items.size shouldBe 1
-        shouldThrow<DatapipelinesException> { reader.listSites(workspaceId, actorId, limit = 0) }.code shouldBe
+        reader.listSites(workspaceId, actorId, limit = 1, cursor = list1.nextCursor) {}.items.size shouldBe 1
+        shouldThrow<DatapipelinesException> { reader.listSites(workspaceId, actorId, limit = 0) {} }.code shouldBe
             PagesErrorCodes.PAGE_INVALID_REQUEST
 
         // Ready status & compact receipt fallback
-        val ready = reader.readSiteStatus(workspaceId, site.id) as SiteStatusOutcome.Ready
+        val ready = reader.readSiteStatus(workspaceId, site.id) {} as SiteStatusOutcome.Ready
         ready.pages.size shouldBe 1
         ready.toJsonMap()["name"] shouldBe "status-site"
-        (reader.statusOrCompactReceipt(workspaceId, site.id, 2L) is SiteStatusOutcome.Ready) shouldBe true
-        val compact = reader.statusOrCompactReceipt(workspaceId, site.id, 1L) as SiteStatusOutcome.CompactPending
+        (reader.statusOrCompactReceipt(workspaceId, site.id, 2L) {} is SiteStatusOutcome.Ready) shouldBe true
+        val compact = reader.statusOrCompactReceipt(workspaceId, site.id, 1L) {} as SiteStatusOutcome.CompactPending
         compact.toJsonMap()["diagnostics_pending"] shouldBe true
 
         // Deactivate & unknown version refusal
-        val deact = svc.deactivatePage(workspaceId, site.id, pageId, 1, 2L)
+        val deact = svc.deactivatePage(workspaceId, site.id, pageId, 1, 2L) {}
         deact.exposedVersion shouldBe null
-        shouldThrow<DatapipelinesException> { svc.deactivatePage(workspaceId, site.id, pageId, 99, deact.siteRevision) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.deactivatePage(workspaceId, site.id, pageId, 99, deact.siteRevision) {} }.code shouldBe
             PagesErrorCodes.PAGE_NOT_FOUND
 
         // Held recovery status enforces ReconcileAuthority without calling P6
         rig.hold(workspaceId)
-        val held = reader.readSiteStatus(workspaceId, site.id) as SiteStatusOutcome.HeldRecovery
+        val held = reader.readSiteStatus(workspaceId, site.id) {} as SiteStatusOutcome.HeldRecovery
         held.toJsonMap()["held"] shouldBe true
         reconcileDecision = ReconcileAuthority.Decision.NOT_ADMINISTRATOR
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
         reconcileDecision = ReconcileAuthority.Decision.UNAVAILABLE
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, site.id) {} }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         site2.id shouldNotBe null
 
         // Reconcile unavailable when null
-        shouldThrow<DatapipelinesException> { svc.reconcile(workspaceId, site.id, 1L, UUID.randomUUID()) }.code shouldBe
+        shouldThrow<DatapipelinesException> { svc.reconcile(workspaceId, site.id, 1L, UUID.randomUUID()) {} }.code shouldBe
             PagesErrorCodes.PAGE_UNAVAILABLE
     }
 
     @Test
-    fun `activation guards, array-format grants, missing site, and wrong-workspace reconcile refusals hold`() {
+    fun `activation guards, array-format grants, missing site, and confined foreign reconcile refusals hold`() {
         val dsRegistry = mockk<DatasourceRegistry>()
         every { dsRegistry.checkCertifiedSources(workspaceId, any(), any(), any()) } returns
             ScopedCertificationBatchResult.Resolved(emptyMap())
         val (svc, reader) = siteServices(policyApproved = true, dsRegistry = dsRegistry)
-        val site = svc.createSite(workspaceId, "guard-site")
+        val site = svc.createSite(workspaceId, "guard-site") {}
         val shapeId =
             seedReleasedPublicShape("ArrShape", listOf("title")).let {
                 jdbc.queryForObject("SELECT id FROM shapes WHERE workspace_id = ? AND name = 'ArrShape'", UUID::class.java, workspaceId)!!
@@ -381,45 +381,87 @@ class SiteManagementAndStatusPostgresTest {
             """[{"name":"crm","incarnation_id":"$dsIncarnation"}]""",
             shapeId,
         )
-        (reader.readSiteStatus(workspaceId, site.id) is SiteStatusOutcome.Ready) shouldBe true
-        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, UUID.randomUUID()) }.code shouldBe
+        (reader.readSiteStatus(workspaceId, site.id) {} is SiteStatusOutcome.Ready) shouldBe true
+        shouldThrow<DatapipelinesException> { reader.readSiteStatus(workspaceId, UUID.randomUUID()) {} }.code shouldBe
             PagesErrorCodes.PAGE_NOT_FOUND
-        shouldThrow<DatapipelinesException> { reader.readHeldRecoveryStatus(workspaceId, site.id) }.code shouldBe
+        shouldThrow<DatapipelinesException> { reader.readHeldRecoveryStatus(workspaceId, site.id) {} }.code shouldBe
             PagesErrorCodes.PAGE_RECOVERY_HOLD
+
+        // Mid-flight authority revocation before write effect & before status disclosure (#1354-r2.3).
+        var writeAuthCalls = 0
+        shouldThrow<DatapipelinesException> {
+            svc.setEnabled(workspaceId, site.id, site.revision, false) {
+                writeAuthCalls++
+                if (writeAuthCalls >= 2) throw DatapipelinesException(AuthErrorCodes.ROLE_REQUIRED, "Demoted mid-write")
+            }
+        }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
+        (writeAuthCalls >= 2) shouldBe true
+        shouldThrow<DatapipelinesException> {
+            reader.readSiteStatus(workspaceId, site.id) {
+                throw DatapipelinesException(AuthErrorCodes.ROLE_REQUIRED, "Demoted before disclosure")
+            }
+        }.code shouldBe AuthErrorCodes.ROLE_REQUIRED
+
+        // Foreign site confinement before ReconcileAuthority in real SiteReconciliation (#1354-r2.4).
+        val foreignWs = UUID.randomUUID()
+        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Foreign')", foreignWs, "for-$foreignWs")
+        rig.change(foreignWs)
+        val foreignSite = svc.createSite(foreignWs, "foreign-held") {}
+        rig.hold(foreignWs)
+        var authorityCalls = 0
+        val countingAuthority =
+            ReconcileAuthority {
+                authorityCalls++
+                ReconcileAuthority.Decision.ADMINISTRATOR
+            }
+        val realReconcile =
+            SiteReconciliation(
+                continuity = rig.continuity,
+                witness = rig.peer,
+                transaction = tx,
+                jdbc = jdbc,
+                authority = countingAuthority,
+                evidence = mockk(relaxed = true),
+            )
+        val (confinedSvc, confinedReader) =
+            siteServices(reconciliation = realReconcile, reconcileDecision = { countingAuthority.decide(workspaceId) })
+        shouldThrow<DatapipelinesException> {
+            confinedSvc.reconcile(workspaceId, foreignSite.id, 1L, UUID.randomUUID()) {}
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        shouldThrow<DatapipelinesException> {
+            confinedSvc.reconcile(workspaceId, UUID.randomUUID(), 1L, UUID.randomUUID()) {}
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        shouldThrow<DatapipelinesException> {
+            confinedReader.readHeldRecoveryStatus(workspaceId, foreignSite.id) {}
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+        authorityCalls shouldBe 0
 
         val (unresSvc, _) = siteServices(selectionDecision = SelectionDecision.UnresolvedRequirement("policy"))
         val (unavailSelSvc, _) = siteServices(selectionDecision = SelectionDecision.ProviderUnavailable)
         val pageId = seedReleasedPage("GuardPage", "/guard-page")
-        shouldThrow<DatapipelinesException> { unresSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) }.code shouldBe
+        shouldThrow<DatapipelinesException> { unresSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {} }.code shouldBe
             PagesErrorCodes.PAGE_REQUIREMENT_MISSING
-        shouldThrow<DatapipelinesException> { unavailSelSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) }.code shouldBe
+        shouldThrow<DatapipelinesException> { unavailSelSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {} }.code shouldBe
             PagesErrorCodes.PAGE_UNAVAILABLE
-
-        val wrongWsReconcile = mockk<SiteReconciliation>()
-        every { wrongWsReconcile.reconcile(site.id, 1L, any()) } returns
-            SiteReconciliation.Result(site.id, UUID.randomUUID(), 2L, UUID.randomUUID())
-        val (recSvc, _) = siteServices(reconciliation = wrongWsReconcile)
-        shouldThrow<DatapipelinesException> { recSvc.reconcile(workspaceId, site.id, 1L, UUID.randomUUID()) }.code shouldBe
-            PagesErrorCodes.PAGE_NOT_FOUND
     }
 
     @Test
     fun `activation authority refusals and delegated store, editor-shape, and reconcile seams work`() {
         val pageId = seedReleasedPage("AuthPage", "/auth-page")
         val (unavailSvc, _) = siteServices(policyDecision = PolicyDecision.ProviderUnavailable)
-        val site = unavailSvc.createSite(workspaceId, "auth-site")
-        shouldThrow<DatapipelinesException> { unavailSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) }.code shouldBe
+        val site = unavailSvc.createSite(workspaceId, "auth-site") {}
+        shouldThrow<DatapipelinesException> { unavailSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {} }.code shouldBe
             PagesErrorCodes.PAGE_UNAVAILABLE
 
         val (unresolvedSvc, _) = siteServices(policyDecision = PolicyDecision.Unresolved("policy"))
-        shouldThrow<DatapipelinesException> { unresolvedSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) }.code shouldBe
+        shouldThrow<DatapipelinesException> { unresolvedSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {} }.code shouldBe
             PagesErrorCodes.PAGE_REQUIREMENT_MISSING
 
         val (conflictSvc, _) =
             siteServices(
                 selectionDecision = SelectionDecision.ActivationConflict(mockk<SelectionImpact>(relaxed = true)),
             )
-        shouldThrow<DatapipelinesException> { conflictSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) }.code shouldBe
+        shouldThrow<DatapipelinesException> { conflictSvc.activatePage(workspaceId, site.id, pageId, 1, 1L, null) {} }.code shouldBe
             PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT
 
         // Delegated editor-shape + reconcile mock
@@ -440,7 +482,7 @@ class SiteManagementAndStatusPostgresTest {
             )
         } returns 2L
         val reconcileSvc = mockk<SiteReconciliation>()
-        every { reconcileSvc.reconcile(site.id, 1L, any()) } returns
+        every { reconcileSvc.reconcile(workspaceId, site.id, 1L, any(), any()) } returns
             SiteReconciliation.Result(site.id, workspaceId, 2L, UUID.randomUUID())
         val (wiredSvc, _) = siteServices(editorShapeMapping = editorSvc, reconciliation = reconcileSvc)
         val principal =
@@ -453,7 +495,7 @@ class SiteManagementAndStatusPostgresTest {
                 workspace = WorkspaceContext(workspaceId, "sm", WorkspaceRole.WORKSPACE_ADMIN),
             )
         wiredSvc.setEditorShape(principal, workspaceId, site.id, "article", 1L, shapeRef, setOf("title")) shouldBe 2L
-        val recOutcome = wiredSvc.reconcile(workspaceId, site.id, 1L, UUID.randomUUID())
+        val recOutcome = wiredSvc.reconcile(workspaceId, site.id, 1L, UUID.randomUUID()) {}
         (recOutcome is SiteStatusOutcome.CompactPending || recOutcome is SiteStatusOutcome.Ready) shouldBe true
     }
 
@@ -559,7 +601,7 @@ class SiteManagementAndStatusPostgresTest {
             """{"name":"$name","site":"status-site","route":"$route","title":"$name","metadata":{"description":"S","index":true},""" +
                 """"layout":"single-column@1","theme":{"preset":"light"},"access_policy":"public-directory",""" +
                 """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"Hi"}}]},"parameters":{},"bindings":{}}"""
-        val created = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, body.toByteArray())
+        val created = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, body.toByteArray()) {}
         svc.lifecycleTransition(
             workspaceId,
             DesignKind.PAGE,
@@ -572,7 +614,7 @@ class SiteManagementAndStatusPostgresTest {
             false,
             null,
             actorId,
-        )
+        ) {}
         return created.id
     }
 

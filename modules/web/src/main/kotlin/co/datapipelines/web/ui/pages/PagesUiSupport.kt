@@ -165,7 +165,7 @@ internal object PagesUiSupport {
                 text.text(PagesTextKey.TEMPORARY_REFUSAL)
             }
 
-            "auth.role_required", "auth.session.required" -> {
+            "auth.role_required", "auth.session.required", "auth.session.invalid", "auth.session.expired" -> {
                 text.text(PagesTextKey.ERROR_FORBIDDEN)
             }
 

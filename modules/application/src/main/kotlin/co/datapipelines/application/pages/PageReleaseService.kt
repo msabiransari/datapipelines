@@ -22,6 +22,7 @@ class PageReleaseService(
         preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
         beforeTransitionCommit: (() -> Unit)? = null,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+        beforeWrite: () -> Unit = {},
     ): DesignHead =
         commands.release(
             address = DesignAddress(workspaceId, DesignKind.PAGE, pageId),
@@ -32,5 +33,6 @@ class PageReleaseService(
             preAcquiredAdmission = preAcquiredAdmission,
             beforeTransitionCommit = beforeTransitionCommit,
             onSliceDispatched = onSliceDispatched,
+            beforeWrite = beforeWrite,
         )
 }

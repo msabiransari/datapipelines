@@ -1,5 +1,6 @@
 package co.datapipelines.web.ui.pages
 
+import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.PagesAuthoringService
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
@@ -9,6 +10,7 @@ import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pages.PagesTextProvider
 import co.datapipelines.pipeline.ReadLens
 import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.api.currentPrincipal
 import co.datapipelines.web.ui.ShellPage
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -27,6 +29,7 @@ private const val COLLECTION = "/pages-admin/{workspaceId}/pages"
 class PagesUiController(
     private val saved: PrivateDisclosure,
     private val authoring: ObjectProvider<PagesAuthoringService>? = null,
+    private val sessionAuthority: ObjectProvider<EditorialSessionAuthority>? = null,
     private val text: PagesTextProvider = PagesTextProvider.ENGLISH,
 ) : ShellPage {
     @GetMapping(COLLECTION)
@@ -89,6 +92,7 @@ class PagesUiController(
         val unmet =
             if (id != null && selected != null) {
                 runCatching {
+                    val principal = currentPrincipal()
                     authoring
                         ?.ifAvailable
                         ?.getDesign(
@@ -96,7 +100,10 @@ class PagesUiController(
                             DesignKind.PAGE,
                             id,
                             selected.version,
-                            ReadLens.Everything,
+                            {
+                                sessionAuthority?.ifAvailable?.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
+                                ReadLens.Everything
+                            },
                         )?.unmetRequirements
                 }.getOrNull().orEmpty()
             } else {

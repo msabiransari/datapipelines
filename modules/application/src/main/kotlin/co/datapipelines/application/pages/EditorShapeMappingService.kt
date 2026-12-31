@@ -318,7 +318,7 @@ class EditorShapeMappingService(
         if (currentRev != req.expectedSiteRevision) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
         }
-        sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
+        sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId, insideTransaction = true)
         plan.proposed?.pin?.let { pin ->
             if (loadReleasedShape(db, req.workspaceId, pin).pin != pin) mappingConflict("Released shape changed")
         }

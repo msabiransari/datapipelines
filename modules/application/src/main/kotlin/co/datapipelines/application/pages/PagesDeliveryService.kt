@@ -7,8 +7,12 @@ import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.LimitSetting
+import co.datapipelines.pages.LivePreviewAuthResult
+import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.LiveQueryValidationResult
 import co.datapipelines.pages.LiveQueryValidator
 import co.datapipelines.pages.MeasureResult
@@ -21,9 +25,11 @@ import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.ReadPurpose
+import co.datapipelines.pages.RefusingLivePreviewAuthorizationPort
 import co.datapipelines.pages.RenderAssets
 import co.datapipelines.pages.RenderRequest
 import co.datapipelines.pages.RenderVariant
@@ -109,7 +115,9 @@ class PagesDeliveryService(
     private val continuity: WorkspaceContinuity? = compatibility.continuity,
     private val nanoClock: () -> Long = System::nanoTime,
     private val editorialRecords: EditorialRecordService? = null,
-    private val workingPrincipalResolver: (UUID, UUID) -> AuthenticatedPrincipal? = { _, _ -> null },
+    private val workingPrincipalResolver: (UUID, UUID, String?) -> AuthenticatedPrincipal? = { _, _, _ -> null },
+    private val previewAuth: LivePreviewAuthorizationPort = RefusingLivePreviewAuthorizationPort,
+    private val authoringEnabled: Boolean = true,
 ) {
     /** Current opaque deployment fragment fingerprint (`PagesPresentationFingerprint`). */
     val currentFingerprint: String get() = fingerprint.fingerprint(presentation)
@@ -149,6 +157,93 @@ class PagesDeliveryService(
         }
     }
 
+    /** Starts a fresh delivery deadline for sharing across preview authorization and rendering. */
+    fun newRenderDeadline(): Long = nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs)
+
+    /**
+     * Re-verifies live session authority, saved version/status/hash, draft-read eligibility, logical site match,
+     * and exact compiled source/record grants for [snapshot] on exchange and every disclosure (#1354-r2.1, #1354-r2.2).
+     */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
+    fun verifyPreviewSnapshot(
+        snapshot: PreviewSnapshot,
+        authPort: LivePreviewAuthorizationPort = previewAuth,
+        nowEpochSeconds: Long = System.currentTimeMillis() / MILLIS_PER_SECOND,
+        deadline: Long? = null,
+    ): LivePreviewAuthResult {
+        val effectiveDeadline = deadline ?: newRenderDeadline()
+        return try {
+            val loaded = loadSavedPreviewDesign(snapshot, effectiveDeadline) ?: return LivePreviewAuthResult.NotVisible
+            val (saved, compiledScope) = loaded
+            if (saved.status == DesignStatus.DISCARDED) return LivePreviewAuthResult.NotVisible
+            val auth =
+                if (authPort is LivePreviewModeAuthorizationPort) {
+                    authPort.authorizeForCompiledScope(
+                        workspaceId = snapshot.workspaceId,
+                        siteId = snapshot.siteId,
+                        pageId = snapshot.pageId,
+                        pageVersion = snapshot.pageVersion,
+                        bodyHash = snapshot.bodyHash,
+                        sessionId = snapshot.sessionId,
+                        actorId = snapshot.actorId,
+                        recordsMode = snapshot.recordsMode,
+                        scope = compiledScope,
+                    )
+                } else {
+                    authPort.authorize(
+                        snapshot.workspaceId,
+                        snapshot.siteId,
+                        snapshot.pageId,
+                        snapshot.sessionId,
+                        snapshot.actorId,
+                    )
+                }
+            if (auth !is LivePreviewAuthResult.Admitted) return auth
+            val sessionExp = auth.sessionExpiresAtEpochSeconds
+            if (sessionExp != null && nowEpochSeconds >= sessionExp) {
+                return LivePreviewAuthResult.Unauthenticated
+            }
+            val visible = auth.visiblePageNames
+            if (visible != null && saved.head.name !in visible) return LivePreviewAuthResult.NotVisible
+            if (saved.status == DesignStatus.DRAFT && (!authoringEnabled || !auth.canReadDrafts)) {
+                return LivePreviewAuthResult.NotVisible
+            }
+            auth
+        } catch (failure: Exception) {
+            if (!EditorialSqlDeadlines.isPgTimeout(failure)) throw failure
+            LivePreviewAuthResult.Unavailable
+        }
+    }
+
+    private fun loadSavedPreviewDesign(
+        snapshot: PreviewSnapshot,
+        deadline: Long,
+    ): Pair<co.datapipelines.pages.DesignVersion, PreviewCompiledScope>? =
+        PagesMetadataRead(deadline, nanoClock).execute(
+            jdbc,
+            ConnectionCallback { db ->
+                val addr = DesignAddress(snapshot.workspaceId, DesignKind.PAGE, snapshot.pageId)
+                val saved = PostgresDesignRepository(db, compatibility, false).find(addr, snapshot.pageVersion)
+                    ?: return@ConnectionCallback null
+                if (saved.digest != snapshot.bodyHash || saved.status == DesignStatus.DISCARDED) {
+                    return@ConnectionCallback null
+                }
+                val compiled =
+                    compilation.compile(db, addr, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
+                        as? CompileResult.Compiled ?: return@ConnectionCallback null
+                if (compiled.pins != saved.pins) return@ConnectionCallback null
+                val summary = compiled.design.pageSummary ?: return@ConnectionCallback null
+                val catalog = PagesSourceDescriptors.from(compiled)
+                val scope =
+                    PreviewCompiledScope(
+                        logicalSiteName = summary.site,
+                        pipelineBindings = catalog?.pipelineBindings.orEmpty(),
+                        recordBindings = catalog?.recordBindings.orEmpty(),
+                    )
+                saved to scope
+            },
+        )
+
     /** Renders an authorized preview full page or fragment under `/preview/{pageId}/{bodyHash}`. */
     @Suppress("ReturnCount")
     fun renderPreview(
@@ -156,8 +251,9 @@ class PagesDeliveryService(
         rawQuery: Map<String, List<String>>,
         fragmentInstance: String? = null,
         fragmentFingerprint: String? = null,
+        deadlineOverride: Long? = null,
     ): PagesDeliveryOutcome {
-        return withinDeadline { deadline ->
+        return withinDeadline(deadlineOverride) { deadline ->
             if (!isWorkspaceActive(deadline, snapshot.workspaceId)) return notFound()
             val pinState = pinWorkspace(snapshot.workspaceId)
             if (pinState is PinState.Failed) return unavailable()
@@ -266,10 +362,27 @@ class PagesDeliveryService(
         val validQuery = queryCheck as LiveQueryValidationResult.Valid
         val workingPrincipal =
             if (snapshot.recordsMode == PreviewRecordsMode.WORKING) {
-                workingPrincipalResolver(snapshot.workspaceId, snapshot.actorId)
+                workingPrincipalResolver(snapshot.workspaceId, snapshot.actorId, snapshot.sessionId)
             } else {
                 null
             }
+        val workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { _ ->
+            verifyPreviewSnapshot(snapshot, previewAuth, deadline = deadline) is LivePreviewAuthResult.Admitted
+        }
+        val workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { scope ->
+            val port = previewAuth
+            if (port is SessionLivePreviewAuthorizationPort) {
+                port.checkWorkingPreviewGrantAndMapping(snapshot.workspaceId, snapshot.siteId, scope)
+            } else {
+                SessionPreviewGrantVerifier.verifyWorkingPreviewScope(
+                    jdbc,
+                    JdbcWorkingEditorMappingLookup(jdbc),
+                    snapshot.workspaceId,
+                    snapshot.siteId,
+                    scope,
+                )
+            }
+        }
         val bindingValues =
             loadBindingValues(
                 snapshot.workspaceId,
@@ -281,6 +394,8 @@ class PagesDeliveryService(
                 deadline,
                 snapshot.recordsMode,
                 workingPrincipal,
+                workingPreviewAuthorized,
+                workingPreviewGrantApproved,
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
@@ -306,9 +421,12 @@ class PagesDeliveryService(
     }
 
     @Suppress("TooGenericExceptionCaught") // Spring wraps timeouts and the JDBC driver may report them directly.
-    private inline fun withinDeadline(render: (Long) -> PagesDeliveryOutcome): PagesDeliveryOutcome =
+    private inline fun withinDeadline(
+        deadlineOverride: Long? = null,
+        render: (Long) -> PagesDeliveryOutcome,
+    ): PagesDeliveryOutcome =
         try {
-            render(nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs))
+            render(deadlineOverride ?: newRenderDeadline())
         } catch (failure: Exception) {
             if (!EditorialSqlDeadlines.isPgTimeout(failure)) throw failure
             unavailable()
@@ -493,6 +611,8 @@ class PagesDeliveryService(
         deadline: Long,
         recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
         workingPrincipal: AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): BindingLoad {
         if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.StaticComponent) return BindingLoad.Loaded(emptyMap())
         if (nanoClock() >= deadline) return BindingLoad.Failed(unavailable())
@@ -544,6 +664,8 @@ class PagesDeliveryService(
                     approvedSources,
                     recordsMode,
                     workingPrincipal,
+                    workingPreviewAuthorized,
+                    workingPreviewGrantApproved,
                 )
             if (failure != null) return BindingLoad.Failed(failure)
         }
@@ -565,6 +687,8 @@ class PagesDeliveryService(
         approvedSources: Map<String, UUID>,
         recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
         workingPrincipal: AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): PagesDeliveryOutcome.Refused? =
         when (batch) {
             is PagesDeliveryServiceSupport.BindingBatch.Pipelines -> {
@@ -604,6 +728,8 @@ class PagesDeliveryService(
                     selectedTargets = batch.descriptors,
                     recordsMode = recordsMode,
                     workingPrincipal = workingPrincipal,
+                    workingPreviewAuthorized = workingPreviewAuthorized,
+                    workingPreviewGrantApproved = workingPreviewGrantApproved,
                 )
             }
         }
@@ -665,6 +791,7 @@ class PagesDeliveryService(
         const val HTTP_CONFLICT = 409
         const val HTTP_CONTENT_TOO_LARGE = 413
         const val HTTP_SERVICE_UNAVAILABLE = 503
+        const val MILLIS_PER_SECOND = 1_000L
     }
 }
 

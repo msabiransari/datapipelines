@@ -77,7 +77,8 @@ class SiteManagementService(
     fun createSite(
         workspaceId: UUID,
         name: String,
-    ): SiteHead = siteCommands.createDisabled(workspaceId, name)
+        authorize: () -> Unit,
+    ): SiteHead = siteCommands.createDisabled(workspaceId, name, authorize)
 
     /** Sets or removes (`origin == null` after disable+drain) the site's external origin (`PUT /sites/{site}/origin`). */
     fun setOrigin(
@@ -85,11 +86,14 @@ class SiteManagementService(
         siteId: UUID,
         expectedRevision: Long,
         rawOrigin: String?,
+        authorize: () -> Unit,
     ): Long {
+        authorize()
         val normalized = rawOrigin?.let(SiteManagementSupport::normalizeOriginAuthority)
         return writer.site(
             workspaceId,
             preview = { db ->
+                authorize()
                 val state = SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                 if (normalized == null && state.enabled) {
                     throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Disable site before removing origin")
@@ -97,6 +101,7 @@ class SiteManagementService(
                 if (normalized != null) SiteManagementSupport.checkOriginNotOwnedElsewhere(db, siteId, normalized)
             },
         ) { db ->
+            authorize()
             val state = SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
             val currentOrigin = SiteManagementSupport.readSiteOrigin(db, workspaceId, siteId)
             if (currentOrigin == normalized) return@site state.revision
@@ -118,27 +123,35 @@ class SiteManagementService(
         siteId: UUID,
         expectedRevision: Long,
         enabled: Boolean,
+        authorize: () -> Unit,
     ): Long =
         if (enabled) {
-            siteCommands.enableSite(workspaceId, siteId, expectedRevision)
+            siteCommands.enableSite(workspaceId, siteId, expectedRevision, authorize)
         } else {
-            siteCommands.disableSite(workspaceId, siteId, expectedRevision)
+            siteCommands.disableSite(workspaceId, siteId, expectedRevision, authorize)
         }
 
     /** Sets or removes (`alt == null && pngBase64 == null`) site logo branding (`PUT /sites/{site}/branding`). */
+    @Suppress("LongParameterList")
     fun setBranding(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
         alt: String?,
         pngBase64: String?,
+        authorize: () -> Unit,
     ): Long {
+        authorize()
         val verified = validateBrandingPair(alt, pngBase64)
         val newJson = serializeBrandingJson(verified)
         return writer.site(
             workspaceId,
-            preview = { db -> SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision) },
+            preview = { db ->
+                authorize()
+                SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
+            },
         ) { db ->
+            authorize()
             val state = SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
             if (SiteManagementSupport.jsonEquals(state.brandingJson, newJson)) {
                 return@site state.revision
@@ -162,25 +175,30 @@ class SiteManagementService(
         siteId: UUID,
         expectedRevision: Long,
         attachRequest: ContentStoreAttachRequest?,
+        authorize: () -> Unit,
     ): Long {
+        authorize()
         val stores =
             compatibility.contentStores
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_ENROLLMENT_REQUIRED, "Content store requires enrollment")
         return if (attachRequest == null) {
-            stores.detach(workspaceId, siteId, expectedRevision)
+            stores.detach(workspaceId, siteId, expectedRevision, authorize = authorize)
         } else {
-            stores.attach(attachRequest, compatibility.fleet)
+            stores.attach(attachRequest, compatibility.fleet, authorize = authorize)
         }
     }
 
     /** Sets or removes (`mode == null`) a keyed site policy (`PUT /sites/{site}/policies/{name}`). */
+    @Suppress("LongParameterList")
     fun setPolicy(
         workspaceId: UUID,
         siteId: UUID,
         name: String,
         expectedRevision: Long,
         mode: String?,
+        authorize: () -> Unit,
     ): Long {
+        authorize()
         if (!SiteNames.valid(name)) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Invalid policy name")
         }
@@ -189,8 +207,12 @@ class SiteManagementService(
         }
         return writer.site(
             workspaceId,
-            preview = { db -> SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision) },
+            preview = { db ->
+                authorize()
+                SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
+            },
         ) { db ->
+            authorize()
             val state = SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
             val current = SiteManagementSupport.parseMutableMap(state.policiesJson)
             val desired = LinkedHashMap(current)
@@ -209,20 +231,25 @@ class SiteManagementService(
     }
 
     /** Sets or removes (`input == null`) a keyed site exposure grant (`PUT /sites/{site}/grants/{grantId}`). */
+    @Suppress("LongParameterList")
     fun setGrant(
         workspaceId: UUID,
         siteId: UUID,
         grantId: UUID,
         expectedRevision: Long,
         input: SiteGrantInput?,
-    ): Long =
-        writer.site(
+        authorize: () -> Unit,
+    ): Long {
+        authorize()
+        return writer.site(
             workspaceId,
             preview = { db ->
+                authorize()
                 SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                 if (input != null) SiteManagementSupport.validateGrantInput(db, graphAdmission, workspaceId, siteId, grantId, input)
             },
         ) { db ->
+            authorize()
             val state = SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
             val existing = SiteManagementSupport.readExistingGrant(db, workspaceId, siteId, grantId)
             if (input == null) {
@@ -242,6 +269,7 @@ class SiteManagementService(
             SiteManagementSupport.upsertGrant(db, workspaceId, siteId, grantId, validated, nextRev)
             nextRev
         }
+    }
 
     /** Sets or removes (`shapeRef == null`) a keyed editor-shape mapping (`PUT /sites/{site}/editor-shapes/{type}`). */
     @Suppress("LongParameterList")
@@ -284,7 +312,9 @@ class SiteManagementService(
         version: Int,
         expectedRevision: Long,
         probeInputs: Map<String, String>?,
+        authorize: () -> Unit,
     ): SitePageSelectionReceipt {
+        authorize()
         val address = DesignAddress(workspaceId, DesignKind.PAGE, pageId)
         val (savedDigest, compiled) = loadReleasedPageForActivation(address, version)
         val unmet = presentation.unmetRequirements(requireNotNull(compiled.plan)).map { it.setting }.distinct()
@@ -304,11 +334,13 @@ class SiteManagementService(
                 writer.site(
                     workspaceId,
                     preview = { db ->
+                        authorize()
                         compilation.verifyFinalReleaseAuthority(address, compiled, session)
                         SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                         SiteManagementSupport.checkSkeletonAvailable(db, siteId, pageId, skeleton)
                     },
                 ) { db ->
+                    authorize()
                     compilation.verifyFinalReleaseAuthority(address, compiled, session)
                     SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                     SiteManagementSupport.checkSkeletonAvailable(db, siteId, pageId, skeleton)
@@ -320,21 +352,26 @@ class SiteManagementService(
     }
 
     /** Deactivates and removes the site route binding (`POST /sites/{site}/pages/{id}/deactivate`). */
+    @Suppress("LongParameterList")
     fun deactivatePage(
         workspaceId: UUID,
         siteId: UUID,
         pageId: UUID,
         version: Int,
         expectedRevision: Long,
+        authorize: () -> Unit,
     ): SitePageSelectionReceipt {
+        authorize()
         val newRev =
             writer.site(
                 workspaceId,
                 preview = { db ->
+                    authorize()
                     SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                     SiteManagementSupport.requireExposedVersionMatch(db, workspaceId, siteId, pageId, version)
                 },
             ) { db ->
+                authorize()
                 SiteManagementSupport.requireSiteForUpdate(db, workspaceId, siteId, expectedRevision)
                 SiteManagementSupport.requireExposedVersionMatch(db, workspaceId, siteId, pageId, version)
                 db
@@ -353,21 +390,23 @@ class SiteManagementService(
         return SitePageSelectionReceipt(siteId, pageId, null, newRev)
     }
 
-    /** Reconciles a held workspace (`POST /sites/{site}/reconcile`). */
+    /** Reconciles a held workspace (`POST /sites/{site}/reconcile`) with pre-authority workspace confinement (#1354-r2.4). */
     fun reconcile(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
         evidenceId: UUID,
+        authorize: () -> Unit,
     ): SiteStatusOutcome {
+        authorize()
         val svc =
             reconciliation
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Site reconciliation authority is unavailable")
-        val res = svc.reconcile(siteId, expectedRevision, evidenceId)
+        val res = svc.reconcile(workspaceId, siteId, expectedRevision, evidenceId, beforeAction = authorize)
         if (res.workspaceId != workspaceId) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_NOT_FOUND, "Site not found")
         }
-        return statusReader.statusOrCompactReceipt(workspaceId, siteId, res.revision)
+        return statusReader.statusOrCompactReceipt(workspaceId, siteId, res.revision, beforeDisclosure = authorize)
     }
 
     private fun clearOriginAndBindings(

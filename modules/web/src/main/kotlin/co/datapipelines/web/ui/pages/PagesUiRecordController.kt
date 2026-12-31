@@ -1,9 +1,12 @@
 package co.datapipelines.web.ui.pages
 
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.EditorialRecordService
+import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.ContentStoreBusyException
+import co.datapipelines.pages.EditorialCapability
 import co.datapipelines.pages.EditorialLimits
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesTextKey
@@ -48,6 +51,8 @@ data class RecordFormField(
 @Suppress("TooManyFunctions")
 class PagesUiRecordController(
     private val editorialRecords: ObjectProvider<EditorialRecordService>,
+    private val sessionAuthority: EditorialSessionAuthority,
+    private val compatibility: DesignCompatibility,
     private val jdbc: NamedParameterJdbcTemplate,
     private val text: PagesTextProvider,
 ) : ShellPage {
@@ -122,8 +127,14 @@ class PagesUiRecordController(
     ): String {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
         return handleEditorialCall(model, response, onError = { "pages/error" }) {
+            sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
+            val continuity = compatibility.continuity
+            val pin = continuity?.pin(workspaceId)
             val activeShape = loadActiveShape(workspaceId, site, type)
+            sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
+            if (pin != null) continuity.revalidate(pin)
             populateRecordForm(
                 model = model,
                 workspaceId = workspaceId,

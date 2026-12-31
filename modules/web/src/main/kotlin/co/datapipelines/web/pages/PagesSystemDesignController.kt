@@ -5,6 +5,10 @@ import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.LivePreviewMintOutcome
 import co.datapipelines.application.pages.LivePreviewMintRequest
 import co.datapipelines.application.pages.PagesAuthoringService
+import co.datapipelines.application.pages.PreviewSessionBinding
+import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.Permission
 import co.datapipelines.auth.RequiredScope
 import co.datapipelines.pages.DesignKind
@@ -38,12 +42,14 @@ import java.util.UUID
  */
 @RestController
 @RequestMapping("/api/system/v1/workspaces/{workspaceId}/pages")
-@Suppress("TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions")
 class PagesSystemDesignController(
     private val authoring: PagesAuthoringService,
     private val access: PrivatePageAccess,
     private val sessionAuthority: EditorialSessionAuthority,
     private val livePreview: LivePreviewCommand,
+    private val jwtService: JwtService,
+    private val authProperties: AuthProperties,
     private val jdbc: NamedParameterJdbcTemplate,
 ) {
     @GetMapping("/catalog")
@@ -51,7 +57,11 @@ class PagesSystemDesignController(
     fun catalog(
         @PathVariable workspaceId: UUID,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
-        val cat = authoring.catalog(workspaceId)
+        val principal = currentPrincipal()
+        val cat =
+            authoring.catalog(workspaceId) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
+            }
         return PagesSystemJsonSupport.okNoStore(
             mapOf(
                 "format_version" to cat.formatVersion,
@@ -70,8 +80,15 @@ class PagesSystemDesignController(
         @RequestParam(required = false) cursor: String?,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        val lens = resolvePageLens(workspaceId)
-        val page = authoring.listDesigns(workspaceId, DesignKind.PAGE, principal.userId, lens, limit, cursor)
+        val page =
+            authoring.listDesigns(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                actorId = principal.userId,
+                resolveLens = { resolvePageLens(principal, workspaceId) },
+                limit = limit,
+                cursor = cursor,
+            )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designListToMap(page))
     }
 
@@ -82,8 +99,15 @@ class PagesSystemDesignController(
         @PathVariable id: UUID,
         @RequestParam(required = false) version: Int?,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
-        val lens = resolvePageLens(workspaceId)
-        val view = authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, lens)
+        val principal = currentPrincipal()
+        val view =
+            authoring.getDesign(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = id,
+                requestedVersion = version,
+                resolveLens = { resolvePageLens(principal, workspaceId) },
+            )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designDetailToMap(view))
     }
 
@@ -96,7 +120,10 @@ class PagesSystemDesignController(
         val principal = currentPrincipal()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_DESIGN)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.PAGE)
-        val receipt = authoring.createDesign(workspaceId, DesignKind.PAGE, principal.userId, bodyBytes)
+        val receipt =
+            authoring.createDesign(workspaceId, DesignKind.PAGE, principal.userId, bodyBytes) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+            }
         return PagesSystemJsonSupport.createdNoStore(PagesSystemJsonSupport.designReceiptToMap(receipt))
     }
 
@@ -111,7 +138,10 @@ class PagesSystemDesignController(
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_DESIGN)
         val expectedHash = PagesSystemJsonSupport.optionalString(root, "expected_hash", PagesErrorCodes.PAGE_INVALID_REQUEST)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.PAGE)
-        val receipt = authoring.replaceDesign(workspaceId, DesignKind.PAGE, id, principal.userId, bodyBytes, expectedHash)
+        val receipt =
+            authoring.replaceDesign(workspaceId, DesignKind.PAGE, id, principal.userId, bodyBytes, expectedHash) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+            }
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designReceiptToMap(receipt))
     }
 
@@ -121,9 +151,13 @@ class PagesSystemDesignController(
         @PathVariable workspaceId: UUID,
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
+        val principal = currentPrincipal()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_DESIGN)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.PAGE)
-        val res = authoring.validateDesign(workspaceId, DesignKind.PAGE, bodyBytes)
+        val res =
+            authoring.validateDesign(workspaceId, DesignKind.PAGE, bodyBytes) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+            }
         return PagesSystemJsonSupport.okNoStore(
             mapOf("valid" to res.valid, "issues" to res.issues, "requirements" to res.requirements),
         )
@@ -191,8 +225,17 @@ class PagesSystemDesignController(
             PagesSystemJsonSupport
                 .optionalString(root, "site_id")
                 ?.let { PagesSystemJsonSupport.parseCanonicalUuid(it, "site_id") }
-                ?: resolveSiteForPage(workspaceId, id)
-        val sessionId = request.getSession(false)?.id ?: principal.userId.toString()
+                ?: resolveSiteForPage(workspaceId, id, version)
+        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        val sessionId =
+            PreviewSessionBinding.bindFromSessionCookie(
+                rawJwt = rawSessionJwt,
+                principal = principal,
+                workspaceId = workspaceId,
+                channel = PagesChannel.REST,
+                jwtService = jwtService,
+                authProperties = authProperties,
+            ) ?: throw DatapipelinesException(co.datapipelines.auth.AuthErrorCodes.SESSION_INVALID, "Valid interactive session required")
         val outcome =
             livePreview.mint(
                 LivePreviewMintRequest(
@@ -260,12 +303,19 @@ class PagesSystemDesignController(
                 exposeFirst = exposeFirst,
                 probeInputs = probeInputs,
                 actorId = principal.userId,
+                authorizeWrite = {
+                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+                },
             )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.lifecycleReceiptToMap(receipt, includeSiteFields = true))
     }
 
-    private fun resolvePageLens(workspaceId: UUID): ReadLens {
-        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+    private fun resolvePageLens(
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): ReadLens {
+        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_READ)
+        val view = access.view(workspaceId, Permission.PAGE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
         if (!view.pagesAvailable) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
         }
@@ -275,7 +325,9 @@ class PagesSystemDesignController(
     private fun resolveSiteForPage(
         workspaceId: UUID,
         pageId: UUID,
+        requestedVersion: Int? = null,
     ): UUID {
+        val versionFilter = if (requestedVersion != null) "AND pv.version = :ver" else ""
         val sql =
             """
             SELECT s.id FROM sites s
@@ -283,14 +335,23 @@ class PagesSystemDesignController(
              WHERE s.workspace_id = :ws
                AND (r.page_id IS NOT NULL OR s.name = (
                    SELECT pv.body_json->>'site' FROM page_versions pv
-                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId
+                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
                     ORDER BY pv.version DESC LIMIT 1
                ))
-             ORDER BY (r.page_id IS NOT NULL) DESC, s.id
+             ORDER BY (s.name = (
+                   SELECT pv.body_json->>'site' FROM page_versions pv
+                    WHERE pv.workspace_id = :ws AND pv.object_id = :pageId $versionFilter
+                    ORDER BY pv.version DESC LIMIT 1
+             )) DESC, (r.page_id IS NOT NULL) DESC, s.id
              LIMIT 1
             """.trimIndent()
+        val params = buildMap<String, Any> {
+            put("ws", workspaceId)
+            put("pageId", pageId)
+            if (requestedVersion != null) put("ver", requestedVersion)
+        }
         return jdbc
-            .query(sql, mapOf("ws" to workspaceId, "pageId" to pageId)) { rs, _ -> rs.getObject(1, UUID::class.java) }
+            .query(sql, params) { rs, _ -> rs.getObject(1, UUID::class.java) }
             .firstOrNull()
             ?: UUID(0L, 0L)
     }

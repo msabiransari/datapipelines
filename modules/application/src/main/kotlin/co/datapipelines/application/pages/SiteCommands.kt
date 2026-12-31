@@ -40,13 +40,19 @@ class SiteCommands(
     fun createDisabled(
         workspaceId: UUID,
         name: String,
+        authorize: () -> Unit = {},
     ): SiteHead {
         if (!SiteNames.valid(name)) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Site names are lowercase slugs of 1 to 63 characters")
         }
+        authorize()
         val id = UUID.randomUUID()
         val revision =
-            writer.site(workspaceId, { db -> requireFree(db, workspaceId, name) }) { db ->
+            writer.site(workspaceId, { db ->
+                authorize()
+                requireFree(db, workspaceId, name)
+            }) { db ->
+                authorize()
                 requireFree(db, workspaceId, name)
                 insert(db, id, workspaceId, name)
             }
@@ -62,7 +68,9 @@ class SiteCommands(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
+        authorize: () -> Unit = {},
     ): Long {
+        authorize()
         writerInventory.verifyAllRequired()
         val decision =
             policyPort.check(
@@ -90,7 +98,7 @@ class SiteCommands(
                 throw DatapipelinesException(PagesErrorCodes.PAGE_UNAVAILABLE, "Policy provider unavailable")
             }
         }
-        return setSiteEnabled(workspaceId, siteId, expectedRevision, enabled = true)
+        return setSiteEnabled(workspaceId, siteId, expectedRevision, enabled = true, authorize = authorize)
     }
 
     /** Disables a site under expected site revision, preserving selections and revocations. */
@@ -98,21 +106,25 @@ class SiteCommands(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
-    ): Long = setSiteEnabled(workspaceId, siteId, expectedRevision, enabled = false)
+        authorize: () -> Unit = {},
+    ): Long = setSiteEnabled(workspaceId, siteId, expectedRevision, enabled = false, authorize = authorize)
 
     private fun setSiteEnabled(
         workspaceId: UUID,
         siteId: UUID,
         expectedRevision: Long,
         enabled: Boolean,
+        authorize: () -> Unit,
     ): Long =
         writer.site(
             workspaceId,
             { db ->
+                authorize()
                 requireSiteRevision(db, workspaceId, siteId, expectedRevision)
                 if (enabled) verifySiteOrigins(db, workspaceId, siteId)
             },
         ) { db ->
+            authorize()
             val current = requireSiteRevision(db, workspaceId, siteId, expectedRevision)
             if (current.second == enabled) {
                 current.first

@@ -41,8 +41,15 @@ class PagesSystemShapeController(
         @RequestParam(required = false) cursor: String?,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
         val principal = currentPrincipal()
-        val lens = resolveShapeLens(workspaceId)
-        val page = authoring.listDesigns(workspaceId, DesignKind.SHAPE, principal.userId, lens, limit, cursor)
+        val page =
+            authoring.listDesigns(
+                workspaceId = workspaceId,
+                kind = DesignKind.SHAPE,
+                actorId = principal.userId,
+                resolveLens = { resolveShapeLens(principal, workspaceId) },
+                limit = limit,
+                cursor = cursor,
+            )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designListToMap(page))
     }
 
@@ -53,8 +60,15 @@ class PagesSystemShapeController(
         @PathVariable id: UUID,
         @RequestParam(required = false) version: Int?,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
-        val lens = resolveShapeLens(workspaceId)
-        val view = authoring.getDesign(workspaceId, DesignKind.SHAPE, id, version, lens)
+        val principal = currentPrincipal()
+        val view =
+            authoring.getDesign(
+                workspaceId = workspaceId,
+                kind = DesignKind.SHAPE,
+                id = id,
+                requestedVersion = version,
+                resolveLens = { resolveShapeLens(principal, workspaceId) },
+            )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designDetailToMap(view))
     }
 
@@ -67,7 +81,10 @@ class PagesSystemShapeController(
         val principal = currentPrincipal()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.SHAPE_INVALID_DESIGN)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.SHAPE)
-        val receipt = authoring.createDesign(workspaceId, DesignKind.SHAPE, principal.userId, bodyBytes)
+        val receipt =
+            authoring.createDesign(workspaceId, DesignKind.SHAPE, principal.userId, bodyBytes) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+            }
         return PagesSystemJsonSupport.createdNoStore(PagesSystemJsonSupport.designReceiptToMap(receipt))
     }
 
@@ -82,7 +99,10 @@ class PagesSystemShapeController(
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.SHAPE_INVALID_DESIGN)
         val expectedHash = PagesSystemJsonSupport.optionalString(root, "expected_hash", PagesErrorCodes.PAGE_INVALID_REQUEST)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.SHAPE)
-        val receipt = authoring.replaceDesign(workspaceId, DesignKind.SHAPE, id, principal.userId, bodyBytes, expectedHash)
+        val receipt =
+            authoring.replaceDesign(workspaceId, DesignKind.SHAPE, id, principal.userId, bodyBytes, expectedHash) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+            }
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.designReceiptToMap(receipt))
     }
 
@@ -92,9 +112,13 @@ class PagesSystemShapeController(
         @PathVariable workspaceId: UUID,
         @RequestBody rawBody: String,
     ): ResponseEntity<ApiResponse<Map<String, Any?>>> {
+        val principal = currentPrincipal()
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.SHAPE_INVALID_DESIGN)
         val bodyBytes = PagesSystemJsonSupport.extractDesignBodyBytes(root, DesignKind.SHAPE)
-        val res = authoring.validateDesign(workspaceId, DesignKind.SHAPE, bodyBytes)
+        val res =
+            authoring.validateDesign(workspaceId, DesignKind.SHAPE, bodyBytes) {
+                sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+            }
         return PagesSystemJsonSupport.okNoStore(
             mapOf("valid" to res.valid, "issues" to res.issues, "requirements" to res.requirements),
         )
@@ -165,12 +189,20 @@ class PagesSystemShapeController(
                 exposeFirst = false,
                 probeInputs = null,
                 actorId = principal.userId,
+                authorizeWrite = {
+                    PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.SHAPE_RELEASE)
+                },
             )
         return PagesSystemJsonSupport.okNoStore(PagesSystemJsonSupport.lifecycleReceiptToMap(receipt, includeSiteFields = false))
     }
 
-    private fun resolveShapeLens(workspaceId: UUID): ReadLens {
-        val view = access.view(workspaceId) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
+    private fun resolveShapeLens(
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): ReadLens {
+        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_READ)
+        val view =
+            access.view(workspaceId, Permission.SHAPE_READ) ?: throw DatapipelinesException("workspace.not_found", "Workspace not found")
         if (!view.shapesAvailable) {
             throw DatapipelinesException(PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE, "Promotion view unavailable")
         }

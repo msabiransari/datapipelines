@@ -58,10 +58,13 @@ class DesignCommands(
     fun save(
         edit: DesignEdit,
         body: ByteArray,
+        beforeWrite: () -> Unit = {},
     ): DesignHead =
         writer.mutate(edit.address, { db ->
+            beforeWrite()
             store(db).planDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest)
         }) { db ->
+            beforeWrite()
             store(db).saveDraft(edit.address, draft(db, edit.address, body), edit.expectedDigest, edit.actor)
         }
 
@@ -101,6 +104,7 @@ class DesignCommands(
         preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
         beforeTransitionCommit: (() -> Unit)? = null,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+        beforeWrite: () -> Unit = {},
     ): DesignHead =
         if (address.kind == DesignKind.PAGE) {
             releasePage(
@@ -112,9 +116,10 @@ class DesignCommands(
                 preAcquiredAdmission = preAcquiredAdmission,
                 beforeTransitionCommit = beforeTransitionCommit,
                 onSliceDispatched = onSliceDispatched,
+                beforeWrite = beforeWrite,
             )
         } else {
-            transition(address, expected, DesignTransition.RELEASE, actor)
+            transition(address, expected, DesignTransition.RELEASE, actor, beforeWrite)
         }
 
     @Suppress("LongParameterList")
@@ -127,9 +132,11 @@ class DesignCommands(
         preAcquiredAdmission: PagesExecutionAdmissionHandle?,
         beforeTransitionCommit: (() -> Unit)?,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)?,
+        beforeWrite: () -> Unit = {},
     ): DesignHead {
         val candidate =
             writer.locked(address) { db ->
+                beforeWrite()
                 val version = addressed(store(db), address, expected)
                 checkPins(db, version, DesignTransition.RELEASE)
                 validateStored(db, version)
@@ -145,20 +152,23 @@ class DesignCommands(
                 onSliceDispatched = onSliceDispatched,
             ).use { session ->
                 beforeTransitionCommit?.invoke()
-                commitReleasedPage(address, expected, actor, candidate, session)
+                commitReleasedPage(address, expected, actor, candidate, session, beforeWrite)
             }
     }
 
+    @Suppress("LongParameterList")
     private fun commitReleasedPage(
         address: DesignAddress,
         expected: ExpectedDesign,
         actor: UUID,
         candidate: CompileResult.Compiled,
         session: ActiveReleaseProbeSession,
+        beforeWrite: () -> Unit = {},
     ): DesignHead =
         writer.mutateWithRemoteCheck(
             address,
             preview = { db ->
+                beforeWrite()
                 compilation.verifyFinalReleaseAuthority(address, candidate, session)
                 inspect(db, address, expected, DesignTransition.RELEASE)
             },
@@ -166,6 +176,7 @@ class DesignCommands(
                 checkRetainedContentPins(reservation, address, expected.version, DesignTransition.RELEASE)
             },
         ) { db ->
+            beforeWrite()
             val repository = store(db)
             val version = addressed(repository, address, expected)
             checkPins(db, version, DesignTransition.RELEASE)
@@ -180,9 +191,10 @@ class DesignCommands(
         expected: ExpectedDesign,
         operation: DesignTransition,
         actor: UUID,
+        beforeWrite: () -> Unit = {},
     ): DesignHead {
         require(operation != DesignTransition.RELEASE) { "Release through the family's release service" }
-        return transition(address, expected, operation, actor)
+        return transition(address, expected, operation, actor, beforeWrite)
     }
 
     /** Preview the exact private pointer change. Commit repeats admission under the same writer discipline. */
@@ -265,14 +277,19 @@ class DesignCommands(
         expected: ExpectedDesign,
         operation: DesignTransition,
         actor: UUID,
+        beforeWrite: () -> Unit = {},
     ): DesignHead =
         writer.mutateWithRemoteCheck(
             address,
-            preview = { db -> inspect(db, address, expected, operation) },
+            preview = { db ->
+                beforeWrite()
+                inspect(db, address, expected, operation)
+            },
             remoteUnderReservation = { reservation ->
                 checkRetainedContentPins(reservation, address, expected.version, operation)
             },
         ) { db ->
+            beforeWrite()
             val repository = store(db)
             val version = addressed(repository, address, expected)
             checkPins(db, version, operation)
