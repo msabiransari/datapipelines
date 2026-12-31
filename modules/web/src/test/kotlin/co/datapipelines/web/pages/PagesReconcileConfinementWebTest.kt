@@ -392,7 +392,7 @@ class PagesReconcileConfinementWebTest {
         every { wsRepo.membershipsOf(authorId) } returns
             listOf(WorkspaceMembership(localWs, "local", WorkspaceRole.AUTHOR, Instant.now()))
         every { mfaRepo.readLiveSessionAuthority(any()) } returns
-            LiveSessionAuthority(adminId, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 1)
+            LiveSessionAuthority(adminId, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 1, holdsDirectoryLogin = true)
 
         val sessionAuth = EditorialSessionAuthority(userRepo, wsRepo, mfaRepo)
         val reconciliation =

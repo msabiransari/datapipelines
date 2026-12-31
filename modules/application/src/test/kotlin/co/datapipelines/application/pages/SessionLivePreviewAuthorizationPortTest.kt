@@ -145,6 +145,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
+                holdsDirectoryLogin = true,
             )
     }
 
@@ -237,6 +238,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 2,
+                holdsDirectoryLogin = true,
             )
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
 
@@ -249,6 +251,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 kind = UserKind.HUMAN,
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
+                holdsDirectoryLogin = true,
             )
         currentMillis = (nowSec + 3601L) * 1_000L
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
