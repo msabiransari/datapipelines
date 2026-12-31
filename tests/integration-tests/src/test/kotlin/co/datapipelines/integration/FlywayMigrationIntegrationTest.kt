@@ -4503,6 +4503,15 @@ class FlywayMigrationIntegrationTest {
         }
     }
 
+    @Test
+    fun `configuration migration admits linked history and refuses broken identities`() {
+        val database = ConfigurationBootDatabase("configuration_schema")
+        database.migrateThrough("80")
+        val fixture = ConfigurationSchemaFixture(database.migrator)
+        fixture.commitHistory()
+        fixture.rejectInvalidChanges()
+    }
+
     private fun <T> query(
         sql: String,
         row: (ResultSet) -> T,
