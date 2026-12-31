@@ -263,8 +263,8 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     @Suppress("LongParameterList")
     private fun seedForeignPagesFixtures(
         pg: org.testcontainers.postgresql.PostgreSQLContainer,
-        selectedWs: UUID,
-        foreignWs: UUID,
+        selectedWs: String,
+        foreignWs: String,
         foreignSiteId: UUID,
         foreignGrantId: UUID,
         foreignShapeId: UUID,
