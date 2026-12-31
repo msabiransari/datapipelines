@@ -7,8 +7,8 @@
     <div th:if="${error != null}" role="alert" data-form-error>
       <p th:text="${error.message}"></p>
       <p data-error-code th:text="${error.code}"></p>
-      <ul th:if="${!error.fieldErrors.empty}">
-        <li th:each="fe : ${error.fieldErrors.entrySet()}"
+      <ul th:if="${!error.fieldDiagnostics.empty}">
+        <li th:each="fe : ${error.fieldDiagnostics.entrySet()}"
             th:attr="data-field-error=${fe.key}"
             th:text="${fe.key + ': ' + fe.value}"></li>
       </ul>

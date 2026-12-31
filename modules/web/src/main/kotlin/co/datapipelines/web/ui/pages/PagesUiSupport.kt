@@ -21,7 +21,7 @@ data class PagesUiError(
     val status: Int,
     val code: String,
     val message: String,
-    val fieldErrors: Map<String, String> = emptyMap(),
+    val fieldDiagnostics: Map<String, String> = emptyMap(),
     val setting: String? = null,
     val retryAfterSeconds: Int? = null,
 )
@@ -79,7 +79,7 @@ internal object PagesUiSupport {
                 status = PagesErrorCodes.status(ex.code),
                 code = ex.code,
                 message = text.text(PagesTextKey.ERROR_VALIDATION_FAILED),
-                fieldErrors = fields,
+                fieldDiagnostics = fields,
             )
         }
         if (ex is DatapipelinesException) {
@@ -89,12 +89,12 @@ internal object PagesUiSupport {
                     ?: (ex.details["retry_after_seconds"] as? Number)?.toInt()
             val setting = ex.details["setting"] as? String
             val field = ex.details["field"] as? String
-            val fieldErrors = if (field != null) mapOf(field to (ex.message ?: ex.code)) else emptyMap()
+            val diagnostics = if (field != null) mapOf(field to (ex.message ?: ex.code)) else emptyMap()
             return PagesUiError(
                 status = status,
                 code = ex.code,
                 message = messageForCode(ex.code, text),
-                fieldErrors = fieldErrors,
+                fieldDiagnostics = diagnostics,
                 setting = setting,
                 retryAfterSeconds = retryAfter,
             )
