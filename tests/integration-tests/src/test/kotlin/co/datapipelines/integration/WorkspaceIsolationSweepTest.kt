@@ -348,6 +348,7 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
             conn.createStatement().use { st ->
                 st.execute("DELETE FROM site_exposure_grants WHERE site_id = '$foreignSiteId'")
                 st.execute("DELETE FROM sites WHERE id = '$foreignSiteId'")
+                st.execute("UPDATE shapes SET current_version = NULL WHERE id = '$foreignShapeId'")
                 st.execute("DELETE FROM shape_versions WHERE object_id = '$foreignShapeId'")
                 st.execute("DELETE FROM shapes WHERE id = '$foreignShapeId'")
                 st.execute("DELETE FROM workspace_members WHERE user_id IN ('$dualUserId', '$superUserId')")

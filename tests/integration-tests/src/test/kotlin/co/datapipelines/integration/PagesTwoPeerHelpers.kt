@@ -37,12 +37,12 @@ internal object PagesTwoPeerHelpers {
     private val RANDOM = SecureRandom()
     private const val BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
-    /** Counts live preview handoff keys (`dp:pages:pv:tok:*`) directly in Redis via RESP `KEYS`. */
-    fun countRedisKeys(
+    /** Lists live preview handoff keys (`dp:pages:pv:tok:*`) directly in Redis via RESP `KEYS`. */
+    fun listRedisKeys(
         host: String,
         port: Int,
         pattern: String = "dp:pages:pv:tok:*",
-    ): Int =
+    ): Set<String> =
         Socket(host, port).use { sock ->
             sock.soTimeout = REDIS_CONNECT_TIMEOUT_MS
             val patBytes = pattern.toByteArray(StandardCharsets.UTF_8)
@@ -50,27 +50,37 @@ internal object PagesTwoPeerHelpers {
             val out = sock.getOutputStream()
             out.write(cmd.toByteArray(StandardCharsets.UTF_8))
             out.flush()
-            readRespArrayCount(BufferedInputStream(sock.getInputStream()))
+            readRespStringSet(BufferedInputStream(sock.getInputStream()))
         }
 
-    private fun readRespArrayCount(input: BufferedInputStream): Int {
+    /** Counts live preview handoff keys (`dp:pages:pv:tok:*`) directly in Redis via RESP `KEYS`. */
+    fun countRedisKeys(
+        host: String,
+        port: Int,
+        pattern: String = "dp:pages:pv:tok:*",
+    ): Int = listRedisKeys(host, port, pattern).size
+
+    private fun readRespStringSet(input: BufferedInputStream): Set<String> {
         val header = readRespLine(input)
         check(header.startsWith("*")) { "Unexpected Redis RESP reply: $header" }
         val count = header.substring(1).toInt()
+        val keys = linkedSetOf<String>()
         repeat(count) {
             val bulkLenLine = readRespLine(input)
             check(bulkLenLine.startsWith("$")) { "Unexpected Redis bulk header: $bulkLenLine" }
             val len = bulkLenLine.substring(1).toInt()
             if (len >= 0) {
-                var remaining = len + 2
-                while (remaining > 0) {
-                    val skipped = input.read(ByteArray(remaining))
-                    check(skipped > 0) { "Unexpected EOF reading Redis bulk value" }
-                    remaining -= skipped
+                val buf = ByteArray(len + 2)
+                var offset = 0
+                while (offset < buf.size) {
+                    val read = input.read(buf, offset, buf.size - offset)
+                    check(read > 0) { "Unexpected EOF reading Redis bulk value" }
+                    offset += read
                 }
+                keys.add(String(buf, 0, len, StandardCharsets.UTF_8))
             }
         }
-        return count
+        return keys
     }
 
     private fun readRespLine(input: BufferedInputStream): String {

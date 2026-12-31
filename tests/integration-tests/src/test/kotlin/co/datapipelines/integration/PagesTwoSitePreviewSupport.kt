@@ -966,7 +966,7 @@ internal object PagesTwoSitePreviewSupport {
         f: TwoSiteFixture,
         block: () -> Unit,
     ) {
-        val redisBefore = PagesTwoPeerHelpers.countRedisKeys(f.redisHost, f.redisPort)
+        val redisBefore = PagesTwoPeerHelpers.listRedisKeys(f.redisHost, f.redisPort)
         val pubBefore =
             f.recordService.counters.publishedReads
                 .get()
@@ -974,7 +974,7 @@ internal object PagesTwoSitePreviewSupport {
             f.recordService.counters.workingReads
                 .get()
         block()
-        PagesTwoPeerHelpers.countRedisKeys(f.redisHost, f.redisPort) shouldBe redisBefore
+        (PagesTwoPeerHelpers.listRedisKeys(f.redisHost, f.redisPort) - redisBefore) shouldBe emptySet()
         f.recordService.counters.publishedReads
             .get() shouldBe pubBefore
         f.recordService.counters.workingReads

@@ -1203,10 +1203,10 @@ internal object PagesHostDispatchProductionPreviewSupport {
         env: Env,
         block: () -> Unit,
     ) {
-        val redisBefore = PagesTwoPeerHelpers.countRedisKeys(env.redisHost, env.redisPort)
+        val redisBefore = PagesTwoPeerHelpers.listRedisKeys(env.redisHost, env.redisPort)
         val versionsBefore = env.jdbc.queryForObject("SELECT count(*) FROM page_versions", Long::class.java) ?: 0L
         block()
-        PagesTwoPeerHelpers.countRedisKeys(env.redisHost, env.redisPort) shouldBe redisBefore
+        (PagesTwoPeerHelpers.listRedisKeys(env.redisHost, env.redisPort) - redisBefore) shouldBe emptySet()
         (env.jdbc.queryForObject("SELECT count(*) FROM page_versions", Long::class.java) ?: 0L) shouldBe versionsBefore
     }
 
