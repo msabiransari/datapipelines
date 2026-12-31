@@ -99,7 +99,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 walked shouldBe listOf(treeRoots().path(family))
             }
         }
-        routes.count { savedPage.path(it.pattern) != null } shouldBe 5
+        routes.count { it.method == "GET" && savedPage.path(it.pattern) != null } shouldBe 5
         val tallies = ROLES.associateWith { role -> walkRest(role, routes) }
         val counts = tallies.mapValues { (_, tally) -> tally.allowed to tally.refused }
 
@@ -286,7 +286,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
         route: Route,
         answer: Answer,
     ) {
-        if (savedPage.path(route.pattern) != null && role != "promoter") {
+        if (route.method == "GET" && savedPage.path(route.pattern) != null && role != "promoter") {
             withClue("$role ${route.pattern}") { answer.status shouldBe HTTP_OK }
         }
     }
@@ -480,9 +480,9 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 Route(
                     h.method,
                     h.pattern,
-                    savedPage.path(h.pattern)
+                    (if (h.method == "GET") savedPage.path(h.pattern) else null)
                         ?: DependencyTreeQueries.familyOf(h.pattern)?.let { treeRoots().path(it) }
-                        ?: EntryDiscovery.concretePath(h.pattern),
+                        ?: EntryDiscovery.concretePath(h.pattern.replace("{workspaceId}", WS_ID)),
                     h.handler,
                     requireNotNull(h.permission) { "${h.handler} has no permission" },
                 )

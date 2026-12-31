@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-new>
+    <h1 th:text="${t.sitesNewTitle}">New site</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+    </div>
+    <form method="post" hx-boost="false" th:action="${'/pages-admin/' + workspaceId + '/sites'}">
+      <div>
+        <label for="site-name" th:text="${t.fieldName}">Name</label>
+        <input id="site-name" type="text" name="name" th:value="${nameValue}" />
+      </div>
+      <button type="submit" th:text="${t.actionCreate}">Create</button>
+      <a th:href="${'/pages-admin/' + workspaceId + '/sites'}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

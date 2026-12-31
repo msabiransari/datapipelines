@@ -1430,6 +1430,7 @@ object PipelineErrorCodes {
         const val LIMIT_EXCEEDED = "page.limit_exceeded"
         const val CONFLICT = "page.conflict"
         const val REQUIREMENT_MISSING = "page.requirement_missing"
+        const val ENROLLMENT_REQUIRED = "page.enrollment_required"
         const val INCOMPATIBLE = "page.incompatible"
         const val RECOVERY_HOLD = "page.recovery_hold"
         const val BUSY = "page.busy"
@@ -1447,6 +1448,14 @@ object PipelineErrorCodes {
         const val CONFLICT = "shape.conflict"
         const val RELEASE_BUSY = "shape.release.busy"
         const val RELEASE_METADATA_UNAVAILABLE = "shape.release.metadata_unavailable"
+    }
+
+    /** §13.30 — private editorial content operations. */
+    object Content {
+        const val INVALID_RECORD = "content.invalid_record"
+        const val NOT_FOUND = "content.not_found"
+        const val CONFLICT = "content.conflict"
+        const val QUOTA = "content.quota"
     }
 
     /**

@@ -7,6 +7,7 @@ import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewAuthorizationPort
 import co.datapipelines.pages.NormalizedOrigin
+import co.datapipelines.pages.PageRouteReservations
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesTextKey
@@ -64,13 +65,17 @@ class PagesMixedHandlers(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
+        val path = request.requestURI.orEmpty()
+        if (isReservedPlatformPathForCustomer(path)) {
+            writeCustomerStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+            return
+        }
         val method = request.method.uppercase()
         if (method != "GET" && method != "HEAD") {
             response.setHeader("Allow", "GET, HEAD")
             writeCustomerStatus(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, PagesTextKey.STATUS_BAD_REQUEST)
             return
         }
-        val path = request.requestURI.orEmpty()
         if (path == "/robots.txt") {
             writeText(response, "text/plain; charset=utf-8", "User-agent: *\nAllow: /\nSitemap: ${entry.origin.url}/sitemap.xml\n")
             return
@@ -118,6 +123,11 @@ class PagesMixedHandlers(
             handlePreviewExchange(request, response)
             return
         }
+        if (isReservedPlatformPathForPreview(path)) {
+            applyPreviewBaseHeaders(response)
+            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+            return
+        }
         if (method != "GET" && method != "HEAD") {
             applyPreviewBaseHeaders(response)
             response.setHeader("Allow", "GET, HEAD")
@@ -125,6 +135,16 @@ class PagesMixedHandlers(
             return
         }
         handlePreviewGet(path, request, response)
+    }
+
+    private fun isReservedPlatformPathForCustomer(path: String): Boolean {
+        if (path == "/robots.txt" || path == "/sitemap.xml" || path.startsWith("/_pages/")) return false
+        return PageRouteReservations.intersects(path)
+    }
+
+    private fun isReservedPlatformPathForPreview(path: String): Boolean {
+        if (path == "/robots.txt" || path == "/preview" || path.startsWith("/preview/")) return false
+        return PageRouteReservations.intersects(path)
     }
 
     /** Writes a packaged localized fault document on internal `ERROR` dispatch with a correlation ID. */
@@ -288,20 +308,25 @@ class PagesMixedHandlers(
         response: HttpServletResponse,
         isJson: Boolean,
     ) {
-        val authCheck =
-            previewAuth.authorize(
-                snapshot.workspaceId,
-                snapshot.siteId,
-                snapshot.pageId,
-                snapshot.sessionId,
-                snapshot.actorId,
-            )
+        val authCheck = authorizeSnapshot(snapshot, delivery.newRenderDeadline())
+        if (authCheck is LivePreviewAuthResult.Unavailable) {
+            log.warn("event=pages.preview.exchange_refused reason=auth_unavailable")
+            writeExchangeRefusal(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, "page.unavailable", null, isJson)
+            return
+        }
         if (authCheck !is LivePreviewAuthResult.Admitted) {
             log.warn("event=pages.preview.exchange_refused reason=post_exchange_revoked")
             writeExchangeRefusal(response, HttpServletResponse.SC_NOT_FOUND, "page.not_found", null, isJson)
             return
         }
-        val remaining = (snapshot.expiresAtEpochSeconds - issuedAtEpochSeconds).coerceIn(0L, PREVIEW_COOKIE_TTL_SECONDS)
+        val sessionRemaining = authCheck.sessionExpiresAtEpochSeconds?.let { it - issuedAtEpochSeconds }
+        val rawRemaining = minOf(snapshot.expiresAtEpochSeconds - issuedAtEpochSeconds, sessionRemaining ?: Long.MAX_VALUE)
+        if (rawRemaining <= 0L) {
+            log.warn("event=pages.preview.exchange_refused reason=session_expired")
+            writeExchangeRefusal(response, HttpServletResponse.SC_NOT_FOUND, "page.not_found", null, isJson)
+            return
+        }
+        val remaining = rawRemaining.coerceIn(1L, PREVIEW_COOKIE_TTL_SECONDS)
         val cookieHeader = buildPreviewCookieHeader(cookieToken, remaining)
         response.addHeader("Set-Cookie", cookieHeader)
         val location = snapshot.scopePath
@@ -359,12 +384,29 @@ class PagesMixedHandlers(
             writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
             return
         }
-        val auth = previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
+        val deadline = delivery.newRenderDeadline()
+        val auth = authorizeSnapshot(snapshot, deadline)
         if (auth !is LivePreviewAuthResult.Admitted) {
-            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+            writePreviewAuthFailure(response, auth)
             return
         }
-        dispatchPreviewScope(snapshot, path.removePrefix(scope), request, response)
+        dispatchPreviewScope(snapshot, path.removePrefix(scope), request, response, deadline)
+    }
+
+    private fun authorizeSnapshot(
+        snapshot: PreviewSnapshot,
+        deadline: Long,
+    ): LivePreviewAuthResult = delivery.verifyPreviewSnapshot(snapshot, previewAuth, nowEpochSeconds(), deadline)
+
+    private fun writePreviewAuthFailure(
+        response: HttpServletResponse,
+        auth: LivePreviewAuthResult,
+    ) {
+        if (auth is LivePreviewAuthResult.Unavailable) {
+            writePreviewStatus(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, PagesTextKey.STATUS_UNAVAILABLE)
+        } else {
+            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+        }
     }
 
     @Suppress("ReturnCount")
@@ -373,26 +415,41 @@ class PagesMixedHandlers(
         suffix: String,
         request: HttpServletRequest,
         response: HttpServletResponse,
+        deadline: Long,
     ) {
         if (suffix.isEmpty()) {
-            val outcome = delivery.renderPreview(snapshot, queryMap(request))
-            val recheck =
-                previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
-            if (recheck !is LivePreviewAuthResult.Admitted) {
-                writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
-                return
+            val outcome = delivery.renderPreview(snapshot, queryMap(request), deadlineOverride = deadline)
+            if (outcome !is PagesDeliveryOutcome.Refused) {
+                val recheck = authorizeSnapshot(snapshot, deadline)
+                if (recheck !is LivePreviewAuthResult.Admitted) {
+                    writePreviewAuthFailure(response, recheck)
+                    return
+                }
             }
             writeDeliveryOutcome(response, outcome, isPreview = true)
             return
         }
         val frag = PREVIEW_FRAGMENT_PATTERN.matchEntire(suffix)
         if (frag != null) {
-            val outcome = delivery.renderPreview(snapshot, queryMap(request), frag.groupValues[1], frag.groupValues[2])
+            val outcome =
+                delivery.renderPreview(snapshot, queryMap(request), frag.groupValues[1], frag.groupValues[2], deadlineOverride = deadline)
+            if (outcome !is PagesDeliveryOutcome.Refused) {
+                val recheck = authorizeSnapshot(snapshot, deadline)
+                if (recheck !is LivePreviewAuthResult.Admitted) {
+                    writePreviewAuthFailure(response, recheck)
+                    return
+                }
+            }
             writeDeliveryOutcome(response, outcome, isPreview = true)
             return
         }
         val asset = PREVIEW_ASSET_PATTERN.matchEntire(suffix)
         if (asset != null) {
+            val recheck = authorizeSnapshot(snapshot, deadline)
+            if (recheck !is LivePreviewAuthResult.Admitted) {
+                writePreviewAuthFailure(response, recheck)
+                return
+            }
             when (asset.groupValues[2]) {
                 "js" -> serveRuntimeAsset(asset.groupValues[1], response, isPreview = true)
                 "css" -> serveStylesheetAsset(asset.groupValues[1], response, isPreview = true)

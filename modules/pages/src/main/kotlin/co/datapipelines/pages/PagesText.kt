@@ -78,6 +78,89 @@ enum class PagesTextKey(
     EXCHANGE_FALLBACK("pages.preview.exchange_fallback", "The live preview could not start. Open it again."),
     TEMPORARY_REFUSAL("pages.refusal.temporary", "This action is unavailable right now. Try again shortly."),
     SITE_CONFLICT("pages.site.conflict", "The site changed while you were working. Reload and try again."),
+
+    // ---- P8 authoring, site management and live preview UI (#1354 A1–A3) ----------------------------------------
+    PAGES_TITLE("pages.ui.pages.title", "Pages"),
+    PAGES_NEW_TITLE("pages.ui.pages.new_title", "New page"),
+    PAGES_EDIT_TITLE("pages.ui.pages.edit_title", "Edit page"),
+    PAGES_CATALOG_TITLE("pages.ui.catalog.title", "Component catalog"),
+    SHAPES_TITLE("pages.ui.shapes.title", "Shapes"),
+    SHAPES_NEW_TITLE("pages.ui.shapes.new_title", "New shape"),
+    SHAPES_EDIT_TITLE("pages.ui.shapes.edit_title", "Edit shape"),
+    SITES_TITLE("pages.ui.sites.title", "Sites"),
+    SITES_NEW_TITLE("pages.ui.sites.new_title", "New site"),
+    SITES_DETAIL_TITLE("pages.ui.sites.detail_title", "Site settings"),
+    RECORDS_TITLE("pages.ui.records.title", "Editorial records"),
+    RECORDS_NEW_TITLE("pages.ui.records.new_title", "New record"),
+    RECORDS_EDIT_TITLE("pages.ui.records.edit_title", "Edit record"),
+    FIELD_BODY_LABEL("pages.ui.field.body", "Design JSON"),
+    FIELD_DEMO_LABEL("pages.ui.field.demo", "Demo sample values"),
+    FIELD_NAME_LABEL("pages.ui.field.name", "Name"),
+    FIELD_VALUE_LABEL("pages.ui.field.value", "Setting value"),
+    FIELD_SLUG_LABEL("pages.ui.field.slug", "Slug"),
+    FIELD_ORIGIN_LABEL("pages.ui.field.origin", "Origin URL"),
+    FIELD_ENABLED_LABEL("pages.ui.field.enabled", "Site enabled"),
+    FIELD_BRANDING_ALT_LABEL("pages.ui.field.branding_alt", "Logo alt text"),
+    FIELD_BRANDING_PNG_LABEL("pages.ui.field.branding_png", "Logo PNG (base64)"),
+    FIELD_STORE_LABEL("pages.ui.field.store", "Content store"),
+    FIELD_EVIDENCE_ID_LABEL("pages.ui.field.evidence_id", "Recovery evidence ID"),
+    FIELD_RECORDS_MODE_LABEL("pages.ui.field.records_mode", "Records mode"),
+    FIELD_INPUTS_LABEL("pages.ui.field.inputs", "Preview inputs (JSON)"),
+    FIELD_VERSION_LABEL("pages.ui.field.version", "Version"),
+    FIELD_EXPOSE_FIRST_LABEL("pages.ui.field.expose_first", "Expose on first release"),
+    SECTION_POLICIES("pages.ui.site.policies", "Policies"),
+    SECTION_GRANTS("pages.ui.site.grants", "Exposure grants"),
+    SECTION_EDITOR_SHAPES("pages.ui.site.editor_shapes", "Editor shapes"),
+    SECTION_PAGES("pages.ui.site.pages", "Site pages"),
+    SECTION_DIAGNOSTICS("pages.ui.site.diagnostics", "Diagnostics"),
+    DIAGNOSTICS_PENDING("pages.ui.site.diagnostics_pending", "Diagnostics pending"),
+    SOURCE_CURRENT("pages.ui.site.source_current", "Source current"),
+    SOURCE_STALE("pages.ui.site.source_stale", "Source stale"),
+    ACTION_OPEN_RECORDS("pages.ui.action.open_records", "Open records"),
+    ACTION_EDIT("pages.ui.action.edit", "Edit"),
+    ACTION_SAVE("pages.ui.action.save", "Save"),
+    ACTION_CREATE("pages.ui.action.create", "Create"),
+    ACTION_VALIDATE("pages.ui.action.validate", "Validate"),
+    ACTION_REMOVE("pages.ui.action.remove", "Remove"),
+    ACTION_CANCEL("pages.ui.action.cancel", "Cancel"),
+    ACTION_RELEASE("pages.ui.action.release", "Release version"),
+    ACTION_SWITCH("pages.ui.action.switch", "Switch current version"),
+    ACTION_DISCARD("pages.ui.action.discard", "Discard version"),
+    ACTION_RESTORE("pages.ui.action.restore", "Restore version"),
+    ACTION_PURGE("pages.ui.action.purge", "Purge draft"),
+    ACTION_ACTIVATE("pages.ui.action.activate", "Activate page on site"),
+    ACTION_DEACTIVATE("pages.ui.action.deactivate", "Deactivate page on site"),
+    ACTION_RECONCILE("pages.ui.action.reconcile", "Reconcile held workspace"),
+    ACTION_PUBLISH("pages.ui.action.publish", "Publish record"),
+    ACTION_WITHDRAW("pages.ui.action.withdraw", "Withdraw record"),
+    ACTION_ARCHIVE("pages.ui.action.archive", "Archive record"),
+    ACTION_START_PREVIEW("pages.ui.action.start_preview", "Start live preview"),
+    ACTION_OPEN_PREVIEW_TOP_LEVEL("pages.ui.action.open_preview_top_level", "Open live preview in this window"),
+    CONFIRM_LIFECYCLE_HEADING("pages.ui.confirm.lifecycle", "Confirm {action} for version {version}"),
+    CONFIRM_SITE_PAGE_HEADING("pages.ui.confirm.site_page", "Confirm {action} for site page"),
+    CONFIRM_RECORD_HEADING("pages.ui.confirm.record", "Confirm {action} for record"),
+    HELD_STATUS_HEADING("pages.ui.held.heading", "Workspace recovery hold"),
+    HELD_STATUS_SUMMARY("pages.ui.held.summary", "This workspace is held pending verified recovery reconciliation."),
+    PREVIEW_FORM_TITLE("pages.ui.preview.form_title", "Live preview"),
+    PREVIEW_FRAME_TITLE("pages.ui.preview.frame_title", "Live preview of {page}"),
+    PREVIEW_STARTING("pages.ui.preview.starting", "Starting live preview..."),
+    PREVIEW_FALLBACK_NOTICE(
+        "pages.ui.preview.fallback_notice",
+        "If the embedded preview does not open automatically, continue below.",
+    ),
+    ERROR_SUMMARY_HEADING("pages.ui.error.heading", "Could not complete request"),
+    ERROR_VALIDATION_FAILED("pages.ui.error.validation", "Fix the highlighted errors and try again."),
+    ERROR_LIMIT_EXCEEDED("pages.ui.error.limit_exceeded", "This input exceeds the allowed limit."),
+    ERROR_RECOVERY_HOLD("pages.ui.error.recovery_hold", "This workspace is on recovery hold. Reconcile before continuing."),
+    ERROR_REQUIREMENT_MISSING("pages.ui.error.requirement_missing", "A required deployment or site setting is missing."),
+    ERROR_CONFLICT("pages.ui.error.conflict", "This item changed while you were editing it. Reload and try again."),
+    ERROR_BUSY("pages.ui.error.busy", "Pages capacity is busy right now. Try again in a moment."),
+    ERROR_AUTHORING_DISABLED("pages.ui.error.authoring_disabled", "Authoring is disabled on this deployment."),
+    ERROR_ENROLLMENT_REQUIRED("pages.ui.error.enrollment_required", "Operator enrollment is required before creating sites."),
+    ERROR_INCOMPATIBLE("pages.ui.error.incompatible", "The content store marker or binding is incompatible."),
+    ERROR_QUOTA("pages.ui.error.quota", "This site has reached its record limit."),
+    ERROR_INVALID_ASSET("pages.ui.error.invalid_asset", "The uploaded PNG asset is invalid."),
+    ERROR_FORBIDDEN("pages.ui.error.forbidden", "You do not have permission to perform this action."),
     ;
 
     /** The placeholder names [english] declares, in order of first use. */
@@ -114,4 +197,18 @@ object PagesText {
 
     /** The key named [name], or null when the inventory has none. */
     fun key(name: String): PagesTextKey? = PagesTextKey.entries.firstOrNull { it.key == name }
+}
+
+/** Injectable text binding used by P8 views and overridable in tests to prove every string resolves via [PagesTextKey]. */
+fun interface PagesTextProvider {
+    fun text(
+        key: PagesTextKey,
+        arguments: Map<String, String>,
+    ): String
+
+    fun text(key: PagesTextKey): String = text(key, emptyMap())
+
+    companion object {
+        val ENGLISH: PagesTextProvider = PagesTextProvider(PagesText::english)
+    }
 }

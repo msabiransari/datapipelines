@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-sites-list>
+    <h1 th:text="${t.sitesTitle}">Sites</h1>
+    <a th:href="${'/pages-admin/' + workspaceId + '/sites/new'}" th:text="${t.sitesNewTitle}">New site</a>
+    <p th:if="${items.empty}" th:text="${t.empty}">Nothing to show yet.</p>
+    <ul>
+      <li th:each="item : ${items}">
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + item.id}" th:text="${item.name}"></a>
+        <span th:text="${item.enabled ? 'enabled' : 'disabled'}"></span>
+      </li>
+    </ul>
+  </section>
+</th:block>
+</html>

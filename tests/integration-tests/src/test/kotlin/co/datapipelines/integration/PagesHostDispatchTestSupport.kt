@@ -316,6 +316,7 @@ internal object PagesHostDispatchTestSupport {
         host: String,
         contentType: String,
         body: String,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): RawHttpResponse {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val head =
@@ -325,6 +326,7 @@ internal object PagesHostDispatchTestSupport {
                 append("Connection: close\r\n")
                 append("Content-Type: $contentType\r\n")
                 append("Transfer-Encoding: chunked\r\n")
+                extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
                 append("\r\n")
             }.toByteArray(Charsets.ISO_8859_1)
         val chunked =

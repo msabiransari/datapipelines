@@ -101,7 +101,7 @@ class PermissionSeamE2eTest {
             routeAnswers.filterValues { it.first in UNSCORABLE_STATUSES }.forEach { (route, answer) ->
                 mismatches += "$permission UNSCORABLE ${route.method} ${route.pattern}: ${answer.first} ${answer.second.take(EXCERPT)}"
             }
-            val pageAnswers = routeAnswers.filterKeys { pageRoutes(principal).path(it.pattern) != null }
+            val pageAnswers = routeAnswers.filterKeys { it.method == "GET" && pageRoutes(principal).path(it.pattern) != null }
             pageAnswers.size shouldBe 5
             pageAnswers.forEach { (route, answer) ->
                 if (permission == "page.read") {
@@ -239,6 +239,13 @@ class PermissionSeamE2eTest {
         holds.invoke(installed, UUID.randomUUID(), viewer, false, permission("pipeline.delete")) shouldBe false
     }
 
+    @Test
+    fun `isolated Pages permissions prove real CONTENT_READ, CONTENT_EDIT, CONTENT_PUBLISH, SITE_MANAGE, and PAGE_PREVIEW effects`() {
+        PagesPermissionSeamSupport.verifyIsolatedPagesPermissions(SharedE2e.postgres) { wsId, perms ->
+            if (perms == null) DYNAMIC_GRANTS.remove(wsId) else DYNAMIC_GRANTS[wsId] = perms
+        }
+    }
+
     // ------------------------------------------------------------------ the synthetic grant
 
     /**
@@ -286,11 +293,17 @@ class PermissionSeamE2eTest {
         ): Any? =
             when (method.name) {
                 "holds" -> {
-                    val granted = GRANTS[args!![0] as UUID?]
-                    if (granted == null) {
-                        method.invoke(production, *args)
+                    val wsId = args!![0] as UUID?
+                    val dynamic = wsId?.let { DYNAMIC_GRANTS[it] }
+                    if (dynamic != null) {
+                        wireOf(args[3]!!) in dynamic
                     } else {
-                        wireOf(args[3]!!) == granted
+                        val granted = GRANTS[wsId]
+                        if (granted == null) {
+                            method.invoke(production, *args)
+                        } else {
+                            wireOf(args[3]!!) == granted
+                        }
                     }
                 }
 
@@ -352,7 +365,9 @@ class PermissionSeamE2eTest {
         principal: Witness,
     ): Pair<Int, String> {
         val selected = pageRoutes(principal)
-        val path = selected.path(route.pattern) ?: route.path
+        val path =
+            (if (route.method == "GET") selected.path(route.pattern) else null)
+                ?: EntryDiscovery.concretePath(route.pattern.replace("{workspaceId}", principal.address))
         val after = if (path == selected.sample) SampleDenial(context).snapshot() else null
         val request =
             given()
@@ -366,10 +381,10 @@ class PermissionSeamE2eTest {
                 .`when`()
         val response =
             when (route.method) {
-                "POST" -> request.post(route.path)
-                "PUT" -> request.put(route.path)
-                "PATCH" -> request.patch(route.path)
-                "DELETE" -> request.delete(route.path)
+                "POST" -> request.post(path)
+                "PUT" -> request.put(path)
+                "PATCH" -> request.patch(path)
+                "DELETE" -> request.delete(path)
                 else -> request.get(path)
             }.then().extract()
         val status = response.statusCode()
@@ -629,6 +644,17 @@ class PermissionSeamE2eTest {
                 // REST routes' row the same commit the dashboard twin landed.)
                 "api_key.bind",
                 "dashboard.key.bind",
+                // #1354: Private Pages authoring, preview, editorial content, release, and site management permissions.
+                "shape.read",
+                "page.edit",
+                "shape.edit",
+                "page.preview",
+                "content.read",
+                "content.edit",
+                "content.publish",
+                "page.release",
+                "shape.release",
+                "site.manage",
             )
 
         /** `workspace id -> the one permission granted there`, read by the synthetic grant. */
@@ -637,6 +663,8 @@ class PermissionSeamE2eTest {
                 UUID.fromString(workspaceId(index)) to
                     wire
             }
+
+        private val DYNAMIC_GRANTS = java.util.concurrent.ConcurrentHashMap<UUID, Set<String>>()
 
         private fun workspaceId(index: Int) = "5e5e0000-0000-0000-0000-%012d".format(index + WORKSPACE_ID_BASE)
 

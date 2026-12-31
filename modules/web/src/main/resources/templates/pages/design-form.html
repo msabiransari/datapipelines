@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-design-form>
+    <h1 th:text="${family == 'pages' ? (objectId == null ? t.pagesNewTitle : t.pagesEditTitle) : (objectId == null ? t.shapesNewTitle : t.shapesEditTitle)}"></h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <p th:if="${error.setting != null}" data-error-setting th:text="${error.setting}"></p>
+      <ul th:if="${!error.fieldDiagnostics.empty}">
+        <li th:each="fe : ${error.fieldDiagnostics.entrySet()}"
+            th:attr="data-field-error=${fe.key}"
+            th:text="${fe.key + ': ' + fe.value}"></li>
+      </ul>
+    </div>
+    <div th:if="${validation != null}" role="status" data-validation-result>
+      <p th:attr="data-valid=${validation.valid}" th:text="${validation.valid ? 'valid' : 'invalid'}"></p>
+      <ul th:if="${!validation.issues.empty}">
+        <li th:each="iss : ${validation.issues}" th:attr="data-issue-path=${iss.path}" th:text="${iss.code + ' ' + iss.path}"></li>
+      </ul>
+      <ul th:if="${!validation.requirements.empty}">
+        <li th:each="req : ${validation.requirements}" data-requirement th:text="${req}"></li>
+      </ul>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" th:if="${objectId != null}" name="expected_hash" th:value="${expectedHash}" />
+      <div>
+        <label for="design-body" th:text="${t.fieldBody}">Design JSON</label>
+        <textarea id="design-body" name="body" rows="16" th:text="${bodyValue}"></textarea>
+      </div>
+      <div th:if="${showDemo == true}">
+        <label for="design-demo" th:text="${t.fieldDemo}">Demo sample values</label>
+        <p id="pages-demo-readers-notice" th:text="${t.demoReaders}"></p>
+        <textarea id="design-demo" name="demo" rows="8" aria-describedby="pages-demo-readers-notice" th:text="${demoValue}"></textarea>
+      </div>
+      <button type="submit" th:text="${objectId == null ? t.actionCreate : t.actionSave}">Save</button>
+      <button type="submit" th:formaction="${validateUrl}" th:text="${t.actionValidate}">Validate</button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

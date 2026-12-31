@@ -468,6 +468,50 @@ class PipelineLifecycleDialogControllerTest {
         audit.events shouldBe emptyList()
     }
 
+    @Test
+    fun `site manage withdrawal between dialog GET and submit POST conceals site exposure grants on POST (#1354-r2_3)`() {
+        val siteAuth = mockk<co.datapipelines.application.pages.EditorialSessionAuthority>()
+        val controllerWithSiteAuth = PipelineLifecycleDialogController(pipelines, dialogs, audit, releaseFlash, previews, siteAuth)
+        val mvcWithSiteAuth =
+            MockMvcBuilders
+                .standaloneSetup(controllerWithSiteAuth)
+                .setControllerAdvice(UiExceptionHandler())
+                .build()
+
+        // GET dialog while site.manage is verified -> showSiteGrants = true passed to dialogs.purgeEntity
+        every { siteAuth.hasVerifiedSiteManage(any(), WORKSPACE) } returns true
+        every { dialogs.purgeEntity(WORKSPACE, PIPELINE, true) } returns mockk(relaxed = true)
+        mvcWithSiteAuth
+            .perform(
+                org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/partials/pipelines/$PIPELINE/lifecycle/purge-entity")
+                    .header("HX-Request", "true"),
+            ).andExpect(status().isOk)
+        verify(exactly = 1) { dialogs.purgeEntity(WORKSPACE, PIPELINE, true) }
+
+        // Withdraw site.manage BEFORE submit POST -> POST re-checks and passes showSiteGrants = false!
+        every { siteAuth.hasVerifiedSiteManage(any(), WORKSPACE) } returns false
+        every { pipelines.findRecord(WORKSPACE, any(), PIPELINE) } returns record(currentVersion = null)
+        every { pipelines.purgeEntity(WORKSPACE, PIPELINE, false, false) } throws
+            DatapipelinesException(
+                PipelineErrorCodes.Versioning.PINNED,
+                "Pipeline is pinned by a protected reference.",
+                mapOf("pins_hidden" to true),
+            )
+        val postBody =
+            mvcWithSiteAuth
+                .perform(
+                    post("/partials/pipelines/$PIPELINE/lifecycle/purge-entity")
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("confirm", "nyc/mobility/probe")
+                        .header("HX-Request", "true"),
+                ).andExpect(status().isConflict)
+                .andReturn()
+                .response.contentAsString
+        postBody shouldContain "pipeline.version.pinned"
+        verify(exactly = 1) { pipelines.purgeEntity(WORKSPACE, PIPELINE, false, false) }
+    }
+
     // ------------------------------------------------------------------ #395: the workspace's legs
 
     @Test

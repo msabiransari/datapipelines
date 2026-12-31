@@ -72,6 +72,8 @@ open class LensedView(
 
     val pagesAvailable: Boolean get() = unavailable == null && pageView != null
 
+    val shapesAvailable: Boolean get() = unavailable == null && shapeView != null
+
     /**
      * True when this view narrows anything — the surfaces that pay for a view ask this first. The eager
      * arms are asked first and the `||` short-circuits: the lazy dashboard arms are read only when all

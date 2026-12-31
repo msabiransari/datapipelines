@@ -113,7 +113,7 @@ class EditorShapeMappingService(
         approval: PublicWideningApproval? = null,
     ): Long {
         outside()
-        val actor = sessionAuthority.authorizeSiteManage(principal, workspaceId)
+        val actor = authorizeSiteManageInTx(principal, workspaceId)
         val approved = approval?.copy(addedPublicFields = approval.addedPublicFields.toSet())
         if (approved != null && !approved.matches(workspaceId, siteId, recordType, shapePin)) {
             mappingConflict("Public widening approval does not match the requested mapping")
@@ -153,11 +153,21 @@ class EditorShapeMappingService(
         val operationId: UUID,
     )
 
+    private fun authorizeSiteManageInTx(
+        principal: AuthenticatedPrincipal?,
+        workspaceId: UUID,
+    ): AuthenticatedPrincipal =
+        checkNotNull(
+            transaction.execute {
+                sessionAuthority.authorizeSiteManage(principal, workspaceId, insideTransaction = true)
+            },
+        )
+
     private fun executeWithRepin(req: MappingRequest): Long {
         val scope = ContinuityScope(continuity.installation, req.workspaceId)
         while (true) {
             val before = waitForReady(scope, req.deadlineNanos, req.hooks)
-            sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
+            authorizeSiteManageInTx(req.principal, req.workspaceId)
             val plan = planMapping(req)
             if (plan.noOp) return req.expectedSiteRevision
             val reservation = tryReserve(before, req.operationId, req.deadlineNanos, req.hooks) ?: continue
@@ -204,7 +214,7 @@ class EditorShapeMappingService(
         val scope = reservation.target.metadata.scope
         val authoritativePlan =
             try {
-                sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
+                authorizeSiteManageInTx(req.principal, req.workspaceId)
                 val freshPlan = planMapping(req, req.deadlineNanos)
                 if (freshPlan.noOp) {
                     cancelMappingReservation(reservation, req.deadlineNanos, req.hooks)
@@ -318,7 +328,7 @@ class EditorShapeMappingService(
         if (currentRev != req.expectedSiteRevision) {
             throw DatapipelinesException(PagesErrorCodes.PAGE_CONFLICT, "Stale site revision")
         }
-        sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId)
+        sessionAuthority.authorizeSiteManage(req.principal, req.workspaceId, insideTransaction = true)
         plan.proposed?.pin?.let { pin ->
             if (loadReleasedShape(db, req.workspaceId, pin).pin != pin) mappingConflict("Released shape changed")
         }

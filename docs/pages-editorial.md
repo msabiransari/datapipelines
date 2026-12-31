@@ -14,16 +14,16 @@ Each editorial record belongs to one `(site, record_type)` scope inside a worksp
 
 State transitions:
 
-1. **Create** requires an active keyed editor shape mapping for `(site, record_type)`, validates the slug and full editor payload against that pinned shape, enforces site-wide quotas, and records a six-part idempotency receipt keyed on `(binding_id, site_id, record_type, stable_actor, channel_actor_revision, idempotency_key)` with a canonical command digest.
+1. **Create** requires an active keyed editor shape mapping for `(site, record_type)` (managed by `site.manage` with live MFA), validates the slug and full editor payload against that pinned shape (`content.invalid_record`), enforces site-wide quotas (`content.quota`), and records a six-part idempotency receipt keyed on `(binding_id, site_id, record_type, stable_actor, channel_actor_revision, idempotency_key)` with a canonical command digest.
    - Replaying the same key with an equivalent canonical body (including reordered JSON keys or omitted nullable fields) returns the original record and revision without advancing the workspace sequence or allocating another revision, even after later edits or archival.
-   - Replaying the same key with a different canonical body is refused as a conflict.
+   - Replaying the same key with a different canonical body is refused as `content.conflict`.
    - Distinct verified `channel_actor_revision` values (`session`, `consent:<id>:<rev>`, `service:<id>:<rev>`) isolate receipts independently for the same actor and key.
-2. **Replace** requires the current `edit_revision` and the active editor shape mapping. An identical working slug and canonical payload is a validated no-op. A changed payload or slug appends a new immutable revision carrying the active shape pin, advances `working_revision` and `edit_revision`, and refreshes `updated_at` and `updated_by` while leaving creation audit and any existing publication untouched.
-3. **Publish** (interactive human session only) requires the current `edit_revision`, revalidates the working revision against its own pinned shape (never silently re-pinning), verifies that no other record in the same `(site, record_type)` owns the same published slug, and checks compatibility with every active exposed reader for that type. Publication materializes public fields into `published_content_records` and advances `published_revision` and `edit_revision` without allocating a new immutable revision. Publishing an already-published identical state is a no-op.
-4. **Withdraw** (interactive human session only) removes the `published_content_records` row and clears `published_revision` without allocating a revision. Withdrawing an already-unpublished record is a no-op.
-5. **Archive** (interactive human session only) clears any existing publication and sets `archived = true` without allocating a revision. Repeated archive is a no-op. Once archived, replace, publish and withdraw are permanently refused.
+2. **Replace** requires the current `edit_revision` and the active editor shape mapping. An identical working slug and canonical payload is a validated no-op. A changed payload or slug appends a new immutable revision carrying the active shape pin, advances `working_revision` and `edit_revision`, and refreshes `updated_at` and `updated_by` while leaving creation audit and any existing publication untouched. Missing or concealed targets refuse `content.not_found`.
+3. **Publish** (interactive human session with `content.publish` and live MFA only) requires the current `edit_revision`, revalidates the working revision against its own pinned shape (never silently re-pinning), verifies that no other record in the same `(site, record_type)` owns the same published slug, and checks compatibility with every active exposed reader for that type. Publication materializes public fields into `published_content_records` and advances `published_revision` and `edit_revision` without allocating a new immutable revision. Publishing an already-published identical state is a no-op.
+4. **Withdraw** (interactive human session with `content.publish` and live MFA only) removes the `published_content_records` row and clears `published_revision` without allocating a revision. Withdrawing an already-unpublished record is a no-op.
+5. **Archive** (interactive human session with `content.publish` and live MFA only) clears any existing publication and sets `archived = true` without allocating a revision. Repeated archive is a no-op. Once archived, replace, publish and withdraw are permanently refused (`content.conflict`).
 
-Every content mutation is serialized per workspace through the exclusive workspace continuity reservation and explicit content JDBC transactions (never Spring metadata transactions), holding zero metadata database connections or locks across witness or content-store calls. Post-reservation refusals settle one terminal cancellation per participant at the reserved sequence so markers remain aligned.
+Every content mutation is serialized per workspace through the exclusive workspace continuity reservation (requiring verified enrollment; otherwise `page.enrollment_required`) and explicit content JDBC transactions (never Spring metadata transactions), holding zero metadata database connections or locks across witness or content-store calls. Post-reservation refusals settle one terminal cancellation per participant at the reserved sequence so markers remain aligned.
 
 ## Quotas
 
@@ -32,7 +32,7 @@ Editorial storage enforces two site-wide ceilings counted across all record type
 - **Records per site:** maximum 10,000 records.
 - **Revisions per site:** maximum 100,000 immutable revisions.
 
-Withdraw and archive transitions do not free quota because immutable history and original shape pins are retained. At either ceiling, idempotent create replays, identical no-op replaces, publish, withdraw and archive remain admitted, while fresh creates at the record ceiling or changed replaces at the revision ceiling are refused with the quota conflict diagnostic and zero row or audit changes.
+Withdraw and archive transitions do not free quota because immutable history and original shape pins are retained. At either ceiling, idempotent create replays, identical no-op replaces, publish, withdraw and archive remain admitted, while fresh creates at the record ceiling or changed replaces at the revision ceiling are refused with `409` `content.quota` and zero row or audit changes.
 
 ## Projection semantics
 

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-preview-form>
+    <h1 th:text="${t.previewFormTitle}">Live preview</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <p th:if="${error.setting != null}" data-error-setting th:text="${error.setting}"></p>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" name="expected_hash" th:value="${expectedHash}" />
+      <div>
+        <label for="preview-version" th:text="${t.fieldVersion}">Version</label>
+        <input id="preview-version" type="number" name="version" th:value="${version}" />
+      </div>
+      <div>
+        <label for="preview-records" th:text="${t.fieldRecordsMode}">Records mode</label>
+        <select id="preview-records" name="records">
+          <option value="published" th:selected="${records == 'published'}">published</option>
+          <option value="working" th:selected="${records == 'working'}">working</option>
+        </select>
+      </div>
+      <div>
+        <label for="preview-inputs" th:text="${t.fieldInputs}">Preview inputs (JSON)</label>
+        <textarea id="preview-inputs" name="inputs" rows="4" th:text="${inputsJson}"></textarea>
+      </div>
+      <button type="submit" th:text="${t.actionStartPreview}">Start live preview</button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

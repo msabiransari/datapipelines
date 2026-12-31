@@ -165,10 +165,12 @@ class WorkspaceJournal(
 
             MarkerDecision.CANCEL -> {
                 append(WorkspaceReceipt(reservation.operationId, reservation.cancelledMarker(), OperationOutcome.CANCELLED))
+                    .also { followContent(scope, reservation.predecessor.markers.content) }
             }
 
             MarkerDecision.WRITE -> {
                 append(WorkspaceReceipt(reservation.operationId, reservation.target.metadata, OperationOutcome.COMMITTED, effect()))
+                    .also { followContent(scope, reservation.target.content) }
             }
         }
     }
@@ -271,6 +273,16 @@ class WorkspaceJournal(
         )
         advance(marker)
         return receipt
+    }
+
+    /** The binding row carries the epoch of the settled content marker; a reconciliation compares the two. */
+    private fun followContent(
+        scope: ContinuityScope,
+        settled: ContentMarker?,
+    ) {
+        if (settled == null) return
+        val sql = "UPDATE site_content_stores SET epoch = ? WHERE workspace_id = ? AND binding_id = ?"
+        execute(sql, settled.epoch, scope.workspaceId, settled.store.bindingId)
     }
 
     private fun advance(marker: MetadataMarker) {

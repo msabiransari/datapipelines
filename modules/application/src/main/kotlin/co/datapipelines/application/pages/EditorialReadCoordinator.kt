@@ -20,6 +20,7 @@ import co.datapipelines.pages.RecordDetail
 import co.datapipelines.pages.RecordListFilter
 import co.datapipelines.pages.RecordListPage
 import co.datapipelines.pages.RecordService
+import co.datapipelines.pages.ScopedActor
 import co.datapipelines.pages.ServingParticipants
 import co.datapipelines.pages.SitemapReadResult
 import co.datapipelines.pages.StoreRole
@@ -67,9 +68,9 @@ internal class EditorialReadCoordinator(
     ): RecordListPage {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
-            sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            authorizeInTx(principal, workspaceId, siteId, recordType)
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
-            val actor = sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            val actor = authorizeInTx(principal, workspaceId, siteId, recordType)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (observedMarker, page) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
@@ -105,9 +106,9 @@ internal class EditorialReadCoordinator(
     ): RecordDetail {
         val scope = ContinuityScope(continuity.installation, workspaceId)
         while (true) {
-            sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            authorizeInTx(principal, workspaceId, siteId, recordType)
             val (pin, _, binding) = pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
-            val actor = sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+            val actor = authorizeInTx(principal, workspaceId, siteId, recordType)
             val expectedContent = checkNotNull(pin.ready?.markers?.content)
             val (_, refs) =
                 readOnlySnapshot(binding, StoreRole.WRITER, scope, expectedContent, deadlineNanos) { db ->
@@ -587,6 +588,18 @@ internal class EditorialReadCoordinator(
             false
         }
 
+    private fun authorizeInTx(
+        principal: AuthenticatedPrincipal,
+        workspaceId: UUID,
+        siteId: UUID,
+        recordType: String,
+    ): ScopedActor =
+        checkNotNull(
+            transaction.execute {
+                sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ, insideTransaction = true)
+            },
+        )
+
     private fun requireOperatorDisclosure(
         principal: AuthenticatedPrincipal,
         workspaceId: UUID,
@@ -594,7 +607,7 @@ internal class EditorialReadCoordinator(
         recordType: String,
         deadlineNanos: Long,
     ) {
-        sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.READ)
+        authorizeInTx(principal, workspaceId, siteId, recordType)
         localBounded(deadlineNanos) { db -> meta.readSite(db, workspaceId, siteId) ?: notFound("Site not found") }
     }
 

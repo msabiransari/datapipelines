@@ -316,6 +316,7 @@ object ApiErrorCatalog {
         when (code) {
             PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
             PipelineErrorCodes.Dashboard.LOOKUP_SATURATED -> 1
+            PipelineErrorCodes.Page.BUSY -> 1
             PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
             in RELEASE_METADATA_UNAVAILABLE -> RETRY_AFTER_RELEASE_METADATA_SECONDS
             else -> null
@@ -625,6 +626,21 @@ object ApiErrorCatalog {
                 "That kind of job can't be scheduled on this server.",
             PipelineErrorCodes.Versioning.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
             PipelineErrorCodes.Template.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
+            // #1354 (DP Pages P8): five newly registered operator and editorial content diagnostics (§13.28, §13.30).
+            PipelineErrorCodes.Page.ENROLLMENT_REQUIRED to
+                "This deployment is not enrolled for Pages sites yet. Ask an operator to complete enrollment first.",
+            PipelineErrorCodes.Page.LIMIT_EXCEEDED to
+                "This request or page exceeds a configured Pages limit. Reduce the size or complexity and try again.",
+            PipelineErrorCodes.Page.BUSY to
+                "Pages capacity is busy right now. Wait a moment and try again.",
+            PipelineErrorCodes.Content.INVALID_RECORD to
+                "This content record isn't valid yet. Check the highlighted fields and try again.",
+            PipelineErrorCodes.Content.NOT_FOUND to
+                "We couldn't find that content record.",
+            PipelineErrorCodes.Content.CONFLICT to
+                "This content record or its shape mapping changed while you were working. Reload and try again.",
+            PipelineErrorCodes.Content.QUOTA to
+                "This site has reached its content record limit. Remove or archive unused records and try again.",
         )
 
     /**
@@ -862,6 +878,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Page.LIMIT_EXCEEDED to HttpStatus.CONTENT_TOO_LARGE,
         PipelineErrorCodes.Page.CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.REQUIREMENT_MISSING to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.ENROLLMENT_REQUIRED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.INCOMPATIBLE to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.RECOVERY_HOLD to HttpStatus.CONFLICT,
         PipelineErrorCodes.Page.BUSY to HttpStatus.TOO_MANY_REQUESTS,
@@ -875,6 +892,10 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Shape.CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Shape.RELEASE_BUSY to HttpStatus.CONFLICT,
         PipelineErrorCodes.Shape.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Content.INVALID_RECORD to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Content.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Content.CONFLICT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Content.QUOTA to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,

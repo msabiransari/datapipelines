@@ -361,6 +361,9 @@ class DashboardErrorReferenceCoverageTest {
             "PublicPaths" to
                 "the table of unauthenticated paths ScopeInterceptor and the filters consult; it names other routes' " +
                 "types (the visualization test's capabilities) for their paths, and calls none of them",
+            "PagesHostDispatchConfiguration" to
+                "bean wiring for mixed-routing Pages host dispatch — PagesRequestBodyCap reads only " +
+                "PagesHostClassifierFilter.HOST_CLASS_ATTRIBUTE and calls none of its mixed handlers or services",
         )
 
     /**
@@ -415,6 +418,13 @@ class DashboardErrorReferenceCoverageTest {
                 "AuthenticatedPrincipal.requireWorkspace — ScopeInterceptor refuses a principal with no workspace " +
                 "first (workspace.not_found, documented), before any handler asks",
             "visualization.test.screenshot_too_large" to "RequestBodyCapFilter's screenshot upload cap — that route only",
+            "page.limit_exceeded" to
+                "RequestBodyCapFilter and ApiExceptionHandler — host-conditioned platform Pages POST/PUT routes under " +
+                "/api/system/v1/workspaces/* and /pages-admin/* only, never the four dashboard runtime routes",
+            "page.invalid_design" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System page-design route prefix only",
+            "shape.invalid_design" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System shape-design route prefix only",
+            "content.invalid_record" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System editorial-record route prefix only",
+            "page.invalid_request" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System workspace route prefix only",
             "dashboard.binding.path_invalid" to "DashboardKeyService's binding verb — key creation, not these routes",
             "datasource.validation.properties_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "parameter.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",

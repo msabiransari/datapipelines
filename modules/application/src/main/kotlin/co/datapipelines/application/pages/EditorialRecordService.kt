@@ -80,11 +80,11 @@ data class EditorialHooks(
  * diagnostics, decoding bounded wire inputs once, and propagating remaining monotonic lock/statement
  * deadlines across all content and metadata transactions.
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class EditorialRecordService(
     private val continuity: WorkspaceContinuity,
     private val authority: WorkspaceAuthority,
-    transaction: TransactionOperations,
+    private val transaction: TransactionOperations,
     jdbc: JdbcOperations,
     private val contentStores: SiteContentStoreService,
     private val sessionAuthority: EditorialSessionAuthority,
@@ -126,7 +126,13 @@ class EditorialRecordService(
     ): RecordMutationReceipt {
         outside()
         val requiredCap = requiredCapability(command)
-        val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, requiredCap) }
+        val authorize = {
+            checkNotNull(
+                transaction.execute {
+                    sessionAuthority.authorize(principal, workspaceId, siteId, recordType, requiredCap, insideTransaction = true)
+                },
+            )
+        }
         return executeAuthorized(authorize, command, deadlineMs, hooks, operationId)
     }
 
@@ -144,7 +150,20 @@ class EditorialRecordService(
         operationId: UUID = UUID.randomUUID(),
     ): RecordMutationReceipt {
         outside()
-        val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
+        val authorize = {
+            checkNotNull(
+                transaction.execute {
+                    sessionAuthority.authorize(
+                        principal,
+                        workspaceId,
+                        siteId,
+                        recordType,
+                        EditorialCapability.EDIT,
+                        insideTransaction = true,
+                    )
+                },
+            )
+        }
         authorize()
         val wireDeadline = settlement.deadlineNanos(deadlineMs)
         val cmd =
@@ -196,7 +215,20 @@ class EditorialRecordService(
         operationId: UUID = UUID.randomUUID(),
     ): RecordMutationReceipt {
         outside()
-        val authorize = { sessionAuthority.authorize(principal, workspaceId, siteId, recordType, EditorialCapability.EDIT) }
+        val authorize = {
+            checkNotNull(
+                transaction.execute {
+                    sessionAuthority.authorize(
+                        principal,
+                        workspaceId,
+                        siteId,
+                        recordType,
+                        EditorialCapability.EDIT,
+                        insideTransaction = true,
+                    )
+                },
+            )
+        }
         authorize()
         val wireDeadline = settlement.deadlineNanos(deadlineMs)
         val cmd =
@@ -403,9 +435,20 @@ class EditorialRecordService(
         EditorialValidation.enforceCommandBounds(command, maxRequestBytes)
         val initialActor = authorize()
         val scope = ContinuityScope(continuity.installation, initialActor.workspaceId)
+        var firstAttempt = true
         while (true) {
-            attemptAuthorizedExecution(scope, initialActor.siteId, authorize, command, deadlineNanos, deadlineMs, hooks, operationId)
-                ?.let { return it }
+            attemptAuthorizedExecution(
+                scope,
+                initialActor.siteId,
+                authorize,
+                command,
+                deadlineNanos,
+                deadlineMs,
+                hooks,
+                operationId,
+                recheckEntry = !firstAttempt,
+            )?.let { return it }
+            firstAttempt = false
         }
     }
 
@@ -419,8 +462,9 @@ class EditorialRecordService(
         deadlineMs: Long,
         hooks: EditorialHooks,
         operationId: UUID,
+        recheckEntry: Boolean = true,
     ): RecordMutationReceipt? {
-        authorize()
+        if (recheckEntry) authorize()
         val (pin, before, binding) =
             reads.pinBoundSiteAndPrefix(scope, siteId, deadlineNanos, hooks, requireSiteEnabled = false)
         val actor = authorize()

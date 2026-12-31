@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-error>
+    <h1 th:text="${t.errorHeading}">Could not complete request</h1>
+    <div th:if="${error != null}" role="alert">
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <p th:if="${error.setting != null}" data-error-setting th:text="${error.setting}"></p>
+    </div>
+  </section>
+</th:block>
+</html>

@@ -8,13 +8,16 @@ import java.util.UUID
 
 /** Outcome of live-preview caller authorization (P7 A3, B §8). */
 sealed interface LivePreviewAuthResult {
-    data class Admitted(
-        val actorId: UUID,
-        val sessionId: String,
-        val channel: PagesChannel,
-        val canReadDrafts: Boolean,
-        val visiblePageNames: Set<String>?,
-    ) : LivePreviewAuthResult
+    data class Admitted
+        @JvmOverloads
+        constructor(
+            val actorId: UUID,
+            val sessionId: String,
+            val channel: PagesChannel,
+            val canReadDrafts: Boolean,
+            val visiblePageNames: Set<String>?,
+            val sessionExpiresAtEpochSeconds: Long? = null,
+        ) : LivePreviewAuthResult
 
     data object Unauthenticated : LivePreviewAuthResult
 
@@ -33,6 +36,33 @@ sealed interface LivePreviewAuthResult {
     data object Unavailable : LivePreviewAuthResult
 }
 
+/** Editorial record projection mode selected by a live preview mint request (#1354 A3, B 235). */
+enum class PreviewRecordsMode(
+    val wire: String,
+) {
+    PUBLISHED("published"),
+    WORKING("working"),
+    ;
+
+    companion object {
+        fun parseOrNull(raw: String?): PreviewRecordsMode? =
+            when (raw) {
+                null, "published" -> PUBLISHED
+                "working" -> WORKING
+                else -> null
+            }
+    }
+}
+
+/** Lookup seam for active `(workspace, site, editorType)` mappings used by working live preview (#1354 A3). */
+fun interface WorkingEditorMappingLookup {
+    fun hasActiveMapping(
+        workspaceId: UUID,
+        siteId: UUID,
+        editorType: String,
+    ): Boolean
+}
+
 /**
  * Evaluates live-preview authorization before mint and before disclosure (P7 A3).
  * Stock boot keeps [RefusingLivePreviewAuthorizationPort] wired so live preview stays closed.
@@ -45,6 +75,55 @@ fun interface LivePreviewAuthorizationPort {
         sessionId: String?,
         actorId: UUID?,
     ): LivePreviewAuthResult
+}
+
+/** Exact compiled source/record grant requirements for a saved page version (#1354-r2.2). */
+data class PreviewCompiledScope(
+    val logicalSiteName: String,
+    val pipelineBindings: List<PipelineBindingDescriptor> = emptyList(),
+    val recordBindings: List<RecordBindingDescriptor> = emptyList(),
+)
+
+/**
+ * Mode- and grant-aware extension implemented by P8's session adapter (#1354 A3, P-7).
+ * Keeps P7's 5-arg [LivePreviewAuthorizationPort] SAM and reflection proxies compatible.
+ */
+interface LivePreviewModeAuthorizationPort : LivePreviewAuthorizationPort {
+    @Suppress("LongParameterList")
+    fun authorizeForMode(
+        workspaceId: UUID,
+        siteId: UUID,
+        pageId: UUID,
+        sessionId: String?,
+        actorId: UUID?,
+        recordsMode: PreviewRecordsMode,
+        requiredTypes: Set<String> = emptySet(),
+        requiredSources: Set<String> = emptySet(),
+    ): LivePreviewAuthResult
+
+    @Suppress("LongParameterList")
+    fun authorizeForCompiledScope(
+        workspaceId: UUID,
+        siteId: UUID,
+        pageId: UUID,
+        pageVersion: Int,
+        bodyHash: String,
+        sessionId: String?,
+        actorId: UUID?,
+        recordsMode: PreviewRecordsMode,
+        scope: PreviewCompiledScope,
+    ): LivePreviewAuthResult =
+        authorizeForMode(
+            workspaceId = workspaceId,
+            siteId = siteId,
+            pageId = pageId,
+            sessionId = sessionId,
+            actorId = actorId,
+            recordsMode = recordsMode,
+            requiredTypes = scope.recordBindings.mapTo(linkedSetOf()) { it.recordType },
+            requiredSources =
+                scope.pipelineBindings.mapTo(linkedSetOf()) { "${it.pipelinePin.name}@${it.pipelinePin.version}" },
+        )
 }
 
 /** Stock closed live-preview authorization binding. */
@@ -76,6 +155,7 @@ data class PreviewSnapshot(
     val createdAtEpochSeconds: Long,
     val expiresAtEpochSeconds: Long,
     val recoveryGeneration: Long,
+    val recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
 ) {
     init {
         require(pageVersion > 0 && HEX64.matches(bodyHash))
@@ -95,7 +175,7 @@ data class PreviewSnapshot(
 
 /** Closed JSON codec for [PreviewSnapshot]. */
 object PreviewSnapshotCodec {
-    private val KEYS =
+    private val BASE_KEYS =
         setOf(
             "format",
             "handoff_id",
@@ -115,6 +195,7 @@ object PreviewSnapshotCodec {
             "expires_at",
             "recovery_generation",
         )
+    private val EXTENDED_KEYS = BASE_KEYS + "records_mode"
     private const val FORMAT = 1L
 
     fun encode(snapshot: PreviewSnapshot): ByteArray =
@@ -137,12 +218,23 @@ object PreviewSnapshotCodec {
                 "created_at" to snapshot.createdAtEpochSeconds,
                 "expires_at" to snapshot.expiresAtEpochSeconds,
                 "recovery_generation" to snapshot.recoveryGeneration,
+                "records_mode" to snapshot.recordsMode.wire,
             ),
         )
 
     fun decode(bytes: ByteArray): PreviewSnapshot {
         val root = WitnessCoordinates.document(bytes)
-        require(root.keys == KEYS && root["format"] == FORMAT) { "Invalid preview snapshot schema" }
+        require((root.keys == BASE_KEYS || root.keys == EXTENDED_KEYS) && root["format"] == FORMAT) {
+            "Invalid preview snapshot schema"
+        }
+        val mode =
+            if ("records_mode" in root) {
+                requireNotNull(PreviewRecordsMode.parseOrNull(root["records_mode"] as? String)) {
+                    "Invalid records_mode in preview snapshot"
+                }
+            } else {
+                PreviewRecordsMode.PUBLISHED
+            }
         val rawQuery = requireNotNull(root["query"] as? Map<*, *>)
         val query =
             rawQuery.entries.associate { (k, v) ->
@@ -172,6 +264,7 @@ object PreviewSnapshotCodec {
             createdAtEpochSeconds = requireNotNull(root["created_at"] as? Long),
             expiresAtEpochSeconds = requireNotNull(root["expires_at"] as? Long),
             recoveryGeneration = requireNotNull(root["recovery_generation"] as? Long),
+            recordsMode = mode,
         )
     }
 

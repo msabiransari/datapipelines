@@ -114,13 +114,17 @@ tasks.named<Test>("test") {
     dependsOn(":modules:pages:installPrepareMixedDist")
     val pagesCaddyDir = rootProject.layout.projectDirectory.dir("deploy/pages/caddy")
     val prepareMixedDistDir = rootProject.layout.projectDirectory.dir("modules/pages/build/install/prepare-mixed")
+    val contentStoreInstallSql =
+        rootProject.layout.projectDirectory.file("modules/pages-store/src/main/resources/content-store/v1/install.sql")
     inputs.dir(pagesCaddyDir).withPropertyName("pagesCaddyDir").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(contentStoreInstallSql).withPropertyName("contentStoreInstallSql").withPathSensitivity(PathSensitivity.RELATIVE)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOf(
                 "-Ddp.reference.dir=" + lookReference.singleFile.absolutePath,
                 "-Ddp.pages.caddyDir=" + pagesCaddyDir.asFile.absolutePath,
                 "-Ddp.prepareMixed.dist=" + prepareMixedDistDir.asFile.absolutePath,
+                "-Ddp.pages.contentStoreInstallSql=" + contentStoreInstallSql.asFile.absolutePath,
             )
         },
     )

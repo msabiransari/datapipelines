@@ -1,13 +1,18 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.BindingValues
 import co.datapipelines.pages.BodyOrigin
 import co.datapipelines.pages.CompileResult
 import co.datapipelines.pages.DesignAddress
 import co.datapipelines.pages.DesignKind
 import co.datapipelines.pages.DesignOperation
+import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.EditorialSqlDeadlines
 import co.datapipelines.pages.LimitSetting
+import co.datapipelines.pages.LivePreviewAuthResult
+import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.LiveQueryValidationResult
 import co.datapipelines.pages.LiveQueryValidator
 import co.datapipelines.pages.MeasureResult
@@ -20,8 +25,11 @@ import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.PreviewCompiledScope
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.ReadPurpose
+import co.datapipelines.pages.RefusingLivePreviewAuthorizationPort
 import co.datapipelines.pages.RenderAssets
 import co.datapipelines.pages.RenderRequest
 import co.datapipelines.pages.RenderVariant
@@ -92,7 +100,7 @@ data class SitemapLimits(
  * Coordinates customer & preview rendering, immutable asset authorization, and bounded zero-render
  * `sitemap.xml` generation over P1–P6 seams (#1353).
  */
-@Suppress("LongParameterList", "TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 class PagesDeliveryService(
     private val jdbc: JdbcOperations,
     private val compilation: DesignCompilation,
@@ -107,6 +115,9 @@ class PagesDeliveryService(
     private val continuity: WorkspaceContinuity? = compatibility.continuity,
     private val nanoClock: () -> Long = System::nanoTime,
     private val editorialRecords: EditorialRecordService? = null,
+    private val workingPrincipalResolver: (UUID, UUID, String?) -> AuthenticatedPrincipal? = { _, _, _ -> null },
+    private val previewAuth: LivePreviewAuthorizationPort = RefusingLivePreviewAuthorizationPort,
+    private val authoringEnabled: Boolean = true,
 ) {
     /** Current opaque deployment fragment fingerprint (`PagesPresentationFingerprint`). */
     val currentFingerprint: String get() = fingerprint.fingerprint(presentation)
@@ -146,6 +157,101 @@ class PagesDeliveryService(
         }
     }
 
+    /** Starts a fresh delivery deadline for sharing across preview authorization and rendering. */
+    fun newRenderDeadline(): Long = nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs)
+
+    /**
+     * Re-verifies live session authority, saved version/status/hash, draft-read eligibility, logical site match,
+     * and exact compiled source/record grants for [snapshot] on exchange and every disclosure (#1354-r2.1, #1354-r2.2).
+     */
+    @Suppress("ReturnCount", "TooGenericExceptionCaught")
+    fun verifyPreviewSnapshot(
+        snapshot: PreviewSnapshot,
+        authPort: LivePreviewAuthorizationPort = previewAuth,
+        nowEpochSeconds: Long = System.currentTimeMillis() / MILLIS_PER_SECOND,
+        deadline: Long? = null,
+    ): LivePreviewAuthResult {
+        val effectiveDeadline = deadline ?: newRenderDeadline()
+        return try {
+            val (saved, compiledScope) =
+                loadSavedPreviewDesign(snapshot, effectiveDeadline) ?: return LivePreviewAuthResult.NotVisible
+            if (saved.status == DesignStatus.DISCARDED) return LivePreviewAuthResult.NotVisible
+            val auth = authorizePreviewSnapshot(authPort, snapshot, compiledScope)
+            evaluatePreviewAdmission(auth, saved, nowEpochSeconds)
+        } catch (failure: Exception) {
+            if (!EditorialSqlDeadlines.isPgTimeout(failure)) throw failure
+            LivePreviewAuthResult.Unavailable
+        }
+    }
+
+    private fun authorizePreviewSnapshot(
+        authPort: LivePreviewAuthorizationPort,
+        snapshot: PreviewSnapshot,
+        compiledScope: PreviewCompiledScope,
+    ): LivePreviewAuthResult =
+        if (authPort is LivePreviewModeAuthorizationPort) {
+            authPort.authorizeForCompiledScope(
+                workspaceId = snapshot.workspaceId,
+                siteId = snapshot.siteId,
+                pageId = snapshot.pageId,
+                pageVersion = snapshot.pageVersion,
+                bodyHash = snapshot.bodyHash,
+                sessionId = snapshot.sessionId,
+                actorId = snapshot.actorId,
+                recordsMode = snapshot.recordsMode,
+                scope = compiledScope,
+            )
+        } else {
+            authPort.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
+        }
+
+    @Suppress("ReturnCount")
+    private fun evaluatePreviewAdmission(
+        auth: LivePreviewAuthResult,
+        saved: co.datapipelines.pages.DesignVersion,
+        nowEpochSeconds: Long,
+    ): LivePreviewAuthResult {
+        if (auth !is LivePreviewAuthResult.Admitted) return auth
+        val sessionExp = auth.sessionExpiresAtEpochSeconds
+        if (sessionExp != null && nowEpochSeconds >= sessionExp) return LivePreviewAuthResult.Unauthenticated
+        val visible = auth.visiblePageNames
+        if (visible != null && saved.head.name !in visible) return LivePreviewAuthResult.NotVisible
+        if (saved.status == DesignStatus.DRAFT && (!authoringEnabled || !auth.canReadDrafts)) {
+            return LivePreviewAuthResult.NotVisible
+        }
+        return auth
+    }
+
+    private fun loadSavedPreviewDesign(
+        snapshot: PreviewSnapshot,
+        deadline: Long,
+    ): Pair<co.datapipelines.pages.DesignVersion, PreviewCompiledScope>? =
+        PagesMetadataRead(deadline, nanoClock).execute(
+            jdbc,
+            ConnectionCallback { db ->
+                val addr = DesignAddress(snapshot.workspaceId, DesignKind.PAGE, snapshot.pageId)
+                val saved =
+                    PostgresDesignRepository(db, compatibility, false).find(addr, snapshot.pageVersion)
+                        ?: return@ConnectionCallback null
+                if (saved.digest != snapshot.bodyHash || saved.status == DesignStatus.DISCARDED) {
+                    return@ConnectionCallback null
+                }
+                val compiled =
+                    compilation.compile(db, addr, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
+                        as? CompileResult.Compiled ?: return@ConnectionCallback null
+                if (compiled.pins != saved.pins) return@ConnectionCallback null
+                val summary = compiled.design.pageSummary ?: return@ConnectionCallback null
+                val catalog = PagesSourceDescriptors.from(compiled)
+                val scope =
+                    PreviewCompiledScope(
+                        logicalSiteName = summary.site,
+                        pipelineBindings = catalog?.pipelineBindings.orEmpty(),
+                        recordBindings = catalog?.recordBindings.orEmpty(),
+                    )
+                saved to scope
+            },
+        )
+
     /** Renders an authorized preview full page or fragment under `/preview/{pageId}/{bodyHash}`. */
     @Suppress("ReturnCount")
     fun renderPreview(
@@ -153,8 +259,9 @@ class PagesDeliveryService(
         rawQuery: Map<String, List<String>>,
         fragmentInstance: String? = null,
         fragmentFingerprint: String? = null,
+        deadlineOverride: Long? = null,
     ): PagesDeliveryOutcome {
-        return withinDeadline { deadline ->
+        return withinDeadline(deadlineOverride) { deadline ->
             if (!isWorkspaceActive(deadline, snapshot.workspaceId)) return notFound()
             val pinState = pinWorkspace(snapshot.workspaceId)
             if (pinState is PinState.Failed) return unavailable()
@@ -221,7 +328,7 @@ class PagesDeliveryService(
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
-        val nav = customerNavigation(origin, routeMatch, rawQuery, validQuery)
+        val nav = PagesDeliveryRouteSupport.customerNavigation(origin, routeMatch, rawQuery, validQuery)
         val rendered =
             renderer.render(
                 RenderRequest(
@@ -240,27 +347,6 @@ class PagesDeliveryService(
         if (!revalidateCustomerDisclosure(deadline, workspaceId, siteId, routeMatch, pin)) return notFound()
         return PagesDeliveryServiceSupport.mapRenderResult(rendered)
     }
-
-    private fun customerNavigation(
-        origin: NormalizedOrigin,
-        routeMatch: ResolvedRoute,
-        rawQuery: Map<String, List<String>>,
-        validQuery: LiveQueryValidationResult.Valid,
-    ): PageNavigation =
-        PageNavigation(
-            pageId = routeMatch.pageId.toString(),
-            version = routeMatch.version,
-            path = routeMatch.resolvedPath,
-            query =
-                rawQuery
-                    .filterKeys { !it.startsWith("p_") }
-                    .entries
-                    .associate { (k, v) -> k to v.firstOrNull().orEmpty() },
-            positions = validQuery.pages,
-            assetBase = PageNavigation.DEFAULT_ASSET_BASE,
-            canonicalUrl = origin.url + routeMatch.resolvedPath,
-            detail = routeMatch.detailSlug,
-        )
 
     @Suppress("LongParameterList", "ReturnCount")
     private fun renderCompiledPreview(
@@ -282,6 +368,13 @@ class PagesDeliveryService(
             return refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_REQUEST)
         }
         val validQuery = queryCheck as LiveQueryValidationResult.Valid
+        val workingPrincipal =
+            if (snapshot.recordsMode == PreviewRecordsMode.WORKING) {
+                workingPrincipalResolver(snapshot.workspaceId, snapshot.actorId, snapshot.sessionId)
+            } else {
+                null
+            }
+        val (workingPreviewAuthorized, workingPreviewGrantApproved) = buildWorkingPreviewCallbacks(snapshot, deadline)
         val bindingValues =
             loadBindingValues(
                 snapshot.workspaceId,
@@ -291,6 +384,10 @@ class PagesDeliveryService(
                 ReadPurpose.PREVIEW,
                 fragmentTarget,
                 deadline,
+                snapshot.recordsMode,
+                workingPrincipal,
+                workingPreviewAuthorized,
+                workingPreviewGrantApproved,
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
@@ -315,10 +412,37 @@ class PagesDeliveryService(
         return PagesDeliveryServiceSupport.mapRenderResult(rendered)
     }
 
+    private fun buildWorkingPreviewCallbacks(
+        snapshot: PreviewSnapshot,
+        deadline: Long,
+    ): Pair<(WorkingPreviewScope) -> Boolean, (WorkingPreviewScope) -> Boolean> {
+        val authorized: (WorkingPreviewScope) -> Boolean = { _ ->
+            verifyPreviewSnapshot(snapshot, previewAuth, deadline = deadline) is LivePreviewAuthResult.Admitted
+        }
+        val grantApproved: (WorkingPreviewScope) -> Boolean = { scope ->
+            val port = previewAuth
+            if (port is SessionLivePreviewAuthorizationPort) {
+                port.checkWorkingPreviewGrantAndMapping(snapshot.workspaceId, snapshot.siteId, scope)
+            } else {
+                SessionPreviewGrantVerifier.verifyWorkingPreviewScope(
+                    jdbc,
+                    JdbcWorkingEditorMappingLookup(jdbc),
+                    snapshot.workspaceId,
+                    snapshot.siteId,
+                    scope,
+                )
+            }
+        }
+        return authorized to grantApproved
+    }
+
     @Suppress("TooGenericExceptionCaught") // Spring wraps timeouts and the JDBC driver may report them directly.
-    private inline fun withinDeadline(render: (Long) -> PagesDeliveryOutcome): PagesDeliveryOutcome =
+    private inline fun withinDeadline(
+        deadlineOverride: Long? = null,
+        render: (Long) -> PagesDeliveryOutcome,
+    ): PagesDeliveryOutcome =
         try {
-            render(nanoClock() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs))
+            render(deadlineOverride ?: newRenderDeadline())
         } catch (failure: Exception) {
             if (!EditorialSqlDeadlines.isPgTimeout(failure)) throw failure
             unavailable()
@@ -391,7 +515,21 @@ class PagesDeliveryService(
         if (pinState is PinState.Failed) return null
         val pin = (pinState as? PinState.Pinned)?.pin
         val deployment = MeasurementDeployment(fingerprint.buildDigest, maxResponseBytes, fingerprint)
-        val collected = collectSitemapUrls(workspaceId, siteId, origin, deployment, limits, deadline) ?: return null
+        val collected =
+            PagesDeliveryRouteSupport.collectSitemapUrls(
+                jdbc = jdbc,
+                compilation = compilation,
+                compatibility = compatibility,
+                runtimeAsset = runtimeAsset,
+                presentation = presentation,
+                workspaceId = workspaceId,
+                siteId = siteId,
+                origin = origin,
+                deployment = deployment,
+                limits = limits,
+                deadline = deadline,
+                nanoClock = nanoClock,
+            ) ?: return null
         if (!revalidatePin(pin) || nanoClock() >= deadline) return null
         val xml = PagesDeliveryServiceSupport.renderSitemapXml(collected.first, limits.maxBytes)
         return if (xml != null) {
@@ -402,107 +540,7 @@ class PagesDeliveryService(
         }
     }
 
-    @Suppress("LongParameterList")
-    private fun collectSitemapUrls(
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-        limits: SitemapLimits,
-        deadline: Long,
-    ): Pair<List<String>, Boolean>? {
-        val staticCandidates = loadActiveStaticRoutes(workspaceId, siteId, origin, deployment)
-        val measured =
-            checkNotNull(
-                jdbc.execute(ConnectionCallback { db -> StaticSizes(db).lookup(staticCandidates.map { it.first }) }),
-            )
-        val urls = mutableListOf<String>()
-        var truncated = false
-        for ((key, routePath) in staticCandidates) {
-            if (nanoClock() >= deadline) return null
-            if (measured[key] is MeasureResult.Fits) {
-                if (urls.size >= limits.maxUrls) {
-                    truncated = true
-                    break
-                }
-                urls += origin.url + routePath
-            }
-        }
-        return urls to truncated
-    }
-
-    private fun loadActiveStaticRoutes(
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-    ): List<Pair<StaticSizeKey, String>> =
-        checkNotNull(
-            jdbc.execute(
-                ConnectionCallback { db ->
-                    val sql =
-                        """
-                        SELECT r.page_id, r.exposed_version, r.route
-                          FROM site_routes r
-                          JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
-                          JOIN workspaces w ON w.id = s.workspace_id
-                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
-                           AND r.route NOT LIKE '%{%'
-                         ORDER BY r.route COLLATE "C"
-                        """.trimIndent()
-                    val repo = PostgresDesignRepository(db, compatibility, false)
-                    val assets = RenderAssets(null, null, runtimeAsset.path())
-                    db.prepareStatement(sql).use { st ->
-                        st.setObject(1, workspaceId)
-                        st.setObject(2, siteId)
-                        st.executeQuery().use { rs ->
-                            buildList {
-                                while (rs.next()) {
-                                    toStaticCandidate(db, repo, workspaceId, siteId, origin, deployment, assets, rs)?.let(::add)
-                                }
-                            }
-                        }
-                    }
-                },
-            ),
-        )
-
-    @Suppress("LongParameterList")
-    private fun toStaticCandidate(
-        db: Connection,
-        repo: PostgresDesignRepository,
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-        assets: RenderAssets,
-        rs: java.sql.ResultSet,
-    ): Pair<StaticSizeKey, String>? {
-        val pageId = rs.getObject("page_id", UUID::class.java)
-        val version = rs.getInt("exposed_version")
-        val route = rs.getString("route")
-        val saved = repo.find(DesignAddress(workspaceId, DesignKind.PAGE, pageId), version) ?: return null
-        val compiled =
-            compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
-                as? CompileResult.Compiled ?: return null
-        val plan = compiled.plan?.takeIf { it.bindings.isEmpty() } ?: return null
-        val sel =
-            StaticSelection(
-                siteId,
-                pageId,
-                version,
-                origin.url,
-                route,
-                saved.digest,
-                emptySet(),
-                assets,
-                presentation,
-                plan,
-            )
-        return sel.key(deployment) to route
-    }
-
-    private data class ResolvedRoute(
+    internal data class ResolvedRoute(
         val pageId: UUID,
         val version: Int,
         val routeTemplate: String,
@@ -540,7 +578,7 @@ class PagesDeliveryService(
                             val ver = rs.getInt(COL_SECOND)
                             val route = rs.getString(COL_THIRD)
                             if (fragmentPageId == null || (pageId == fragmentPageId && ver == fragmentVersion)) {
-                                matchRoute(pageId, ver, route, requestPath)?.let { candidates += it }
+                                PagesDeliveryRouteSupport.matchRoute(pageId, ver, route, requestPath)?.let { candidates += it }
                             }
                         }
                         candidates.firstOrNull { it.detailSlug == null } ?: candidates.firstOrNull()
@@ -548,23 +586,6 @@ class PagesDeliveryService(
                 }
             },
         )
-
-    private fun matchRoute(
-        pageId: UUID,
-        version: Int,
-        template: String,
-        requestPath: String,
-    ): ResolvedRoute? {
-        if (!template.contains('{')) {
-            return if (template == requestPath) ResolvedRoute(pageId, version, template, requestPath, null) else null
-        }
-        val prefix = template.substringBefore('{')
-        val suffix = template.substringAfter('}')
-        if (!requestPath.startsWith(prefix) || !requestPath.endsWith(suffix)) return null
-        val slug = requestPath.removePrefix(prefix).removeSuffix(suffix)
-        if (!SLUG_PATTERN.matches(slug)) return null
-        return ResolvedRoute(pageId, version, template, requestPath, slug)
-    }
 
     private fun compileRouteVersion(
         deadline: Long,
@@ -604,6 +625,10 @@ class PagesDeliveryService(
         purpose: ReadPurpose,
         fragmentTarget: PagesDeliveryServiceSupport.FragmentTarget,
         deadline: Long,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): BindingLoad {
         if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.StaticComponent) return BindingLoad.Loaded(emptyMap())
         if (nanoClock() >= deadline) return BindingLoad.Failed(unavailable())
@@ -653,6 +678,10 @@ class PagesDeliveryService(
                     remainingProjectedBytes,
                     merged,
                     approvedSources,
+                    recordsMode,
+                    workingPrincipal,
+                    workingPreviewAuthorized,
+                    workingPreviewGrantApproved,
                 )
             if (failure != null) return BindingLoad.Failed(failure)
         }
@@ -672,6 +701,10 @@ class PagesDeliveryService(
         remainingProjectedBytes: AtomicLong,
         merged: MutableMap<String, BindingValues>,
         approvedSources: Map<String, UUID>,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: AuthenticatedPrincipal? = null,
+        workingPreviewAuthorized: (WorkingPreviewScope) -> Boolean = { false },
+        workingPreviewGrantApproved: (WorkingPreviewScope) -> Boolean = { false },
     ): PagesDeliveryOutcome.Refused? =
         when (batch) {
             is PagesDeliveryServiceSupport.BindingBatch.Pipelines -> {
@@ -709,6 +742,10 @@ class PagesDeliveryService(
                     remainingProjectedBytes = remainingProjectedBytes,
                     nanoClock = nanoClock,
                     selectedTargets = batch.descriptors,
+                    recordsMode = recordsMode,
+                    workingPrincipal = workingPrincipal,
+                    workingPreviewAuthorized = workingPreviewAuthorized,
+                    workingPreviewGrantApproved = workingPreviewGrantApproved,
                 )
             }
         }
@@ -770,6 +807,178 @@ class PagesDeliveryService(
         const val HTTP_CONFLICT = 409
         const val HTTP_CONTENT_TOO_LARGE = 413
         const val HTTP_SERVICE_UNAVAILABLE = 503
-        val SLUG_PATTERN = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        const val MILLIS_PER_SECOND = 1_000L
+    }
+}
+
+private object PagesDeliveryRouteSupport {
+    private val SLUG_PATTERN = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+    fun customerNavigation(
+        origin: NormalizedOrigin,
+        routeMatch: PagesDeliveryService.ResolvedRoute,
+        rawQuery: Map<String, List<String>>,
+        validQuery: LiveQueryValidationResult.Valid,
+    ): PageNavigation =
+        PageNavigation(
+            pageId = routeMatch.pageId.toString(),
+            version = routeMatch.version,
+            path = routeMatch.resolvedPath,
+            query =
+                rawQuery
+                    .filterKeys { !it.startsWith("p_") }
+                    .entries
+                    .associate { (k, v) -> k to v.firstOrNull().orEmpty() },
+            positions = validQuery.pages,
+            assetBase = PageNavigation.DEFAULT_ASSET_BASE,
+            canonicalUrl = origin.url + routeMatch.resolvedPath,
+            detail = routeMatch.detailSlug,
+        )
+
+    fun matchRoute(
+        pageId: UUID,
+        version: Int,
+        template: String,
+        requestPath: String,
+    ): PagesDeliveryService.ResolvedRoute? {
+        if (!template.contains('{')) {
+            return if (template == requestPath) {
+                PagesDeliveryService.ResolvedRoute(pageId, version, template, requestPath, null)
+            } else {
+                null
+            }
+        }
+        val prefix = template.substringBefore('{')
+        val suffix = template.substringAfter('}')
+        if (!requestPath.startsWith(prefix) || !requestPath.endsWith(suffix)) return null
+        val slug = requestPath.removePrefix(prefix).removeSuffix(suffix)
+        if (!SLUG_PATTERN.matches(slug)) return null
+        return PagesDeliveryService.ResolvedRoute(pageId, version, template, requestPath, slug)
+    }
+
+    @Suppress("LongParameterList")
+    fun collectSitemapUrls(
+        jdbc: JdbcOperations,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        runtimeAsset: RuntimeAsset,
+        presentation: PagesPresentation,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+        limits: SitemapLimits,
+        deadline: Long,
+        nanoClock: () -> Long,
+    ): Pair<List<String>, Boolean>? {
+        val staticCandidates =
+            loadActiveStaticRoutes(jdbc, compilation, compatibility, runtimeAsset, presentation, workspaceId, siteId, origin, deployment)
+        val measured =
+            checkNotNull(
+                jdbc.execute(ConnectionCallback { db -> StaticSizes(db).lookup(staticCandidates.map { it.first }) }),
+            )
+        val urls = mutableListOf<String>()
+        var truncated = false
+        for ((key, routePath) in staticCandidates) {
+            if (nanoClock() >= deadline) return null
+            if (measured[key] is MeasureResult.Fits) {
+                if (urls.size >= limits.maxUrls) {
+                    truncated = true
+                    break
+                }
+                urls += origin.url + routePath
+            }
+        }
+        return urls to truncated
+    }
+
+    @Suppress("LongParameterList")
+    private fun loadActiveStaticRoutes(
+        jdbc: JdbcOperations,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        runtimeAsset: RuntimeAsset,
+        presentation: PagesPresentation,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+    ): List<Pair<StaticSizeKey, String>> =
+        checkNotNull(
+            jdbc.execute(
+                ConnectionCallback { db ->
+                    val sql =
+                        """
+                        SELECT r.page_id, r.exposed_version, r.route
+                          FROM site_routes r
+                          JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
+                          JOIN workspaces w ON w.id = s.workspace_id
+                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
+                           AND r.route NOT LIKE '%{%'
+                         ORDER BY r.route COLLATE "C"
+                        """.trimIndent()
+                    val repo = PostgresDesignRepository(db, compatibility, false)
+                    val assets = RenderAssets(null, null, runtimeAsset.path())
+                    db.prepareStatement(sql).use { st ->
+                        st.setObject(1, workspaceId)
+                        st.setObject(2, siteId)
+                        st.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) {
+                                    toStaticCandidate(
+                                        db,
+                                        compilation,
+                                        presentation,
+                                        repo,
+                                        workspaceId,
+                                        siteId,
+                                        origin,
+                                        deployment,
+                                        assets,
+                                        rs,
+                                    )?.let(::add)
+                                }
+                            }
+                        }
+                    }
+                },
+            ),
+        )
+
+    @Suppress("LongParameterList")
+    private fun toStaticCandidate(
+        db: Connection,
+        compilation: DesignCompilation,
+        presentation: PagesPresentation,
+        repo: PostgresDesignRepository,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+        assets: RenderAssets,
+        rs: java.sql.ResultSet,
+    ): Pair<StaticSizeKey, String>? {
+        val pageId = rs.getObject("page_id", UUID::class.java)
+        val version = rs.getInt("exposed_version")
+        val route = rs.getString("route")
+        val saved = repo.find(DesignAddress(workspaceId, DesignKind.PAGE, pageId), version) ?: return null
+        val compiled =
+            compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
+                as? CompileResult.Compiled ?: return null
+        val plan = compiled.plan?.takeIf { it.bindings.isEmpty() } ?: return null
+        val sel =
+            StaticSelection(
+                siteId,
+                pageId,
+                version,
+                origin.url,
+                route,
+                saved.digest,
+                emptySet(),
+                assets,
+                presentation,
+                plan,
+            )
+        return sel.key(deployment) to route
     }
 }

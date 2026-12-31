@@ -11,7 +11,7 @@ import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.IngressListener
 import co.datapipelines.pages.LivePreviewAuthResult
-import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.MeasurementDeployment
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.OriginVerificationPort
@@ -24,12 +24,15 @@ import co.datapipelines.pages.PagesIngressCodec
 import co.datapipelines.pages.PagesIngressConfig
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.StaticSelection
 import co.datapipelines.pages.StaticSizeKey
 import co.datapipelines.web.config.IngressOriginVerificationPort
+import co.datapipelines.web.config.PagesAdmissionConfiguration
 import co.datapipelines.web.config.PagesRateLimitOutcome
 import co.datapipelines.web.config.RedisPagesExecutionAdmission
 import co.datapipelines.web.ui.PagesHtmxRuntime
@@ -550,6 +553,128 @@ class PagesHostDispatchIntegrationTest {
         )
     }
 
+    @Test
+    @Suppress("LongMethod")
+    fun `platform Pages wire cap enforces 413 page limit_exceeded on platform host and bypasses customer host`() {
+        val overCapBytes = 5_000_000
+        val platformPut =
+            rawHttp(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        platformPut.status shouldBe 413
+        platformPut.body shouldContain """"code":"page.limit_exceeded""""
+        platformPut.body shouldContain """"setting":"datapipelines.web.max-request-bytes""""
+
+        val platformForm =
+            rawHttp(
+                method = "POST",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/save",
+                host = PLATFORM_HOST,
+                contentType = "application/x-www-form-urlencoded",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        platformForm.status shouldBe 413
+        platformForm.body shouldContain """"code":"page.limit_exceeded""""
+
+        // Non-platform host bypasses PagesRequestBodyCap and returns opaque 404 on reserved platform Pages paths (B:62, r6).
+        val customerPost =
+            rawHttp(
+                method = "POST",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/save",
+                host = CUSTOMER_HOST,
+                contentType = "application/x-www-form-urlencoded",
+                body = "body=%7B%7D",
+            )
+        customerPost.status shouldBe 404
+
+        // Preview and unknown hosts do not hit PagesRequestBodyCap either and return opaque 404.
+        val previewPut =
+            rawHttp(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PREVIEW_HOST,
+                contentType = "application/json",
+                body = "{}",
+            )
+        previewPut.status shouldBe 404
+        val unknownPost =
+            rawHttp(
+                method = "POST",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages",
+                host = "unknown.invalid",
+                contentType = "application/json",
+                body = "{}",
+            )
+        unknownPost.status shouldBe 404
+
+        // Anonymous chunked JSON PUT within cap (with CSRF pair) refuses 401 before controller;
+        // without CSRF it refuses 403 auth.csrf.invalid; /api/v1 keeps request.body_too_large.
+        val anonChunkedNoCsrf =
+            rawHttpChunked(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"body":{}}""",
+            )
+        anonChunkedNoCsrf.status shouldBe 403
+        val anonChunkedPut =
+            rawHttpChunked(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = """{"body":{}}""",
+                extraHeaders = mapOf("Cookie" to "dp_csrf=wirecap-csrf", "DP-CSRF-Token" to "wirecap-csrf"),
+            )
+        anonChunkedPut.status shouldBe 401
+        val apiV1Over =
+            rawHttp(
+                method = "POST",
+                target = "/api/v1/pipelines",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        apiV1Over.status shouldBe 413
+        apiV1Over.body shouldContain "request.body_too_large"
+    }
+
+    @Test
+    fun `live preview form CSP stays base on hx-request, malformed UUID, and adjacent paths in mixed mode`() {
+        val hxResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/preview",
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("HX-Request" to "true"),
+            )
+        hxResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+
+        val badUuidResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/not-a-uuid/pages/$seededPageId/preview",
+                host = PLATFORM_HOST,
+            )
+        badUuidResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+
+        val adjacentResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/preview/extra",
+                host = PLATFORM_HOST,
+            )
+        adjacentResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+    }
+
     private fun assertOriginProofStates() {
         originPort.invalidateSite(SITE_ID)
         (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true
@@ -571,6 +696,89 @@ class PagesHostDispatchIntegrationTest {
         originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) shouldBe OriginVerificationResult.Verified
     }
 
+    @Test
+    fun `production live preview enforces real session logout non-resurrection, MFA reset, role demotion, and hash drift`() {
+        TestAuthorityConfig.useProductionAuth.set(true)
+        try {
+            PagesHostDispatchProductionPreviewSupport.verifyLiveSessionLogoutAndRevocation(productionPreviewEnv())
+        } finally {
+            TestAuthorityConfig.useProductionAuth.set(false)
+        }
+    }
+
+    @Test
+    fun `enrolled mixed boot keeps stock authority ports closed and enforces two-site published vs working grants`() {
+        TestAuthorityConfig.useProductionAuth.set(true)
+        try {
+            val env = productionPreviewEnv()
+            PagesHostDispatchProductionPreviewSupport.verifyNormalMixedBindings(env)
+            PagesTwoSitePreviewSupport.verifyTwoSitePipelineAndRecordPreview(
+                postgres = postgres,
+                redis = redis,
+                handoffPwFile = handoffPwFile,
+                recoveryFile = recoveryFile,
+                installationId = INSTALLATION_ID,
+            )
+            PagesHostDispatchProductionPreviewSupport.verifyPreviewSelectorAndCanonicalReviewUrl(env)
+        } finally {
+            TestAuthorityConfig.useProductionAuth.set(false)
+        }
+    }
+
+    @Test
+    fun `wire-cap 4-host cross-product with stream byte counts, 4-config CSP, mixed inventory, and full redaction hold`() {
+        val env = productionPreviewEnv()
+        PagesWireCapMatrixSupport.verifyWireCapCrossProductAndCounting(env)
+        PagesWireCapMatrixSupport.verifyFourCspConfigurationsAndMixedInventory(env, context)
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(postgres) { cluster ->
+            PagesWireCapMatrixSupport.verifyBrandingPngHttpBoundaries(cluster)
+            PagesRedactionJourney.with(postgres) { journey ->
+                PagesWitnessAndAcceptanceSupport.verifyComprehensiveAuthoringEventRedaction(env, cluster, journey)
+            }
+        }
+    }
+
+    @Test
+    fun `a confirmed hold refuses the preview mint on both transports and both peers until one peer reconciles it`() {
+        PagesHeldMintScenario.verify(postgres)
+    }
+
+    @Test
+    fun `a lost mint reply is unavailable on both transports until preview recovery and then one exchange succeeds`() {
+        PagesLostReplyScenario.verify(postgres)
+    }
+
+    @Test
+    fun `each design ceiling admits the preview mint at the exact fit and refuses it one lower on both transports`() {
+        PagesMintLimitScenario.verify(postgres)
+    }
+
+    @Test
+    fun `local money without a currency is released privately but not exposed switched or minted on both transports`() {
+        PagesMintCurrencyScenario.verify(postgres)
+    }
+
+    private fun productionPreviewEnv(): PagesHostDispatchProductionPreviewSupport.Env =
+        PagesHostDispatchProductionPreviewSupport.Env(
+            port = port,
+            context = context,
+            dataSource = dataSource,
+            jdbc = jdbc,
+            compilation = designCompilation,
+            deliveryService = deliveryService,
+            workspaceId = WORKSPACE_ID,
+            siteId = SITE_ID,
+            pageId = seededPageId,
+            bodyHash = seededBodyHash,
+            logoHash = seededLogoHash,
+            postgres = postgres,
+            redis = redis,
+            ingressFile = ingressFile,
+            handoffPwFile = handoffPwFile,
+            recoveryFile = recoveryFile,
+            installationId = INSTALLATION_ID,
+        )
+
     private fun rawHttp(
         method: String,
         target: String,
@@ -586,23 +794,91 @@ class PagesHostDispatchIntegrationTest {
         host: String,
         contentType: String,
         body: String,
-    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttpChunked(port, method, target, host, contentType, body)
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): RawHttpResponse = PagesHostDispatchTestSupport.rawHttpChunked(port, method, target, host, contentType, body, extraHeaders)
 
     @TestConfiguration
     class TestAuthorityConfig {
         @Bean
         @Primary
-        fun testLivePreviewAuthorizationPort(): LivePreviewAuthorizationPort =
-            LivePreviewAuthorizationPort { _, _, _, sessionId, actorId ->
-                if (admitted.get()) {
-                    LivePreviewAuthResult.Admitted(actorId ?: UUID.randomUUID(), sessionId ?: "sess-1353", PagesChannel.UI, true, null)
-                } else {
-                    LivePreviewAuthResult.NotVisible
-                }
+        fun testLivePreviewAuthorizationPort(
+            context: ApplicationContext,
+            config: PagesAdmissionConfiguration,
+        ): LivePreviewModeAuthorizationPort {
+            val production by lazy { config.buildSessionLivePreviewAuthorizationPort(context) }
+            return object : LivePreviewModeAuthorizationPort {
+                override fun authorize(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    } else if (admitted.get()) {
+                        LivePreviewAuthResult.Admitted(actorId ?: UUID.randomUUID(), sessionId ?: "sess-1353", PagesChannel.UI, true, null)
+                    } else {
+                        LivePreviewAuthResult.NotVisible
+                    }
+
+                override fun authorizeForMode(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    requiredTypes: Set<String>,
+                    requiredSources: Set<String>,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorizeForMode(
+                            workspaceId,
+                            siteId,
+                            pageId,
+                            sessionId,
+                            actorId,
+                            recordsMode,
+                            requiredTypes,
+                            requiredSources,
+                        )
+                    } else {
+                        authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    }
+
+                override fun authorizeForCompiledScope(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    pageVersion: Int,
+                    bodyHash: String,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    scope: PreviewCompiledScope,
+                ): LivePreviewAuthResult =
+                    if (useProductionAuth.get()) {
+                        production.authorizeForCompiledScope(
+                            workspaceId,
+                            siteId,
+                            pageId,
+                            pageVersion,
+                            bodyHash,
+                            sessionId,
+                            actorId,
+                            recordsMode,
+                            scope,
+                        )
+                    } else {
+                        authorize(workspaceId, siteId, pageId, sessionId, actorId)
+                    }
             }
+        }
 
         companion object {
             val admitted = AtomicBoolean(true)
+            val useProductionAuth = AtomicBoolean(false)
         }
     }
 

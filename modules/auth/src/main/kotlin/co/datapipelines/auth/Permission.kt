@@ -63,6 +63,16 @@ enum class Permission(
     // `DASHBOARD_EXECUTE` with L2's runtime; `DASHBOARD_KEY_BIND` landed with L5's binding routes — a row
     // nothing claims fails MatrixRowReachabilityTest, so none is declared ahead of its surface.
     PAGE_READ("page.read"),
+    SHAPE_READ("shape.read"),
+    PAGE_EDIT("page.edit"),
+    SHAPE_EDIT("shape.edit"),
+    PAGE_PREVIEW("page.preview"),
+    CONTENT_READ("content.read"),
+    CONTENT_EDIT("content.edit"),
+    CONTENT_PUBLISH("content.publish"),
+    PAGE_RELEASE("page.release"),
+    SHAPE_RELEASE("shape.release"),
+    SITE_MANAGE("site.manage"),
     VISUALIZATION_READ("visualization.read"),
     VISUALIZATION_CREATE("visualization.create"),
     VISUALIZATION_UPDATE("visualization.update"),

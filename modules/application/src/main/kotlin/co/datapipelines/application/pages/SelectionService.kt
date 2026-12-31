@@ -18,6 +18,7 @@ data class SelectionCommand(
     val preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
     val beforeTransitionCommit: (() -> Unit)? = null,
     val onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
+    val beforeWrite: () -> Unit = DesignCommands.NOOP_BEFORE_WRITE,
 )
 
 /** The private deployment has no site tenant. A later operational assembly must own both pointers. */
@@ -57,20 +58,66 @@ class SelectionService(
                                 preAcquiredAdmission = request.preAcquiredAdmission,
                                 beforeTransitionCommit = request.beforeTransitionCommit,
                                 onSliceDispatched = request.onSliceDispatched,
+                                beforeWrite = request.beforeWrite,
                             )
                         }
 
                         DesignKind.SHAPE -> {
-                            shapes.release(address.workspaceId, address.id, expected, actor)
+                            shapes.release(address.workspaceId, address.id, expected, actor, request.beforeWrite)
                         }
                     }
                 }
 
                 else -> {
-                    commands.change(address, expected, request.operation, actor)
+                    commands.change(address, expected, request.operation, actor, request.beforeWrite)
                 }
             }
         return head.receipt()
+    }
+
+    /** Commits a coupled page RELEASE or SWITCH inside ONE reservation and SQL transaction (#1354-r2.5). */
+    fun commitCoupledPage(
+        request: SelectionCommand,
+        runProbeOnSwitch: Boolean = false,
+        sitePlan: (co.datapipelines.pages.CompileResult.Compiled) -> CoupledSiteTransitionPlan,
+    ): CoupledPageTransition {
+        val address = request.address
+        require(address.kind == DesignKind.PAGE) { "Coupled commit applies only to pages" }
+        return when (request.operation) {
+            DesignTransition.RELEASE -> {
+                pages.releaseCoupled(
+                    workspaceId = address.workspaceId,
+                    pageId = address.id,
+                    expected = request.expected,
+                    actor = request.actor,
+                    probeInputs = request.probeInputs,
+                    approvedSources = request.approvedSources,
+                    preAcquiredAdmission = request.preAcquiredAdmission,
+                    beforeTransitionCommit = request.beforeTransitionCommit,
+                    onSliceDispatched = request.onSliceDispatched,
+                    beforeWrite = request.beforeWrite,
+                    sitePlan = sitePlan,
+                )
+            }
+
+            DesignTransition.SWITCH -> {
+                commands.switchPageCoupled(
+                    address = address,
+                    expected = request.expected,
+                    actor = request.actor,
+                    runProbe = runProbeOnSwitch,
+                    probeInputs = request.probeInputs,
+                    approvedSources = request.approvedSources,
+                    beforeTransitionCommit = request.beforeTransitionCommit,
+                    beforeWrite = request.beforeWrite,
+                    sitePlan = sitePlan,
+                )
+            }
+
+            else -> {
+                error("Coupled commit supports only RELEASE and SWITCH, got ${request.operation}")
+            }
+        }
     }
 
     private fun DesignHead.receipt() = DesignReceipt(address.id, revision, currentVersion)

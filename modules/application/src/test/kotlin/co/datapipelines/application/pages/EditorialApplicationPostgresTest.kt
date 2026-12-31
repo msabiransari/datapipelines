@@ -62,6 +62,7 @@ import co.datapipelines.typesystem.DatapipelinesException
 import co.datapipelines.typesystem.guard.MetadataWriterGuard
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -165,7 +166,7 @@ class EditorialApplicationPostgresTest {
         env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", author.userId)
         shouldThrow<DatapipelinesException> {
             auth.authorize(author, env.workspace, siteId, "faq", EditorialCapability.EDIT)
-        }.code shouldBe "auth.mfa.required"
+        }.code shouldBe EditorialSessionAuthority.AUTH_MFA_REQUIRED
         env.jdbc.update("UPDATE users SET is_active = FALSE WHERE id = ?", wsAdmin.userId)
         val freshAuth = createSessionAuthority(env)
         shouldThrow<DatapipelinesException> {
@@ -200,6 +201,7 @@ class EditorialApplicationPostgresTest {
             h.mapping.setMapping(env.workspace, site1.id, "faq", revAfterMap, shapeV1, principal = h.mappingAdmin) shouldBe revAfterMap
 
             val recordId = verifyRecordsPreviewAndPublicReads(env, h, store, author, site1.id, shapeV1, shapeV2)
+            bindingRowFollowsContent(env) shouldBeGreaterThan 1L
             verifyMappingSwitchAndRetainedPinRefusal(env, h, author, site1.id, revAfterMap, recordId, shapeV1, shapeV2, unpinnedV1)
             verifyDetachUnsettledAndPending(env, h, site1.id, site2.id, rev2)
             verifySweepOwningMarkerLocks(env, h, store)
@@ -1982,7 +1984,9 @@ class EditorialApplicationPostgresTest {
         }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
         // Recover that pending reservation via content-owned sweep, then detach empty sibling site2 cleanly!
         h.contentStores.recoverBound(res)
+        bindingRowFollowsContent(env) shouldBe mc.epoch
         h.contentStores.detach(env.workspace, site2Id, rev2) shouldBe rev2 + 1L
+        bindingRowFollowsContent(env)
         site1Id.shouldNotBeNull()
     }
 
@@ -2021,6 +2025,21 @@ class EditorialApplicationPostgresTest {
                 ContentStoreJournal(db, store.tuple.target.server.schema).readOperation(metaOp)
             }
         contentReceipt.shouldNotBeNull().outcome shouldBe OperationOutcome.CANCELLED
+        bindingRowFollowsContent(env) shouldBe mc.epoch
+    }
+
+    /** The active binding row holds the epoch of the witnessed content marker, which a reconciliation requires; answers it. */
+    private fun bindingRowFollowsContent(env: EnrolledPeerRig): Long {
+        val witnessed =
+            env
+                .prefix()
+                .markers
+                ?.content
+                .shouldNotBeNull()
+                .epoch
+        val sql = "SELECT epoch FROM site_content_stores WHERE workspace_id = ? AND retired_at IS NULL"
+        env.jdbc.queryForObject(sql, Long::class.java, env.workspace) shouldBe witnessed
+        return witnessed
     }
 
     private data class AppHarness(

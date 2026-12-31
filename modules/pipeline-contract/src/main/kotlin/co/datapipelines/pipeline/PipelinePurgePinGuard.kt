@@ -32,6 +32,17 @@ fun interface PipelinePageReferences {
         version: Int?,
     ): PageBlockers
 
+    /**
+     * #1354 A2: passes verified `site.manage` disclosure context from the calling transport.
+     * Implementations that do not override this method fall back to their default visibility.
+     */
+    fun pins(
+        workspace: UUID,
+        name: String,
+        version: Int?,
+        siteGrantsVisible: Boolean,
+    ): PageBlockers = pins(workspace, name, version)
+
     companion object {
         /** Direct isolated assemblies without a Pages store. Web always binds the database adapter. */
         val NONE = PipelinePageReferences { _, _, _ -> PageBlockers() }
@@ -70,8 +81,15 @@ class PipelinePurgePinGuard(
         workspaceId: UUID,
         record: PipelineRecord,
         version: Int,
+        siteGrantsVisible: Boolean = false,
     ) {
-        refuseIfPinned(workspaceId, record, version, entityPurge = pipelines.listVersions(workspaceId, record.id).size == 1)
+        refuseIfPinned(
+            workspaceId = workspaceId,
+            record = record,
+            version = version,
+            entityPurge = pipelines.listVersions(workspaceId, record.id).size == 1,
+            siteGrantsVisible = siteGrantsVisible,
+        )
     }
 
     /** Parent pipelines always use live exact pins; only the other families' scope changes for entity purge. */
@@ -80,8 +98,9 @@ class PipelinePurgePinGuard(
         record: PipelineRecord,
         version: Int,
         entityPurge: Boolean = false,
+        siteGrantsVisible: Boolean = false,
     ) {
-        val pinners = pinnersOf(workspaceId, record, version, entityPurge)
+        val pinners = pinnersOf(workspaceId, record, version, entityPurge, siteGrantsVisible)
         if (!pinners.isEmpty) throw pinned(record, version, pinners)
     }
 
@@ -91,9 +110,10 @@ class PipelinePurgePinGuard(
         record: PipelineRecord,
         version: Int,
         entityPurge: Boolean = false,
+        siteGrantsVisible: Boolean = false,
     ): Pinners =
         Pinners(
-            pages = designs.pins(workspaceId, record.name, version.takeUnless { entityPurge }),
+            pages = designs.pins(workspaceId, record.name, version.takeUnless { entityPurge }, siteGrantsVisible),
             pipelines = pipelines.findLiveParentsPinningVersion(workspaceId, record.name, version),
             dashboards =
                 if (entityPurge) {

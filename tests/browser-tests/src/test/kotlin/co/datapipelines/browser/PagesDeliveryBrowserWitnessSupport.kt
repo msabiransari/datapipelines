@@ -8,6 +8,16 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+internal data class BrowserContentBindingSpec(
+    val workspaceId: UUID,
+    val bindingId: UUID,
+    val host: String,
+    val port: Int,
+    val database: String,
+    val schema: String,
+    val systemIdentifier: String,
+)
+
 /**
  * Witness provisioning, CLI launcher, and file-permission helpers for [PagesDeliveryBrowserFixture] (#1353).
  */
@@ -57,6 +67,7 @@ internal object PagesDeliveryBrowserWitnessSupport {
         installationId: UUID,
         witnessPath: Path,
         registryPath: Path,
+        contentBinding: BrowserContentBindingSpec? = null,
     ): AutoCloseable {
         Files.createFile(witnessPath.resolve("writer.lock"))
         val identityClass = Class.forName("co.datapipelines.pages.witness.WitnessIdentity")
@@ -64,8 +75,18 @@ internal object PagesDeliveryBrowserWitnessSupport {
         val identity = identityClass.getDeclaredConstructor(UUID::class.java, UUID::class.java).newInstance(installationId, witnessId)
         val dirLocClass = Class.forName("co.datapipelines.pages.witness.WitnessLocation\$Directory")
         val location = dirLocClass.getDeclaredConstructor(Path::class.java).newInstance(witnessPath)
-        val (pin1, pin2) = writeRegistryGenerations(installationId, registryPath, location)
-        provisionDirectoryWitness(installationId, witnessId, witnessPath, registryPath, identity, location, pin1, pin2)
+        val (pins, finalPin) = writeRegistryGenerations(installationId, registryPath, location, contentBinding)
+        provisionDirectoryWitness(
+            installationId,
+            witnessId,
+            witnessPath,
+            registryPath,
+            identity,
+            location,
+            pins.first,
+            pins.second,
+            finalPin,
+        )
         return startWitnessWriterDaemon(dirLocClass, identityClass, witnessPath, location, identity)
     }
 
@@ -73,7 +94,8 @@ internal object PagesDeliveryBrowserWitnessSupport {
         installationId: UUID,
         registryPath: Path,
         location: Any,
-    ): Pair<Any, Any> {
+        contentBinding: BrowserContentBindingSpec?,
+    ): Pair<Pair<Any, Any>, Any> {
         val locBase = Class.forName("co.datapipelines.pages.witness.WitnessLocation")
         val phaseClass = Class.forName("co.datapipelines.pages.witness.EnrollmentPhase")
         val enrolling = phaseClass.enumConstants.first { it.toString() == "ENROLLING" }
@@ -89,6 +111,7 @@ internal object PagesDeliveryBrowserWitnessSupport {
                 Map::class.java,
                 List::class.java,
             )
+        val bindingsMap = buildBindingsMap(installationId, contentBinding)
         val custodianClass = Class.forName("co.datapipelines.pages.witness.RegistryCustodian")
         val custodian = custodianClass.getDeclaredConstructor(Path::class.java).newInstance(registryPath)
         val r1 = recCtor.newInstance(1L, installationId, enrolling, false, location, emptyMap<Any, Any>(), emptyList<Any>())
@@ -97,10 +120,40 @@ internal object PagesDeliveryBrowserWitnessSupport {
         val pinClass = Class.forName("co.datapipelines.pages.witness.RegistryPin")
         val fn1: (Any) -> Any = { r2 }
         val pin2 = custodianClass.getMethod("update", pinClass, Function1::class.java).invoke(custodian, pin1, fn1)
-        return pin1 to pin2
+        val finalPin =
+            if (bindingsMap.isNotEmpty()) {
+                val r3 = recCtor.newInstance(3L, installationId, active, true, location, bindingsMap, emptyList<Any>())
+                val fn2: (Any) -> Any = { r3 }
+                custodianClass.getMethod("update", pinClass, Function1::class.java).invoke(custodian, pin2, fn2)
+            } else {
+                pin2
+            }
+        return (pin1 to pin2) to finalPin
     }
 
-    @Suppress("LongParameterList")
+    private fun buildBindingsMap(
+        installationId: UUID,
+        spec: BrowserContentBindingSpec?,
+    ): Map<Any, Any> {
+        if (spec == null) return emptyMap()
+        val pgLocClass = Class.forName("co.datapipelines.pages.witness.WitnessLocation\$Postgres")
+        val server =
+            pgLocClass
+                .getDeclaredConstructor(String::class.java, Int::class.javaPrimitiveType, String::class.java, String::class.java)
+                .newInstance(spec.host, spec.port, spec.database, spec.schema)
+        val targetClass = Class.forName("co.datapipelines.pages.witness.PhysicalTarget")
+        val target = targetClass.getDeclaredConstructor(pgLocClass, String::class.java).newInstance(server, spec.systemIdentifier)
+        val tupleClass = Class.forName("co.datapipelines.pages.witness.BindingTuple")
+        val tuple =
+            tupleClass
+                .getDeclaredConstructor(UUID::class.java, UUID::class.java, UUID::class.java, targetClass)
+                .newInstance(installationId, spec.workspaceId, spec.bindingId, target)
+        val pkgClass = Class.forName("co.datapipelines.pages.witness.SettlementPackage")
+        val ordinary = pkgClass.enumConstants.first { it.toString() == "ORDINARY" }
+        return mapOf(tuple to ordinary)
+    }
+
+    @Suppress("LongParameterList", "LongMethod")
     private fun provisionDirectoryWitness(
         installationId: UUID,
         witnessId: UUID,
@@ -110,6 +163,7 @@ internal object PagesDeliveryBrowserWitnessSupport {
         location: Any,
         pin1: Any,
         pin2: Any,
+        receiptPin: Any,
     ) {
         val identityClass = Class.forName("co.datapipelines.pages.witness.WitnessIdentity")
         val locBase = Class.forName("co.datapipelines.pages.witness.WitnessLocation")
@@ -155,6 +209,8 @@ internal object PagesDeliveryBrowserWitnessSupport {
                 )
         val seedBytes = encodeMethod.invoke(coordsObj, seedMap) as ByteArray
         dwClass.getMethod("provision", Long::class.javaPrimitiveType, ByteArray::class.java).invoke(dw, 1L, seedBytes)
+        val receiptGen = pinClass.getMethod("getGeneration").invoke(receiptPin) as Long
+        val receiptDig = pinClass.getMethod("getDigest").invoke(receiptPin) as String
         val receiptMap =
             mapOf(
                 "format" to 1L,
@@ -163,8 +219,8 @@ internal object PagesDeliveryBrowserWitnessSupport {
                 "witness_target" to fieldsMethod.invoke(coordsObj, location),
                 "epoch" to 1L,
                 "admission" to 1L,
-                "generation" to afterGen,
-                "digest" to afterDig,
+                "generation" to receiptGen,
+                "digest" to receiptDig,
             )
         val receiptBytes = encodeMethod.invoke(coordsObj, receiptMap) as ByteArray
         Files.write(registryPath.resolveSibling("${registryPath.fileName}.admission"), receiptBytes)

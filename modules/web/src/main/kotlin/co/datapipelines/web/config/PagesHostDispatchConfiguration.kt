@@ -3,11 +3,12 @@ package co.datapipelines.web.config
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.EditorialRecordService
-import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.application.pages.PagesExecutionAdmission
 import co.datapipelines.application.pages.PagesReadCoordinator
+import co.datapipelines.application.pages.SessionLivePreviewAuthorizationPort
 import co.datapipelines.auth.SecurityHeaders
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.pages.LivePreviewAuthorizationPort
 import co.datapipelines.pages.OriginVerificationPort
 import co.datapipelines.pages.Pages
@@ -135,9 +136,13 @@ class PagesHostDispatchConfiguration {
         fingerprint: PagesPresentationFingerprint,
         properties: PagesProperties,
         org: OrgContext,
+        guard: AuthoringGuard,
         editorialRecords: ObjectProvider<EditorialRecordService>,
+        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
     ): PagesDeliveryService {
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        val authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort
+        val sessionPort = authPort as? SessionLivePreviewAuthorizationPort
         return PagesDeliveryService(
             jdbc = jdbc.jdbcOperations,
             compilation = compilation,
@@ -150,31 +155,9 @@ class PagesHostDispatchConfiguration {
             maxResponseBytes = properties.maxResponseBytes,
             readLimits = properties.readLimits(),
             editorialRecords = editorialRecords.ifAvailable,
-        )
-    }
-
-    @Bean
-    fun livePreviewCommand(
-        jdbc: NamedParameterJdbcTemplate,
-        compilation: DesignCompilation,
-        compatibility: DesignCompatibility,
-        ingress: PagesIngressConfig,
-        org: OrgContext,
-        guard: AuthoringGuard,
-        handoff: ObjectProvider<PreviewHandoffPort>,
-        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
-    ): LivePreviewCommand {
-        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
-        return LivePreviewCommand(
-            jdbc = jdbc.jdbcOperations,
-            compilation = compilation,
-            compatibility = compatibility,
-            presentation = presentation,
+            workingPrincipalResolver = { ws, actor, sessId -> sessionPort?.resolveWorkingPrincipal(ws, actor, sessId) },
+            previewAuth = authPort,
             authoringEnabled = guard.developmentPosture,
-            installationId = ingress.installationId,
-            previewOrigin = ingress.previewOrigin,
-            handoffPort = handoff.ifAvailable,
-            authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
         )
     }
 
@@ -254,8 +237,17 @@ class PagesHostDispatchConfiguration {
         ingress: PagesIngressConfig,
         handlers: PagesMixedHandlers,
         listenerMatcher: PagesListenerMatcher,
+        properties: PagesProperties,
     ): FilterRegistrationBean<Filter> =
-        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers, listenerMatcher, instanceId)).apply {
+        FilterRegistrationBean<Filter>(
+            PagesHostClassifierFilter(
+                ingress = ingress,
+                handlers = handlers,
+                listenerMatcher = listenerMatcher,
+                instanceId = instanceId,
+                allowLivePreviewCsp = properties.normalizedPreviewOrigin() != null,
+            ),
+        ).apply {
             order = Ordered.HIGHEST_PRECEDENCE
             setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR)
         }
@@ -402,6 +394,7 @@ class PagesHostClassifierFilter(
     private val handlers: PagesMixedHandlers,
     private val listenerMatcher: PagesListenerMatcher = PagesListenerMatcher.from(ingress.listeners, null),
     private val instanceId: UUID = UUID.randomUUID(),
+    private val allowLivePreviewCsp: Boolean = true,
 ) : Filter {
     @Suppress("ReturnCount")
     override fun doFilter(
@@ -445,10 +438,87 @@ class PagesHostClassifierFilter(
             reply.flushBuffer()
             return
         }
-        if (hostClass == PagesHostClass.PLATFORM && isLivePreviewFormPath(http)) {
-            SecurityHeaders.markLivePreviewForm(http, ingress.previewOrigin.url)
+        val outbound: HttpServletResponse =
+            if (allowLivePreviewCsp && hostClass == PagesHostClass.PLATFORM && isLivePreviewFormPath(http)) {
+                SecurityHeaders.markLivePreviewForm(http, ingress.previewOrigin.url)
+                LivePreviewCspStatusResponseWrapper(reply)
+            } else {
+                reply
+            }
+        chain.doFilter(request, outbound)
+    }
+
+    /**
+     * Restores the strict base [SecurityHeaders.CSP_POLICY] on any non-2xx response (e.g., `302` login redirect,
+     * `401`, `403` CSRF/role denial, `404`, `409`) so widened `frame-src` / `form-action` only ships on `200`
+     * live-preview form and exchange documents (#1354-r2.10, `1354:221-228`).
+     */
+    private class LivePreviewCspStatusResponseWrapper(
+        response: HttpServletResponse,
+    ) : jakarta.servlet.http.HttpServletResponseWrapper(response) {
+        private fun isNon2xx(code: Int): Boolean = code < HttpServletResponse.SC_OK || code >= HttpServletResponse.SC_MULTIPLE_CHOICES
+
+        private fun isCspHeader(name: String?): Boolean = name != null && name.equals(SecurityHeaders.CSP_HEADER, ignoreCase = true)
+
+        private fun enforceStrictIfNon2xx(statusCode: Int) {
+            if (isNon2xx(statusCode) && !isCommitted) {
+                super.setHeader(SecurityHeaders.CSP_HEADER, SecurityHeaders.CSP_POLICY)
+            }
         }
-        chain.doFilter(request, response)
+
+        override fun setHeader(
+            name: String?,
+            value: String?,
+        ) {
+            if (isCspHeader(name) && isNon2xx(status)) {
+                super.setHeader(name, SecurityHeaders.CSP_POLICY)
+            } else {
+                super.setHeader(name, value)
+            }
+        }
+
+        override fun addHeader(
+            name: String?,
+            value: String?,
+        ) {
+            if (isCspHeader(name)) {
+                setHeader(name, value)
+            } else {
+                super.addHeader(name, value)
+            }
+        }
+
+        override fun setStatus(sc: Int) {
+            enforceStrictIfNon2xx(sc)
+            super.setStatus(sc)
+        }
+
+        override fun sendError(sc: Int) {
+            enforceStrictIfNon2xx(sc)
+            super.sendError(sc)
+        }
+
+        override fun sendError(
+            sc: Int,
+            msg: String?,
+        ) {
+            enforceStrictIfNon2xx(sc)
+            super.sendError(sc, msg)
+        }
+
+        override fun sendRedirect(location: String?) {
+            enforceStrictIfNon2xx(HttpServletResponse.SC_FOUND)
+            super.sendRedirect(location)
+        }
+
+        override fun sendRedirect(
+            location: String?,
+            sc: Int,
+            clearBuffer: Boolean,
+        ) {
+            enforceStrictIfNon2xx(sc)
+            super.sendRedirect(location, sc, clearBuffer)
+        }
     }
 
     @Suppress("ReturnCount")
@@ -473,11 +543,15 @@ class PagesHostClassifierFilter(
     }
 
     private fun isLivePreviewFormPath(request: HttpServletRequest): Boolean {
-        val path = request.requestURI.orEmpty()
-        return path.startsWith("/pages-admin/") && path.contains("/pages/")
+        if (request.method != "GET" && request.method != "POST") return false
+        if (request.getHeader("HX-Request") != null) return false
+        val path = request.decodedAppPath() ?: return false
+        return LIVE_PREVIEW_FORM_PATH.matches(path)
     }
 
     private companion object {
         const val HTTP_URI_TOO_LONG = 414
+        const val UUID_PART = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+        val LIVE_PREVIEW_FORM_PATH = Regex("^/pages-admin/$UUID_PART/pages/$UUID_PART/preview$")
     }
 }
