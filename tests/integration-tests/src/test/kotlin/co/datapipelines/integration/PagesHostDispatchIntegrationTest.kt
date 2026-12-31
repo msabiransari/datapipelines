@@ -550,6 +550,74 @@ class PagesHostDispatchIntegrationTest {
         )
     }
 
+    @Test
+    fun `platform Pages wire cap enforces 413 page limit_exceeded on platform host and bypasses customer host`() {
+        val overCapBytes = 5_000_000
+        val platformPut =
+            rawHttp(
+                method = "PUT",
+                target = "/api/system/v1/workspaces/$WORKSPACE_ID/pages/$seededPageId",
+                host = PLATFORM_HOST,
+                contentType = "application/json",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        platformPut.status shouldBe 413
+        platformPut.body shouldContain """"code":"page.limit_exceeded""""
+        platformPut.body shouldContain """"setting":"datapipelines.web.max-request-bytes""""
+
+        val platformForm =
+            rawHttp(
+                method = "POST",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/save",
+                host = PLATFORM_HOST,
+                contentType = "application/x-www-form-urlencoded",
+                body = null,
+                extraHeaders = mapOf("Content-Length" to overCapBytes.toString()),
+            )
+        platformForm.status shouldBe 413
+        platformForm.body shouldContain """"code":"page.limit_exceeded""""
+
+        // Non-platform host bypasses PagesRequestBodyCap (customer chain refuses non-GET with 405).
+        val customerPost =
+            rawHttp(
+                method = "POST",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/save",
+                host = CUSTOMER_HOST,
+                contentType = "application/x-www-form-urlencoded",
+                body = "body=%7B%7D",
+            )
+        customerPost.status shouldBe 405
+    }
+
+    @Test
+    fun `live preview form CSP stays base on hx-request, malformed UUID, and adjacent paths in mixed mode`() {
+        val hxResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/preview",
+                host = PLATFORM_HOST,
+                extraHeaders = mapOf("HX-Request" to "true"),
+            )
+        hxResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+
+        val badUuidResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/not-a-uuid/pages/$seededPageId/preview",
+                host = PLATFORM_HOST,
+            )
+        badUuidResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+
+        val adjacentResp =
+            rawHttp(
+                method = "GET",
+                target = "/pages-admin/$WORKSPACE_ID/pages/$seededPageId/preview/extra",
+                host = PLATFORM_HOST,
+            )
+        adjacentResp.header("content-security-policy").orEmpty() shouldNotContain "https://$PREVIEW_HOST"
+    }
+
     private fun assertOriginProofStates() {
         originPort.invalidateSite(SITE_ID)
         (originPort.verifyForEnable(WORKSPACE_ID, SITE_ID, setOf(CUSTOMER_HOST)) is OriginVerificationResult.Unverified) shouldBe true

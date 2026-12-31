@@ -119,6 +119,50 @@ class PagesDeliveryBrowserTest {
         )
     }
 
+    @Test
+    fun `previewExchangeRedaction - exchange leaks zero handoff tokens across URLs, referer, console, storage, and cookies`() {
+        newHttpsContext().use { ctx ->
+            val page = ctx.newPage()
+            val urls = CopyOnWriteArrayList<String>()
+            val referers = CopyOnWriteArrayList<String>()
+            val consoleAll = CopyOnWriteArrayList<String>()
+            page.onRequest { req ->
+                urls += req.url()
+                req.headers()["referer"]?.let { referers += it }
+            }
+            page.onConsoleMessage { msg -> consoleAll += msg.text() }
+
+            val mintedSecrets = performRealPreviewExchange(ctx, fixture.previewOrigin)
+            val resp = checkNotNull(page.navigate("${fixture.previewOrigin}${seededPage.previewScope}"))
+            resp.status() shouldBe 200
+            page.waitForLoadState()
+
+            val localDump =
+                page.evaluate("() => JSON.stringify(Object.entries(window.localStorage))") as String
+            val sessionDump =
+                page.evaluate("() => JSON.stringify(Object.entries(window.sessionStorage))") as String
+            localDump shouldBe "[]"
+
+            val html = page.content()
+            val cookies = ctx.cookies()
+            val previewCookie = cookies.single { it.name == PagesMixedHandlers.PREVIEW_COOKIE_NAME }
+            previewCookie.httpOnly shouldBe true
+            previewCookie.secure shouldBe true
+            previewCookie.path shouldBe "/preview"
+            previewCookie.domain.startsWith(".") shouldBe false
+
+            for (secret in mintedSecrets) {
+                page.url() shouldNotContain secret
+                html shouldNotContain secret
+                localDump shouldNotContain secret
+                sessionDump shouldNotContain secret
+                urls.joinToString("\n") shouldNotContain secret
+                referers.joinToString("\n") shouldNotContain secret
+                consoleAll.joinToString("\n") shouldNotContain secret
+            }
+        }
+    }
+
     @Suppress("LongParameterList")
     private fun verifyHostDelivery(
         origin: String,
