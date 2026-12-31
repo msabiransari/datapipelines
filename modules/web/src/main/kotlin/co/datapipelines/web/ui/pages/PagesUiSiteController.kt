@@ -112,21 +112,35 @@ class PagesUiSiteController(
     }
 
     @GetMapping("/{site}")
+    @Suppress("ReturnCount")
     fun detail(
         @PathVariable workspaceId: UUID,
         @PathVariable site: UUID,
         response: HttpServletResponse,
         model: Model,
-    ): String {
+        @RequestParam(name = "open_kind", required = false) openKind: String? = null,
+        @RequestParam(name = "open_key", required = false) openKey: String? = null,
+    ): Any {
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val principal = currentPrincipal()
         return try {
             val auth = siteAuth(principal, workspaceId)
+            if (openKind != null) {
+                auth()
+                return PagesUiSupport.seeOther(resolveKeyedLauncherTarget(workspaceId, site, openKind, openKey))
+            }
             model.addAttribute("workspaceId", workspaceId)
             when (val status = statusReader.readSiteStatus(workspaceId, site, beforeDisclosure = auth)) {
                 is SiteStatusOutcome.Ready -> {
+                    val exposedIds =
+                        status.pages.mapNotNull { runCatching { UUID.fromString(it["page_id"]?.toString()) }.getOrNull() }.toSet()
                     model.addAttribute("site", status)
+                    model.addAttribute("newGrantId", UUID.randomUUID().toString())
+                    model.addAttribute(
+                        "unexposedPages",
+                        statusReader.listUnexposedReleasedPages(workspaceId, status.name, exposedIds),
+                    )
                     "pages/site-detail"
                 }
 
@@ -143,6 +157,32 @@ class PagesUiSiteController(
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
             "pages/error"
+        }
+    }
+
+    private fun resolveKeyedLauncherTarget(
+        workspaceId: UUID,
+        site: UUID,
+        openKind: String,
+        openKey: String?,
+    ): String {
+        val raw = openKey?.trim().orEmpty()
+        if (raw.isEmpty() || raw.contains('/') || raw.contains("..")) {
+            throw DatapipelinesException(
+                PagesErrorCodes.PAGE_INVALID_REQUEST,
+                "Field 'open_key' is required",
+                mapOf("field" to "open_key"),
+            )
+        }
+        return when (openKind) {
+            "policy" -> "/pages-admin/$workspaceId/sites/$site/policies/$raw/edit"
+            "editor-shape" -> "/pages-admin/$workspaceId/sites/$site/editor-shapes/$raw/edit"
+            "grant" -> {
+                val id = PagesSystemJsonSupport.parseCanonicalUuid(raw, "open_key")
+                "/pages-admin/$workspaceId/sites/$site/grants/$id/edit"
+            }
+
+            else -> throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Unknown setting kind '$openKind'")
         }
     }
 
@@ -679,7 +719,8 @@ class PagesUiSiteController(
             }
 
             "grant" -> {
-                (status.settings["grants"] as? Map<*, *>)?.get(key)?.let { JSON.writeValueAsString(it) }.orEmpty()
+                val raw = (status.settings["grants"] as? Map<*, *>)?.get(key) as? Map<*, *>
+                raw?.filterKeys { it != "source_current" }?.let { JSON.writeValueAsString(it) }.orEmpty()
             }
 
             "editor-shape" -> {

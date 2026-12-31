@@ -27,7 +27,7 @@
         <input type="text" name="approved_added_public_fields" value="" />
       </div>
       <div th:if="${settingKind != 'branding' and settingKind != 'policy' and settingKind != 'editor-shape'}">
-        <label for="setting-value" th:text="${settingKind == 'origin' ? t.fieldOrigin : (settingKind == 'enabled' ? t.fieldEnabled : t.fieldValue)}">Setting value</label>
+        <label for="setting-value" th:text="${settingKind == 'origin' ? t.fieldOrigin : (settingKind == 'enabled' ? t.fieldEnabled : (settingKind == 'store' ? t.fieldStore : t.fieldValue))}">Setting value</label>
         <textarea id="setting-value" name="value" rows="6" th:text="${currentValue}"></textarea>
       </div>
       <div>

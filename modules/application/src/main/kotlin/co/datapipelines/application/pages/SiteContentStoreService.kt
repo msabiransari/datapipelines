@@ -626,6 +626,13 @@ class SiteContentStoreService(
         observedContent: ContentMarker,
         authorize: () -> Unit,
     ): Long {
+        val pre = continuity.observe(ContinuityScope(continuity.installation, request.workspaceId))
+        if (pre.state == co.datapipelines.pages.witness.WorkspacePrefix.State.READY) {
+            val expectedContent = pre.markers?.content
+            if (expectedContent == null || observedContent != expectedContent) {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_INCOMPATIBLE, "Content store marker disagrees with active membership")
+            }
+        }
         val pin = continuity.pin(request.workspaceId)
         val before = continuity.observe(pin.scope)
         authorize()

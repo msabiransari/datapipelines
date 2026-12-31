@@ -264,7 +264,7 @@ class SessionLivePreviewAuthorizationPort(
             sessionId = sessionId,
             channel = standing.claims.channel,
             canReadDrafts = canReadDrafts,
-            visiblePageNames = null,
+            visiblePageNames = if (!standing.isSuperAdmin && standing.memberRole == WorkspaceRole.PROMOTER) emptySet() else null,
             sessionExpiresAtEpochSeconds = standing.claims.sessionExpiresAtMillis / MILLIS_PER_SECOND,
         )
     }

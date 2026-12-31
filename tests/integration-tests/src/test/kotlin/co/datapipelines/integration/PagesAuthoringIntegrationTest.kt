@@ -432,6 +432,50 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    fun `rendered HTML site launchers and controls stay in parity with System JSON across two peers`() {
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { cluster ->
+            PagesSiteUiJourneySupport.verifyRenderedHtmlSiteJourneyAndParity(cluster)
+        }
+    }
+
+    @Test
+    fun `stock boot without mixed preview origin refuses preview GET and both POSTs with 409 requirement_missing and zero form`() {
+        val pageJson =
+            """{"name":"StockPreviewOff1354","site":"community","route":"/stock-pv-off","title":"StockPV",""" +
+                """"metadata":{"description":"Stock","index":false},"layout":"single-column@1",""" +
+                """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"Stock"}}]},"parameters":{},"bindings":{}}"""
+        val created = mapper.readTree(systemPost("/pages", """{"body":$pageJson}""", authorJwt()).asString()).path("data")
+        val id = created.path("id").asText()
+        val hash = created.path("hash").asText()
+
+        val uiGet = given().port(port).asSession(authorJwt()).get("/pages-admin/$wsId/pages/$id/preview").then().extract()
+        uiGet.statusCode() shouldBe 409
+        uiGet.asString() shouldContain PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+        uiGet.asString() shouldNotContain "data-pages-preview-form"
+
+        val jsonPost = systemPost("/pages/$id/preview", """{"version":1,"expected_hash":"$hash","records":"published"}""", authorJwt())
+        jsonPost.statusCode() shouldBe 409
+        jsonPost.asString() shouldContain PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+
+        val uiPost =
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .contentType(ContentType.URLENC)
+                .formParam("version", "1")
+                .formParam("expected_hash", hash)
+                .formParam("records", "published")
+                .post("/pages-admin/$wsId/pages/$id/preview")
+                .then()
+                .extract()
+        uiPost.statusCode() shouldBe 409
+        uiPost.asString() shouldContain PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+        uiPost.asString() shouldNotContain "data-pages-preview-form"
+        uiPost.asString() shouldNotContain "data-preview-exchange-form"
+    }
+
+    @Test
     @Suppress("LongMethod")
     fun `pipeline removal conceals site exposure grants from author and reveals them only to verified site manage admin`() {
         val (pipeId, siteId, grantId) = seedPinnedSiteExposureGrant()
@@ -653,106 +697,258 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
 
     @Test
     fun `addressed discarded page and shape restore confirmation form works while ordinary reads remain 404`() {
-        verifyAddressedRestoreLifecycle(
-            family = "pages",
-            v1Body =
+        val pageBodies =
+            Triple(
                 """{"name":"RestorePage1354","site":"community","route":"/restore-1354","title":"V1",""" +
                     """"metadata":{"description":"V1","index":false},"layout":"single-column@1",""" +
                     """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
                     """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"V1"}}]},"parameters":{},"bindings":{}}""",
-            v2Body =
                 """{"name":"RestorePage1354","site":"community","route":"/restore-1354-v2","title":"V2",""" +
                     """"metadata":{"description":"V2","index":false},"layout":"single-column@1",""" +
                     """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
                     """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"V2"}}]},"parameters":{},"bindings":{}}""",
-        )
-        verifyAddressedRestoreLifecycle(
-            family = "shapes",
-            v1Body =
+                """{"name":"RestorePage1354","site":"community","route":"/restore-1354-v3","title":"V3",""" +
+                    """"metadata":{"description":"V3","index":false},"layout":"single-column@1",""" +
+                    """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
+                    """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"V3"}}]},"parameters":{},"bindings":{}}""",
+            )
+        val shapeBodies =
+            Triple(
                 """{"name":"RestoreShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],""" +
                     """"projections":{"public":["q"],"editor":["q"]}}""",
-            v2Body =
                 """{"name":"RestoreShape1354","fields":[{"id":"q","label":"Q2","type":"STRING","nullable":false}],""" +
                     """"projections":{"public":["q"],"editor":["q"]}}""",
-        )
+                """{"name":"RestoreShape1354","fields":[{"id":"q","label":"Q3","type":"STRING","nullable":false}],""" +
+                    """"projections":{"public":["q"],"editor":["q"]}}""",
+            )
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { c ->
+            verifyAddressedRestoreAndDraftPurgeLifecycle(c, "pages", pageBodies.first, pageBodies.second, pageBodies.third, true)
+            verifyAddressedRestoreAndDraftPurgeLifecycle(
+                c,
+                "pages",
+                pageBodies.first.replace("RestorePage1354", "RestorePageJson1354").replace("/restore-1354", "/restore-j-1354"),
+                pageBodies.second.replace("RestorePage1354", "RestorePageJson1354").replace("/restore-1354", "/restore-j-1354"),
+                pageBodies.third.replace("RestorePage1354", "RestorePageJson1354").replace("/restore-1354", "/restore-j-1354"),
+                false,
+            )
+            verifyAddressedRestoreAndDraftPurgeLifecycle(c, "shapes", shapeBodies.first, shapeBodies.second, shapeBodies.third, true)
+            verifyAddressedRestoreAndDraftPurgeLifecycle(
+                c,
+                "shapes",
+                shapeBodies.first.replace("RestoreShape1354", "RestoreShapeJson1354"),
+                shapeBodies.second.replace("RestoreShape1354", "RestoreShapeJson1354"),
+                shapeBodies.third.replace("RestoreShape1354", "RestoreShapeJson1354"),
+                false,
+            )
+            verifySingleDraftPurgeAbsent(c, "pages", pageBodies.first.replace("RestorePage1354", "SingleDraftPageUi").replace("/restore-1354", "/sd-p-ui"), true)
+            verifySingleDraftPurgeAbsent(c, "pages", pageBodies.first.replace("RestorePage1354", "SingleDraftPageJson").replace("/restore-1354", "/sd-p-json"), false)
+            verifySingleDraftPurgeAbsent(c, "shapes", shapeBodies.first.replace("RestoreShape1354", "SingleDraftShapeUi"), true)
+            verifySingleDraftPurgeAbsent(c, "shapes", shapeBodies.first.replace("RestoreShape1354", "SingleDraftShapeJson"), false)
+        }
     }
 
-    @Suppress("LongMethod")
-    private fun verifyAddressedRestoreLifecycle(
+    @Suppress("LongMethod", "LongParameterList")
+    private fun verifyAddressedRestoreAndDraftPurgeLifecycle(
+        c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
         family: String,
         v1Body: String,
         v2Body: String,
+        v3DraftBody: String,
+        useUiTransport: Boolean,
     ) {
-        val c1 = mapper.readTree(systemPost("/$family", """{"body":$v1Body}""", authorJwt()).asString()).path("data")
+        val c1 = mapper.readTree(PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$v1Body}""", c.authorJwt).asString()).path("data")
         val id = c1.path("id").asText()
         val h1 = c1.path("hash").asText()
-        postLifecycle("/$family/$id/release", h1, c1.path("revision").asLong())
+        postLifecycleOn(c, "/$family/$id/release", h1, c1.path("revision").asLong())
 
-        val c2Resp =
-            given()
-                .port(port)
-                .asSession(authorJwt())
-                .contentType(ContentType.JSON)
-                .body("""{"body":$v2Body}""")
-                .put("/api/system/v1/workspaces/$wsId/$family/$id")
-                .then()
-                .extract()
+        val c2Resp = PagesTwoPeerEnrolledRig.putSys(c.portA, c.wsA, "/$family/$id", """{"body":$v2Body}""", c.authorJwt)
         c2Resp.statusCode() shouldBe 200
         val c2 = mapper.readTree(c2Resp.asString()).path("data")
-        val r2 = postLifecycle("/$family/$id/release", c2.path("hash").asText(), c2.path("revision").asLong(), version = 2)
-        val rDiscard = postLifecycle("/$family/$id/discard", h1, r2, version = 1)
+        val h2 = c2.path("hash").asText()
+        val r2 = postLifecycleOn(c, "/$family/$id/release", h2, c2.path("revision").asLong(), version = 2)
+        val rDiscard = postLifecycleOn(c, "/$family/$id/discard", h1, r2, version = 1)
 
         // Ordinary JSON & UI reads of DISCARDED version 1 MUST remain opaque 404.
-        systemGet("/$family/$id?version=1", authorJwt()).statusCode() shouldBe 404
-        given()
-            .port(port)
-            .asSession(authorJwt())
-            .get("/pages-admin/$wsId/$family/$id?version=1")
-            .statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id?version=1", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id?version=1", c.authorJwt).statusCode() shouldBe 404
 
         // Addressed GET .../restore?version=1 returns 200 confirmation form with hidden expected_hash & expected_revision!
-        val restoreForm =
-            given()
-                .port(port)
-                .asSession(authorJwt())
-                .get("/pages-admin/$wsId/$family/$id/restore?version=1")
-                .then()
-                .extract()
+        val restoreForm = PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/restore?version=1", c.authorJwt)
         restoreForm.statusCode() shouldBe 200
-        val html = restoreForm.asString()
-        val renderedHash = Regex("""name="expected_hash"\s+value="([0-9a-f]{64})"""").find(html)?.groupValues?.get(1)
-        val renderedRev = Regex("""name="expected_revision"\s+value="(\d+)"""").find(html)?.groupValues?.get(1)
+        val renderedHash = extractHiddenValue(restoreForm.asString(), "expected_hash")
+        val renderedRev = extractHiddenValue(restoreForm.asString(), "expected_revision").toLong()
         renderedHash shouldBe h1
-        renderedRev shouldBe rDiscard.toString()
+        renderedRev shouldBe rDiscard
 
         // Stale hash & competing revision refuse 409.
-        systemPost(
-            "/$family/$id/restore",
-            """{"version":1,"expected_hash":"${"0".repeat(64)}","expected_revision":$renderedRev}""",
-            authorJwt(),
-        ).statusCode() shouldBe 409
-        systemPost(
-            "/$family/$id/restore",
-            """{"version":1,"expected_hash":"$h1","expected_revision":999}""",
-            authorJwt(),
-        ).statusCode() shouldBe 409
+        PagesTwoPeerEnrolledRig
+            .postSys(c.portA, c.wsA, "/$family/$id/restore", """{"version":1,"expected_hash":"${"0".repeat(64)}","expected_revision":$renderedRev}""", c.authorJwt)
+            .statusCode() shouldBe 409
+        PagesTwoPeerEnrolledRig
+            .postSys(c.portA, c.wsA, "/$family/$id/restore", """{"version":1,"expected_hash":"$h1","expected_revision":999}""", c.authorJwt)
+            .statusCode() shouldBe 409
 
-        // Real UI CSRF form POST restore using extracted hidden inputs succeeds (303) and restores version 1 readback!
-        val restorePost =
-            given()
-                .port(port)
-                .asSession(authorJwt())
-                .redirects()
-                .follow(false)
-                .contentType(ContentType.URLENC)
-                .formParam("version", "1")
-                .formParam("expected_hash", renderedHash)
-                .formParam("expected_revision", renderedRev)
-                .post("/pages-admin/$wsId/$family/$id/restore")
-                .then()
-                .extract()
-        restorePost.statusCode() shouldBe 303
-        systemGet("/$family/$id?version=1", viewerJwt()).statusCode() shouldBe 200
+        // 1. Restore v1 via UI CSRF or System JSON -> ordinary readback returns 200!
+        val revAfterRestore =
+            if (useUiTransport) {
+                postUiLifecycleFormOn(c, family, id, "restore", 1, renderedHash, renderedRev).statusCode() shouldBe 303
+                renderedRev + 1L
+            } else {
+                postLifecycleOn(c, "/$family/$id/restore", h1, renderedRev, version = 1)
+            }
+        PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id?version=1", c.authorJwt).statusCode() shouldBe 200
+
+        // 2. Continue THAT SAME RESTORED OBJECT through switch -> discard v1 -> 409 purge refusal on v1 -> save v3 DRAFT -> purge v3!
+        val revAfterSwitch1 =
+            if (useUiTransport) {
+                val swForm = PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/switch?version=1", c.authorJwt)
+                swForm.statusCode() shouldBe 200
+                postUiLifecycleFormOn(
+                    c,
+                    family,
+                    id,
+                    "switch",
+                    1,
+                    extractHiddenValue(swForm.asString(), "expected_hash"),
+                    extractHiddenValue(swForm.asString(), "expected_revision").toLong(),
+                ).statusCode() shouldBe 303
+                revAfterRestore + 1L
+            } else {
+                postLifecycleOn(c, "/$family/$id/switch", h1, revAfterRestore, version = 1)
+            }
+        val revAfterSwitch2 =
+            if (useUiTransport) {
+                postUiLifecycleFormOn(c, family, id, "switch", 2, h2, revAfterSwitch1).statusCode() shouldBe 303
+                revAfterSwitch1 + 1L
+            } else {
+                postLifecycleOn(c, "/$family/$id/switch", h2, revAfterSwitch1, version = 2)
+            }
+        val revAfterDiscard2 =
+            if (useUiTransport) {
+                postUiLifecycleFormOn(c, family, id, "discard", 1, h1, revAfterSwitch2).statusCode() shouldBe 303
+                revAfterSwitch2 + 1L
+            } else {
+                postLifecycleOn(c, "/$family/$id/discard", h1, revAfterSwitch2, version = 1)
+            }
+        // Ordinary ?version=1 returns 404 again, and purging released/discarded v1 refuses 409 (1354:319)!
+        PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id?version=1", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig
+            .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":1,"expected_hash":"$h1","expected_revision":$revAfterDiscard2}""", c.authorJwt)
+            .statusCode() shouldBe 409
+        postUiLifecycleFormOn(c, family, id, "purge", 1, h1, revAfterDiscard2).statusCode() shouldBe 409
+
+        // Save eligible v3 DRAFT on that same restored object!
+        val v3Put = PagesTwoPeerEnrolledRig.putSys(c.portA, c.wsA, "/$family/$id", """{"body":$v3DraftBody}""", c.authorJwt)
+        v3Put.statusCode() shouldBe 200
+        val v3Data = mapper.readTree(v3Put.asString()).path("data")
+        v3Data.path("version").asInt() shouldBe 3
+        val h3 = v3Data.path("hash").asText()
+        val revV3 = v3Data.path("revision").asLong()
+
+        // Fetch GET .../purge?version=3, verify hidden hash/revision, and purge v3 via chosen transport!
+        val purgeForm = PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/purge?version=3", c.authorJwt)
+        purgeForm.statusCode() shouldBe 200
+        extractHiddenValue(purgeForm.asString(), "expected_hash") shouldBe h3
+        extractHiddenValue(purgeForm.asString(), "expected_revision").toLong() shouldBe revV3
+
+        if (useUiTransport) {
+            postUiLifecycleFormOn(c, family, id, "purge", 3, h3, revV3).statusCode() shouldBe 303
+        } else {
+            PagesTwoPeerEnrolledRig
+                .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":3,"expected_hash":"$h3","expected_revision":$revV3}""", c.authorJwt)
+                .statusCode() shouldBe 200
+        }
+
+        // BOTH addressed confirmation forms (purge & restore) AND ordinary UI/JSON targets return 404 after purge!
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/purge?version=3", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/restore?version=3", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id?version=3", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id?version=3", c.authorJwt).statusCode() shouldBe 404
+    }
+
+    private fun verifySingleDraftPurgeAbsent(
+        c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
+        family: String,
+        bodyJson: String,
+        useUiTransport: Boolean,
+    ) {
+        val created = mapper.readTree(PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$bodyJson}""", c.authorJwt).asString()).path("data")
+        val id = created.path("id").asText()
+        val hash = created.path("hash").asText()
+        val rev = created.path("revision").asLong()
+
+        val purgeForm = PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/purge?version=1", c.authorJwt)
+        purgeForm.statusCode() shouldBe 200
+        extractHiddenValue(purgeForm.asString(), "expected_hash") shouldBe hash
+        extractHiddenValue(purgeForm.asString(), "expected_revision").toLong() shouldBe rev
+
+        if (useUiTransport) {
+            val res = postUiLifecycleFormOn(c, family, id, "purge", 1, hash, rev)
+            res.statusCode() shouldBe 303
+            res.header("Location") shouldBe "/pages-admin/${c.wsA}/$family"
+        } else {
+            PagesTwoPeerEnrolledRig
+                .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":1,"expected_hash":"$hash","expected_revision":$rev}""", c.authorJwt)
+                .statusCode() shouldBe 200
+        }
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/purge?version=1", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/restore?version=1", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id", c.authorJwt).statusCode() shouldBe 404
+        PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id", c.authorJwt).statusCode() shouldBe 404
+    }
+
+    private fun postLifecycleOn(
+        c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
+        path: String,
+        hash: String,
+        expectedRevision: Long,
+        version: Int = 1,
+    ): Long {
+        val resp =
+            PagesTwoPeerEnrolledRig.postSys(
+                c.portA,
+                c.wsA,
+                path,
+                """{"version":$version,"expected_hash":"$hash","expected_revision":$expectedRevision}""",
+                c.authorJwt,
+            )
+        resp.statusCode() shouldBe 200
+        return mapper
+            .readTree(resp.asString())
+            .path("data")
+            .path("design_revision")
+            .asLong()
+    }
+
+    @Suppress("LongParameterList")
+    private fun postUiLifecycleFormOn(
+        c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
+        family: String,
+        id: String,
+        verb: String,
+        version: Int,
+        hash: String,
+        revision: Long,
+    ): ExtractableResponse<Response> =
+        given()
+            .port(c.portA)
+            .asSession(c.authorJwt)
+            .redirects()
+            .follow(false)
+            .contentType(ContentType.URLENC)
+            .formParam("version", version.toString())
+            .formParam("expected_hash", hash)
+            .formParam("expected_revision", revision.toString())
+            .post("/pages-admin/${c.wsA}/$family/$id/$verb")
+            .then()
+            .extract()
+
+    private fun extractHiddenValue(
+        html: String,
+        name: String,
+    ): String {
+        val tag = requireNotNull(Regex("""<input\b[^>]*\bname="$name"[^>]*>""").find(html)?.value) { "Missing input $name" }
+        return requireNotNull(Regex("""\bvalue="([^"]*)"""").find(tag)?.groupValues?.get(1)) { "Missing value on $name" }
     }
 
     private fun insertSecondSiteExposureGrant(

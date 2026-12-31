@@ -268,7 +268,17 @@ class PagesSystemDesignController(
     ): ParsedPreviewRequest {
         val root = PagesSystemJsonSupport.parseObject(rawBody, PagesErrorCodes.PAGE_INVALID_REQUEST)
         val version = PagesSystemJsonSupport.optionalInt(root, "version")
-        val expectedHash = PagesSystemJsonSupport.requireString(root, "expected_hash")
+        val expectedHash =
+            PagesSystemJsonSupport
+                .requireString(root, "expected_hash")
+                .trim()
+                .ifEmpty {
+                    throw DatapipelinesException(
+                        PagesErrorCodes.PAGE_INVALID_REQUEST,
+                        "Field 'expected_hash' is required",
+                        mapOf("field" to "expected_hash"),
+                    )
+                }
         val recordsMode =
             PreviewRecordsMode.parseOrNull(PagesSystemJsonSupport.optionalString(root, "records"))
                 ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Field 'records' must be 'published' or 'working'")

@@ -56,7 +56,10 @@ internal object PagesHostDispatchBudgetSeeding {
             override fun resolve(
                 role: StoreRole,
                 reference: String,
-            ): StoreLogin = requireNotNull(logins()[reference]) { "Unknown test secret ref $reference" }
+            ): StoreLogin {
+                val template = requireNotNull(logins()[reference]) { "Unknown test secret ref $reference" }
+                return template.useSecret { u, p -> StoreLogin(u, p.toCharArray()) }
+            }
 
             override fun encrypt(
                 workspaceId: UUID,

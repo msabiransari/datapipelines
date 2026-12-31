@@ -1073,6 +1073,10 @@ internal object PagesTwoPeerEnrolledRig {
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, userId.toString(), epoch = 1)
     }
 
+    internal fun setReconcileDecision(fn: (UUID) -> ReconcileAuthority.Decision) {
+        activeReconcile.set(fn)
+    }
+
     internal fun setRole(
         jdbc: JdbcOperations,
         wsId: UUID,

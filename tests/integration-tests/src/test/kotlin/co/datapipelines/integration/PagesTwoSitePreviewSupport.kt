@@ -71,7 +71,7 @@ internal object PagesTwoSitePreviewSupport {
     private const val WS_NAME = "two-site-ws"
     private val mapper = ObjectMapper()
     private val HANDOFF_REGEX = Regex("""name="handoff"\s+value="([^"]+)"""")
-    private val activeLogins = AtomicReference<Map<String, StoreLogin>>(emptyMap())
+    internal val activeLogins = AtomicReference<Map<String, StoreLogin>>(emptyMap())
 
     @TestConfiguration(proxyBeanMethods = false)
     class TwoSiteCredentialsOnlyConfig {

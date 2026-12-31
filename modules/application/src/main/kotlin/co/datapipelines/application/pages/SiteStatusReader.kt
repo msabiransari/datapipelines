@@ -31,6 +31,13 @@ data class SiteListPage(
     val nextCursor: String?,
 )
 
+/** Released workspace page eligible for first activation on a matching logical site (#1354-r2.8). */
+data class UnexposedPageOption(
+    val pageId: UUID,
+    val name: String,
+    val currentVersion: Int,
+)
+
 /** Outcome of reading `GET /sites/{site}` (ordinary ready status vs held recovery status vs compact receipt). */
 sealed interface SiteStatusOutcome {
     data class Ready(
@@ -107,6 +114,33 @@ class SiteStatusReader
         private val nanoClock: () -> Long = System::nanoTime,
         private val authorityTimeoutMs: Long = ReconcileAuthority.DEFAULT_TIMEOUT_MS,
     ) {
+    /** Lists released workspace pages targeting [siteName] that are not currently exposed in [exposedPageIds] (#1354-r2.8). */
+    fun listUnexposedReleasedPages(
+        workspaceId: UUID,
+        siteName: String,
+        exposedPageIds: Set<UUID>,
+    ): List<UnexposedPageOption> {
+        val sql =
+            """
+            SELECT p.id, p.name, p.current_version
+              FROM pages p
+              JOIN page_versions pv
+                ON pv.workspace_id = p.workspace_id AND pv.object_id = p.id AND pv.version = p.current_version
+             WHERE p.workspace_id = ? AND p.current_version IS NOT NULL AND pv.status = 'RELEASED'
+               AND pv.body_json->>'site' = ?
+             ORDER BY p.name ASC, p.id ASC
+            """.trimIndent()
+        return jdbc
+            .query(sql, { rs, _ ->
+                UnexposedPageOption(
+                    pageId = rs.getObject("id", UUID::class.java),
+                    name = rs.getString("name"),
+                    currentVersion = rs.getInt("current_version"),
+                )
+            }, workspaceId, siteName)
+            .filter { it.pageId !in exposedPageIds }
+    }
+
     /** Ordinary continuity-fenced `GET /sites` list with mandatory fresh-authority disclosure recheck. */
     @Suppress("LongParameterList")
     fun listSites(
