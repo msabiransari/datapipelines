@@ -531,6 +531,55 @@ class PagesAuthoringServicePostgresTest {
     }
 
     @Test
+    fun `listDesigns and getDesign re-read on narrowed lens and unexposed switch succeeds without site revision`() {
+        val svc = authoringService(policyApproved = true)
+        val p1 = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("LensPage", "/lens-page").toByteArray()) {}
+        val r1 = transition(svc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, 1, p1.hash, p1.revision)
+        val p2 =
+            svc.replaceDesign(workspaceId, DesignKind.PAGE, p1.id, actorId, pageBody("LensPage", "/lens-page-2").toByteArray(), null) {}
+        val r2 = transition(svc, DesignKind.PAGE, p1.id, DesignTransition.RELEASE, p2.version, p2.hash, p2.revision)
+
+        // Lens narrows between initial read and disclosure -> re-read drops page from list and throws 404 on detail!
+        var listCalls = 0
+        val narrowedList =
+            svc.listDesigns(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                actorId = actorId,
+                resolveLens = { if (listCalls++ == 0) ReadLens.Everything else ReadLens.NOTHING },
+                limit = 20,
+                cursor = null,
+            )
+        narrowedList.items shouldBe emptyList()
+
+        var detailCalls = 0
+        shouldThrow<DatapipelinesException> {
+            svc.getDesign(workspaceId, DesignKind.PAGE, p1.id, 1, resolveLens = {
+                if (detailCalls++ == 0) ReadLens.Everything else ReadLens.NOTHING
+            })
+        }.code shouldBe PagesErrorCodes.PAGE_NOT_FOUND
+
+        // Unexposed SWITCH (no site_routes row) succeeds cleanly with expectedSiteRevision == null.
+        val switched =
+            svc.lifecycleTransition(
+                workspaceId = workspaceId,
+                kind = DesignKind.PAGE,
+                id = p1.id,
+                verb = DesignTransition.SWITCH,
+                version = 1,
+                expectedHash = p1.hash,
+                expectedRevision = r2.designRevision,
+                expectedSiteRevision = null,
+                exposeFirst = false,
+                probeInputs = null,
+                actorId = actorId,
+                authorizeWrite = {},
+            )
+        switched.currentVersion shouldBe 1
+        r1.currentVersion shouldBe 1
+    }
+
+    @Test
     fun `validateDesign refusal outcomes map conflict, incompatible, limit, and unavailable`() {
         val mockComp = mockk<DesignCompilation>()
         val limits = DesignLimits()

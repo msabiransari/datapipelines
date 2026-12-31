@@ -9,6 +9,7 @@ import co.datapipelines.pages.DesignLimits
 import co.datapipelines.pages.DesignOperation
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.MeasurementDeployment
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.PageNavigation
@@ -20,10 +21,12 @@ import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PreviewCompiledScope
 import co.datapipelines.pages.PreviewConsumeResult
 import co.datapipelines.pages.PreviewCookieResult
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.RenderAssets
 import co.datapipelines.pages.RenderResult
@@ -56,6 +59,7 @@ import java.util.UUID
  * covering customer full/detail/fragment delivery, immutable assets, zero-render sitemaps, live preview minting
  * and rendering, and refusal/deadline branches (#1353).
  */
+@Suppress("LargeClass")
 class PagesDeliveryServicePostgresTest {
     @TempDir
     lateinit var root: Path
@@ -374,6 +378,77 @@ class PagesDeliveryServicePostgresTest {
                 LivePreviewAuthResult.Admitted(UUID.randomUUID(), "sess-1", PagesChannel.UI, false, null)
             }
         (previewCommand(noDraftRead).mint(req) as LivePreviewMintOutcome.Refused).status shouldBe 404
+    }
+
+    @Test
+    fun `verifyPreviewSnapshot enforces compiled scope, expiry, draft visibility, and plain port fallback`() {
+        val svc = deliveryService()
+        val snap = sampleSnapshot(literalPageId, 1, literalDigest)
+
+        // Plain LivePreviewAuthorizationPort fallback: admitted, expired session, invisible name.
+        val plainAdmit =
+            LivePreviewAuthorizationPort { _, _, _, s, a ->
+                LivePreviewAuthResult.Admitted(a ?: UUID.randomUUID(), s ?: "s", PagesChannel.UI, true, null, 200L)
+            }
+        (svc.verifyPreviewSnapshot(snap, plainAdmit, nowEpochSeconds = 150L) is LivePreviewAuthResult.Admitted) shouldBe true
+        svc.verifyPreviewSnapshot(snap, plainAdmit, nowEpochSeconds = 200L) shouldBe LivePreviewAuthResult.Unauthenticated
+
+        val hiddenName =
+            LivePreviewAuthorizationPort { _, _, _, s, a ->
+                LivePreviewAuthResult.Admitted(a ?: UUID.randomUUID(), s ?: "s", PagesChannel.UI, true, setOf("OtherPage"), 500L)
+            }
+        svc.verifyPreviewSnapshot(snap, hiddenName, nowEpochSeconds = 150L) shouldBe LivePreviewAuthResult.NotVisible
+
+        // LivePreviewModeAuthorizationPort compiled scope path + mismatched digest.
+        val modePort =
+            object : LivePreviewModeAuthorizationPort {
+                override fun authorize(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                ): LivePreviewAuthResult = LivePreviewAuthResult.RoleDenied
+
+                override fun authorizeForMode(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    requiredTypes: Set<String>,
+                    requiredSources: Set<String>,
+                ): LivePreviewAuthResult = LivePreviewAuthResult.RoleDenied
+
+                override fun authorizeForCompiledScope(
+                    workspaceId: UUID,
+                    siteId: UUID,
+                    pageId: UUID,
+                    pageVersion: Int,
+                    bodyHash: String,
+                    sessionId: String?,
+                    actorId: UUID?,
+                    recordsMode: PreviewRecordsMode,
+                    scope: PreviewCompiledScope,
+                ): LivePreviewAuthResult =
+                    LivePreviewAuthResult.Admitted(actorId ?: UUID.randomUUID(), sessionId ?: "s", PagesChannel.UI, false, null)
+            }
+        (svc.verifyPreviewSnapshot(snap, modePort, nowEpochSeconds = 150L) is LivePreviewAuthResult.Admitted) shouldBe true
+        svc.verifyPreviewSnapshot(snap.copy(bodyHash = "0".repeat(64)), modePort, nowEpochSeconds = 150L) shouldBe
+            LivePreviewAuthResult.NotVisible
+
+        // Draft page with canReadDrafts == false -> NotVisible.
+        val draftId = UUID.randomUUID()
+        val draftDigest = seedPage(draftId, "VerifyDraft", "/verify-draft", UUID.randomUUID())
+        jdbc.update("UPDATE pages SET current_version = NULL WHERE id = ?", draftId)
+        jdbc.update("UPDATE page_versions SET status = 'DRAFT', released_at = NULL, released_by = NULL WHERE object_id = ?", draftId)
+        val draftSnap = sampleSnapshot(draftId, 1, draftDigest)
+        svc.verifyPreviewSnapshot(draftSnap, modePort, nowEpochSeconds = 150L) shouldBe LivePreviewAuthResult.NotVisible
+
+        // Working preview render path with workingPrincipalResolver.
+        val workingSnap = snap.copy(recordsMode = PreviewRecordsMode.WORKING)
+        (svc.renderPreview(workingSnap, emptyMap()) is PagesDeliveryOutcome.Html) shouldBe true
     }
 
     private fun deliveryService(
