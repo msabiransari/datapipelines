@@ -180,9 +180,9 @@ class ProductionRunningValuesInventoryTest {
 
     private companion object {
         const val COLUMNS = 8
-        const val EXPECTED_TOTAL = 324
+        const val EXPECTED_TOTAL = 346
         const val EXPECTED_VALUE_COUNT = 19
-        const val EXPECTED_MASKED_COUNT = 305
+        const val EXPECTED_MASKED_COUNT = 327
         const val EXPECTED_LIST_PATTERNS = 15
         const val EXPECTED_MAP_PATTERNS = 10
     }

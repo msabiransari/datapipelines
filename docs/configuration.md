@@ -1,6 +1,6 @@
 # Configuration Reference
 
-**Status:** v1.146 (operator reference; source-traced configuration authority)
+**Status:** v1.147 (operator reference; source-traced configuration authority)
 **Owner:** datapipelines.co core
 **Last updated:** 2026-12-27
 
@@ -1489,6 +1489,8 @@ Examples and how to change these settings:
 
 ### 3.39 Private Pages limits (#1348)
 
+[//]: # (settings pages begin)
+
 | Property | Default | Description |
 |---|---|---|
 | `datapipelines.pages.max-components` | `32` | Component instances. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_MAX_COMPONENTS`. |
@@ -1513,6 +1515,33 @@ Examples and how to change these settings:
 | `datapipelines.pages.installation-id` | empty | Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`. |
 | `datapipelines.pages.witness-target` | empty | Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`. |
 | `datapipelines.pages.enrollment-file` | empty | Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`. |
+
+Examples and how to change these settings:
+
+- `datapipelines.pages.max-components`: for example `16`. The ceiling falls from 32 to 16. To change it: Set `DATAPIPELINES_PAGES_MAX_COMPONENTS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.max-bindings`: for example `2`. The ceiling falls from 4 to 2. To change it: Set `DATAPIPELINES_PAGES_MAX_BINDINGS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.max-rows`: for example `50` rows. The ceiling falls from 100 to 50. To change it: Set `DATAPIPELINES_PAGES_MAX_ROWS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.max-design-bytes`: for example `131072` bytes. The ceiling falls from 262144 to 131072. To change it: Set `DATAPIPELINES_PAGES_MAX_DESIGN_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.pages.max-projected-bytes`: for example `524288` bytes. The ceiling falls from 1048576 to 524288. To change it: Set `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.pages.max-response-bytes`: for example `524288` bytes. The ceiling falls from 1048576 to 524288. To change it: Set `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.pages.deadline-ms`: for example `1500` milliseconds. The ceiling falls from 3000 to 1500. To change it: Set `DATAPIPELINES_PAGES_DEADLINE_MS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.connection-limit`: for example `12`. The ceiling falls from 24 to 12. To change it: Set `DATAPIPELINES_PAGES_CONNECTION_LIMIT` in the deployment environment, then restart the instance.
+- `datapipelines.pages.max-source-bytes`: for example `1048576` bytes. The ceiling falls from 2097152 to 1048576. To change it: Set `DATAPIPELINES_PAGES_MAX_SOURCE_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.pages.parallel-bindings`: for example `1`. The ceiling falls from 2 to 1. To change it: Set `DATAPIPELINES_PAGES_PARALLEL_BINDINGS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.client-reads-per-minute`: for example `30`. The ceiling falls from 60 to 30. To change it: Set `DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE` in the deployment environment, then restart every instance.
+- `datapipelines.pages.site-reads-per-minute`: for example `300`. The ceiling falls from 600 to 300. To change it: Set `DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE` in the deployment environment, then restart every instance.
+- `datapipelines.pages.site-concurrency`: for example `4`. The ceiling falls from 8 to 4. To change it: Set `DATAPIPELINES_PAGES_SITE_CONCURRENCY` in the deployment environment, then restart every instance.
+- `datapipelines.pages.installation-concurrency`: for example `16`. The ceiling falls from 32 to 16. To change it: Set `DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY` in the deployment environment, then restart every instance.
+- `datapipelines.pages.sitemap-max-urls`: for example `5000`. The ceiling falls from 10000 to 5000. To change it: Set `DATAPIPELINES_PAGES_SITEMAP_MAX_URLS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.sitemap-max-bytes`: for example `524288` bytes. The ceiling falls from 1048576 to 524288. To change it: Set `DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES` in the deployment environment, then restart every instance.
+- `datapipelines.pages.sitemap-deadline-ms`: for example `1500` milliseconds. The ceiling falls from 3000 to 1500. To change it: Set `DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.preview-origin`: for example `http://127.0.0.1:9080`. Isolate preview traffic on a dedicated origin. To change it: Set `DATAPIPELINES_PAGES_PREVIEW_ORIGIN` in the deployment environment, then restart every instance.
+- `datapipelines.pages.ingress-listeners`: for example `probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|127.0.0.1/32`. Declare the probe and external listeners separately. To change it: Set `DATAPIPELINES_PAGES_INGRESS_LISTENERS` in the deployment environment, then restart every instance.
+- `datapipelines.pages.installation-id`: for example `00000000-0000-4000-8000-000000000001`. Use the same identifier in the operator registry and the fleet inventory. To change it: Set `DATAPIPELINES_PAGES_INSTALLATION_ID` in the deployment environment, then restart every instance.
+- `datapipelines.pages.witness-target`: for example `{"kind":"directory","path":"/example/witness"}`. Use a directory witness only on a single host. To change it: Set `DATAPIPELINES_PAGES_WITNESS_TARGET` in the deployment environment, then restart every instance.
+- `datapipelines.pages.enrollment-file`: for example `/example/enrollment.json`. Mount the registry read-only on serving instances. To change it: Set `DATAPIPELINES_PAGES_ENROLLMENT_FILE` in the deployment environment, then restart every instance.
+
+[//]: # (settings pages end)
 
 Stock treats blank settings as absent and refuses any configured enrollment pin. Enrolled admission requires all three pins, the protected fleet inventory and an independent digest. The registry must match both identity and location. Keep the operator write mount separate from serving replicas. Use a directory target such as `{"kind":"directory","path":"/srv/pages/witness"}` on a single host. For a PostgreSQL target use `kind`, `host`, integer TCP `port`, `database`, `schema` and the runtime `credential_ref` only.
 
@@ -2398,6 +2427,7 @@ The Helm input reference already lives in the commented `deploy/helm/datapipelin
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-31 | v1.147 | #1348 | §3.39 and §3.31 now render the Pages settings and the Pages request limit from the release catalog. |
 | 2026-12-25 | v1.146 | 1348 (#1348) — renumbered at merge after v1.145 | Private Pages budgets, fleet inputs and startup checks in §§3.39, 5, 7, 8 and 10. |
 | 2026-12-27 | v1.145 | local sign-in (#1417) | **§3.4, §5, §7, §8:** new key `datapipelines.auth.mfa.required` (`DATAPIPELINES_AUTH_MFA_REQUIRED`, empty): a local development app on a loopback base URL signs in without an authenticator, every other deployment requires one, and turning it off elsewhere refuses startup. |
 | 2026-12-26 | v1.144 | Google startup (#1410) | §3.4 and §7 describe per-provider approved origins and the shipped Google defaults. |

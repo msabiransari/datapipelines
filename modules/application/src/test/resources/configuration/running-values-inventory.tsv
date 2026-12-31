@@ -167,6 +167,28 @@ datapipelines.org.fiscal-start-date	1	string	-	deployment	deployment	masked	orga
 datapipelines.org.locale	1	enum	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
 datapipelines.org.timezone	1	string	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
 datapipelines.org.week-start	1	enum	-	deployment	deployment	masked	organisation deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.client-reads-per-minute	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.connection-limit	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.deadline-ms	1	integer	milliseconds	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.enrollment-file	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.ingress-listeners	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.installation-concurrency	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.installation-id	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-bindings	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-components	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-design-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-projected-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-response-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-rows	1	integer	rows	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.max-source-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.parallel-bindings	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.preview-origin	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.site-concurrency	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.site-reads-per-minute	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-deadline-ms	1	integer	milliseconds	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-max-bytes	1	integer	bytes	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.sitemap-max-urls	1	integer	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
+datapipelines.pages.witness-target	1	string	-	deployment	deployment	masked	Pages deployment setting withheld by closed #1430 disclosure policy
 datapipelines.parameters.evaluate-timeout-seconds	1	duration	seconds	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
 datapipelines.parameters.max-binds-per-statement	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy
 datapipelines.parameters.max-concurrent-selector-queries	1	integer	-	deployment	deployment	masked	parameter engine deployment setting withheld by closed #1430 disclosure policy

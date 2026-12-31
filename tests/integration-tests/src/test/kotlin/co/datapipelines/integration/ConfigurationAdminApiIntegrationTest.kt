@@ -457,9 +457,9 @@ class ConfigurationAdminApiIntegrationTest {
             val catalog = api.get("catalog").answerJson["data"]
             status.shouldMatchRunningValuesCatalog(catalog)
             val running = status["running_values"]
-            running.size() shouldBe 324
+            running.size() shouldBe 346
             running.properties().count { it.value["state"].textValue() == "value" } shouldBe 19
-            running.properties().count { it.value["state"].textValue() == "masked" } shouldBe 305
+            running.properties().count { it.value["state"].textValue() == "masked" } shouldBe 327
             val consumers = server.ask("consumers")
             running[ActivitySetting.KEY]["value"].intValue() shouldBe consumers["activity_in_use"].intValue()
             running[co.datapipelines.application.configuration.ProductionRunningValues.RECONCILE_SECONDS]["value"].longValue() shouldBe

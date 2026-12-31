@@ -4589,7 +4589,7 @@ settings:
     policy: DEFINITION_ONLY
     category: "Web request limits"
     label: "Largest request body"
-    description: "Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp`, refused with `413 request.body_too_large` (`details.limit_bytes`). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864"
+    description: "Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp` (refused `413 request.body_too_large`, `details.limit_bytes`) and on host-conditioned platform Pages `POST`/`PUT` under `/api/system/v1/workspaces/*` and `/pages-admin/*` (refused `413 page.limit_exceeded`, `details.setting: datapipelines.web.max-request-bytes`, #1354). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or ordinary non-Pages UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864"
     example: 4194304
     example_help: "A request body over 4 MiB is refused."
     default: {kind: literal, value: 2097152}
@@ -6323,6 +6323,432 @@ settings:
     apply_mode: restart
     instructions: "Set `DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS` in the deployment environment, then restart every instance."
 
+  - key: datapipelines.pages.max-components
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max components"
+    description: "Component instances. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_MAX_COMPONENTS`."
+    example: 16
+    example_help: "The ceiling falls from 32 to 16."
+    default: {kind: literal, value: 32}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_COMPONENTS]
+    type: integer
+    constraints: {min: 1, max: 32}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_COMPONENTS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.max-bindings
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max bindings"
+    description: "Design bindings. Range 1 through 4 inclusive. Environment `DATAPIPELINES_PAGES_MAX_BINDINGS`."
+    example: 2
+    example_help: "The ceiling falls from 4 to 2."
+    default: {kind: literal, value: 4}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_BINDINGS]
+    type: integer
+    constraints: {min: 1, max: 4}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_BINDINGS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.max-rows
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max rows"
+    description: "Rows per binding. Range 1 through 100 inclusive. Environment `DATAPIPELINES_PAGES_MAX_ROWS`."
+    example: 50
+    example_help: "The ceiling falls from 100 to 50."
+    default: {kind: literal, value: 100}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_ROWS]
+    type: integer
+    unit: rows
+    constraints: {min: 1, max: 100}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_ROWS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.max-design-bytes
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max design bytes"
+    description: "UTF-8 bytes before decoding. Range 1 through 262144 inclusive. Environment `DATAPIPELINES_PAGES_MAX_DESIGN_BYTES`."
+    example: 131072
+    example_help: "The ceiling falls from 262144 to 131072."
+    default: {kind: literal, value: 262144}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_DESIGN_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 1, max: 262144}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_DESIGN_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.max-projected-bytes
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max projected bytes"
+    description: "Combined projected JSON bytes before formatting. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES`."
+    example: 524288
+    example_help: "The ceiling falls from 1048576 to 524288."
+    default: {kind: literal, value: 1048576}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 1, max: 1048576}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.max-response-bytes
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max response bytes"
+    description: "Escaped sample document bytes including CSS and images. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES`."
+    example: 524288
+    example_help: "The ceiling falls from 1048576 to 524288."
+    default: {kind: literal, value: 1048576}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 1, max: 1048576}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.deadline-ms
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Deadline ms"
+    description: "Milliseconds per private operation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_DEADLINE_MS`."
+    example: 1500
+    example_help: "The ceiling falls from 3000 to 1500."
+    default: {kind: literal, value: 3000}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_DEADLINE_MS]
+    type: integer
+    unit: milliseconds
+    constraints: {min: 1, max: 3000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_DEADLINE_MS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.connection-limit
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Connection limit"
+    description: "Maximum sum of content-store pool maxima across active and draining generations on one server instance. Range 1 through 24 inclusive. Environment `DATAPIPELINES_PAGES_CONNECTION_LIMIT`."
+    example: 12
+    example_help: "The ceiling falls from 24 to 12."
+    default: {kind: literal, value: 24}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_CONNECTION_LIMIT]
+    type: integer
+    constraints: {min: 1, max: 24}
+    scope: instance
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_CONNECTION_LIMIT` in the deployment environment, then restart the instance."
+
+  - key: datapipelines.pages.max-source-bytes
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Max source bytes"
+    description: "Raw source JSON bytes per binding read before projection. Range 1 through 2097152 inclusive. Environment `DATAPIPELINES_PAGES_MAX_SOURCE_BYTES`."
+    example: 1048576
+    example_help: "The ceiling falls from 2097152 to 1048576."
+    default: {kind: literal, value: 2097152}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_MAX_SOURCE_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 1, max: 2097152}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_MAX_SOURCE_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.parallel-bindings
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Parallel bindings"
+    description: "Maximum concurrent source bindings executed for one live page read. Range 1 through 2 inclusive. Environment `DATAPIPELINES_PAGES_PARALLEL_BINDINGS`."
+    example: 1
+    example_help: "The ceiling falls from 2 to 1."
+    default: {kind: literal, value: 2}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_PARALLEL_BINDINGS]
+    type: integer
+    constraints: {min: 1, max: 2}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_PARALLEL_BINDINGS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.client-reads-per-minute
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Client reads per minute"
+    description: "Fixed-window per-client customer read cap per minute. Range 1 through 60 inclusive. Environment `DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE`."
+    example: 30
+    example_help: "The ceiling falls from 60 to 30."
+    default: {kind: literal, value: 60}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE]
+    type: integer
+    constraints: {min: 1, max: 60}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.site-reads-per-minute
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Site reads per minute"
+    description: "Fixed-window per-site customer read cap per minute. Range 1 through 600 inclusive. Environment `DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE`."
+    example: 300
+    example_help: "The ceiling falls from 600 to 300."
+    default: {kind: literal, value: 600}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE]
+    type: integer
+    constraints: {min: 1, max: 600}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.site-concurrency
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Site concurrency"
+    description: "Shared Redis concurrent live-read lease cap per site. Range 1 through 8 inclusive. Environment `DATAPIPELINES_PAGES_SITE_CONCURRENCY`."
+    example: 4
+    example_help: "The ceiling falls from 8 to 4."
+    default: {kind: literal, value: 8}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_SITE_CONCURRENCY]
+    type: integer
+    constraints: {min: 1, max: 8}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_SITE_CONCURRENCY` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.installation-concurrency
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Installation concurrency"
+    description: "Shared Redis concurrent live-read lease cap across the installation. Range 1 through 32 inclusive. Environment `DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY`."
+    example: 16
+    example_help: "The ceiling falls from 32 to 16."
+    default: {kind: literal, value: 32}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY]
+    type: integer
+    constraints: {min: 1, max: 32}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.sitemap-max-urls
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Sitemap max urls"
+    description: "Maximum URL entries emitted in one `sitemap.xml` response. Range 1 through 10000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_URLS`."
+    example: 5000
+    example_help: "The ceiling falls from 10000 to 5000."
+    default: {kind: literal, value: 10000}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_SITEMAP_MAX_URLS]
+    type: integer
+    constraints: {min: 1, max: 10000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_SITEMAP_MAX_URLS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.sitemap-max-bytes
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Sitemap max bytes"
+    description: "Maximum UTF-8 bytes emitted in one `sitemap.xml` response. Range 1 through 1048576 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES`."
+    example: 524288
+    example_help: "The ceiling falls from 1048576 to 524288."
+    default: {kind: literal, value: 1048576}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 1, max: 1048576}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.sitemap-deadline-ms
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Sitemap deadline ms"
+    description: "Monotonic deadline in milliseconds for one `sitemap.xml` generation. Range 1 through 3000 inclusive. Environment `DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS`."
+    example: 1500
+    example_help: "The ceiling falls from 3000 to 1500."
+    default: {kind: literal, value: 3000}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS]
+    type: integer
+    unit: milliseconds
+    constraints: {min: 1, max: 3000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.preview-origin
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Preview origin"
+    description: "Dedicated normalized external origin for live preview isolation (`https://...`, or loopback `http://` in development). Environment `DATAPIPELINES_PAGES_PREVIEW_ORIGIN`."
+    example: "http://127.0.0.1:9080"
+    example_help: "Isolate preview traffic on a dedicated origin."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_PREVIEW_ORIGIN]
+    type: string
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_PREVIEW_ORIGIN` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.ingress-listeners
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Ingress listeners"
+    description: "Semicolon-separated ingress listener declarations (`name|role|bind|port[|peer1,peer2]`) for mixed routing. Environment `DATAPIPELINES_PAGES_INGRESS_LISTENERS`."
+    example: "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|127.0.0.1/32"
+    example_help: "Declare the probe and external listeners separately."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_INGRESS_LISTENERS]
+    type: string
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_INGRESS_LISTENERS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.installation-id
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Installation id"
+    description: "Deployment UUID in canonical lowercase notation. Environment `DATAPIPELINES_PAGES_INSTALLATION_ID`."
+    example: "00000000-0000-4000-8000-000000000001"
+    example_help: "Use the same identifier in the operator registry and the fleet inventory."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_INSTALLATION_ID]
+    type: string
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_INSTALLATION_ID` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.witness-target
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Witness target"
+    description: "Tagged JSON string with runtime credential reference only. Environment `DATAPIPELINES_PAGES_WITNESS_TARGET`."
+    example: "{\"kind\":\"directory\",\"path\":\"/example/witness\"}"
+    example_help: "Use a directory witness only on a single host."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_WITNESS_TARGET]
+    type: string
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_WITNESS_TARGET` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.pages.enrollment-file
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Pages
+    label: "Enrollment file"
+    description: "Absolute read-only operator registry path. Environment `DATAPIPELINES_PAGES_ENROLLMENT_FILE`."
+    example: "/example/enrollment.json"
+    example_help: "Mount the registry read-only on serving instances."
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_PAGES_ENROLLMENT_FILE]
+    type: string
+    constraints: {}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_PAGES_ENROLLMENT_FILE` in the deployment environment, then restart every instance."
+
 reference:
   - id: required
     headers: ["YAML path", "Env var", Description]
@@ -6881,3 +7307,36 @@ reference:
       - datapipelines.configuration.expiry-seconds
       - datapipelines.configuration.poll-seconds
       - datapipelines.configuration.retention-seconds
+
+  - id: pages
+    headers: [Property, Default, Description]
+    columns: [key, default, description]
+    keys:
+      - datapipelines.pages.max-components
+      - datapipelines.pages.max-bindings
+      - datapipelines.pages.max-rows
+      - datapipelines.pages.max-design-bytes
+      - datapipelines.pages.max-projected-bytes
+      - datapipelines.pages.max-response-bytes
+      - datapipelines.pages.deadline-ms
+      - datapipelines.pages.connection-limit
+      - datapipelines.pages.max-source-bytes
+      - datapipelines.pages.parallel-bindings
+      - datapipelines.pages.client-reads-per-minute
+      - datapipelines.pages.site-reads-per-minute
+      - datapipelines.pages.site-concurrency
+      - datapipelines.pages.installation-concurrency
+      - datapipelines.pages.sitemap-max-urls
+      - datapipelines.pages.sitemap-max-bytes
+      - datapipelines.pages.sitemap-deadline-ms
+      - datapipelines.pages.preview-origin
+      - datapipelines.pages.ingress-listeners
+      - datapipelines.pages.installation-id
+      - datapipelines.pages.witness-target
+      - datapipelines.pages.enrollment-file
+    cells:
+      datapipelines.pages.preview-origin: {default: "empty"}
+      datapipelines.pages.ingress-listeners: {default: "empty"}
+      datapipelines.pages.installation-id: {default: "empty"}
+      datapipelines.pages.witness-target: {default: "empty"}
+      datapipelines.pages.enrollment-file: {default: "empty"}
