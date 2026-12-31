@@ -26,7 +26,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
 
         boot(url, business = true)
 
-        publicVersions(url).last() shouldBe "80"
+        publicVersions(url).last() shouldBe "85"
         businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
         ids(url, SEEDED_TABLES) shouldBe before
         assertDirectory(url)
@@ -53,7 +53,7 @@ internal class EntryApprovalUpgradeStartupTest : ProviderUpgradeStartupBed() {
         repeat(STARTS) {
             boot(url, business = true)
 
-            publicVersions(url).last() shouldBe "80"
+            publicVersions(url).last() shouldBe "85"
             businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
             rows(url) shouldBe before
             providerRevisions(url, "revision") shouldBe revisions
