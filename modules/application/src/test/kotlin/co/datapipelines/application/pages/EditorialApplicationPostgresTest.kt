@@ -2236,13 +2236,15 @@ class EditorialApplicationPostgresTest {
     ): AuthenticatedPrincipal {
         val id = UUID.randomUUID()
         val email = "u-${id.toString().take(8)}@example.invalid"
-        env.jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'User', 'oidc', ?, TRUE, ?)",
-            id,
-            email,
-            id.toString(),
-            superAdmin,
+        SharedPostgres.insertHumanUser(
+            jdbc = env.jdbc,
+            id = id,
+            email = email,
+            displayName = "User",
+            provider = "oidc",
+            providerSubject = id.toString(),
+            isActive = true,
+            isAdmin = superAdmin,
         )
         env.jdbc.update(
             "INSERT INTO member_authenticators(member_id, status, epoch, secret_sealed, encryption_key_version, last_accepted_step) " +

@@ -479,14 +479,29 @@ class PostgresDesignRepositoryIntegrationTest {
                     it.setString(2, "pages-$workspace")
                     it.executeUpdate()
                 }
+                val authIdentityId = UUID.randomUUID()
+                val actorEmail = "$actor@example.invalid"
                 db
                     .prepareStatement(
-                        "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                            "VALUES (?, ?, 'Pages', 'test', ?, true, false)",
+                        "INSERT INTO public.auth_identities " +
+                            "(id, normalized_email, side, local_account_id, state, ever_active, generation, revision) " +
+                            "VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)",
+                    ).use {
+                        it.setObject(1, authIdentityId)
+                        it.setString(2, actorEmail)
+                        it.setObject(3, actor)
+                        it.executeUpdate()
+                    }
+                db
+                    .prepareStatement(
+                        "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, " +
+                            "kind, auth_identity_id, auth_identity_side) " +
+                            "VALUES (?, ?, 'Pages', 'test', ?, true, false, 'human', ?, 'system')",
                     ).use {
                         it.setObject(1, actor)
-                        it.setString(2, "$actor@example.invalid")
+                        it.setString(2, actorEmail)
                         it.setString(3, actor.toString())
+                        it.setObject(4, authIdentityId)
                         it.executeUpdate()
                     }
                 checks(db, PostgresDesignRepository(db, admission, authoring = true))

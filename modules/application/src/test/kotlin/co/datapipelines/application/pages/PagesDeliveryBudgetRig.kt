@@ -450,12 +450,15 @@ internal class PagesDeliveryBudgetRig(
                 statement.execute("INSERT INTO budget_items VALUES (1, 'PipelineItemValue12')")
             }
         }
-        env.jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Budget Reader', 'test', ?, true, true)",
-            actorId,
-            "budget-${actorId.toString().take(8)}@example.invalid",
-            actorId.toString(),
+        SharedPostgres.insertHumanUser(
+            jdbc = env.jdbc,
+            id = actorId,
+            email = "budget-${actorId.toString().take(8)}@example.invalid",
+            displayName = "Budget Reader",
+            provider = "test",
+            providerSubject = actorId.toString(),
+            isActive = true,
+            isAdmin = true,
         )
 
         registry.save(

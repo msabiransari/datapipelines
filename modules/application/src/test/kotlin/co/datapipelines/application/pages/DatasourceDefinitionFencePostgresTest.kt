@@ -76,13 +76,16 @@ class DatasourceDefinitionFencePostgresTest {
 
     @BeforeEach
     fun enroll() {
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Admin', 'test', ?, true, true)",
-            actor,
-            "$actor@example.invalid",
-            actor.toString(),
-        ) shouldBe 1
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = actor,
+            email = "$actor@example.invalid",
+            displayName = "Admin",
+            provider = "test",
+            providerSubject = actor.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
         for (id in listOf(owner, grantee, stranger)) {
             jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Private')", id, "df-$id") shouldBe 1
         }

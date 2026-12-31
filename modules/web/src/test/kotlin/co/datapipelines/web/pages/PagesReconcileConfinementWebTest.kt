@@ -99,19 +99,25 @@ class PagesReconcileConfinementWebTest {
     fun seedWorkspaces() {
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Local')", localWs, "loc-$localWs")
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Foreign')", foreignWs, "for-$foreignWs")
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Admin', 'local', ?, true, false)",
-            adminId,
-            "adm-$adminId@test.local",
-            "adm-$adminId",
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = adminId,
+            email = "adm-$adminId@test.local",
+            displayName = "Admin",
+            provider = "local",
+            providerSubject = "adm-$adminId",
+            isActive = true,
+            isAdmin = false,
         )
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Author', 'local', ?, true, false)",
-            authorId,
-            "aut-$authorId@test.local",
-            "aut-$authorId",
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = authorId,
+            email = "aut-$authorId@test.local",
+            displayName = "Author",
+            provider = "local",
+            providerSubject = "aut-$authorId",
+            isActive = true,
+            isAdmin = false,
         )
     }
 

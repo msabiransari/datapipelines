@@ -86,13 +86,16 @@ class DatasourceGrantsEnrolledHttpPostgresTest {
 
     @BeforeEach
     fun enroll() {
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Admin', 'test', ?, true, true)",
-            actor,
-            "$actor@example.invalid",
-            actor.toString(),
-        ) shouldBe 1
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = actor,
+            email = "$actor@example.invalid",
+            displayName = "Admin",
+            provider = "test",
+            providerSubject = actor.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Member')", member, memberName) shouldBe 1
         jdbc.update(
             "INSERT INTO datasources (name, display_name, dialect, jdbc_url, credential_kind, created_by) " +

@@ -46,10 +46,10 @@ import co.datapipelines.pipeline.ValidationResult
 import co.datapipelines.templates.TemplateRepository
 import co.datapipelines.visualization.DashboardRepository
 import co.datapipelines.visualization.VisualizationRepository
+import co.datapipelines.web.SharedPostgres
 import co.datapipelines.web.pages.EnrolledWriterRig
 import co.datapipelines.web.release.JdbcReleaseMutationGuard
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import org.springframework.jdbc.core.JdbcTemplate
@@ -147,13 +147,16 @@ internal class EnrolledReceiverRig(
         )
 
     init {
-        jdbc.update(
-            "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES (?, ?, 'Peer', 'test', ?, true, true)",
-            actor,
-            "$actor@example.invalid",
-            actor.toString(),
-        ) shouldBe 1
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = actor,
+            email = "$actor@example.invalid",
+            displayName = "Peer",
+            provider = "test",
+            providerSubject = actor.toString(),
+            isActive = true,
+            isAdmin = true,
+        )
         jdbc.update(
             "INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Receiver') ON CONFLICT DO NOTHING",
             workspace,
