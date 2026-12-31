@@ -8,6 +8,10 @@ import co.datapipelines.application.pages.DesignEdit
 import co.datapipelines.application.pages.DesignRefusal
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.PagesAdmissionAcquireResult
+import co.datapipelines.application.pages.PagesExecutionAdmission
+import co.datapipelines.application.pages.PagesExecutionAdmissionHandle
+import co.datapipelines.application.pages.PagesReadCoordinator
 import co.datapipelines.application.pages.SelectionCommand
 import co.datapipelines.application.pages.SelectionService
 import co.datapipelines.application.pages.ShapeReleaseService
@@ -128,6 +132,7 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                 reader,
                 limits,
                 PagesPresentations.productionDefault(null),
+                coordinator = if (reader is ClosedDesignReader) null else PagesReadCoordinator(reader, admittingProbe()),
             )
         return DesignCommands(
             context.getBean(DesignWriter::class.java),
@@ -137,6 +142,20 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             ProtectedSelectionPort { SelectionDecision.Allowed },
         )
     }
+
+    private fun admittingProbe(): PagesExecutionAdmission =
+        PagesExecutionAdmission { scope ->
+            PagesAdmissionAcquireResult.Admitted(
+                object : PagesExecutionAdmissionHandle {
+                    override val admissionId: String = "restore-probe"
+                    override val deadlineNanos: Long = scope.deadlineNanos
+
+                    override fun isCurrent(): Boolean = true
+
+                    override fun close() = Unit
+                },
+            )
+        }
 
     private fun release(
         commands: DesignCommands,
@@ -350,10 +369,10 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             return when (mode) {
                 Removal.DISCARD -> {
                     val method = model.javaClass.methods.single { it.name == "discard" }
-                    val viewer = method.parameterTypes.last()
+                    val viewer = method.parameterTypes.single { it.name == "co.datapipelines.scheduler.TargetViewer" }
                     val companion = viewer.getField("Companion").get(null)
                     val all = companion.javaClass.getMethod("getEVERYONE").invoke(companion)
-                    (method.invoke(model, scope, id, 1, all) as PipelineLifecycleDialogModel.DiscardDialog).blocked
+                    (method.invoke(model, scope, id, 1, all, false) as PipelineLifecycleDialogModel.DiscardDialog).blocked
                 }
 
                 Removal.ENTITY -> {
@@ -1007,10 +1026,14 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             setup.save(edit, body)
             val request = expected(address)
             val before = snapshot(address)
+            val refused = mutableListOf<Long>()
             val isolated =
                 commands(
                     object : SourceReader by reader {
-                        override fun read(request: ReadRequest): ReadOutcome = ClosedDesignReader().read(request)
+                        override fun read(request: ReadRequest): ReadOutcome {
+                            refused.add(request.offset)
+                            return ClosedDesignReader().read(request)
+                        }
                     },
                 )
             val failure =
@@ -1022,6 +1045,7 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
             snapshot(address) shouldBe before
             read(address).status shouldBe DesignStatus.DRAFT
             reader.offsets shouldBe emptyList<Long>()
+            refused shouldBe listOf(0L)
         }
         release(setup, workspace, DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/ok"))
     }
@@ -1215,12 +1239,27 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
         val family = FamilyKey("page")
         val name = row.head.name
         val planned = PlannedRelease(name, row.version, row.digest, name, emptyList())
-        val answer = shouldThrow<DatapipelinesException> { payloads.stepEntryOf(scope, family, planned, row.schemaFormat) }
+        val closedTransfer =
+            DesignTransferStorage(DesignKind.PAGE, jdbc, commands(), context.getBean(DesignWriter::class.java), admission)
+        val closedFamily =
+            DesignPromotableFamily(BuiltInPromotableFamilies.PAGE, closedTransfer, context.getBean(PipelineRepository::class.java))
+        val unavailable =
+            PromotionStepPayloads(
+                context.getBean(PromotableFamilyRegistry::class.java).let { stock ->
+                    PromotableFamilyRegistry.assemble(
+                        stock.all.map { it.descriptor },
+                        stock.all.map { if (it.descriptor.key == family) closedFamily else it },
+                        requireBuiltIns = false,
+                    )
+                },
+            )
+        val answer = shouldThrow<DatapipelinesException> { unavailable.stepEntryOf(scope, family, planned, row.schemaFormat) }
         answer.code shouldBe "page.unavailable"
         snapshot(address) shouldBe before
         val control = read(release(preparation, scope, DesignKind.PAGE, PagesAuthorityFixtures.staticPage("/plain")))
         val current = PlannedRelease(control.head.name, 1, control.digest, control.head.name, emptyList())
         payloads.stepEntryOf(scope, family, current, 1).bodyHash shouldBe control.digest
+        unavailable.stepEntryOf(scope, family, current, 1).bodyHash shouldBe control.digest
     }
 
     private data class Mutation(
@@ -1446,7 +1485,18 @@ class PagesDesignRestoreE2eTest : SharedOneProviderOidcE2eBase() {
                 }
             problem.code shouldBe wrapper
             problem.issues.map { it.path to it.code } shouldBe listOf(case.pointer to case.expectedCode)
-            problem.details.isEmpty() shouldBe true
+            problem.details shouldBe
+                mapOf(
+                    "issues" to
+                        problem.issues.map { issue ->
+                            buildMap<String, Any?> {
+                                put("code", issue.code)
+                                put("path", issue.path)
+                                put("message", issue.message)
+                                issue.instance?.let { put("component_id", it) }
+                            }
+                        },
+                )
         }
 
         private val html = """<p>Read <a href=\"/faq\">the FAQ</a></p>"""
