@@ -292,6 +292,7 @@ class PipelineLifecycleDialogModel(
         workspaceId: UUID,
         id: UUID,
         version: Int,
+        siteGrantsVisible: Boolean = false,
     ): PurgeDialog {
         val record = repository.findByIdAnyStatus(workspaceId, id) ?: throw notFound(id)
         val detail =
@@ -305,7 +306,14 @@ class PipelineLifecycleDialogModel(
             )
         }
         // The guard's own scope rule: a sole draft takes the entity, so its consumers are read across every version.
-        val pinners = pinGuard.pinnersOf(workspaceId, record, version, entityPurge = repository.listVersions(workspaceId, id).size == 1)
+        val pinners =
+            pinGuard.pinnersOf(
+                workspaceId,
+                record,
+                version,
+                entityPurge = repository.listVersions(workspaceId, id).size == 1,
+                siteGrantsVisible = siteGrantsVisible,
+            )
         return PurgeDialog(
             id = id,
             name = record.name,
@@ -374,6 +382,7 @@ class PipelineLifecycleDialogModel(
         /** #273 — the SAME lens the Usage tab's schedule read asks ([PrincipalTargetViewer]); a
          * lensed principal sees only the schedules the lens admits, never a second answer. */
         viewer: co.datapipelines.scheduler.TargetViewer,
+        siteGrantsVisible: Boolean = false,
     ): DiscardDialog {
         val record = repository.findByIdAnyStatus(workspaceId, id) ?: throw notFound(id)
         val detail =
@@ -387,7 +396,7 @@ class PipelineLifecycleDialogModel(
                 details = mapOf("pipeline_id" to id.toString(), "version" to version, "status" to detail.status.name),
             )
         }
-        val pinners = pinGuard.pinnersOf(workspaceId, record, version)
+        val pinners = pinGuard.pinnersOf(workspaceId, record, version, siteGrantsVisible = siteGrantsVisible)
         val isCurrent = record.currentVersion == version
         val fallback =
             if (isCurrent) {
@@ -520,6 +529,7 @@ class PipelineLifecycleDialogModel(
     fun purgeEntity(
         workspaceId: UUID,
         id: UUID,
+        siteGrantsVisible: Boolean = false,
     ): PurgeEntityDialog {
         val record =
             repository.findByIdAnyStatus(workspaceId, id)
@@ -536,7 +546,18 @@ class PipelineLifecycleDialogModel(
         val soleDraft = versions.size == 1 && versions.single().status == PipelineVersionStatus.DRAFT
         // #471/#786: the guard's own reads, asked only for the sole draft — the shape the POST would purge: the exact sole
         // version for the parents, the entity scope for dashboards, API versions and schedules.
-        val pinners = if (soleDraft) pinGuard.pinnersOf(workspaceId, record, versions.single().version, entityPurge = true) else null
+        val pinners =
+            if (soleDraft) {
+                pinGuard.pinnersOf(
+                    workspaceId,
+                    record,
+                    versions.single().version,
+                    entityPurge = true,
+                    siteGrantsVisible = siteGrantsVisible,
+                )
+            } else {
+                null
+            }
         return PurgeEntityDialog(
             id = id,
             name = record.name,
@@ -544,19 +565,7 @@ class PipelineLifecycleDialogModel(
             runCount = runStats.totalRuns(id),
             exclusiveTemplates = if (soleDraft) exclusiveTemplates.exclusiveIds(workspaceId, id) else emptyList(),
             // #335: the SAME port the service reports `kept_draft_templates` from, so the dialog and the REST answer agree.
-            keptTemplates =
-                if (soleDraft) {
-                    exclusiveTemplates.keptIds(workspaceId, id).map {
-                        KeptTemplate(
-                            name = it.templateId,
-                            parameterSets = it.referencedBy[KEPT_BY_SETS].orEmpty(),
-                            visualizations = it.referencedBy[KEPT_BY_VISUALIZATIONS].orEmpty(),
-                            dashboards = it.referencedBy[KEPT_BY_DASHBOARDS].orEmpty(),
-                        )
-                    }
-                } else {
-                    emptyList()
-                },
+            keptTemplates = keptTemplatesFor(workspaceId, id, soleDraft),
             pinnerPipelines = pinners?.pipelines.orEmpty().map { PinnerView(it.pipelineName, it.pipelineVersion, it.nodeId) },
             pinnerDashboards = pinners?.dashboards.orEmpty(),
             pinnerApiVersions = pinners?.endpointVersions.orEmpty(),
@@ -576,6 +585,24 @@ class PipelineLifecycleDialogModel(
                 },
         )
     }
+
+    private fun keptTemplatesFor(
+        workspaceId: UUID,
+        id: UUID,
+        soleDraft: Boolean,
+    ): List<KeptTemplate> =
+        if (!soleDraft) {
+            emptyList()
+        } else {
+            exclusiveTemplates.keptIds(workspaceId, id).map {
+                KeptTemplate(
+                    name = it.templateId,
+                    parameterSets = it.referencedBy[KEPT_BY_SETS].orEmpty(),
+                    visualizations = it.referencedBy[KEPT_BY_VISUALIZATIONS].orEmpty(),
+                    dashboards = it.referencedBy[KEPT_BY_DASHBOARDS].orEmpty(),
+                )
+            }
+        }
 
     // ------------------------------------------------------------------ switch
 

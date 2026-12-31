@@ -13,7 +13,10 @@ import co.datapipelines.application.pages.EditorShapeMappingService
 import co.datapipelines.application.pages.EditorialRecordService
 import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.application.pages.EnrolledStartup
+import co.datapipelines.application.pages.JdbcWorkingEditorMappingLookup
+import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.PageReleaseService
+import co.datapipelines.application.pages.PagesAuthoringService
 import co.datapipelines.application.pages.PagesCertificationLookupService
 import co.datapipelines.application.pages.PagesContentStorePools
 import co.datapipelines.application.pages.PagesExecutionAdmission
@@ -22,11 +25,16 @@ import co.datapipelines.application.pages.PagesReadCoordinator
 import co.datapipelines.application.pages.PagesSourceReader
 import co.datapipelines.application.pages.PagesWriterAdapter
 import co.datapipelines.application.pages.PagesWriterInventory
+import co.datapipelines.application.pages.ReconcileAuthority
 import co.datapipelines.application.pages.RefusingPagesExecutionAdmission
 import co.datapipelines.application.pages.SelectionService
+import co.datapipelines.application.pages.SessionLivePreviewAuthorizationPort
 import co.datapipelines.application.pages.ShapeReleaseService
 import co.datapipelines.application.pages.SiteCommands
 import co.datapipelines.application.pages.SiteContentStoreService
+import co.datapipelines.application.pages.SiteManagementService
+import co.datapipelines.application.pages.SiteReconciliation
+import co.datapipelines.application.pages.SiteStatusReader
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.AuthCache
 import co.datapipelines.auth.AuthMethod
@@ -52,14 +60,20 @@ import co.datapipelines.executor.WritebackRunner
 import co.datapipelines.pages.ContentStoreCredentials
 import co.datapipelines.pages.DesignInventory
 import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.LivePreviewAuthorizationPort
 import co.datapipelines.pages.OriginVerificationPort
 import co.datapipelines.pages.OriginVerificationResult
 import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesIngressConfig
 import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PagesTextProvider
 import co.datapipelines.pages.PolicyPort
+import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.ProtectedSelectionPort
 import co.datapipelines.pages.RecordService
+import co.datapipelines.pages.RefusingLivePreviewAuthorizationPort
 import co.datapipelines.pages.SourceReader
+import co.datapipelines.pages.WorkingEditorMappingLookup
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.OrgContext
 import co.datapipelines.pipeline.PipelinePageReferences
@@ -192,6 +206,178 @@ class PagesAdmissionConfiguration {
             graphAdmission = graphAdmission,
             datasourceRegistry = datasourceRegistry,
         )
+
+    @Bean
+    @ConditionalOnMissingBean(PagesTextProvider::class)
+    fun pagesTextProvider(): PagesTextProvider = PagesTextProvider.ENGLISH
+
+    @Bean
+    @ConditionalOnMissingBean(WorkingEditorMappingLookup::class)
+    fun workingEditorMappingLookup(jdbc: NamedParameterJdbcTemplate): WorkingEditorMappingLookup =
+        JdbcWorkingEditorMappingLookup(jdbc.jdbcOperations)
+
+    @Bean
+    @ConditionalOnMissingBean(LivePreviewAuthorizationPort::class)
+    fun sessionLivePreviewAuthorizationPort(
+        userRepository: UserRepository,
+        workspaceRepository: WorkspaceRepository,
+        jdbc: NamedParameterJdbcTemplate,
+        editorMappingLookup: WorkingEditorMappingLookup,
+    ): LivePreviewAuthorizationPort =
+        SessionLivePreviewAuthorizationPort(
+            userRepository = userRepository,
+            workspaceRepository = workspaceRepository,
+            jdbc = jdbc.jdbcOperations,
+            editorMappingLookup = editorMappingLookup,
+        )
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun livePreviewCommand(
+        jdbc: NamedParameterJdbcTemplate,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        ingress: ObjectProvider<PagesIngressConfig>,
+        org: OrgContext,
+        guard: AuthoringGuard,
+        handoff: ObjectProvider<PreviewHandoffPort>,
+        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
+    ): LivePreviewCommand {
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        val cfg = ingress.ifAvailable
+        return LivePreviewCommand(
+            jdbc = jdbc.jdbcOperations,
+            compilation = compilation,
+            compatibility = compatibility,
+            presentation = presentation,
+            authoringEnabled = guard.developmentPosture,
+            installationId = cfg?.installationId,
+            previewOrigin = cfg?.previewOrigin,
+            handoffPort = handoff.ifAvailable,
+            authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
+            continuity = compatibility.continuity,
+        )
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ReconcileAuthority::class)
+    fun reconcileAuthority(): ReconcileAuthority = ReconcileAuthority { ReconcileAuthority.Decision.UNAVAILABLE }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun siteReconciliation(
+        compatibility: DesignCompatibility,
+        metadataTransactionManager: ObjectProvider<PlatformTransactionManager>,
+        jdbc: NamedParameterJdbcTemplate,
+        reconcileAuthority: ReconcileAuthority,
+    ): SiteReconciliation? {
+        val continuity = compatibility.continuity
+        val witnessAuth = compatibility.authority
+        if (continuity == null || witnessAuth == null) return null
+        val evidence = compatibility.recoveryEvidence
+        val txMgr = metadataTransactionManager.ifAvailable
+        if (evidence == null || txMgr == null) return null
+        val probe =
+            compatibility.contentStores?.asLazyMarkerProbe()
+                ?: co.datapipelines.pages.ContentMarkerProbe { _, _ -> null }
+        return SiteReconciliation(
+            continuity = continuity,
+            witness = witnessAuth,
+            transaction = TransactionTemplate(txMgr),
+            jdbc = jdbc.jdbcOperations,
+            authority = reconcileAuthority,
+            evidence = evidence,
+            reconciliationPort = compatibility.reconciliationPort,
+            contentProbe = probe,
+        )
+    }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun pagesAuthoringService(
+        jdbc: NamedParameterJdbcTemplate,
+        designCommands: DesignCommands,
+        selectionService: SelectionService,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        writer: DesignWriter,
+        policyPort: PolicyPort,
+        protectedSelection: ProtectedSelectionPort,
+        properties: PagesProperties,
+        org: OrgContext,
+        guard: AuthoringGuard,
+    ): PagesAuthoringService {
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        return PagesAuthoringService(
+            jdbc = jdbc.jdbcOperations,
+            designCommands = designCommands,
+            selectionService = selectionService,
+            compilation = compilation,
+            compatibility = compatibility,
+            writer = writer,
+            policyPort = policyPort,
+            protectedSelection = protectedSelection,
+            limits = properties.designLimits(),
+            presentation = presentation,
+            authoringEnabled = guard.developmentPosture,
+        )
+    }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun siteStatusReader(
+        jdbc: NamedParameterJdbcTemplate,
+        compatibility: DesignCompatibility,
+        certificationLookup: PagesCertificationLookupService,
+        reconcileAuthority: ReconcileAuthority,
+        properties: PagesProperties,
+        org: OrgContext,
+    ): SiteStatusReader {
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        return SiteStatusReader(
+            jdbc = jdbc.jdbcOperations,
+            compatibility = compatibility,
+            certificationLookup = certificationLookup,
+            reconcileAuthority = reconcileAuthority,
+            limits = properties.designLimits(),
+            presentation = presentation,
+        )
+    }
+
+    @Bean
+    @Suppress("LongParameterList")
+    fun siteManagementService(
+        jdbc: NamedParameterJdbcTemplate,
+        writer: DesignWriter,
+        siteCommands: SiteCommands,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        graphAdmission: PagesGraphAdmission,
+        datasourceRegistry: DatasourceRegistry,
+        policyPort: PolicyPort,
+        protectedSelection: ProtectedSelectionPort,
+        org: OrgContext,
+        statusReader: SiteStatusReader,
+        editorShapeMapping: ObjectProvider<EditorShapeMappingService>,
+        reconciliation: ObjectProvider<SiteReconciliation>,
+    ): SiteManagementService {
+        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        return SiteManagementService(
+            jdbc = jdbc.jdbcOperations,
+            writer = writer,
+            siteCommands = siteCommands,
+            compilation = compilation,
+            compatibility = compatibility,
+            graphAdmission = graphAdmission,
+            datasourceRegistry = datasourceRegistry,
+            policyPort = policyPort,
+            protectedSelection = protectedSelection,
+            presentation = presentation,
+            statusReader = statusReader,
+            editorShapeMapping = editorShapeMapping.ifAvailable,
+            reconciliation = reconciliation.ifAvailable,
+        )
+    }
 
     @Bean
     fun designCommands(
@@ -347,8 +533,16 @@ class PagesAdmissionConfiguration {
         jdbc: NamedParameterJdbcTemplate,
         guard: AuthoringGuard,
         lens: PromoterLens,
+        editorialSessionAuthority: EditorialSessionAuthority,
     ): PipelinePageReferences =
-        DesignPinLookup(jdbc.jdbcOperations, guard.developmentPosture) { workspace ->
+        DesignPinLookup(
+            jdbc = jdbc.jdbcOperations,
+            authoring = guard.developmentPosture,
+            siteGrantsVisible = { workspace ->
+                val actor = SecurityContextHolder.getContext().authentication?.principal as? AuthenticatedPrincipal
+                editorialSessionAuthority.hasVerifiedSiteManage(actor, workspace)
+            },
+        ) { workspace ->
             val actor = SecurityContextHolder.getContext().authentication?.principal
             if (actor is AuthenticatedPrincipal && actor.workspace?.id == workspace && actor.authMethod == AuthMethod.OIDC) {
                 lens.viewFor(actor).pages

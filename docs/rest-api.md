@@ -132,7 +132,7 @@ Every 4xx and 5xx response uses this shape:
 - `details` — structured, code-specific. Each error code documents its `details` shape.
 - `doc_url` — link to the public docs: the [Pipeline Contract §13 catalog](pipeline-contract.md#13-error-code-catalog) at the anchor of the section listing the code's family (there is no per-code page).
 
-One envelope answers **before any handler**: a request body over the platform cap ([Configuration §3.31](configuration.md#331-web-request-limits)) is refused at a servlet filter with `413 request.body_too_large` (`details.limit_bytes`) on `/api/v1` and `/mcp` alike — the pre-handler 413 (the parameter engine's evaluate response budget answers 413 too — pipeline-contract §13.20), carried before authentication and before any parser reads the body (pipeline-contract §13.21).
+One envelope answers **before any handler**: a request body over the platform cap ([Configuration §3.31](configuration.md#331-web-request-limits)) is refused at `RequestBodyCapFilter` before authentication and before any parser reads the body (pipeline-contract §13.21): `413 request.body_too_large` (`details.limit_bytes`) on ordinary `/api/v1` and `/mcp` routes, and `413 page.limit_exceeded` (`details.setting: datapipelines.web.max-request-bytes`) on host-conditioned platform Pages `POST`/`PUT` routes under `/api/system/v1/workspaces/*` and `/pages-admin/*` (the parameter engine's evaluate response budget answers 413 too — pipeline-contract §13.20).
 
 After a declared-length refusal, the filter flushes the 413 and drains up to the effective platform cap + 2 MiB (#559, #561). A write-then-read client receives the envelope when the declaration is within that bound, a drain permit is available, and the drain finishes within the budget. The filter shares eight refuse-at-once drain permits across screenshots and platform routes, with a 10 s monotonic budget checked after every read. An in-progress read can add the connector timeout (60 s by default): an expired declared-body drain holds its thread for at most 10 + 60 = 70 s, or 8 × 70 = 560 thread-seconds for eight concurrent drains. Expiry, saturation and declarations above the byte bound flush the 413 then return normally. A context-wide TomcatContextCustomizer fixes swallowAbortedUploads=false (#561, #559): every 413 the app sends closes its connection without reading the remainder, without throwing or dispatching an error page. Saturated and over-bound refusals read no body and close within at most one connector timeout (60 s by default). Completed drains have no declared remainder; client_gone has already failed I/O. These fixed code bounds and this safety flag are not configuration keys.
 
@@ -436,7 +436,7 @@ for it (dashboards §4.3). The audit row carries the same word, never the column
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see (interactive human sessions holding `site.manage` with live MFA; concealed for all other callers). A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -466,7 +466,7 @@ precedes all deletion and preserves executions, hash and pointer.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see (interactive human sessions holding `site.manage` with live MFA; concealed for all other callers). A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -507,7 +507,7 @@ Response: `200 OK` with the pipeline's full shape.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see (interactive human sessions holding `site.manage` with live MFA; concealed for all other callers). A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -583,7 +583,7 @@ read.
 
 A private page reference also refuses removal with `409 pipeline.version.pinned`. A version check matches the
 exact pin. Entity removal checks every version. Only visible private versions appear in
-`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see, and before site management exists every grant is concealed. A concealed reference adds only `details.pins_hidden: true`.
+`details.referencing_pages` as `{page_id, version}`. The response omits this field when empty. A site exposure grant that pins the pipeline also blocks it; `details.referencing_site_grants` lists `{site_id, grant_id}` only for grants the caller may see (interactive human sessions holding `site.manage` with live MFA; concealed for all other callers). A concealed reference adds only `details.pins_hidden: true`.
 Concealed and staged references still block removal. Their identities and counts stay private.
 
 
@@ -4088,6 +4088,56 @@ A workspace administrator's temporary, private capture of what a published `POST
 |---|---|
 | an execution never captured, another workspace's, or an unknown id | `404 execution.capture.not_found` — the same answer for all three |
 | a captured execution at or after `expires_at` | `410 execution.capture.expired`, `details.expired_at` — from that instant, whether or not the retention tick has deleted the rows ([Metadata DB §8.6](metadata-db.md#86-runtime-capture-detail)) |
+
+## 27. Pages authoring (System JSON)
+
+Private Pages authoring, site management, live preview minting, and editorial content endpoints sit under `/api/system/v1/workspaces/{workspaceId}` (session-only; workspace confinement runs before the permission matrix and super-admin acting audit, returning `404 workspace.not_found` for a mismatched `{workspaceId}`). Every human-only lifecycle, editorial publication, live preview mint, and site management verb requires live MFA assurance. All responses carry `Cache-Control: private, no-store`.
+
+- **Pages:** `GET /pages/catalog`, `GET /pages`, `GET /pages/{id}`, `POST /pages`, `PUT /pages/{id}`, `POST /pages/validate`, `POST /pages/{id}/release|switch|discard|restore|purge`, `POST /pages/{id}/preview`.
+- **Shapes:** `GET /shapes`, `GET /shapes/{id}`, `POST /shapes`, `PUT /shapes/{id}`, `POST /shapes/validate`, `POST /shapes/{id}/release|switch|discard|restore|purge`.
+- **Sites:** `GET /sites`, `POST /sites`, `GET /sites/{site}`, `PUT /sites/{site}/origin|enabled|branding|store`, `PUT /sites/{site}/grants/{grantId}`, `PUT /sites/{site}/policies/{name}`, `PUT /sites/{site}/editor-shapes/{type}`, `POST /sites/{site}/pages/{id}/activate|deactivate`, `POST /sites/{site}/reconcile`.
+- **Editorial records:** `GET /sites/{site}/types/{type}/records`, `GET /sites/{site}/types/{type}/records/{id}`, `POST /sites/{site}/types/{type}/records` (requires `Idempotency-Key`), `PUT /sites/{site}/types/{type}/records/{id}`, `POST /sites/{site}/types/{type}/records/{id}/publish|withdraw|archive`.
+
+Example `POST /api/system/v1/workspaces/{workspaceId}/pages` request body carrying synthetic demo values:
+
+Use synthetic values. Anyone entitled to this design, including a promotion receiver, can read the saved samples.
+
+```json
+{
+  "body": {
+    "name": "ExampleWelcome",
+    "site": "community",
+    "route": "/example-welcome",
+    "title": "Welcome",
+    "metadata": {
+      "description": "Synthetic community welcome page",
+      "index": true
+    },
+    "layout": "single-column@1",
+    "theme": {
+      "preset": "light"
+    },
+    "access_policy": "public-directory",
+    "slots": {
+      "main": [
+        {
+          "id": "intro",
+          "component": "heading@1",
+          "props": {
+            "text": "Welcome"
+          }
+        }
+      ]
+    },
+    "parameters": {},
+    "bindings": {},
+    "demo": {
+      "inputs": {},
+      "rows": {}
+    }
+  }
+}
+```
 
 ## Appendix A: Change Log
 

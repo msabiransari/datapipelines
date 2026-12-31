@@ -1,0 +1,752 @@
+package co.datapipelines.web.ui.pages
+
+import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.EditorialSessionAuthority
+import co.datapipelines.application.pages.LivePreviewCommand
+import co.datapipelines.application.pages.LivePreviewMintOutcome
+import co.datapipelines.application.pages.LivePreviewMintRequest
+import co.datapipelines.application.pages.PagesAuthoringService
+import co.datapipelines.auth.Permission
+import co.datapipelines.auth.RequiredScope
+import co.datapipelines.pages.DesignKind
+import co.datapipelines.pages.DesignTransition
+import co.datapipelines.pages.PagesChannel
+import co.datapipelines.pages.PagesErrorCodes
+import co.datapipelines.pages.PagesIngressConfig
+import co.datapipelines.pages.PagesTextKey
+import co.datapipelines.pages.PagesTextProvider
+import co.datapipelines.pages.PreviewRecordsMode
+import co.datapipelines.pipeline.ReadLens
+import co.datapipelines.typesystem.DatapipelinesException
+import co.datapipelines.web.api.currentPrincipal
+import co.datapipelines.web.pages.PagesSystemJsonSupport
+import co.datapipelines.web.ui.ShellPage
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.stereotype.Controller
+import org.springframework.ui.Model
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
+import java.util.UUID
+
+/**
+ * Platform UI forms for page creation, draft replacement, validation, lifecycle confirmations,
+ * and live preview form/exchange shell (#1354 A1–A3).
+ */
+@Controller
+@RequestMapping("/pages-admin/{workspaceId}/pages")
+@Suppress("LongParameterList", "TooManyFunctions")
+class PagesUiDesignController(
+    private val authoring: PagesAuthoringService,
+    private val sessionAuthority: EditorialSessionAuthority,
+    private val livePreview: LivePreviewCommand,
+    private val compatibility: DesignCompatibility,
+    private val ingress: ObjectProvider<PagesIngressConfig>,
+    private val text: PagesTextProvider,
+    private val jdbc: NamedParameterJdbcTemplate,
+) : ShellPage {
+    @GetMapping("/catalog")
+    @RequiredScope(Permission.PAGE_READ)
+    fun catalog(
+        @PathVariable workspaceId: UUID,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        model.addAttribute("pagesRoot", "/pages-admin/$workspaceId/pages")
+        return try {
+            model.addAttribute("catalog", authoring.catalog(workspaceId))
+            "pages/catalog"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            "pages/error"
+        }
+    }
+
+    @GetMapping("/new")
+    @RequiredScope(Permission.PAGE_EDIT)
+    fun newForm(
+        @PathVariable workspaceId: UUID,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        return try {
+            compatibility.continuity?.pin(workspaceId)
+            populateDesignForm(model, workspaceId, null, "", "", null)
+            "pages/design-form"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            "pages/error"
+        }
+    }
+
+    @PostMapping
+    @RequiredScope(Permission.PAGE_EDIT)
+    fun create(
+        @PathVariable workspaceId: UUID,
+        @RequestParam(defaultValue = "") body: String,
+        @RequestParam(defaultValue = "") demo: String,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
+        return try {
+            val payload = parseAndMergeDesignForm(body, demo, DesignKind.PAGE)
+            val receipt = authoring.createDesign(workspaceId, DesignKind.PAGE, principal.userId, payload)
+            PagesUiSupport.seeOther("/pages-admin/$workspaceId/pages/${receipt.id}?version=${receipt.version}")
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            populateDesignForm(model, workspaceId, null, body, demo, null)
+            "pages/design-form"
+        }
+    }
+
+    @GetMapping("/{id}/edit")
+    @RequiredScope(Permission.PAGE_EDIT)
+    fun editForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        return try {
+            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, null, ReadLens.Everything)
+            populateDesignForm(model, workspaceId, id, detail.rawBody, "", detail.hash)
+            "pages/design-form"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            "pages/error"
+        }
+    }
+
+    @PostMapping("/{id}/save")
+    @RequiredScope(Permission.PAGE_EDIT)
+    fun save(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(defaultValue = "") body: String,
+        @RequestParam(defaultValue = "") demo: String,
+        @RequestParam(name = "expected_hash", defaultValue = "") expectedHash: String,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
+        return try {
+            val payload = parseAndMergeDesignForm(body, demo, DesignKind.PAGE)
+            val receipt =
+                authoring.replaceDesign(
+                    workspaceId,
+                    DesignKind.PAGE,
+                    id,
+                    principal.userId,
+                    payload,
+                    expectedHash.takeIf { it.isNotBlank() },
+                )
+            PagesUiSupport.seeOther("/pages-admin/$workspaceId/pages/$id?version=${receipt.version}")
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            populateDesignForm(model, workspaceId, id, body, demo, expectedHash)
+            "pages/design-form"
+        }
+    }
+
+    @PostMapping("/validate")
+    @RequiredScope(Permission.PAGE_EDIT)
+    fun validate(
+        @PathVariable workspaceId: UUID,
+        @RequestParam(defaultValue = "") body: String,
+        @RequestParam(defaultValue = "") demo: String,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        return try {
+            val payload = parseAndMergeDesignForm(body, demo, DesignKind.PAGE)
+            val result = authoring.validateDesign(workspaceId, DesignKind.PAGE, payload)
+            populateDesignForm(model, workspaceId, null, body, demo, null)
+            model.addAttribute("validation", result)
+            "pages/design-form"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            populateDesignForm(model, workspaceId, null, body, demo, null)
+            "pages/design-form"
+        }
+    }
+
+    @GetMapping("/{id}/release")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun releaseForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String = lifecycleForm(workspaceId, id, DesignTransition.RELEASE, version, response, model)
+
+    @PostMapping("/{id}/release")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun releaseSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam version: Int,
+        @RequestParam(name = "expected_hash") expectedHash: String,
+        @RequestParam(name = "expected_revision") expectedRevision: Long,
+        @RequestParam(name = "expected_site_revision", required = false) expectedSiteRevision: Long?,
+        @RequestParam(name = "expose_first", defaultValue = "false") exposeFirst: Boolean,
+        @RequestParam(name = "inputs", required = false) inputsJson: String?,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any =
+        lifecycleSubmit(
+            workspaceId,
+            id,
+            DesignTransition.RELEASE,
+            version,
+            expectedHash,
+            expectedRevision,
+            expectedSiteRevision,
+            exposeFirst,
+            inputsJson,
+            response,
+            model,
+        )
+
+    @GetMapping("/{id}/switch")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun switchForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String = lifecycleForm(workspaceId, id, DesignTransition.SWITCH, version, response, model)
+
+    @PostMapping("/{id}/switch")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun switchSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam version: Int,
+        @RequestParam(name = "expected_hash") expectedHash: String,
+        @RequestParam(name = "expected_revision") expectedRevision: Long,
+        @RequestParam(name = "expected_site_revision", required = false) expectedSiteRevision: Long?,
+        @RequestParam(name = "inputs", required = false) inputsJson: String?,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any =
+        lifecycleSubmit(
+            workspaceId,
+            id,
+            DesignTransition.SWITCH,
+            version,
+            expectedHash,
+            expectedRevision,
+            expectedSiteRevision,
+            false,
+            inputsJson,
+            response,
+            model,
+        )
+
+    @GetMapping("/{id}/discard")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun discardForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String = lifecycleForm(workspaceId, id, DesignTransition.DISCARD, version, response, model)
+
+    @PostMapping("/{id}/discard")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun discardSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam version: Int,
+        @RequestParam(name = "expected_hash") expectedHash: String,
+        @RequestParam(name = "expected_revision") expectedRevision: Long,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any =
+        lifecycleSubmit(
+            workspaceId,
+            id,
+            DesignTransition.DISCARD,
+            version,
+            expectedHash,
+            expectedRevision,
+            null,
+            false,
+            null,
+            response,
+            model,
+        )
+
+    @GetMapping("/{id}/restore")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun restoreForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String = lifecycleForm(workspaceId, id, DesignTransition.RESTORE, version, response, model)
+
+    @PostMapping("/{id}/restore")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun restoreSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam version: Int,
+        @RequestParam(name = "expected_hash") expectedHash: String,
+        @RequestParam(name = "expected_revision") expectedRevision: Long,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any =
+        lifecycleSubmit(
+            workspaceId,
+            id,
+            DesignTransition.RESTORE,
+            version,
+            expectedHash,
+            expectedRevision,
+            null,
+            false,
+            null,
+            response,
+            model,
+        )
+
+    @GetMapping("/{id}/purge")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun purgeForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String = lifecycleForm(workspaceId, id, DesignTransition.PURGE, version, response, model)
+
+    @PostMapping("/{id}/purge")
+    @RequiredScope(Permission.PAGE_RELEASE)
+    fun purgeSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam version: Int,
+        @RequestParam(name = "expected_hash") expectedHash: String,
+        @RequestParam(name = "expected_revision") expectedRevision: Long,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any =
+        lifecycleSubmit(
+            workspaceId,
+            id,
+            DesignTransition.PURGE,
+            version,
+            expectedHash,
+            expectedRevision,
+            null,
+            false,
+            null,
+            response,
+            model,
+        )
+
+    /** Live preview GET: displays a fresh authorized form without creating or consuming any handoff token (A3). */
+    @GetMapping("/{id}/preview")
+    @RequiredScope(Permission.PAGE_PREVIEW)
+    @Suppress("ReturnCount")
+    fun previewForm(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        val cfg = ingress.ifAvailable
+        if (cfg == null || compatibility.continuity == null) {
+            PagesUiSupport.applyError(
+                model,
+                response,
+                DatapipelinesException(PagesErrorCodes.PAGE_REQUIREMENT_MISSING, "Mixed preview origin is not configured"),
+                text,
+            )
+            return "pages/error"
+        }
+        return try {
+            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, ReadLens.Everything)
+            populatePreviewForm(model, workspaceId, id, detail.name, detail.version, detail.hash, "published", "{}")
+            "pages/preview-form"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            "pages/error"
+        }
+    }
+
+    /** Live preview POST: mints a single-use handoff and returns the private no-store 200 exchange shell (A3). */
+    @PostMapping("/{id}/preview")
+    @RequiredScope(Permission.PAGE_PREVIEW)
+    @Suppress("LongParameterList", "ReturnCount")
+    fun previewSubmit(
+        @PathVariable workspaceId: UUID,
+        @PathVariable id: UUID,
+        @RequestParam(required = false) version: Int?,
+        @RequestParam(name = "expected_hash", defaultValue = "") expectedHash: String,
+        @RequestParam(name = "records", defaultValue = "published") records: String,
+        @RequestParam(name = "inputs", defaultValue = "{}") inputsJson: String,
+        @RequestParam(name = "detail", required = false) detailSlug: String?,
+        @RequestParam(name = "site_id", required = false) siteIdParam: UUID?,
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
+        val parsed =
+            try {
+                parsePreviewSubmission(records, inputsJson)
+            } catch (ex: DatapipelinesException) {
+                PagesUiSupport.applyError(model, response, ex, text)
+                populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
+                return "pages/preview-form"
+            }
+        val siteId = siteIdParam ?: resolveSiteId(workspaceId, id)
+        val sessionId = request.getSession(false)?.id ?: principal.userId.toString()
+        val outcome =
+            livePreview.mint(
+                LivePreviewMintRequest(
+                    workspaceId = workspaceId,
+                    siteId = siteId,
+                    pageId = id,
+                    requestedVersion = version,
+                    expectedBodyHash = expectedHash.takeIf { it.isNotBlank() },
+                    rawQuery = parsed.second,
+                    detail = detailSlug?.takeIf { it.isNotBlank() },
+                    sessionId = sessionId,
+                    actorId = principal.userId,
+                    channel = PagesChannel.UI,
+                    recordsMode = parsed.first,
+                ),
+            )
+        return renderPreviewOutcome(outcome, workspaceId, id, version, expectedHash, records, inputsJson, response, model)
+    }
+
+    private fun parsePreviewSubmission(
+        records: String,
+        inputsJson: String,
+    ): Pair<PreviewRecordsMode, Map<String, List<String>>> {
+        val recordsMode =
+            PreviewRecordsMode.parseOrNull(records)
+                ?: throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Invalid records mode")
+        val rawQuery =
+            if (inputsJson.isBlank()) {
+                emptyMap()
+            } else {
+                val node = PagesSystemJsonSupport.parseObject(inputsJson, PagesErrorCodes.PAGE_INVALID_REQUEST)
+                buildMap<String, List<String>> {
+                    for ((k, v) in node.properties()) {
+                        if (v.isArray) {
+                            put(k, v.map { it.asText() })
+                        } else if (!v.isNull) {
+                            put(k, listOf(v.asText()))
+                        }
+                    }
+                }
+            }
+        return recordsMode to rawQuery
+    }
+
+    @Suppress("LongParameterList")
+    private fun renderPreviewOutcome(
+        outcome: LivePreviewMintOutcome,
+        workspaceId: UUID,
+        id: UUID,
+        version: Int?,
+        expectedHash: String,
+        records: String,
+        inputsJson: String,
+        response: HttpServletResponse,
+        model: Model,
+    ): String =
+        when (outcome) {
+            is LivePreviewMintOutcome.Minted -> {
+                val frameMode = if (outcome.previewOrigin.scheme == "https") "iframe" else "top-level"
+                model.addAttribute("handoff", outcome.token)
+                model.addAttribute("exchangeUrl", "${outcome.previewOrigin.url}/preview/exchange")
+                model.addAttribute("previewMode", frameMode)
+                model.addAttribute(
+                    "frameTitle",
+                    text.text(PagesTextKey.PREVIEW_FRAME_TITLE, mapOf("page" to id.toString())),
+                )
+                model.addAttribute("reviewUrl", "/pages-admin/$workspaceId/pages/$id/preview?version=${outcome.snapshot.pageVersion}")
+                "pages/preview-exchange"
+            }
+
+            is LivePreviewMintOutcome.Refused -> {
+                val ex =
+                    DatapipelinesException(
+                        outcome.code,
+                        outcome.message,
+                        outcome.setting?.let { mapOf("setting" to it) }.orEmpty(),
+                    )
+                PagesUiSupport.applyError(model, response, ex, text)
+                // Opaque 404 or missing configuration renders normal error document with NO mint form (A3).
+                if (outcome.status == HttpServletResponse.SC_NOT_FOUND ||
+                    outcome.code == PagesErrorCodes.PAGE_REQUIREMENT_MISSING
+                ) {
+                    "pages/error"
+                } else {
+                    populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
+                    "pages/preview-form"
+                }
+            }
+        }
+
+    private fun lifecycleForm(
+        workspaceId: UUID,
+        id: UUID,
+        verb: DesignTransition,
+        version: Int?,
+        response: HttpServletResponse,
+        model: Model,
+    ): String {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        return try {
+            val detail = authoring.getDesign(workspaceId, DesignKind.PAGE, id, version, ReadLens.Everything)
+            populateLifecycleModel(model, workspaceId, id, verb, detail.version, detail.hash, detail.revision, detail.siteRevision)
+            "pages/lifecycle-confirm"
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            "pages/error"
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun lifecycleSubmit(
+        workspaceId: UUID,
+        id: UUID,
+        verb: DesignTransition,
+        version: Int,
+        expectedHash: String,
+        expectedRevision: Long,
+        expectedSiteRevision: Long?,
+        exposeFirst: Boolean,
+        inputsJson: String?,
+        response: HttpServletResponse,
+        model: Model,
+    ): Any {
+        PagesUiSupport.noStore(response)
+        PagesUiSupport.stampCommon(model, text)
+        val principal = currentPrincipal()
+        return try {
+            PagesSystemJsonSupport.verifyHumanPermission(sessionAuthority, principal, workspaceId, Permission.PAGE_RELEASE)
+            val probeInputs = parseOptionalInputs(inputsJson)
+            val receipt =
+                authoring.lifecycleTransition(
+                    workspaceId = workspaceId,
+                    kind = DesignKind.PAGE,
+                    id = id,
+                    verb = verb,
+                    version = version,
+                    expectedHash = expectedHash,
+                    expectedRevision = expectedRevision,
+                    expectedSiteRevision = expectedSiteRevision,
+                    exposeFirst = exposeFirst,
+                    probeInputs = probeInputs,
+                    actorId = principal.userId,
+                )
+            val target =
+                if (verb == DesignTransition.PURGE && receipt.currentVersion == null) {
+                    "/pages-admin/$workspaceId/pages"
+                } else {
+                    val v = receipt.currentVersion ?: version
+                    "/pages-admin/$workspaceId/pages/$id?version=$v"
+                }
+            PagesUiSupport.seeOther(target)
+        } catch (ex: DatapipelinesException) {
+            PagesUiSupport.applyError(model, response, ex, text)
+            populateLifecycleModel(model, workspaceId, id, verb, version, expectedHash, expectedRevision, expectedSiteRevision)
+            "pages/lifecycle-confirm"
+        }
+    }
+
+    private fun populateDesignForm(
+        model: Model,
+        workspaceId: UUID,
+        id: UUID?,
+        body: String,
+        demo: String,
+        expectedHash: String?,
+    ) = PagesUiDesignFormSupport.populateDesignForm(model, workspaceId, id, body, demo, expectedHash)
+
+    @Suppress("LongParameterList")
+    private fun populateLifecycleModel(
+        model: Model,
+        workspaceId: UUID,
+        id: UUID,
+        verb: DesignTransition,
+        version: Int,
+        hash: String,
+        revision: Long,
+        siteRevision: Long?,
+    ) = PagesUiDesignFormSupport.populateLifecycleModel(model, text, workspaceId, id, verb, version, hash, revision, siteRevision)
+
+    @Suppress("LongParameterList")
+    private fun populatePreviewForm(
+        model: Model,
+        workspaceId: UUID,
+        id: UUID,
+        pageName: String,
+        version: Int?,
+        expectedHash: String,
+        records: String,
+        inputsJson: String,
+    ) = PagesUiDesignFormSupport.populatePreviewForm(model, workspaceId, id, pageName, version, expectedHash, records, inputsJson)
+
+    private fun parseOptionalInputs(raw: String?): Map<String, String>? = PagesUiDesignFormSupport.parseOptionalInputs(raw)
+
+    private fun resolveSiteId(
+        workspaceId: UUID,
+        pageId: UUID,
+    ): UUID {
+        val sql =
+            """
+            SELECT s.id FROM sites s
+              LEFT JOIN site_routes r ON r.workspace_id = s.workspace_id AND r.site_id = s.id AND r.page_id = :pageId
+             WHERE s.workspace_id = :ws
+             ORDER BY (r.page_id IS NOT NULL) DESC, s.id
+             LIMIT 1
+            """.trimIndent()
+        return jdbc
+            .query(sql, mapOf("ws" to workspaceId, "pageId" to pageId)) { rs, _ -> rs.getObject(1, UUID::class.java) }
+            .firstOrNull()
+            ?: UUID(0L, 0L)
+    }
+
+    companion object {
+        fun parseAndMergeDesignForm(
+            body: String,
+            demo: String,
+            kind: DesignKind,
+        ): ByteArray = PagesUiDesignFormSupport.parseAndMergeDesignForm(body, demo, kind)
+    }
+}
+
+private object PagesUiDesignFormSupport {
+    fun populateDesignForm(
+        model: Model,
+        workspaceId: UUID,
+        id: UUID?,
+        body: String,
+        demo: String,
+        expectedHash: String?,
+    ) {
+        model.addAttribute("family", "pages")
+        model.addAttribute("workspaceId", workspaceId)
+        model.addAttribute("objectId", id)
+        model.addAttribute("actionUrl", if (id == null) "/pages-admin/$workspaceId/pages" else "/pages-admin/$workspaceId/pages/$id/save")
+        model.addAttribute("validateUrl", "/pages-admin/$workspaceId/pages/validate")
+        model.addAttribute("cancelUrl", if (id == null) "/pages-admin/$workspaceId/pages" else "/pages-admin/$workspaceId/pages/$id")
+        model.addAttribute("bodyValue", body)
+        model.addAttribute("demoValue", demo)
+        model.addAttribute("expectedHash", expectedHash.orEmpty())
+        model.addAttribute("showDemo", true)
+    }
+
+    @Suppress("LongParameterList")
+    fun populateLifecycleModel(
+        model: Model,
+        text: PagesTextProvider,
+        workspaceId: UUID,
+        id: UUID,
+        verb: DesignTransition,
+        version: Int,
+        hash: String,
+        revision: Long,
+        siteRevision: Long?,
+    ) {
+        val verbSlug = verb.name.lowercase()
+        model.addAttribute("family", "pages")
+        model.addAttribute("verb", verbSlug)
+        model.addAttribute(
+            "heading",
+            text.text(PagesTextKey.CONFIRM_LIFECYCLE_HEADING, mapOf("action" to verbSlug, "version" to version.toString())),
+        )
+        model.addAttribute("actionUrl", "/pages-admin/$workspaceId/pages/$id/$verbSlug")
+        model.addAttribute("cancelUrl", "/pages-admin/$workspaceId/pages/$id?version=$version")
+        model.addAttribute("version", version)
+        model.addAttribute("expectedHash", hash)
+        model.addAttribute("expectedRevision", revision)
+        model.addAttribute("expectedSiteRevision", siteRevision)
+        model.addAttribute("allowExposeFirst", verb == DesignTransition.RELEASE)
+        model.addAttribute("allowInputs", verb == DesignTransition.RELEASE || verb == DesignTransition.SWITCH)
+    }
+
+    @Suppress("LongParameterList")
+    fun populatePreviewForm(
+        model: Model,
+        workspaceId: UUID,
+        id: UUID,
+        pageName: String,
+        version: Int?,
+        expectedHash: String,
+        records: String,
+        inputsJson: String,
+    ) {
+        model.addAttribute("workspaceId", workspaceId)
+        model.addAttribute("pageId", id)
+        model.addAttribute("pageName", pageName)
+        model.addAttribute("actionUrl", "/pages-admin/$workspaceId/pages/$id/preview")
+        model.addAttribute("cancelUrl", "/pages-admin/$workspaceId/pages/$id")
+        model.addAttribute("version", version)
+        model.addAttribute("expectedHash", expectedHash)
+        model.addAttribute("records", records)
+        model.addAttribute("inputsJson", inputsJson)
+    }
+
+    fun parseOptionalInputs(raw: String?): Map<String, String>? {
+        if (raw.isNullOrBlank()) return null
+        val node = PagesSystemJsonSupport.parseObject(raw, PagesErrorCodes.PAGE_INVALID_REQUEST)
+        return buildMap {
+            for ((k, v) in node.properties()) {
+                if (!v.isNull) put(k, v.asText())
+            }
+        }
+    }
+
+    fun parseAndMergeDesignForm(
+        body: String,
+        demo: String,
+        kind: DesignKind,
+    ): ByteArray {
+        val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_INVALID_DESIGN else PagesErrorCodes.SHAPE_INVALID_DESIGN
+        val root = PagesSystemJsonSupport.parseObject(body, code)
+        if (demo.isNotBlank()) {
+            val demoNode = PagesSystemJsonSupport.parseObject(demo, code)
+            val obj = root as com.fasterxml.jackson.databind.node.ObjectNode
+            obj.set<com.fasterxml.jackson.databind.JsonNode>("demo", demoNode)
+            return PagesSystemJsonSupport.requestMapper.writeValueAsBytes(obj)
+        }
+        return body.toByteArray(Charsets.UTF_8)
+    }
+}

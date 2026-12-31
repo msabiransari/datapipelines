@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-record-form>
+    <h1 th:text="${recordId == null ? t.recordsNewTitle : t.recordsEditTitle}">Record</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <ul th:if="${!error.fieldErrors.empty}">
+        <li th:each="fe : ${error.fieldErrors.entrySet()}"
+            th:attr="data-field-error=${fe.key}"
+            th:text="${fe.key + ': ' + fe.value}"></li>
+      </ul>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" th:if="${recordId == null}" name="idempotency_key" th:value="${idempotencyKey}" />
+      <input type="hidden" th:if="${recordId != null}" name="expected_revision" th:value="${expectedRevision}" />
+      <input type="hidden" name="shape_version" th:value="${shapeVersionValue}" />
+      <div>
+        <label for="record-slug" th:text="${t.fieldSlug}">Slug</label>
+        <input id="record-slug" type="text" name="slug" th:value="${slugValue}" />
+      </div>
+      <div th:each="field : ${fields}">
+        <label th:for="${'field-' + field.id}" th:text="${field.label}"></label>
+        <input th:if="${field.type == 'BOOLEAN'}"
+               th:id="${'field-' + field.id}"
+               type="checkbox"
+               th:name="${'field_' + field.id}"
+               value="true"
+               th:checked="${field.checked}" />
+        <input th:if="${field.type != 'BOOLEAN'}"
+               th:id="${'field-' + field.id}"
+               type="text"
+               th:name="${'field_' + field.id}"
+               th:value="${field.value}" />
+      </div>
+      <button type="submit" th:text="${recordId == null ? t.actionCreate : t.actionSave}">Save</button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

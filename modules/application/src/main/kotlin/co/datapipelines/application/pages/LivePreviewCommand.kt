@@ -9,40 +9,50 @@ import co.datapipelines.pages.DesignStatus
 import co.datapipelines.pages.DesignVersion
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.LiveQueryValidationResult
 import co.datapipelines.pages.LiveQueryValidator
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.PagesChannel
 import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
+import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
 import co.datapipelines.pages.PreviewHandoffPort
 import co.datapipelines.pages.PreviewMintResult
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.RefusingLivePreviewAuthorizationPort
+import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.WorkspaceReadPin
+import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
 import java.sql.Connection
 import java.util.UUID
 
 /** Request to mint a single-use live preview handoff token (P7 A3, B §8). */
-data class LivePreviewMintRequest(
-    val workspaceId: UUID,
-    val siteId: UUID,
-    val pageId: UUID,
-    val requestedVersion: Int? = null,
-    val expectedBodyHash: String? = null,
-    val rawQuery: Map<String, List<String>> = emptyMap(),
-    val detail: String? = null,
-    val sessionId: String? = null,
-    val actorId: UUID? = null,
-    val channel: PagesChannel = PagesChannel.UI,
-    val ttlSeconds: Long = DEFAULT_HANDOFF_TTL_SECONDS,
-) {
-    companion object {
-        const val DEFAULT_HANDOFF_TTL_SECONDS = 60L
+data class LivePreviewMintRequest
+    @JvmOverloads
+    constructor(
+        val workspaceId: UUID,
+        val siteId: UUID,
+        val pageId: UUID,
+        val requestedVersion: Int? = null,
+        val expectedBodyHash: String? = null,
+        val rawQuery: Map<String, List<String>> = emptyMap(),
+        val detail: String? = null,
+        val sessionId: String? = null,
+        val actorId: UUID? = null,
+        val channel: PagesChannel = PagesChannel.UI,
+        val ttlSeconds: Long = DEFAULT_HANDOFF_TTL_SECONDS,
+        val recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        val beforeFinalAuthorityCheck: (() -> Unit)? = null,
+    ) {
+        companion object {
+            const val DEFAULT_HANDOFF_TTL_SECONDS = 60L
+        }
     }
-}
 
 /** Result of [LivePreviewCommand.mint]. */
 sealed interface LivePreviewMintOutcome {
@@ -80,32 +90,61 @@ class LivePreviewCommand(
     private val authPort: LivePreviewAuthorizationPort = RefusingLivePreviewAuthorizationPort,
     private val continuityHeld: (UUID) -> Boolean = { false },
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / MILLIS_PER_SECOND },
+    private val continuity: WorkspaceContinuity? = null,
 ) {
     @Suppress("ReturnCount")
     fun mint(request: LivePreviewMintRequest): LivePreviewMintOutcome {
-        val admitted = authorizeCaller(request) ?: return unavailable()
-        if (admitted is AuthCheck.Denied) return admitted.refusal
-        val caller = (admitted as AuthCheck.Allowed).admitted
-
+        val caller =
+            when (val admitted = authorizeCaller(request)) {
+                null -> return unavailable()
+                is AuthCheck.Denied -> return admitted.refusal
+                is AuthCheck.Allowed -> admitted.admitted
+            }
         val origin = previewOrigin
         val instId = installationId
         val store = handoffPort
-        if (origin == null || instId == null || compatibility.continuity == null) {
+        if (origin == null || instId == null) {
             return refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_REQUIREMENT_MISSING, "Mixed preview origin is not configured")
         }
-        if (continuityHeld(request.workspaceId)) {
-            return refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is under continuity recovery hold")
-        }
+        val pin =
+            when (val pinOutcome = pinContinuity(request.workspaceId)) {
+                is PinOutcome.Refused -> return pinOutcome.refusal
+                is PinOutcome.Ready -> pinOutcome.pin
+            }
         val generation = store?.currentGeneration() ?: return unavailable()
+        val validated =
+            when (val loaded = loadAndValidateDesign(request, caller)) {
+                is LoadedDesign.Failed -> return loaded.refusal
+                is LoadedDesign.Ready -> loaded
+            }
+        request.beforeFinalAuthorityCheck?.invoke()
+        val preWriteRefusal = recheckBeforeWrite(request, validated, pin)
+        if (preWriteRefusal != null) return preWriteRefusal
+        return persistSnapshot(request, caller, validated, instId, origin, store, generation)
+    }
 
-        val loaded = loadAndValidateDesign(request, caller)
-        if (loaded is LoadedDesign.Failed) return loaded.refusal
-        val validated = (loaded as LoadedDesign.Ready)
-
-        // Pre-write authorization recheck before writing handoff snapshot into Redis.
-        val recheck = authorizeCaller(request) ?: return unavailable()
+    private fun recheckBeforeWrite(
+        request: LivePreviewMintRequest,
+        validated: LoadedDesign.Ready,
+        pin: WorkspaceReadPin?,
+    ): LivePreviewMintOutcome.Refused? {
+        // Pre-write authorization and continuity recheck before writing handoff snapshot into Redis.
+        val recheck =
+            authorizeCaller(request, validated.recordTypes, validated.requiredPipelineSources) ?: return unavailable()
         if (recheck is AuthCheck.Denied) return recheck.refusal
+        return revalidateContinuity(pin)
+    }
 
+    @Suppress("LongParameterList")
+    private fun persistSnapshot(
+        request: LivePreviewMintRequest,
+        caller: LivePreviewAuthResult.Admitted,
+        validated: LoadedDesign.Ready,
+        instId: UUID,
+        origin: NormalizedOrigin,
+        store: PreviewHandoffPort,
+        generation: Long,
+    ): LivePreviewMintOutcome {
         val now = nowEpochSeconds()
         val ttl = request.ttlSeconds.coerceIn(1L, MAX_HANDOFF_TTL_SECONDS)
         val snapshot =
@@ -126,6 +165,7 @@ class LivePreviewCommand(
                 createdAtEpochSeconds = now,
                 expiresAtEpochSeconds = now + ttl,
                 recoveryGeneration = generation,
+                recordsMode = request.recordsMode,
             )
         return when (val minted = store.mint(snapshot, ttl)) {
             is PreviewMintResult.Minted -> {
@@ -142,6 +182,41 @@ class LivePreviewCommand(
         }
     }
 
+    private sealed interface PinOutcome {
+        data class Ready(
+            val pin: WorkspaceReadPin?,
+        ) : PinOutcome
+
+        data class Refused(
+            val refusal: LivePreviewMintOutcome.Refused,
+        ) : PinOutcome
+    }
+
+    private fun pinContinuity(workspaceId: UUID): PinOutcome {
+        if (continuityHeld(workspaceId)) {
+            return PinOutcome.Refused(
+                refused(HTTP_CONFLICT, PagesErrorCodes.PAGE_RECOVERY_HOLD, "Workspace is under continuity recovery hold"),
+            )
+        }
+        val c = continuity ?: return PinOutcome.Ready(null)
+        return try {
+            PinOutcome.Ready(c.pin(workspaceId))
+        } catch (ex: DatapipelinesException) {
+            PinOutcome.Refused(refused(PagesErrorCodes.status(ex.code), ex.code, ex.message ?: ex.code))
+        }
+    }
+
+    private fun revalidateContinuity(pin: WorkspaceReadPin?): LivePreviewMintOutcome.Refused? {
+        if (pin == null) return null
+        val c = continuity ?: return null
+        return try {
+            c.revalidate(pin)
+            null
+        } catch (ex: DatapipelinesException) {
+            refused(PagesErrorCodes.status(ex.code), ex.code, ex.message ?: ex.code)
+        }
+    }
+
     private sealed interface AuthCheck {
         data class Allowed(
             val admitted: LivePreviewAuthResult.Admitted,
@@ -153,9 +228,24 @@ class LivePreviewCommand(
     }
 
     @Suppress("ReturnCount")
-    private fun authorizeCaller(request: LivePreviewMintRequest): AuthCheck? =
-        when (
-            val auth =
+    private fun authorizeCaller(
+        request: LivePreviewMintRequest,
+        requiredTypes: Set<String> = emptySet(),
+        requiredSources: Set<String> = emptySet(),
+    ): AuthCheck? {
+        val auth =
+            if (authPort is LivePreviewModeAuthorizationPort) {
+                authPort.authorizeForMode(
+                    workspaceId = request.workspaceId,
+                    siteId = request.siteId,
+                    pageId = request.pageId,
+                    sessionId = request.sessionId,
+                    actorId = request.actorId,
+                    recordsMode = request.recordsMode,
+                    requiredTypes = requiredTypes,
+                    requiredSources = requiredSources,
+                )
+            } else {
                 authPort.authorize(
                     request.workspaceId,
                     request.siteId,
@@ -163,7 +253,8 @@ class LivePreviewCommand(
                     request.sessionId,
                     request.actorId,
                 )
-        ) {
+            }
+        return when (auth) {
             is LivePreviewAuthResult.Admitted -> AuthCheck.Allowed(auth)
             LivePreviewAuthResult.Unauthenticated -> AuthCheck.Denied(refused(HTTP_UNAUTHORIZED, "auth.session.required", "Sign in"))
             LivePreviewAuthResult.RoleDenied -> AuthCheck.Denied(refused(HTTP_FORBIDDEN, "auth.role_required", "Role required"))
@@ -171,12 +262,15 @@ class LivePreviewCommand(
             LivePreviewAuthResult.NotVisible -> AuthCheck.Denied(notFound())
             LivePreviewAuthResult.Unavailable -> null
         }
+    }
 
     private sealed interface LoadedDesign {
         data class Ready(
             val version: DesignVersion,
             val canonicalQuery: Map<String, String>,
             val pages: Map<String, Int>,
+            val recordTypes: Set<String>,
+            val requiredPipelineSources: Set<String>,
         ) : LoadedDesign
 
         data class Failed(
@@ -238,11 +332,22 @@ class LivePreviewCommand(
         val route = requireNotNull(result.design.pageSummary).route
         val detailError = checkDetailSlug(request.detail, route)
         if (detailError != null) return LoadedDesign.Failed(detailError)
-        if (!editorialMappingsVisible(db, request.workspaceId, request.siteId, result)) {
+        val catalog = PagesSourceDescriptors.from(result)
+        val recordTypes = catalog?.recordBindings.orEmpty().mapTo(linkedSetOf()) { it.recordType }
+        val requiredSources =
+            catalog
+                ?.pipelineBindings
+                .orEmpty()
+                .filter { it.required }
+                .mapTo(linkedSetOf()) { "${it.pipelinePin.name}@${it.pipelinePin.version}" }
+        if (authPort !is LivePreviewModeAuthorizationPort &&
+            request.recordsMode == PreviewRecordsMode.WORKING &&
+            !editorialMappingsVisible(db, request.workspaceId, request.siteId, recordTypes)
+        ) {
             return LoadedDesign.Failed(notFound())
         }
         val flatQuery = request.rawQuery.entries.associate { (k, v) -> k to v.firstOrNull().orEmpty() }
-        return LoadedDesign.Ready(saved, flatQuery, validQuery.pages)
+        return LoadedDesign.Ready(saved, flatQuery, validQuery.pages, recordTypes, requiredSources)
     }
 
     private fun checkDetailSlug(
@@ -263,15 +368,8 @@ class LivePreviewCommand(
         db: Connection,
         workspaceId: UUID,
         siteId: UUID,
-        compiled: CompileResult.Compiled,
+        types: Set<String>,
     ): Boolean {
-        val types =
-            compiled.plan
-                ?.bindings
-                .orEmpty()
-                .mapNotNull { binding ->
-                    if (binding.source.startsWith("content:")) binding.source.removePrefix("content:") else null
-                }.distinct()
         if (types.isEmpty()) return true
         val sql = "SELECT COUNT(*) FROM site_editor_shapes WHERE workspace_id = ? AND site_id = ? AND editor_type = ?"
         return types.all { editorType ->

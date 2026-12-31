@@ -109,6 +109,35 @@ class ScopeInterceptorTest {
         body(ordinary.second)["code"] shouldBe "auth.role_required"
     }
 
+    @Test
+    fun `workspace-prefixed Pages routes enforce selected workspace before matrix and before super-admin audit`() {
+        val workspace = adminContext()
+        val otherWorkspace = UUID.randomUUID()
+        val superAdmin =
+            AuthenticatedPrincipal(
+                UUID.randomUUID(),
+                "super@example.invalid",
+                "Super",
+                AuthMethod.OIDC,
+                workspace = workspace.copy(superAdmin = true),
+            )
+        for (mapping in listOf(
+            "/api/system/v1/workspaces/{workspaceId}/pages",
+            "/api/system/v1/workspaces/{workspaceId}/sites",
+            "/pages-admin/{workspaceId}/sites",
+        )) {
+            val (allowed, response) = treeDecision(superAdmin, mapping, otherWorkspace)
+            allowed shouldBe false
+            response.status shouldBe 404
+            body(response)["code"] shouldBe "workspace.not_found"
+        }
+        val token = superAdmin.copy(authMethod = AuthMethod.API_KEY, keyId = "k", workspace = workspace)
+        val (allowedOther, respOther) = treeDecision(token, "/api/system/v1/workspaces/{workspaceId}/pages", workspace.id)
+        allowedOther shouldBe false
+        respOther.status shouldBe 403
+        body(respOther)["code"] shouldBe "auth.role_required"
+    }
+
     private fun treeDecision(
         caller: AuthenticatedPrincipal,
         mapping: String,

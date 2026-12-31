@@ -101,7 +101,7 @@ class PermissionSeamE2eTest {
             routeAnswers.filterValues { it.first in UNSCORABLE_STATUSES }.forEach { (route, answer) ->
                 mismatches += "$permission UNSCORABLE ${route.method} ${route.pattern}: ${answer.first} ${answer.second.take(EXCERPT)}"
             }
-            val pageAnswers = routeAnswers.filterKeys { pageRoutes(principal).path(it.pattern) != null }
+            val pageAnswers = routeAnswers.filterKeys { it.method == "GET" && pageRoutes(principal).path(it.pattern) != null }
             pageAnswers.size shouldBe 5
             pageAnswers.forEach { (route, answer) ->
                 if (permission == "page.read") {
@@ -352,7 +352,9 @@ class PermissionSeamE2eTest {
         principal: Witness,
     ): Pair<Int, String> {
         val selected = pageRoutes(principal)
-        val path = selected.path(route.pattern) ?: route.path
+        val path =
+            (if (route.method == "GET") selected.path(route.pattern) else null)
+                ?: EntryDiscovery.concretePath(route.pattern.replace("{workspaceId}", principal.address))
         val after = if (path == selected.sample) SampleDenial(context).snapshot() else null
         val request =
             given()
@@ -366,10 +368,10 @@ class PermissionSeamE2eTest {
                 .`when`()
         val response =
             when (route.method) {
-                "POST" -> request.post(route.path)
-                "PUT" -> request.put(route.path)
-                "PATCH" -> request.patch(route.path)
-                "DELETE" -> request.delete(route.path)
+                "POST" -> request.post(path)
+                "PUT" -> request.put(path)
+                "PATCH" -> request.patch(path)
+                "DELETE" -> request.delete(path)
                 else -> request.get(path)
             }.then().extract()
         val status = response.statusCode()
@@ -629,6 +631,17 @@ class PermissionSeamE2eTest {
                 // REST routes' row the same commit the dashboard twin landed.)
                 "api_key.bind",
                 "dashboard.key.bind",
+                // #1354: Private Pages authoring, preview, editorial content, release, and site management permissions.
+                "shape.read",
+                "page.edit",
+                "shape.edit",
+                "page.preview",
+                "content.read",
+                "content.edit",
+                "content.publish",
+                "page.release",
+                "shape.release",
+                "site.manage",
             )
 
         /** `workspace id -> the one permission granted there`, read by the synthetic grant. */

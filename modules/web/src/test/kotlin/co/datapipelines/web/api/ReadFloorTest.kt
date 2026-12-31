@@ -156,8 +156,25 @@ class ReadFloorTest {
         familyOf("/pages-admin/{workspaceId}/pages") shouldBeFamily Family.SAVED_PAGES
         familyOf("/pages-admin/{workspaceId}/pages/{id}") shouldBeFamily Family.SAVED_PAGES
         familyOf("/pages-admin/{workspaceId}/pages/{id}/sample") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/pages-admin/{workspaceId}/pages/catalog") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/pages") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/pages/{id}") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/pages/catalog") shouldBeFamily Family.SAVED_PAGES
         familyOf("/api/system/v1/workspaces/{workspaceId}/pages/tree") shouldBeFamily Family.SAVED_PAGES
         familyOf("/api/system/v1/workspaces/{workspaceId}/pages/tree/search") shouldBeFamily Family.SAVED_PAGES
+        familyOf("/pages-admin/{workspaceId}/shapes") shouldBeFamily Family.PAGES_SHAPES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/shapes/{id}") shouldBeFamily Family.PAGES_SHAPES
+        familyOf("/pages-admin/{workspaceId}/pages/new") shouldBeFamily Family.PAGES_EDIT_FORMS
+        familyOf("/pages-admin/{workspaceId}/shapes/{id}/edit") shouldBeFamily Family.PAGES_SHAPE_EDIT_FORMS
+        familyOf("/pages-admin/{workspaceId}/pages/{id}/preview") shouldBeFamily Family.PAGES_PREVIEW_FORMS
+        familyOf("/pages-admin/{workspaceId}/pages/{id}/release") shouldBeFamily Family.PAGES_LIFECYCLE_FORMS
+        familyOf("/pages-admin/{workspaceId}/shapes/{id}/discard") shouldBeFamily Family.PAGES_SHAPE_LIFECYCLE_FORMS
+        familyOf("/pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit") shouldBeFamily Family.PAGES_SITES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/sites/{site}") shouldBeFamily Family.PAGES_SITES
+        familyOf("/api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records") shouldBeFamily Family.PAGES_CONTENT_READ
+        familyOf("/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new") shouldBeFamily Family.PAGES_CONTENT_EDIT_FORMS
+        familyOf("/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish") shouldBeFamily
+            Family.PAGES_CONTENT_PUBLISH_FORMS
         familyOf("/pages-admin/{workspaceId}/pages/{id}/other") shouldBeFamily Family.RESOURCES
         familyOf("/api/v1/pipelines") shouldBeFamily Family.RESOURCES
         familyOf("/pipelines/{id}") shouldBeFamily Family.RESOURCES
@@ -209,7 +226,7 @@ class ReadFloorTest {
         ),
 
         SAVED_PAGES(
-            floor = 5,
+            floor = 9,
             permissions = setOf(Permission.PAGE_READ),
             matches = { path ->
                 path in
@@ -217,8 +234,142 @@ class ReadFloorTest {
                         "/pages-admin/{workspaceId}/pages",
                         "/pages-admin/{workspaceId}/pages/{id}",
                         "/pages-admin/{workspaceId}/pages/{id}/sample",
+                        "/pages-admin/{workspaceId}/pages/catalog",
+                        "/api/system/v1/workspaces/{workspaceId}/pages",
+                        "/api/system/v1/workspaces/{workspaceId}/pages/{id}",
+                        "/api/system/v1/workspaces/{workspaceId}/pages/catalog",
                         "/api/system/v1/workspaces/{workspaceId}/pages/tree",
                         "/api/system/v1/workspaces/{workspaceId}/pages/tree/search",
+                    )
+            },
+        ),
+
+        PAGES_SHAPES(
+            floor = 4,
+            permissions = setOf(Permission.SHAPE_READ),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/shapes",
+                        "/pages-admin/{workspaceId}/shapes/{id}",
+                        "/api/system/v1/workspaces/{workspaceId}/shapes",
+                        "/api/system/v1/workspaces/{workspaceId}/shapes/{id}",
+                    )
+            },
+        ),
+
+        PAGES_EDIT_FORMS(
+            floor = 2,
+            permissions = setOf(Permission.PAGE_EDIT),
+            matches = { path ->
+                path in setOf("/pages-admin/{workspaceId}/pages/new", "/pages-admin/{workspaceId}/pages/{id}/edit")
+            },
+        ),
+
+        PAGES_SHAPE_EDIT_FORMS(
+            floor = 2,
+            permissions = setOf(Permission.SHAPE_EDIT),
+            matches = { path ->
+                path in setOf("/pages-admin/{workspaceId}/shapes/new", "/pages-admin/{workspaceId}/shapes/{id}/edit")
+            },
+        ),
+
+        PAGES_PREVIEW_FORMS(
+            floor = 1,
+            permissions = setOf(Permission.PAGE_PREVIEW),
+            matches = { path -> path == "/pages-admin/{workspaceId}/pages/{id}/preview" },
+        ),
+
+        PAGES_LIFECYCLE_FORMS(
+            floor = 5,
+            permissions = setOf(Permission.PAGE_RELEASE),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/pages/{id}/release",
+                        "/pages-admin/{workspaceId}/pages/{id}/switch",
+                        "/pages-admin/{workspaceId}/pages/{id}/discard",
+                        "/pages-admin/{workspaceId}/pages/{id}/restore",
+                        "/pages-admin/{workspaceId}/pages/{id}/purge",
+                    )
+            },
+        ),
+
+        PAGES_SHAPE_LIFECYCLE_FORMS(
+            floor = 5,
+            permissions = setOf(Permission.SHAPE_RELEASE),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/shapes/{id}/release",
+                        "/pages-admin/{workspaceId}/shapes/{id}/switch",
+                        "/pages-admin/{workspaceId}/shapes/{id}/discard",
+                        "/pages-admin/{workspaceId}/shapes/{id}/restore",
+                        "/pages-admin/{workspaceId}/shapes/{id}/purge",
+                    )
+            },
+        ),
+
+        PAGES_CONTENT_READ(
+            floor = 4,
+            permissions = setOf(Permission.CONTENT_READ),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+                        "/api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records",
+                        "/api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+                    )
+            },
+        ),
+
+        PAGES_CONTENT_EDIT_FORMS(
+            floor = 2,
+            permissions = setOf(Permission.CONTENT_EDIT),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new",
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/edit",
+                    )
+            },
+        ),
+
+        PAGES_CONTENT_PUBLISH_FORMS(
+            floor = 3,
+            permissions = setOf(Permission.CONTENT_PUBLISH),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+                        "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+                    )
+            },
+        ),
+
+        PAGES_SITES(
+            floor = 15,
+            permissions = setOf(Permission.SITE_MANAGE),
+            matches = { path ->
+                path in
+                    setOf(
+                        "/api/system/v1/workspaces/{workspaceId}/sites",
+                        "/api/system/v1/workspaces/{workspaceId}/sites/{site}",
+                        "/pages-admin/{workspaceId}/sites",
+                        "/pages-admin/{workspaceId}/sites/new",
+                        "/pages-admin/{workspaceId}/sites/{site}",
+                        "/pages-admin/{workspaceId}/sites/{site}/origin/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/enabled/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/branding/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/store/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/policies/{name}/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/edit",
+                        "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+                        "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+                        "/pages-admin/{workspaceId}/sites/{site}/reconcile",
                     )
             },
         ),

@@ -1,5 +1,6 @@
 package co.datapipelines.application.pages
 
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.pages.BindingValues
 import co.datapipelines.pages.BodyOrigin
 import co.datapipelines.pages.CompileResult
@@ -20,6 +21,7 @@ import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesPresentationFingerprint
 import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PostgresDesignRepository
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.ReadPurpose
 import co.datapipelines.pages.RenderAssets
@@ -107,6 +109,7 @@ class PagesDeliveryService(
     private val continuity: WorkspaceContinuity? = compatibility.continuity,
     private val nanoClock: () -> Long = System::nanoTime,
     private val editorialRecords: EditorialRecordService? = null,
+    private val workingPrincipalResolver: (UUID, UUID) -> AuthenticatedPrincipal? = { _, _ -> null },
 ) {
     /** Current opaque deployment fragment fingerprint (`PagesPresentationFingerprint`). */
     val currentFingerprint: String get() = fingerprint.fingerprint(presentation)
@@ -221,7 +224,7 @@ class PagesDeliveryService(
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
-        val nav = customerNavigation(origin, routeMatch, rawQuery, validQuery)
+        val nav = PagesDeliveryRouteSupport.customerNavigation(origin, routeMatch, rawQuery, validQuery)
         val rendered =
             renderer.render(
                 RenderRequest(
@@ -240,27 +243,6 @@ class PagesDeliveryService(
         if (!revalidateCustomerDisclosure(deadline, workspaceId, siteId, routeMatch, pin)) return notFound()
         return PagesDeliveryServiceSupport.mapRenderResult(rendered)
     }
-
-    private fun customerNavigation(
-        origin: NormalizedOrigin,
-        routeMatch: ResolvedRoute,
-        rawQuery: Map<String, List<String>>,
-        validQuery: LiveQueryValidationResult.Valid,
-    ): PageNavigation =
-        PageNavigation(
-            pageId = routeMatch.pageId.toString(),
-            version = routeMatch.version,
-            path = routeMatch.resolvedPath,
-            query =
-                rawQuery
-                    .filterKeys { !it.startsWith("p_") }
-                    .entries
-                    .associate { (k, v) -> k to v.firstOrNull().orEmpty() },
-            positions = validQuery.pages,
-            assetBase = PageNavigation.DEFAULT_ASSET_BASE,
-            canonicalUrl = origin.url + routeMatch.resolvedPath,
-            detail = routeMatch.detailSlug,
-        )
 
     @Suppress("LongParameterList", "ReturnCount")
     private fun renderCompiledPreview(
@@ -282,6 +264,12 @@ class PagesDeliveryService(
             return refused(HTTP_BAD_REQUEST, PagesErrorCodes.PAGE_INVALID_REQUEST)
         }
         val validQuery = queryCheck as LiveQueryValidationResult.Valid
+        val workingPrincipal =
+            if (snapshot.recordsMode == PreviewRecordsMode.WORKING) {
+                workingPrincipalResolver(snapshot.workspaceId, snapshot.actorId)
+            } else {
+                null
+            }
         val bindingValues =
             loadBindingValues(
                 snapshot.workspaceId,
@@ -291,6 +279,8 @@ class PagesDeliveryService(
                 ReadPurpose.PREVIEW,
                 fragmentTarget,
                 deadline,
+                snapshot.recordsMode,
+                workingPrincipal,
             )
         if (bindingValues is BindingLoad.Failed) return bindingValues.refusal
         if (nanoClock() >= deadline) return unavailable()
@@ -391,7 +381,21 @@ class PagesDeliveryService(
         if (pinState is PinState.Failed) return null
         val pin = (pinState as? PinState.Pinned)?.pin
         val deployment = MeasurementDeployment(fingerprint.buildDigest, maxResponseBytes, fingerprint)
-        val collected = collectSitemapUrls(workspaceId, siteId, origin, deployment, limits, deadline) ?: return null
+        val collected =
+            PagesDeliveryRouteSupport.collectSitemapUrls(
+                jdbc = jdbc,
+                compilation = compilation,
+                compatibility = compatibility,
+                runtimeAsset = runtimeAsset,
+                presentation = presentation,
+                workspaceId = workspaceId,
+                siteId = siteId,
+                origin = origin,
+                deployment = deployment,
+                limits = limits,
+                deadline = deadline,
+                nanoClock = nanoClock,
+            ) ?: return null
         if (!revalidatePin(pin) || nanoClock() >= deadline) return null
         val xml = PagesDeliveryServiceSupport.renderSitemapXml(collected.first, limits.maxBytes)
         return if (xml != null) {
@@ -402,107 +406,7 @@ class PagesDeliveryService(
         }
     }
 
-    @Suppress("LongParameterList")
-    private fun collectSitemapUrls(
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-        limits: SitemapLimits,
-        deadline: Long,
-    ): Pair<List<String>, Boolean>? {
-        val staticCandidates = loadActiveStaticRoutes(workspaceId, siteId, origin, deployment)
-        val measured =
-            checkNotNull(
-                jdbc.execute(ConnectionCallback { db -> StaticSizes(db).lookup(staticCandidates.map { it.first }) }),
-            )
-        val urls = mutableListOf<String>()
-        var truncated = false
-        for ((key, routePath) in staticCandidates) {
-            if (nanoClock() >= deadline) return null
-            if (measured[key] is MeasureResult.Fits) {
-                if (urls.size >= limits.maxUrls) {
-                    truncated = true
-                    break
-                }
-                urls += origin.url + routePath
-            }
-        }
-        return urls to truncated
-    }
-
-    private fun loadActiveStaticRoutes(
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-    ): List<Pair<StaticSizeKey, String>> =
-        checkNotNull(
-            jdbc.execute(
-                ConnectionCallback { db ->
-                    val sql =
-                        """
-                        SELECT r.page_id, r.exposed_version, r.route
-                          FROM site_routes r
-                          JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
-                          JOIN workspaces w ON w.id = s.workspace_id
-                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
-                           AND r.route NOT LIKE '%{%'
-                         ORDER BY r.route COLLATE "C"
-                        """.trimIndent()
-                    val repo = PostgresDesignRepository(db, compatibility, false)
-                    val assets = RenderAssets(null, null, runtimeAsset.path())
-                    db.prepareStatement(sql).use { st ->
-                        st.setObject(1, workspaceId)
-                        st.setObject(2, siteId)
-                        st.executeQuery().use { rs ->
-                            buildList {
-                                while (rs.next()) {
-                                    toStaticCandidate(db, repo, workspaceId, siteId, origin, deployment, assets, rs)?.let(::add)
-                                }
-                            }
-                        }
-                    }
-                },
-            ),
-        )
-
-    @Suppress("LongParameterList")
-    private fun toStaticCandidate(
-        db: Connection,
-        repo: PostgresDesignRepository,
-        workspaceId: UUID,
-        siteId: UUID,
-        origin: NormalizedOrigin,
-        deployment: MeasurementDeployment,
-        assets: RenderAssets,
-        rs: java.sql.ResultSet,
-    ): Pair<StaticSizeKey, String>? {
-        val pageId = rs.getObject("page_id", UUID::class.java)
-        val version = rs.getInt("exposed_version")
-        val route = rs.getString("route")
-        val saved = repo.find(DesignAddress(workspaceId, DesignKind.PAGE, pageId), version) ?: return null
-        val compiled =
-            compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
-                as? CompileResult.Compiled ?: return null
-        val plan = compiled.plan?.takeIf { it.bindings.isEmpty() } ?: return null
-        val sel =
-            StaticSelection(
-                siteId,
-                pageId,
-                version,
-                origin.url,
-                route,
-                saved.digest,
-                emptySet(),
-                assets,
-                presentation,
-                plan,
-            )
-        return sel.key(deployment) to route
-    }
-
-    private data class ResolvedRoute(
+    internal data class ResolvedRoute(
         val pageId: UUID,
         val version: Int,
         val routeTemplate: String,
@@ -540,7 +444,7 @@ class PagesDeliveryService(
                             val ver = rs.getInt(COL_SECOND)
                             val route = rs.getString(COL_THIRD)
                             if (fragmentPageId == null || (pageId == fragmentPageId && ver == fragmentVersion)) {
-                                matchRoute(pageId, ver, route, requestPath)?.let { candidates += it }
+                                PagesDeliveryRouteSupport.matchRoute(pageId, ver, route, requestPath)?.let { candidates += it }
                             }
                         }
                         candidates.firstOrNull { it.detailSlug == null } ?: candidates.firstOrNull()
@@ -548,23 +452,6 @@ class PagesDeliveryService(
                 }
             },
         )
-
-    private fun matchRoute(
-        pageId: UUID,
-        version: Int,
-        template: String,
-        requestPath: String,
-    ): ResolvedRoute? {
-        if (!template.contains('{')) {
-            return if (template == requestPath) ResolvedRoute(pageId, version, template, requestPath, null) else null
-        }
-        val prefix = template.substringBefore('{')
-        val suffix = template.substringAfter('}')
-        if (!requestPath.startsWith(prefix) || !requestPath.endsWith(suffix)) return null
-        val slug = requestPath.removePrefix(prefix).removeSuffix(suffix)
-        if (!SLUG_PATTERN.matches(slug)) return null
-        return ResolvedRoute(pageId, version, template, requestPath, slug)
-    }
 
     private fun compileRouteVersion(
         deadline: Long,
@@ -604,6 +491,8 @@ class PagesDeliveryService(
         purpose: ReadPurpose,
         fragmentTarget: PagesDeliveryServiceSupport.FragmentTarget,
         deadline: Long,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: AuthenticatedPrincipal? = null,
     ): BindingLoad {
         if (fragmentTarget is PagesDeliveryServiceSupport.FragmentTarget.StaticComponent) return BindingLoad.Loaded(emptyMap())
         if (nanoClock() >= deadline) return BindingLoad.Failed(unavailable())
@@ -653,6 +542,8 @@ class PagesDeliveryService(
                     remainingProjectedBytes,
                     merged,
                     approvedSources,
+                    recordsMode,
+                    workingPrincipal,
                 )
             if (failure != null) return BindingLoad.Failed(failure)
         }
@@ -672,6 +563,8 @@ class PagesDeliveryService(
         remainingProjectedBytes: AtomicLong,
         merged: MutableMap<String, BindingValues>,
         approvedSources: Map<String, UUID>,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: AuthenticatedPrincipal? = null,
     ): PagesDeliveryOutcome.Refused? =
         when (batch) {
             is PagesDeliveryServiceSupport.BindingBatch.Pipelines -> {
@@ -709,6 +602,8 @@ class PagesDeliveryService(
                     remainingProjectedBytes = remainingProjectedBytes,
                     nanoClock = nanoClock,
                     selectedTargets = batch.descriptors,
+                    recordsMode = recordsMode,
+                    workingPrincipal = workingPrincipal,
                 )
             }
         }
@@ -770,6 +665,177 @@ class PagesDeliveryService(
         const val HTTP_CONFLICT = 409
         const val HTTP_CONTENT_TOO_LARGE = 413
         const val HTTP_SERVICE_UNAVAILABLE = 503
-        val SLUG_PATTERN = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    }
+}
+
+private object PagesDeliveryRouteSupport {
+    private val SLUG_PATTERN = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+    fun customerNavigation(
+        origin: NormalizedOrigin,
+        routeMatch: PagesDeliveryService.ResolvedRoute,
+        rawQuery: Map<String, List<String>>,
+        validQuery: LiveQueryValidationResult.Valid,
+    ): PageNavigation =
+        PageNavigation(
+            pageId = routeMatch.pageId.toString(),
+            version = routeMatch.version,
+            path = routeMatch.resolvedPath,
+            query =
+                rawQuery
+                    .filterKeys { !it.startsWith("p_") }
+                    .entries
+                    .associate { (k, v) -> k to v.firstOrNull().orEmpty() },
+            positions = validQuery.pages,
+            assetBase = PageNavigation.DEFAULT_ASSET_BASE,
+            canonicalUrl = origin.url + routeMatch.resolvedPath,
+            detail = routeMatch.detailSlug,
+        )
+
+    fun matchRoute(
+        pageId: UUID,
+        version: Int,
+        template: String,
+        requestPath: String,
+    ): PagesDeliveryService.ResolvedRoute? {
+        if (!template.contains('{')) {
+            return if (template == requestPath) {
+                PagesDeliveryService.ResolvedRoute(pageId, version, template, requestPath, null)
+            } else {
+                null
+            }
+        }
+        val prefix = template.substringBefore('{')
+        val suffix = template.substringAfter('}')
+        if (!requestPath.startsWith(prefix) || !requestPath.endsWith(suffix)) return null
+        val slug = requestPath.removePrefix(prefix).removeSuffix(suffix)
+        if (!SLUG_PATTERN.matches(slug)) return null
+        return PagesDeliveryService.ResolvedRoute(pageId, version, template, requestPath, slug)
+    }
+
+    @Suppress("LongParameterList")
+    fun collectSitemapUrls(
+        jdbc: JdbcOperations,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        runtimeAsset: RuntimeAsset,
+        presentation: PagesPresentation,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+        limits: SitemapLimits,
+        deadline: Long,
+        nanoClock: () -> Long,
+    ): Pair<List<String>, Boolean>? {
+        val staticCandidates =
+            loadActiveStaticRoutes(jdbc, compilation, compatibility, runtimeAsset, presentation, workspaceId, siteId, origin, deployment)
+        val measured =
+            checkNotNull(
+                jdbc.execute(ConnectionCallback { db -> StaticSizes(db).lookup(staticCandidates.map { it.first }) }),
+            )
+        val urls = mutableListOf<String>()
+        var truncated = false
+        for ((key, routePath) in staticCandidates) {
+            if (nanoClock() >= deadline) return null
+            if (measured[key] is MeasureResult.Fits) {
+                if (urls.size >= limits.maxUrls) {
+                    truncated = true
+                    break
+                }
+                urls += origin.url + routePath
+            }
+        }
+        return urls to truncated
+    }
+
+    @Suppress("LongParameterList")
+    private fun loadActiveStaticRoutes(
+        jdbc: JdbcOperations,
+        compilation: DesignCompilation,
+        compatibility: DesignCompatibility,
+        runtimeAsset: RuntimeAsset,
+        presentation: PagesPresentation,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+    ): List<Pair<StaticSizeKey, String>> =
+        checkNotNull(
+            jdbc.execute(
+                ConnectionCallback { db ->
+                    val sql =
+                        """
+                        SELECT r.page_id, r.exposed_version, r.route
+                          FROM site_routes r
+                          JOIN sites s ON s.id = r.site_id AND s.workspace_id = r.workspace_id
+                          JOIN workspaces w ON w.id = s.workspace_id
+                         WHERE r.workspace_id = ? AND r.site_id = ? AND r.active AND s.enabled AND NOT w.is_deleted AND w.deactivated_at IS NULL
+                           AND r.route NOT LIKE '%{%'
+                         ORDER BY r.route COLLATE "C"
+                        """.trimIndent()
+                    val repo = PostgresDesignRepository(db, compatibility, false)
+                    val assets = RenderAssets(null, null, runtimeAsset.path())
+                    db.prepareStatement(sql).use { st ->
+                        st.setObject(1, workspaceId)
+                        st.setObject(2, siteId)
+                        st.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) {
+                                    toStaticCandidate(
+                                        db,
+                                        compilation,
+                                        presentation,
+                                        repo,
+                                        workspaceId,
+                                        siteId,
+                                        origin,
+                                        deployment,
+                                        assets,
+                                        rs,
+                                    )?.let(::add)
+                                }
+                            }
+                        }
+                    }
+                },
+            ),
+        )
+
+    @Suppress("LongParameterList")
+    private fun toStaticCandidate(
+        db: Connection,
+        compilation: DesignCompilation,
+        presentation: PagesPresentation,
+        repo: PostgresDesignRepository,
+        workspaceId: UUID,
+        siteId: UUID,
+        origin: NormalizedOrigin,
+        deployment: MeasurementDeployment,
+        assets: RenderAssets,
+        rs: java.sql.ResultSet,
+    ): Pair<StaticSizeKey, String>? {
+        val pageId = rs.getObject("page_id", UUID::class.java)
+        val version = rs.getInt("exposed_version")
+        val route = rs.getString("route")
+        val saved = repo.find(DesignAddress(workspaceId, DesignKind.PAGE, pageId), version) ?: return null
+        val compiled =
+            compilation.compile(db, saved.head.address, DesignOperation.VALIDATE, BodyOrigin.STORED, saved.canonical)
+                as? CompileResult.Compiled ?: return null
+        val plan = compiled.plan?.takeIf { it.bindings.isEmpty() } ?: return null
+        val sel =
+            StaticSelection(
+                siteId,
+                pageId,
+                version,
+                origin.url,
+                route,
+                saved.digest,
+                emptySet(),
+                assets,
+                presentation,
+                plan,
+            )
+        return sel.key(deployment) to route
     }
 }

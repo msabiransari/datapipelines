@@ -347,7 +347,11 @@ private val REMOVALS = setOf(DesignTransition.DISCARD, DesignTransition.PURGE)
 class DesignRefusal(
     code: String,
     val issues: List<co.datapipelines.pages.DesignIssue>,
-) : DatapipelinesException(code, "Design refused")
+) : DatapipelinesException(
+        code = code,
+        message = "Design refused",
+        details = mapOf("issues" to issues.map(PagesAuthoringService::issueToMap)),
+    )
 
 private fun CompileResult.requireCandidate(): CompileResult.Compiled =
     when (this) {

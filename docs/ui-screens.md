@@ -34,7 +34,7 @@ Three disjoint URL spaces, plus one shape that lives on the first of them. A giv
 | Space | Prefix | Returns | Called by |
 |---|---|---|---|
 | **UI pages** | root paths — `/`, `/pipelines`, `/pipelines/{id}`, `/executions/{id}`, `/settings/api-keys`, `/admin/users` | full HTML document (Thymeleaf layout + content) | browser navigation |
-| **Page-route mutation (PRG)** | a POST on a root path — `/workspaces/create`, `/workspaces/{name}/join\|members\|members/{id}/remove\|delete`, `/workspace/switch`, `/promotion/promote`, `/login` | a **redirect** back to the page it came from (Spring's `redirect:` view — 302), carrying `?ok=`/`?error=` | a plain `<form method="post">` |
+| **Page-route mutation (PRG)** | a POST on a root path — `/workspaces/create`, `/workspaces/{name}/join\|members\|members/{id}/remove\|delete`, `/workspace/switch`, `/promotion/promote`, `/login`, `/auth/mfa/*`, and `/pages-admin/{workspaceId}/...` | a **redirect** back to the page it came from (`302` carrying `?ok=`/`?error=`, or `303` to authorized readback on `/pages-admin/...`; live preview POST returns a private `no-store` `200` exchange shell) | a plain `<form method="post">` |
 | **htmx partials** | `/partials/**` | HTML **fragment** (no layout, no envelope) | htmx `hx-get`/`hx-post`/`hx-patch`/`hx-delete` |
 | **JSON API** | `/api/v1/**` | JSON [response envelope](rest-api.md#4-response-envelopes) | agents, MCP, programmatic clients, the pipeline editor's `fetch` calls |
 

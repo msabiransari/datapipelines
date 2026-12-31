@@ -31,6 +31,20 @@ class DesignPinLookup(
         workspace: UUID,
         name: String,
         version: Int?,
+    ): PageBlockers = evaluatePins(workspace, name, version, siteGrantsVisible(workspace))
+
+    override fun pins(
+        workspace: UUID,
+        name: String,
+        version: Int?,
+        siteGrantsVisible: Boolean,
+    ): PageBlockers = evaluatePins(workspace, name, version, siteGrantsVisible)
+
+    private fun evaluatePins(
+        workspace: UUID,
+        name: String,
+        version: Int?,
+        discloseSiteGrants: Boolean,
     ): PageBlockers =
         checkNotNull(
             jdbc.execute(
@@ -46,9 +60,7 @@ class DesignPinLookup(
                         }
                     val grants = references.siteGrantPins(name, version)
                     val shown =
-                        if (grants.isNotEmpty() &&
-                            siteGrantsVisible(workspace)
-                        ) {
+                        if (grants.isNotEmpty() && discloseSiteGrants) {
                             grants.map { (site, grant) -> SiteGrantPin(site, grant) }
                         } else {
                             emptyList()

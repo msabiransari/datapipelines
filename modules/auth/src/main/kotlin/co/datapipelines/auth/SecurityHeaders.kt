@@ -180,8 +180,9 @@ object SecurityHeaders {
 
     /**
      * Marks a verified mixed-mode live-preview form request with the configured preview origin so
-     * [cspWriters] widens `form-action` to `'self' <previewOrigin>` on that response alone (#1353).
-     * Auth validates only origin syntax; Web decides mixed enrollment and route eligibility.
+     * [cspWriters] widens `form-action` to `'self' <previewOrigin>` and adds `frame-src <previewOrigin>`
+     * on that response alone (#1353, #1354 A3). Auth validates only origin syntax; Web decides mixed
+     * enrollment and exact route eligibility.
      */
     fun markLivePreviewForm(
         request: HttpServletRequest,
@@ -193,6 +194,10 @@ object SecurityHeaders {
             }
         }
     }
+
+    /** Derives the single live-preview form CSP policy from [CSP_POLICY] for [previewOrigin]. */
+    fun livePreviewFormCspPolicy(previewOrigin: String): String =
+        CSP_POLICY.replace("form-action 'self'", "form-action 'self' $previewOrigin") + "; frame-src $previewOrigin"
 
     fun livePreviewFormOrigin(request: HttpServletRequest): String? = request.getAttribute(LIVE_PREVIEW_FORM_ORIGIN) as? String
 
@@ -238,8 +243,7 @@ object SecurityHeaders {
         val liveFormWriter =
             HeaderWriter { request, response ->
                 val origin = livePreviewFormOrigin(request) ?: return@HeaderWriter
-                val widened = CSP_POLICY.replace("form-action 'self'", "form-action 'self' $origin")
-                response.setHeader(CSP_HEADER, widened)
+                response.setHeader(CSP_HEADER, livePreviewFormCspPolicy(origin))
             }
         return listOf(
             DelegatingRequestMatcherHeaderWriter(shellPolicy, StaticHeadersWriter(CSP_HEADER, CSP_POLICY)),

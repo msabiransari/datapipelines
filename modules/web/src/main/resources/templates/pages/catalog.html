@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-catalog>
+    <h1 th:text="${t.catalogTitle}">Component catalog</h1>
+    <ul data-catalog-layouts>
+      <li th:each="layout : ${catalog.layouts}" th:text="${layout.id}"></li>
+    </ul>
+    <ul data-catalog-components>
+      <li th:each="component : ${catalog.components}" th:text="${component.id}"></li>
+    </ul>
+    <ul data-catalog-types>
+      <li th:each="typeName : ${catalog.types}" th:text="${typeName}"></li>
+    </ul>
+  </section>
+</th:block>
+</html>

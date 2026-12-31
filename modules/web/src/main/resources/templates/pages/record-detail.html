@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-record-detail>
+    <h1 th:text="${record.working.slug}">Record</h1>
+    <p data-edit-revision th:text="${record.editRevision}"></p>
+    <p data-working-revision th:text="${record.working.revision}"></p>
+    <p data-published-revision th:text="${record.published != null ? record.published.revision : 'null'}"></p>
+    <div th:if="${canAuthor}">
+      <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + record.id + '/edit'}"
+         th:text="${t.recordsEditTitle}">Edit record</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + record.id + '/publish'}"
+         th:text="${t.actionPublish}">Publish record</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + record.id + '/withdraw'}"
+         th:text="${t.actionWithdraw}">Withdraw record</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + record.id + '/archive'}"
+         th:text="${t.actionArchive}">Archive record</a>
+    </div>
+    <dl data-working-values>
+      <th:block th:each="entry : ${record.working.values.entrySet()}">
+        <dt th:text="${entry.key}"></dt>
+        <dd th:attr="data-field-value=${entry.key}" th:text="${entry.value}"></dd>
+      </th:block>
+    </dl>
+  </section>
+</th:block>
+</html>

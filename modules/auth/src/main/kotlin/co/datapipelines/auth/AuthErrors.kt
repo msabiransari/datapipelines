@@ -266,6 +266,7 @@ object AuthErrorCodes {
             "idempotency." to "1311-rate-limiting--idempotency",
             "page." to "1328-private-page-designs",
             "shape." to "1329-private-shape-designs",
+            "content." to "1330-private-editorial-content",
             "workspace." to "1312-workspace-resolution",
             "endpoint." to "1314-published-endpoints",
             "semantics." to "1315-learned-semantics",

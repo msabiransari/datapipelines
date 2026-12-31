@@ -118,6 +118,68 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
             StringRoute("POST", "/api/v1/parameter-sets/import", PARAMETER_MALFORMED),
             // #375: the observed evaluation reads its body through the same request mapper.
             StringRoute("POST", "/api/v1/parameter-sets/${UUID.randomUUID()}/evaluations", PARAMETER_MALFORMED),
+            // #1354: Private Pages System JSON authoring, lifecycle, preview, site, and editorial routes.
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages", PAGE_DESIGN_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}", PAGE_DESIGN_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/validate", PAGE_DESIGN_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/release", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/switch", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/discard", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/restore", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/purge", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/pages/${UUID.randomUUID()}/preview", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes", SHAPE_DESIGN_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}", SHAPE_DESIGN_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/validate", SHAPE_DESIGN_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}/release", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}/switch", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}/discard", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}/restore", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/shapes/${UUID.randomUUID()}/purge", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/sites", PAGE_REQUEST_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/origin", PAGE_REQUEST_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/enabled", PAGE_REQUEST_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/branding", PAGE_REQUEST_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/store", PAGE_REQUEST_MALFORMED),
+            StringRoute(
+                "PUT",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/grants/${UUID.randomUUID()}",
+                PAGE_REQUEST_MALFORMED,
+            ),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/policies/public", PAGE_REQUEST_MALFORMED),
+            StringRoute("PUT", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/editor-shapes/faq", PAGE_REQUEST_MALFORMED),
+            StringRoute(
+                "POST",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/pages/${UUID.randomUUID()}/activate",
+                PAGE_REQUEST_MALFORMED,
+            ),
+            StringRoute(
+                "POST",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/pages/${UUID.randomUUID()}/deactivate",
+                PAGE_REQUEST_MALFORMED,
+            ),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/reconcile", PAGE_REQUEST_MALFORMED),
+            StringRoute("POST", "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/types/faq/records", CONTENT_MALFORMED),
+            StringRoute(
+                "PUT",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/types/faq/records/${UUID.randomUUID()}",
+                CONTENT_MALFORMED,
+            ),
+            StringRoute(
+                "POST",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/types/faq/records/${UUID.randomUUID()}/publish",
+                PAGE_REQUEST_MALFORMED,
+            ),
+            StringRoute(
+                "POST",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/types/faq/records/${UUID.randomUUID()}/withdraw",
+                PAGE_REQUEST_MALFORMED,
+            ),
+            StringRoute(
+                "POST",
+                "/api/system/v1/workspaces/$wsId/sites/${UUID.randomUUID()}/types/faq/records/${UUID.randomUUID()}/archive",
+                PAGE_REQUEST_MALFORMED,
+            ),
         )
 
     @Test
@@ -217,6 +279,11 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 "EndpointVersionsController.kt" to 1,
                 // #1043: the capture window's optional filter.
                 "ExecutionCaptureController.kt" to 1,
+                // #1354: Private Pages System JSON controllers.
+                "PagesSystemDesignController.kt" to 9,
+                "PagesSystemShapeController.kt" to 8,
+                "PagesSystemSiteController.kt" to 11,
+                "PagesSystemRecordController.kt" to 5,
             )
         withClue("files declaring an @RequestBody String parameter, and how many each declares") {
             found.entries.map { it.key to it.value } shouldContainExactlyInAnyOrder
@@ -337,6 +404,10 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
         const val DASHBOARD_MALFORMED = "dashboard.validation.body_invalid"
         const val PARAMETER_MALFORMED = "parameter.validation.body_invalid"
         const val CAPTURE_MALFORMED = "execution.capture.invalid"
+        const val PAGE_DESIGN_MALFORMED = "page.invalid_design"
+        const val SHAPE_DESIGN_MALFORMED = "shape.invalid_design"
+        const val PAGE_REQUEST_MALFORMED = "page.invalid_request"
+        const val CONTENT_MALFORMED = "content.invalid_record"
 
         /** `ApiErrors.pipelineNotFound`'s catalogued code: what `runChecks` answers for an absent pipeline. */
         const val PIPELINE_NOT_FOUND = "pipeline.execution.not_found"

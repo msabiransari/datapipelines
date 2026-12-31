@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-setting-form>
+    <h1 th:text="${t.sitesDetailTitle + ' · ' + settingKind}">Site settings</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <p th:if="${error.setting != null}" data-error-setting th:text="${error.setting}"></p>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" name="expected_revision" th:value="${expectedRevision}" />
+      <div th:if="${settingKind == 'branding'}">
+        <label for="branding-alt" th:text="${t.fieldBrandingAlt}">Logo alt text</label>
+        <input id="branding-alt" type="text" name="alt" th:value="${currentValue}" />
+        <label for="branding-png" th:text="${t.fieldBrandingPng}">Logo PNG (base64)</label>
+        <textarea id="branding-png" name="png_base64" rows="6"></textarea>
+      </div>
+      <div th:if="${settingKind == 'policy'}">
+        <label for="policy-mode" th:text="${t.fieldValue}">Setting value</label>
+        <input id="policy-mode" type="text" name="mode" th:value="${currentValue}" />
+      </div>
+      <div th:if="${settingKind == 'editor-shape'}">
+        <label for="editor-shape" th:text="${t.fieldValue}">Setting value</label>
+        <input id="editor-shape" type="text" name="shape" th:value="${currentValue}" />
+        <input type="text" name="approved_added_public_fields" value="" />
+      </div>
+      <div th:if="${settingKind != 'branding' and settingKind != 'policy' and settingKind != 'editor-shape'}">
+        <label for="setting-value" th:text="${settingKind == 'origin' ? t.fieldOrigin : (settingKind == 'enabled' ? t.fieldEnabled : t.fieldValue)}">Setting value</label>
+        <textarea id="setting-value" name="value" rows="6" th:text="${currentValue}"></textarea>
+      </div>
+      <div>
+        <label for="setting-remove">
+          <input id="setting-remove" type="checkbox" name="remove" value="true" />
+          <span th:text="${t.actionRemove}">Remove</span>
+        </label>
+      </div>
+      <button type="submit" th:text="${t.actionSave}">Save</button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

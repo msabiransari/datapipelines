@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-lifecycle-confirm>
+    <h1 th:text="${heading}">Confirm lifecycle</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+      <p th:if="${error.setting != null}" data-error-setting th:text="${error.setting}"></p>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" name="version" th:value="${version}" />
+      <input type="hidden" name="expected_hash" th:value="${expectedHash}" />
+      <input type="hidden" name="expected_revision" th:value="${expectedRevision}" />
+      <input type="hidden" th:if="${expectedSiteRevision != null}" name="expected_site_revision" th:value="${expectedSiteRevision}" />
+      <div th:if="${allowExposeFirst == true}">
+        <label for="expose-first">
+          <input id="expose-first" type="checkbox" name="expose_first" value="true" />
+          <span th:text="${t.fieldExposeFirst}">Expose on first release</span>
+        </label>
+      </div>
+      <div th:if="${allowInputs == true}">
+        <label for="probe-inputs" th:text="${t.fieldInputs}">Preview inputs (JSON)</label>
+        <textarea id="probe-inputs" name="inputs" rows="4"></textarea>
+      </div>
+      <button type="submit" th:text="${verb == 'release' ? t.actionRelease : (verb == 'switch' ? t.actionSwitch : (verb == 'discard' ? t.actionDiscard : (verb == 'restore' ? t.actionRestore : t.actionPurge)))}"></button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

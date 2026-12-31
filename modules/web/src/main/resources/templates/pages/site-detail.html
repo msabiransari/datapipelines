@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-detail>
+    <h1 th:text="${site != null ? site.name : t.sitesDetailTitle}">Site settings</h1>
+    <div th:if="${site != null}">
+      <p data-site-revision th:text="${site.revision}"></p>
+      <p data-site-enabled th:text="${site.enabled}"></p>
+      <p data-site-origin th:text="${site.origin}"></p>
+      <nav aria-label="Site settings">
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/origin/edit'}" th:text="${t.fieldOrigin}">Origin URL</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/enabled/edit'}" th:text="${t.fieldEnabled}">Site enabled</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/branding/edit'}" th:text="${t.fieldBrandingAlt}">Logo alt text</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/store/edit'}">Store</a>
+      </nav>
+      <ul>
+        <li th:each="p : ${site.pages}" th:attr="data-site-page=${p.page_id}">
+          <span th:text="${p.page_id + ' v' + p.exposed_version}"></span>
+          <span th:if="${p.missing_requirements != null}" th:text="${p.missing_requirements}"></span>
+        </li>
+      </ul>
+    </div>
+  </section>
+</th:block>
+</html>

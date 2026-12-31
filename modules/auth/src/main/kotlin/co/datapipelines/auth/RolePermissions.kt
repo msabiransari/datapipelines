@@ -14,6 +14,9 @@ import co.datapipelines.auth.Permission.BUSINESS_PROVIDERS_CONFIGURE
 import co.datapipelines.auth.Permission.BUSINESS_SERVICES_MANAGE
 import co.datapipelines.auth.Permission.BUSINESS_TENANTS_MANAGE
 import co.datapipelines.auth.Permission.CALCULATOR_READ
+import co.datapipelines.auth.Permission.CONTENT_EDIT
+import co.datapipelines.auth.Permission.CONTENT_PUBLISH
+import co.datapipelines.auth.Permission.CONTENT_READ
 import co.datapipelines.auth.Permission.DASHBOARD_CREATE
 import co.datapipelines.auth.Permission.DASHBOARD_DELETE
 import co.datapipelines.auth.Permission.DASHBOARD_EXECUTE
@@ -52,7 +55,10 @@ import co.datapipelines.auth.Permission.LAKE_TABLE_MANAGE
 import co.datapipelines.auth.Permission.MCP_KEY_CREATE
 import co.datapipelines.auth.Permission.MCP_KEY_OWN
 import co.datapipelines.auth.Permission.MCP_KEY_REVOKE_OWN
+import co.datapipelines.auth.Permission.PAGE_EDIT
+import co.datapipelines.auth.Permission.PAGE_PREVIEW
 import co.datapipelines.auth.Permission.PAGE_READ
+import co.datapipelines.auth.Permission.PAGE_RELEASE
 import co.datapipelines.auth.Permission.PARAMETER_SET_CREATE
 import co.datapipelines.auth.Permission.PARAMETER_SET_DELETE
 import co.datapipelines.auth.Permission.PARAMETER_SET_EVALUATE
@@ -91,6 +97,10 @@ import co.datapipelines.auth.Permission.SEMANTIC_RECORD
 import co.datapipelines.auth.Permission.SEMANTIC_RETIRE
 import co.datapipelines.auth.Permission.SERVER_KEY_CREATE
 import co.datapipelines.auth.Permission.SERVER_KEY_REVOKE
+import co.datapipelines.auth.Permission.SHAPE_EDIT
+import co.datapipelines.auth.Permission.SHAPE_READ
+import co.datapipelines.auth.Permission.SHAPE_RELEASE
+import co.datapipelines.auth.Permission.SITE_MANAGE
 import co.datapipelines.auth.Permission.TEMPLATE_CREATE
 import co.datapipelines.auth.Permission.TEMPLATE_DELETE
 import co.datapipelines.auth.Permission.TEMPLATE_EVALUATE
@@ -153,6 +163,7 @@ object RolePermissions {
             // #10 L1b: every role reads visualizations and dashboards (the parameter-set read row's cells); the
             // promoter's read is LENSED — a value on the read surface, never a row here.
             PAGE_READ,
+            SHAPE_READ,
             VISUALIZATION_READ,
             DASHBOARD_READ,
             // #10 L2 (D50): refreshing a dashboard is the viewer's — the row authorizes the delegated act, and the
@@ -209,6 +220,15 @@ object RolePermissions {
                 PARAMETER_SET_IMPORT,
                 PARAMETER_SET_RELEASE,
                 PARAMETER_SET_SWITCH_VERSION,
+                // #1354 (DP Pages P8): authoring, live preview, editorial content and design lifecycle.
+                PAGE_EDIT,
+                SHAPE_EDIT,
+                PAGE_PREVIEW,
+                CONTENT_READ,
+                CONTENT_EDIT,
+                CONTENT_PUBLISH,
+                PAGE_RELEASE,
+                SHAPE_RELEASE,
                 // #10 L1b: authoring visualizations and dashboards is the author's, exactly as parameter sets'
                 // (validate is `dashboard.update` — an authoring verb, owner ruling 2026-09-29).
                 VISUALIZATION_CREATE,
@@ -262,6 +282,7 @@ object RolePermissions {
             // #10 L1b: the promoter reads dashboards and visualizations through the LENS — since #523 (R2a) each by its
             // own row: current version released and newer than the newest release the promotion target stores.
             PAGE_READ,
+            SHAPE_READ,
             VISUALIZATION_READ,
             DASHBOARD_READ,
             // #10 L2: she refreshes a dashboard she can read (the lens is the same value on the runtime routes — a
@@ -313,6 +334,8 @@ object RolePermissions {
                 // deployment exports, the workspace admin imports. SUPER_ADMIN holds both automatically.
                 VISUALIZATION_IMPORT,
                 DASHBOARD_IMPORT,
+                // #1354 (DP Pages P8): workspace site management (SESSION_ONLY, human-only).
+                SITE_MANAGE,
                 // #1043 — runtime capture of a published mutation: open/list/stop a window, inspect its private
                 // details. SESSION_ONLY: the key-role column of the same name does not carry them.
                 EXECUTION_CAPTURE_MANAGE,
@@ -374,6 +397,16 @@ object RolePermissions {
     val SESSION_ONLY: Set<Permission> =
         setOf(
             PAGE_READ,
+            SHAPE_READ,
+            PAGE_EDIT,
+            SHAPE_EDIT,
+            PAGE_PREVIEW,
+            CONTENT_READ,
+            CONTENT_EDIT,
+            CONTENT_PUBLISH,
+            PAGE_RELEASE,
+            SHAPE_RELEASE,
+            SITE_MANAGE,
             EXECUTION_CAPTURE_MANAGE,
             EXECUTION_CAPTURE_READ,
             AUTH_FACTOR_OWN,

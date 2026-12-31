@@ -3,11 +3,12 @@ package co.datapipelines.web.config
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.EditorialRecordService
-import co.datapipelines.application.pages.LivePreviewCommand
 import co.datapipelines.application.pages.PagesDeliveryService
 import co.datapipelines.application.pages.PagesExecutionAdmission
 import co.datapipelines.application.pages.PagesReadCoordinator
+import co.datapipelines.application.pages.SessionLivePreviewAuthorizationPort
 import co.datapipelines.auth.SecurityHeaders
+import co.datapipelines.auth.decodedAppPath
 import co.datapipelines.pages.LivePreviewAuthorizationPort
 import co.datapipelines.pages.OriginVerificationPort
 import co.datapipelines.pages.Pages
@@ -136,8 +137,10 @@ class PagesHostDispatchConfiguration {
         properties: PagesProperties,
         org: OrgContext,
         editorialRecords: ObjectProvider<EditorialRecordService>,
+        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
     ): PagesDeliveryService {
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
+        val sessionPort = previewAuth.ifAvailable as? SessionLivePreviewAuthorizationPort
         return PagesDeliveryService(
             jdbc = jdbc.jdbcOperations,
             compilation = compilation,
@@ -150,31 +153,7 @@ class PagesHostDispatchConfiguration {
             maxResponseBytes = properties.maxResponseBytes,
             readLimits = properties.readLimits(),
             editorialRecords = editorialRecords.ifAvailable,
-        )
-    }
-
-    @Bean
-    fun livePreviewCommand(
-        jdbc: NamedParameterJdbcTemplate,
-        compilation: DesignCompilation,
-        compatibility: DesignCompatibility,
-        ingress: PagesIngressConfig,
-        org: OrgContext,
-        guard: AuthoringGuard,
-        handoff: ObjectProvider<PreviewHandoffPort>,
-        previewAuth: ObjectProvider<LivePreviewAuthorizationPort>,
-    ): LivePreviewCommand {
-        val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
-        return LivePreviewCommand(
-            jdbc = jdbc.jdbcOperations,
-            compilation = compilation,
-            compatibility = compatibility,
-            presentation = presentation,
-            authoringEnabled = guard.developmentPosture,
-            installationId = ingress.installationId,
-            previewOrigin = ingress.previewOrigin,
-            handoffPort = handoff.ifAvailable,
-            authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
+            workingPrincipalResolver = { ws, actor -> sessionPort?.resolveWorkingPrincipal(ws, actor) },
         )
     }
 
@@ -473,11 +452,15 @@ class PagesHostClassifierFilter(
     }
 
     private fun isLivePreviewFormPath(request: HttpServletRequest): Boolean {
-        val path = request.requestURI.orEmpty()
-        return path.startsWith("/pages-admin/") && path.contains("/pages/")
+        if (request.method != "GET" && request.method != "POST") return false
+        if (request.getHeader("HX-Request") != null) return false
+        val path = request.decodedAppPath() ?: return false
+        return LIVE_PREVIEW_FORM_PATH.matches(path)
     }
 
     private companion object {
         const val HTTP_URI_TOO_LONG = 414
+        const val UUID_PART = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+        val LIVE_PREVIEW_FORM_PATH = Regex("^/pages-admin/$UUID_PART/pages/$UUID_PART/preview$")
     }
 }

@@ -6,6 +6,7 @@ import co.datapipelines.application.pages.SitemapLimits
 import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewAuthorizationPort
+import co.datapipelines.pages.LivePreviewModeAuthorizationPort
 import co.datapipelines.pages.NormalizedOrigin
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentation
@@ -288,14 +289,7 @@ class PagesMixedHandlers(
         response: HttpServletResponse,
         isJson: Boolean,
     ) {
-        val authCheck =
-            previewAuth.authorize(
-                snapshot.workspaceId,
-                snapshot.siteId,
-                snapshot.pageId,
-                snapshot.sessionId,
-                snapshot.actorId,
-            )
+        val authCheck = authorizeSnapshot(snapshot)
         if (authCheck !is LivePreviewAuthResult.Admitted) {
             log.warn("event=pages.preview.exchange_refused reason=post_exchange_revoked")
             writeExchangeRefusal(response, HttpServletResponse.SC_NOT_FOUND, "page.not_found", null, isJson)
@@ -359,13 +353,33 @@ class PagesMixedHandlers(
             writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
             return
         }
-        val auth = previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
+        val auth = authorizeSnapshot(snapshot)
         if (auth !is LivePreviewAuthResult.Admitted) {
             writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
             return
         }
         dispatchPreviewScope(snapshot, path.removePrefix(scope), request, response)
     }
+
+    private fun authorizeSnapshot(snapshot: PreviewSnapshot): LivePreviewAuthResult =
+        if (previewAuth is LivePreviewModeAuthorizationPort) {
+            previewAuth.authorizeForMode(
+                workspaceId = snapshot.workspaceId,
+                siteId = snapshot.siteId,
+                pageId = snapshot.pageId,
+                sessionId = snapshot.sessionId,
+                actorId = snapshot.actorId,
+                recordsMode = snapshot.recordsMode,
+            )
+        } else {
+            previewAuth.authorize(
+                snapshot.workspaceId,
+                snapshot.siteId,
+                snapshot.pageId,
+                snapshot.sessionId,
+                snapshot.actorId,
+            )
+        }
 
     @Suppress("ReturnCount")
     private fun dispatchPreviewScope(
@@ -376,9 +390,7 @@ class PagesMixedHandlers(
     ) {
         if (suffix.isEmpty()) {
             val outcome = delivery.renderPreview(snapshot, queryMap(request))
-            val recheck =
-                previewAuth.authorize(snapshot.workspaceId, snapshot.siteId, snapshot.pageId, snapshot.sessionId, snapshot.actorId)
-            if (recheck !is LivePreviewAuthResult.Admitted) {
+            if (authorizeSnapshot(snapshot) !is LivePreviewAuthResult.Admitted) {
                 writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
                 return
             }
@@ -388,11 +400,19 @@ class PagesMixedHandlers(
         val frag = PREVIEW_FRAGMENT_PATTERN.matchEntire(suffix)
         if (frag != null) {
             val outcome = delivery.renderPreview(snapshot, queryMap(request), frag.groupValues[1], frag.groupValues[2])
+            if (authorizeSnapshot(snapshot) !is LivePreviewAuthResult.Admitted) {
+                writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+                return
+            }
             writeDeliveryOutcome(response, outcome, isPreview = true)
             return
         }
         val asset = PREVIEW_ASSET_PATTERN.matchEntire(suffix)
         if (asset != null) {
+            if (authorizeSnapshot(snapshot) !is LivePreviewAuthResult.Admitted) {
+                writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+                return
+            }
             when (asset.groupValues[2]) {
                 "js" -> serveRuntimeAsset(asset.groupValues[1], response, isPreview = true)
                 "css" -> serveStylesheetAsset(asset.groupValues[1], response, isPreview = true)

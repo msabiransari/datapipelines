@@ -14,6 +14,7 @@ import co.datapipelines.pages.PagesErrorCodes
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesSourceDescriptors
 import co.datapipelines.pages.PagesValue
+import co.datapipelines.pages.PreviewRecordsMode
 import co.datapipelines.pages.PreviewSnapshot
 import co.datapipelines.pages.ReadPurpose
 import co.datapipelines.pages.RecordBindingDescriptor
@@ -391,6 +392,8 @@ internal object PagesDeliveryServiceSupport {
         remainingProjectedBytes: AtomicLong = AtomicLong(readLimits.maxProjectedBytes),
         nanoClock: () -> Long = System::nanoTime,
         selectedTargets: List<RecordBindingDescriptor>? = null,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
     ): PagesDeliveryOutcome.Refused? {
         val targets =
             selectedTargets ?: run {
@@ -418,6 +421,8 @@ internal object PagesDeliveryServiceSupport {
                     deadlineNanos = deadlineNanos,
                     remainingProjectedBytes = remainingProjectedBytes,
                     nanoClock = nanoClock,
+                    recordsMode = recordsMode,
+                    workingPrincipal = workingPrincipal,
                 )
             if (failure != null) return failure
         }
@@ -438,6 +443,8 @@ internal object PagesDeliveryServiceSupport {
         deadlineNanos: Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readLimits.deadlineMs),
         remainingProjectedBytes: AtomicLong = AtomicLong(readLimits.maxProjectedBytes),
         nanoClock: () -> Long = System::nanoTime,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
     ): PagesDeliveryOutcome.Refused? {
         if (nanoClock() >= deadlineNanos) {
             return PagesDeliveryOutcome.Refused(HTTP_SERVICE_UNAVAILABLE, PagesErrorCodes.PAGE_UNAVAILABLE)
@@ -461,6 +468,8 @@ internal object PagesDeliveryServiceSupport {
             remainingProjectedBytes,
             nanoClock,
             out,
+            recordsMode,
+            workingPrincipal,
         )
     }
 
@@ -505,16 +514,33 @@ internal object PagesDeliveryServiceSupport {
         remainingProjectedBytes: AtomicLong,
         nanoClock: () -> Long,
         out: MutableMap<String, BindingValues>,
+        recordsMode: PreviewRecordsMode = PreviewRecordsMode.PUBLISHED,
+        workingPrincipal: co.datapipelines.auth.AuthenticatedPrincipal? = null,
     ): PagesDeliveryOutcome.Refused? =
         try {
             val res =
-                service.readPublicBinding(
-                    workspaceId = workspaceId,
-                    query = query,
-                    requireSiteEnabled = purpose == ReadPurpose.SITE_READ,
-                    deadlineMs = readLimits.deadlineMs,
-                    deadlineNanos = deadlineNanos,
-                )
+                if (purpose == ReadPurpose.PREVIEW && recordsMode == PreviewRecordsMode.WORKING) {
+                    val principal =
+                        workingPrincipal
+                            ?: return PagesDeliveryOutcome.Refused(HTTP_NOT_FOUND, PagesErrorCodes.PAGE_NOT_FOUND)
+                    service.readWorkingPreview(
+                        principal = principal,
+                        workspaceId = workspaceId,
+                        query = query,
+                        previewAuthorized = { true },
+                        previewGrantApproved = { true },
+                        deadlineMs = readLimits.deadlineMs,
+                        deadlineNanos = deadlineNanos,
+                    )
+                } else {
+                    service.readPublicBinding(
+                        workspaceId = workspaceId,
+                        query = query,
+                        requireSiteEnabled = purpose == ReadPurpose.SITE_READ,
+                        deadlineMs = readLimits.deadlineMs,
+                        deadlineNanos = deadlineNanos,
+                    )
+                }
             if (nanoClock() >= deadlineNanos) {
                 PagesDeliveryOutcome.Refused(HTTP_SERVICE_UNAVAILABLE, PagesErrorCodes.PAGE_UNAVAILABLE)
             } else if (remainingProjectedBytes.addAndGet(-res.projectedBytes) < 0L) {
