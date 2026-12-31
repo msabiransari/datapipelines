@@ -67,7 +67,7 @@ import java.util.concurrent.atomic.AtomicReference
  * DB, and one DirectoryWitness (`DirectoryCustodyExtension`) for `#1354-r2.3` (4-boundary warm-`AuthCache`
  * in-flight authority schedule) and `#1354-r2.4` (real HTTP JSON & CSRF reconciliation matrix).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesTwoPeerEnrolledRig {
     private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTQtcm8="
     private const val WS_A_NAME = "peer-ws-a"
@@ -109,12 +109,16 @@ internal object PagesTwoPeerEnrolledRig {
                     forced
                 } else {
                     val id = "adm-${UUID.randomUUID().toString().take(8)}"
-                    val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val closed =
+                        java.util.concurrent.atomic
+                            .AtomicBoolean(false)
                     co.datapipelines.application.pages.PagesAdmissionAcquireResult.Admitted(
                         object : co.datapipelines.application.pages.PagesExecutionAdmissionHandle {
                             override val admissionId: String = id
                             override val deadlineNanos: Long = scope.deadlineNanos
+
                             override fun isCurrent(): Boolean = !closed.get()
+
                             override fun close() {
                                 if (closed.compareAndSet(false, true)) admissionCloses.incrementAndGet()
                             }
@@ -158,10 +162,14 @@ internal object PagesTwoPeerEnrolledRig {
             return co.datapipelines.application.pages.SiteReconciliation(
                 continuity = checkNotNull(compatibility.continuity),
                 witness = checkNotNull(compatibility.authority),
-                transaction = org.springframework.transaction.support.TransactionTemplate(txMgr),
+                transaction =
+                    org.springframework.transaction.support
+                        .TransactionTemplate(txMgr),
                 jdbc = jdbc,
                 authority = reconcileAuthority,
-                evidence = co.datapipelines.application.pages.WitnessRecoveryEvidenceAdapter(ext),
+                evidence =
+                    co.datapipelines.application.pages
+                        .WitnessRecoveryEvidenceAdapter(ext),
                 reconciliationPort = ext,
                 contentProbe = probe,
                 authorityTimeoutMs = properties.deadlineMs,
@@ -220,7 +228,12 @@ internal object PagesTwoPeerEnrolledRig {
         deadlineMs: Long = 800L,
         block: (TwoPeerCluster) -> Unit,
     ) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("tp$tag")).toRealPath()
         val dbName = "dp_tp_$tag"
         val dbUrl = "jdbc:postgresql://${postgres.host}:${postgres.firstMappedPort}/$dbName"
@@ -360,6 +373,7 @@ internal object PagesTwoPeerEnrolledRig {
         verifyBoundary4FinalDisclosure(c)
     }
 
+    @Suppress("LongMethod")
     private fun verifyBoundary1WriterReservation(c: TwoPeerCluster) {
         // Warm AuthCache on Peer A before each case.
         getSys(c.portA, c.wsA, "/pages", c.authorJwt).statusCode() shouldBe 200
@@ -440,6 +454,7 @@ internal object PagesTwoPeerEnrolledRig {
         putSys(c.portA, c.wsA, "/sites/${c.siteA}/policies/public-directory", polBody, c.adminJwt).statusCode() shouldBe 200
     }
 
+    @Suppress("LongMethod")
     private fun verifyBoundary2PreEffectCommit(c: TwoPeerCluster) {
         // Warm AuthCache on Peer A.
         val created = postSys(c.portA, c.wsA, "/pages", """{"body":${pageJson("CommitPause1354", "/commit-p")}}""", c.authorJwt)
@@ -448,7 +463,8 @@ internal object PagesTwoPeerEnrolledRig {
         val pageId = pageData.path("id").asText()
         val origHash = pageData.path("hash").asText()
 
-        // (a) Design replace paused at pre-effect commit (recheck #3 inside writer lock) -> remove membership -> 403, hash unchanged on Peer B!
+        // (a) Design replace paused at pre-effect commit (recheck #3 inside writer lock) ->
+        // remove membership -> 403, hash unchanged on Peer B!
         val replBody = """{"expected_hash":"$origHash","body":${pageJson("CommitPause1354", "/commit-p-v2")}}"""
         val replRes =
             runPaused(c.authorId, targetCall = 3, onPaused = {
@@ -491,7 +507,12 @@ internal object PagesTwoPeerEnrolledRig {
                 .then()
                 .extract()
         recCreated.statusCode() shouldBe 201
-        val recId = mapper.readTree(recCreated.asString()).path("data").path("id").asText()
+        val recId =
+            mapper
+                .readTree(recCreated.asString())
+                .path("data")
+                .path("id")
+                .asText()
         val pubRes =
             runPaused(c.authorId, targetCall = 3, onPaused = {
                 setRole(c.jdbc, c.wsA, c.authorId, "viewer")
@@ -500,7 +521,11 @@ internal object PagesTwoPeerEnrolledRig {
             }
         pubRes.statusCode() shouldBe 403
         setRole(c.jdbc, c.wsA, c.authorId, "author")
-        val afterRec = mapper.readTree(getSys(c.portB, c.wsA, "/sites/${c.siteA}/types/faq/records/$recId", c.authorJwt).asString()).path("data")
+        val afterRec =
+            mapper
+                .readTree(
+                    getSys(c.portB, c.wsA, "/sites/${c.siteA}/types/faq/records/$recId", c.authorJwt).asString(),
+                ).path("data")
         afterRec.path("published_revision").let { it.isMissingNode || it.isNull } shouldBe true
         postSys(c.portA, c.wsA, "/sites/${c.siteA}/types/faq/records/$recId/publish", """{"expected_revision":1}""", c.authorJwt)
             .statusCode() shouldBe 200
@@ -520,9 +545,15 @@ internal object PagesTwoPeerEnrolledRig {
                 .then()
                 .extract()
         first.statusCode() shouldBe 201
-        val firstId = mapper.readTree(first.asString()).path("data").path("id").asText()
+        val firstId =
+            mapper
+                .readTree(first.asString())
+                .path("data")
+                .path("id")
+                .asText()
 
-        // Pause replay POST at replay disclosure recheck (call #4 in executeSessionCreateWire -> checkSettledCreateReplay) -> demote -> 403!
+        // Pause replay POST at replay disclosure recheck
+        // (call #4 in executeSessionCreateWire -> checkSettledCreateReplay) -> demote -> 403!
         val replayDenied =
             runPaused(c.authorId, targetCall = 4, onPaused = {
                 setRole(c.jdbc, c.wsA, c.authorId, "viewer")
@@ -554,13 +585,22 @@ internal object PagesTwoPeerEnrolledRig {
                 .then()
                 .extract()
         replayOk.statusCode() shouldBe 200
-        mapper.readTree(replayOk.asString()).path("data").path("id").asText() shouldBe firstId
+        mapper
+            .readTree(replayOk.asString())
+            .path("data")
+            .path("id")
+            .asText() shouldBe firstId
     }
 
     private fun verifyBoundary4FinalDisclosure(c: TwoPeerCluster) {
         val created = postSys(c.portA, c.wsA, "/pages", """{"body":${pageJson("DisclosePage1354", "/disc-p")}}""", c.authorJwt)
         created.statusCode() shouldBe 201
-        val pageId = mapper.readTree(created.asString()).path("data").path("id").asText()
+        val pageId =
+            mapper
+                .readTree(created.asString())
+                .path("data")
+                .path("id")
+                .asText()
         val recResp =
             given()
                 .port(c.portA)
@@ -572,7 +612,12 @@ internal object PagesTwoPeerEnrolledRig {
                 .then()
                 .extract()
         recResp.statusCode() shouldBe 201
-        val recId = mapper.readTree(recResp.asString()).path("data").path("id").asText()
+        val recId =
+            mapper
+                .readTree(recResp.asString())
+                .path("data")
+                .path("id")
+                .asText()
 
         // (a) Design read final disclosure (recheck #2) -> remove membership -> 403, 0 private fields!
         val pageDisc =
@@ -632,7 +677,8 @@ internal object PagesTwoPeerEnrolledRig {
 
         // 1. Stock boot refusal on Peer B (default ReconcileAuthority { UNAVAILABLE }): owned held siteA -> 503 page.unavailable;
         //    non-admin (author) -> 403 auth.role_required.
-        val stockJson = postSys(c.portB, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
+        val stockJson =
+            postSys(c.portB, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
         stockJson.statusCode() shouldBe 503
         stockJson.asString() shouldContain PagesErrorCodes.PAGE_UNAVAILABLE
         getUi(c.portB, c.wsA, "/sites/${c.siteA}/reconcile", c.adminJwt).statusCode() shouldBe 503
@@ -648,8 +694,10 @@ internal object PagesTwoPeerEnrolledRig {
             ReconcileAuthority.Decision.ADMINISTRATOR
         }
         val absentId = UUID.randomUUID()
-        val foreignJson = postSys(c.portA, c.wsA, "/sites/${c.siteB}/reconcile", """{"expected_revision":$revB,"evidence_id":"$evidenceB"}""", c.adminJwt)
-        val absentJson = postSys(c.portA, c.wsA, "/sites/$absentId/reconcile", """{"expected_revision":$revB,"evidence_id":"$evidenceB"}""", c.adminJwt)
+        val foreignJson =
+            postSys(c.portA, c.wsA, "/sites/${c.siteB}/reconcile", """{"expected_revision":$revB,"evidence_id":"$evidenceB"}""", c.adminJwt)
+        val absentJson =
+            postSys(c.portA, c.wsA, "/sites/$absentId/reconcile", """{"expected_revision":$revB,"evidence_id":"$evidenceB"}""", c.adminJwt)
         foreignJson.statusCode() shouldBe 404
         absentJson.statusCode() shouldBe 404
         foreignJson.asString() shouldContain PagesErrorCodes.PAGE_NOT_FOUND
@@ -688,7 +736,8 @@ internal object PagesTwoPeerEnrolledRig {
             Thread.sleep(2_500L)
             ReconcileAuthority.Decision.ADMINISTRATOR
         }
-        val timedOutJson = postSys(c.portA, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
+        val timedOutJson =
+            postSys(c.portA, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
         timedOutJson.statusCode() shouldBe 503
         timedOutJson.asString() shouldContain PagesErrorCodes.PAGE_UNAVAILABLE
         postUiReconcile(c.portA, c.wsA, c.siteA, revA, evidenceA.toString(), c.adminJwt).statusCode() shouldBe 503
@@ -703,7 +752,8 @@ internal object PagesTwoPeerEnrolledRig {
             Thread.sleep(200L)
             ReconcileAuthority.Decision.ADMINISTRATOR
         }
-        val settledJson = postSys(c.portA, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
+        val settledJson =
+            postSys(c.portA, c.wsA, "/sites/${c.siteA}/reconcile", """{"expected_revision":$revA,"evidence_id":"$evidenceA"}""", c.adminJwt)
         settledJson.statusCode() shouldBe 200
         witnessAuthB.observe(ContinuityScope(c.installationId, c.wsA)).state shouldBe WorkspacePrefix.State.READY
         getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).statusCode() shouldBe 200
@@ -836,14 +886,15 @@ internal object PagesTwoPeerEnrolledRig {
         // Seed wsB + siteB via DesignWriter so wsB is also witness-enrolled!
         jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Peer WS B')", wsB, WS_B_NAME)
         designWriter.site(wsB, {}) { db ->
-            db.prepareStatement(
-                "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
-                    "VALUES (?, ?, 'foreign-site', false, 1, '{}'::jsonb, '{}'::jsonb)",
-            ).use { st ->
-                st.setObject(1, siteB)
-                st.setObject(2, wsB)
-                st.executeUpdate()
-            }
+            db
+                .prepareStatement(
+                    "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                        "VALUES (?, ?, 'foreign-site', false, 1, '{}'::jsonb, '{}'::jsonb)",
+                ).use { st ->
+                    st.setObject(1, siteB)
+                    st.setObject(2, wsB)
+                    st.executeUpdate()
+                }
             1L
         }
 
@@ -862,7 +913,11 @@ internal object PagesTwoPeerEnrolledRig {
             """{"fields":[{"id":"title","label":"Title","nullable":false,"type":"STRING"}],""" +
                 """"name":"PeerFaq","projections":{"editor":["title"],"public":["title"]}}"""
         val shapeHash = PagesHostDispatchBudgetSeeding.sha256Hex(shapeJson.toByteArray())
-        jdbc.update("INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'PeerFaq', NULL, 1, 2)", shapeId, wsA)
+        jdbc.update(
+            "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'PeerFaq', NULL, 1, 2)",
+            shapeId,
+            wsA,
+        )
         jdbc.update(
             "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                 "pins_json, requirements_json, created_by, released_at, released_by) " +
@@ -883,9 +938,36 @@ internal object PagesTwoPeerEnrolledRig {
         )
 
         val now = Instant.now().epochSecond
-        val authorJwt = E2eSession.jwt(JWT_SECRET, authorId.toString(), authorEmail, workspace = WS_A_NAME, mfaAt = now, mfaEpoch = 1, seedAuthenticator = false)
-        val adminJwt = E2eSession.jwt(JWT_SECRET, adminId.toString(), adminEmail, workspace = WS_A_NAME, mfaAt = now, mfaEpoch = 1, seedAuthenticator = false)
-        val adminWsBJwt = E2eSession.jwt(JWT_SECRET, adminId.toString(), adminEmail, workspace = WS_B_NAME, mfaAt = now, mfaEpoch = 1, seedAuthenticator = false)
+        val authorJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                authorId.toString(),
+                authorEmail,
+                workspace = WS_A_NAME,
+                mfaAt = now,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
+        val adminJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                adminId.toString(),
+                adminEmail,
+                workspace = WS_A_NAME,
+                mfaAt = now,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
+        val adminWsBJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                adminId.toString(),
+                adminEmail,
+                workspace = WS_B_NAME,
+                mfaAt = now,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
         return TwoPeerCluster(
             peerA = peerA,
             peerB = peerB,
@@ -948,7 +1030,11 @@ internal object PagesTwoPeerEnrolledRig {
         Files.setPosixFilePermissions(witnessDir, PosixFilePermissions.fromString("rwxr-xr-x"))
         val writer = DirectoryTransitionWriter(location, identity, System.getProperty("user.name"))
         Thread(
-            { while (true) { if (runCatching { writer.serveOne() }.isFailure) break } },
+            {
+                while (true) {
+                    if (runCatching { writer.serveOne() }.isFailure) break
+                }
+            },
             "dp-tp-witness-writer",
         ).apply {
             isDaemon = true
@@ -1096,7 +1182,8 @@ internal object PagesTwoPeerEnrolledRig {
         jdbc: JdbcOperations,
         wsId: UUID,
         siteId: UUID,
-    ): Long = requireNotNull(jdbc.queryForObject("SELECT revision FROM sites WHERE workspace_id = ? AND id = ?", Long::class.java, wsId, siteId))
+    ): Long =
+        requireNotNull(jdbc.queryForObject("SELECT revision FROM sites WHERE workspace_id = ? AND id = ?", Long::class.java, wsId, siteId))
 
     internal fun pageJson(
         name: String,

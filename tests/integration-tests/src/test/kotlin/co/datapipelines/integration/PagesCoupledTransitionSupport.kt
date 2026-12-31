@@ -28,7 +28,7 @@ import kotlin.reflect.full.primaryConstructor
  * `pages.revision`, `page_versions.status`, `site_routes.exposed_version`, `sites.revision`, witness
  * sequence) AND fresh HTTP API readbacks (`GET .../pages/{id}` + `GET .../sites/{site}`).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesCoupledTransitionSupport {
     private val mapper = ObjectMapper()
 
@@ -122,7 +122,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${p1.id}/release",
-                """{"version":1,"expected_hash":"${p1.hash}","expected_revision":${p1.revision},"expected_site_revision":${siteRev + 99},"expose_first":true}""",
+                """{"version":1,"expected_hash":"${p1.hash}","expected_revision":${p1.revision},""" +
+                    """"expected_site_revision":${siteRev + 99},"expose_first":true}""",
                 c.authorJwt,
             )
         staleJson.statusCode() shouldBe 409
@@ -151,7 +152,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${pFail.id}/release",
-                """{"version":1,"expected_hash":"${pFail.hash}","expected_revision":${pFail.revision},"expected_site_revision":$siteRev,"expose_first":true}""",
+                """{"version":1,"expected_hash":"${pFail.hash}","expected_revision":${pFail.revision},""" +
+                    """"expected_site_revision":$siteRev,"expose_first":true}""",
                 c.authorJwt,
             )
         (failJson.statusCode() in listOf(409, 503)) shouldBe true
@@ -175,7 +177,8 @@ internal object PagesCoupledTransitionSupport {
                     c.portA,
                     c.wsA,
                     "/pages/${pFail.id}/release",
-                    """{"version":1,"expected_hash":"${pFail.hash}","expected_revision":${pFail.revision},"expected_site_revision":$siteRev,"expose_first":true}""",
+                    """{"version":1,"expected_hash":"${pFail.hash}","expected_revision":${pFail.revision},""" +
+                        """"expected_site_revision":$siteRev,"expose_first":true}""",
                     c.authorJwt,
                 )
             withheldJson.statusCode() shouldBe 503
@@ -202,7 +205,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${p1.id}/release",
-                """{"version":1,"expected_hash":"${p1.hash}","expected_revision":${p1.revision},"expected_site_revision":$siteRev,"expose_first":true}""",
+                """{"version":1,"expected_hash":"${p1.hash}","expected_revision":${p1.revision},""" +
+                    """"expected_site_revision":$siteRev,"expose_first":true}""",
                 c.authorJwt,
             )
         relJson.statusCode() shouldBe 200
@@ -244,6 +248,7 @@ internal object PagesCoupledTransitionSupport {
         assertDualState(c, p2.id, 1, p2.revision + 1L, "RELEASED", 1, siteRev + 1L, seqAfter)
     }
 
+    @Suppress("LongMethod")
     private fun verifyLateRevisionAndRouteConflicts(c: PagesTwoPeerEnrolledRig.TwoPeerCluster) {
         // (a) Pause coupled RELEASE + expose_first=true after initial check (call #4), bump site rev on Peer B -> 409 rollback!
         val pLate = createPage(c, PagesTwoPeerEnrolledRig.pageJson("CoupledLateRev", "/coupled-late-rev"))
@@ -267,7 +272,8 @@ internal object PagesCoupledTransitionSupport {
                     c.portA,
                     c.wsA,
                     "/pages/${pLate.id}/release",
-                    """{"version":1,"expected_hash":"${pLate.hash}","expected_revision":${pLate.revision},"expected_site_revision":$siteRevBefore,"expose_first":true}""",
+                    """{"version":1,"expected_hash":"${pLate.hash}","expected_revision":${pLate.revision},""" +
+                        """"expected_site_revision":$siteRevBefore,"expose_first":true}""",
                     c.authorJwt,
                 )
             }
@@ -306,13 +312,25 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${pConflict.id}/release",
-                """{"version":1,"expected_hash":"${pConflict.hash}","expected_revision":${pConflict.revision},"expected_site_revision":$revAfterUiBump,"expose_first":true}""",
+                """{"version":1,"expected_hash":"${pConflict.hash}","expected_revision":${pConflict.revision},""" +
+                    """"expected_site_revision":$revAfterUiBump,"expose_first":true}""",
                 c.authorJwt,
             )
         clashJson.statusCode() shouldBe 409
         clashJson.asString() shouldContain PagesErrorCodes.PAGE_CONFLICT
         val clashUi =
-            postUiLifecycle(c.portA, c.wsA, pConflict.id, "release", 1, pConflict.hash, pConflict.revision, revAfterUiBump, true, c.authorJwt)
+            postUiLifecycle(
+                c.portA,
+                c.wsA,
+                pConflict.id,
+                "release",
+                1,
+                pConflict.hash,
+                pConflict.revision,
+                revAfterUiBump,
+                true,
+                c.authorJwt,
+            )
         clashUi.statusCode() shouldBe 409
         assertDualState(c, pConflict.id, null, pConflict.revision, "DRAFT", null, revAfterUiBump, seqClash)
     }
@@ -336,7 +354,8 @@ internal object PagesCoupledTransitionSupport {
                     c.portA,
                     c.wsA,
                     "/pages/${pAuth.id}/release",
-                    """{"version":1,"expected_hash":"${pAuth.hash}","expected_revision":${pAuth.revision},"expected_site_revision":$siteRev,"expose_first":true}""",
+                    """{"version":1,"expected_hash":"${pAuth.hash}","expected_revision":${pAuth.revision},""" +
+                        """"expected_site_revision":$siteRev,"expose_first":true}""",
                     c.authorJwt,
                 )
             }
@@ -358,6 +377,7 @@ internal object PagesCoupledTransitionSupport {
         assertDualState(c, p1Exposed.id, 1, p1Exposed.revision, "RELEASED", 1, siteRev, seqBefore)
     }
 
+    @Suppress("LongMethod")
     private fun verifyPrivateReleaseAndExposedSwitchMatrix(
         c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
         p1: CreatedPage,
@@ -387,7 +407,12 @@ internal object PagesCoupledTransitionSupport {
                 c.authorJwt,
             )
         privRel.statusCode() shouldBe 200
-        val afterPrivDesignRev = mapper.readTree(privRel.asString()).path("data").path("design_revision").asLong()
+        val afterPrivDesignRev =
+            mapper
+                .readTree(privRel.asString())
+                .path("data")
+                .path("design_revision")
+                .asLong()
         assertDualState(c, p1.id, 2, afterPrivDesignRev, "RELEASED", 1, siteRevBefore, witnessSeq(c))
 
         // Exposed SWITCH absent expected_site_revision -> 400 (JSON & UI CSRF); stale -> 409 (JSON & UI CSRF).
@@ -407,7 +432,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${p1.id}/switch",
-                """{"version":2,"expected_hash":"$v2Hash","expected_revision":$afterPrivDesignRev,"expected_site_revision":${siteRevBefore + 50}}""",
+                """{"version":2,"expected_hash":"$v2Hash","expected_revision":$afterPrivDesignRev,""" +
+                    """"expected_site_revision":${siteRevBefore + 50}}""",
                 c.authorJwt,
             ).statusCode() shouldBe 409
         postUiLifecycle(c.portA, c.wsA, p1.id, "switch", 2, v2Hash, afterPrivDesignRev, siteRevBefore + 50, false, c.authorJwt)
@@ -420,7 +446,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${p1.id}/switch",
-                """{"version":2,"expected_hash":"$v2Hash","expected_revision":$afterPrivDesignRev,"expected_site_revision":$siteRevBefore}""",
+                """{"version":2,"expected_hash":"$v2Hash","expected_revision":$afterPrivDesignRev,""" +
+                    """"expected_site_revision":$siteRevBefore}""",
                 c.authorJwt,
             )
         swJson.statusCode() shouldBe 200
@@ -466,6 +493,7 @@ internal object PagesCoupledTransitionSupport {
             ).statusCode() shouldBe 200
     }
 
+    @Suppress("LongMethod")
     private fun verifyConcurrentActivationRacingUnexposedSwitch(c: PagesTwoPeerEnrolledRig.TwoPeerCluster) {
         val p3 = createPage(c, PagesTwoPeerEnrolledRig.pageJson("CoupledRaceAct", "/coupled-race-act"))
         val r1 =
@@ -492,18 +520,26 @@ internal object PagesCoupledTransitionSupport {
                 c.portA,
                 c.wsA,
                 "/pages/${p3.id}/release",
-                """{"version":2,"expected_hash":"${v2Data.path("hash").asText()}","expected_revision":${v2Data.path("revision").asLong()},"expose_first":false}""",
+                """{"version":2,"expected_hash":"${v2Data.path(
+                    "hash",
+                ).asText()}","expected_revision":${v2Data.path("revision").asLong()},"expose_first":false}""",
                 c.authorJwt,
             )
         r2.statusCode() shouldBe 200
-        val designRevBefore = mapper.readTree(r2.asString()).path("data").path("design_revision").asLong()
+        val designRevBefore =
+            mapper
+                .readTree(r2.asString())
+                .path("data")
+                .path("design_revision")
+                .asLong()
 
         // Confirm UI GET /switch?version=1 omits expected_site_revision because page is unexposed!
         val unexpForm = PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/pages/${p3.id}/switch?version=1", c.authorJwt)
         unexpForm.statusCode() shouldBe 200
         unexpForm.asString() shouldNotContain """name="expected_site_revision""""
 
-        // Pause design-only SWITCH (expected_site_revision omitted) at call #3 (after readPageSiteState saw unexposed, before lock) while admin activates p3 v2!
+        // Pause design-only SWITCH (expected_site_revision omitted) at call #3
+        // (after readPageSiteState saw unexposed, before lock) while admin activates p3 v2!
         val siteRevBefore = PagesTwoPeerEnrolledRig.readSiteRev(c.jdbc, c.wsA, c.siteA)
         val raced =
             PagesTwoPeerEnrolledRig.runPaused(
@@ -537,7 +573,8 @@ internal object PagesCoupledTransitionSupport {
                 c.portB,
                 c.wsA,
                 "/pages/${pJson.id}/release",
-                """{"version":1,"expected_hash":"${pJson.hash}","expected_revision":${pJson.revision},"expected_site_revision":$siteRevBefore,"expose_first":true}""",
+                """{"version":1,"expected_hash":"${pJson.hash}","expected_revision":${pJson.revision},""" +
+                    """"expected_site_revision":$siteRevBefore,"expose_first":true}""",
                 c.authorJwt,
             )
         relB.statusCode() shouldBe 200
@@ -571,7 +608,12 @@ internal object PagesCoupledTransitionSupport {
         c.jdbc.queryForObject("SELECT status FROM page_versions WHERE object_id = ? AND version = 1", String::class.java, pageId) shouldBe
             expectedV1Status
         val dbExposed =
-            c.jdbc.query("SELECT exposed_version FROM site_routes WHERE page_id = ? AND active = true", { rs, _ -> rs.getInt(1) }, pageId).firstOrNull()
+            c.jdbc
+                .query(
+                    "SELECT exposed_version FROM site_routes WHERE page_id = ? AND active = true",
+                    { rs, _ -> rs.getInt(1) },
+                    pageId,
+                ).firstOrNull()
         dbExposed shouldBe expectedExposedVer
         PagesTwoPeerEnrolledRig.readSiteRev(c.jdbc, c.wsA, c.siteA) shouldBe expectedSiteRev
         witnessSeq(c) shouldBe expectedWitnessSeq
@@ -637,8 +679,10 @@ internal object PagesCoupledTransitionSupport {
         """{"name":"$name","site":"community","route":"$route","title":"$name",""" +
             """"metadata":{"description":"$name","index":false},"layout":"single-column@1",""" +
             """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-            """"slots":{"main":[{"id":"tbl","component":"table@1","binding":"rows","props":{"caption":"Items","columns":[{"field":"title","label":"Title"}]}}]},""" +
-            """"parameters":{},"bindings":{"rows":{"pipeline":"$pipeName@1","shape":"PeerFaq@1/public","cardinality":"many","required":true,""" +
+            """"slots":{"main":[{"id":"tbl","component":"table@1","binding":"rows",""" +
+            """"props":{"caption":"Items","columns":[{"field":"title","label":"Title"}]}}]},""" +
+            """"parameters":{},"bindings":{"rows":{"pipeline":"$pipeName@1",""" +
+            """"shape":"PeerFaq@1/public","cardinality":"many","required":true,""" +
             """"inputs":{},"fields":{"title":"title_col"},""" +
             """"paging":{"size":2,"offset_input":"start_row","limit_input":"fetch_rows","order":["item_id"]}}},""" +
             """"demo":{"inputs":{},"rows":{"rows":[{"title":"DemoRow"}]}}}"""
@@ -677,7 +721,12 @@ internal object PagesCoupledTransitionSupport {
 
     @Suppress("LongMethod")
     private fun seedProbePipelinesAndGrants(c: PagesTwoPeerEnrolledRig.TwoPeerCluster): ProbeRig {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val itemDb = "dp_cp_$tag"
         val itemUrl = "jdbc:postgresql://${c.postgres.host}:${c.postgres.firstMappedPort}/$itemDb"
         DriverManager.getConnection(c.postgres.jdbcUrl, c.postgres.username, c.postgres.password).use { conn ->
@@ -715,19 +764,32 @@ internal object PagesCoupledTransitionSupport {
         )
         val facts = c.jdbc.queryForMap("SELECT incarnation_id, generation FROM datasources WHERE name = ?", dsName)
         DriverManager.getConnection(c.dbUrl, c.postgres.username, c.postgres.password).use { conn ->
-            conn.prepareStatement(
-                "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, 'cp-cert')",
-            ).use { ps ->
-                ps.setObject(1, facts["incarnation_id"])
-                ps.setLong(2, (facts["generation"] as Number).toLong())
-                ps.executeUpdate()
-            }
+            conn
+                .prepareStatement(
+                    "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, 'cp-cert')",
+                ).use { ps ->
+                    ps.setObject(1, facts["incarnation_id"])
+                    ps.setLong(2, (facts["generation"] as Number).toLong())
+                    ps.executeUpdate()
+                }
         }
 
         val okPipe = "coupled/items"
         val failPipe = "coupled/fail"
-        seedReleasedPipe(c, dsName, "coupled/items-q", okPipe, "SELECT item_id, title_col FROM probe_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows")
-        seedReleasedPipe(c, dsName, "coupled/fail-q", failPipe, "SELECT item_id, title_col FROM nonexistent_probe_table ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows")
+        seedReleasedPipe(
+            c,
+            dsName,
+            "coupled/items-q",
+            okPipe,
+            "SELECT item_id, title_col FROM probe_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows",
+        )
+        seedReleasedPipe(
+            c,
+            dsName,
+            "coupled/fail-q",
+            failPipe,
+            "SELECT item_id, title_col FROM nonexistent_probe_table ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows",
+        )
 
         // Approve pipeline grants for both okPipe and failPipe over real HTTP!
         for (pipe in listOf(okPipe, failPipe)) {
@@ -751,7 +813,8 @@ internal object PagesCoupledTransitionSupport {
     ) {
         val tplId = UUID.randomUUID()
         c.jdbc.update(
-            "INSERT INTO templates(id, name, display_name, description, current_version, workspace_id, created_by) VALUES (?, ?, ?, '', 1, ?, ?)",
+            "INSERT INTO templates(id, name, display_name, description, current_version, workspace_id, created_by) " +
+                "VALUES (?, ?, ?, '', 1, ?, ?)",
             tplId,
             tplName,
             tplName,
@@ -760,7 +823,8 @@ internal object PagesCoupledTransitionSupport {
         )
         c.jdbc.update(
             "INSERT INTO template_versions(template_id, version, engine, dialect, is_library, imports_json, body, body_hash, status, " +
-                "created_by, released_by, released_at) VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
+                "created_by, released_by, released_at) " +
+                "VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
             tplId,
             sql,
             PagesHostDispatchBudgetSeeding.sha256Hex(sql.toByteArray()),

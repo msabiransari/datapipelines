@@ -439,6 +439,15 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    fun `PostgresWitness backend B512 B537, HTTP quota 409, writer-pool 429, and B532 currency restart hold`() {
+        PagesWitnessAndAcceptanceSupport.verifyPostgresWitnessBackendB512AndB537(SharedE2e.postgres)
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(SharedE2e.postgres) { cluster ->
+            PagesWitnessAndAcceptanceSupport.verifyHttpEditorialQuotaAndWriterPoolBusy(cluster)
+            PagesWitnessAndAcceptanceSupport.verifyB532CurrencyRestartAndExposure(cluster)
+        }
+    }
+
+    @Test
     fun `stock boot without mixed preview origin refuses preview GET and both POSTs with 409 requirement_missing and zero form`() {
         val pageJson =
             """{"name":"StockPreviewOff1354","site":"community","route":"/stock-pv-off","title":"StockPV",""" +
@@ -449,7 +458,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         val id = created.path("id").asText()
         val hash = created.path("hash").asText()
 
-        val uiGet = given().port(port).asSession(authorJwt()).get("/pages-admin/$wsId/pages/$id/preview").then().extract()
+        val uiGet =
+            given()
+                .port(port)
+                .asSession(authorJwt())
+                .get("/pages-admin/$wsId/pages/$id/preview")
+                .then()
+                .extract()
         uiGet.statusCode() shouldBe 409
         uiGet.asString() shouldContain PagesErrorCodes.PAGE_REQUIREMENT_MISSING
         uiGet.asString() shouldNotContain "data-pages-preview-form"
@@ -494,7 +509,12 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             val details1 = mapper.readTree(authorPurgeEntity1.asString()).path("error").path("details")
             details1.path("pins_hidden").asBoolean() shouldBe true
             details1.has("referencing_site_grants") shouldBe false
-            val msg1 = mapper.readTree(authorPurgeEntity1.asString()).path("error").path("message").asText()
+            val msg1 =
+                mapper
+                    .readTree(authorPurgeEntity1.asString())
+                    .path("error")
+                    .path("message")
+                    .asText()
 
             // Caller 2: purgeVersion (DELETE /api/v1/pipelines/{id}/versions/1)
             val authorPurgeVer1 =
@@ -542,7 +562,8 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             authorDialog1.asString() shouldNotContain siteId.toString()
             authorDialog1.asString() shouldNotContain grantId.toString()
 
-            // Add a SECOND hidden site_exposure_grant on the same pipeline -> author REST details/message and dialog HTML stay identical (no count oracle!).
+            // Add a second hidden site_exposure_grant on the same pipeline;
+            // author REST details/message and dialog HTML stay identical (no count oracle).
             insertSecondSiteExposureGrant(pipeId, siteId, grantId2)
             val authorPurgeEntity2 =
                 given()
@@ -553,7 +574,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
                     .extract()
             authorPurgeEntity2.statusCode() shouldBe 409
             mapper.readTree(authorPurgeEntity2.asString()).path("error").path("details") shouldBe details1
-            mapper.readTree(authorPurgeEntity2.asString()).path("error").path("message").asText() shouldBe msg1
+            mapper
+                .readTree(authorPurgeEntity2.asString())
+                .path("error")
+                .path("message")
+                .asText() shouldBe msg1
             val authorDialog2 =
                 given()
                     .port(port)
@@ -565,7 +590,8 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             authorDialog2.statusCode() shouldBe 200
             authorDialog2.asString() shouldBe authorDialog1.asString()
 
-            // Caller 4: discardVersion on RELEASED v1 (POST /api/v1/pipelines/{id}/versions/1/discard) also conceals grants from author and reveals to admin!
+            // Caller 4: discardVersion on RELEASED v1 (POST /api/v1/pipelines/{id}/versions/1/discard)
+            // conceals grants from author and reveals them to admin.
             promoteSeededPipelineVersionToReleased(pipeId)
             val authorDiscardVer =
                 given()
@@ -696,6 +722,7 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `addressed discarded page and shape restore confirmation form works while ordinary reads remain 404`() {
         val pageBodies =
             Triple(
@@ -740,8 +767,18 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
                 shapeBodies.third.replace("RestoreShape1354", "RestoreShapeJson1354"),
                 false,
             )
-            verifySingleDraftPurgeAbsent(c, "pages", pageBodies.first.replace("RestorePage1354", "SingleDraftPageUi").replace("/restore-1354", "/sd-p-ui"), true)
-            verifySingleDraftPurgeAbsent(c, "pages", pageBodies.first.replace("RestorePage1354", "SingleDraftPageJson").replace("/restore-1354", "/sd-p-json"), false)
+            verifySingleDraftPurgeAbsent(
+                c,
+                "pages",
+                pageBodies.first.replace("RestorePage1354", "SingleDraftPageUi").replace("/restore-1354", "/sd-p-ui"),
+                true,
+            )
+            verifySingleDraftPurgeAbsent(
+                c,
+                "pages",
+                pageBodies.first.replace("RestorePage1354", "SingleDraftPageJson").replace("/restore-1354", "/sd-p-json"),
+                false,
+            )
             verifySingleDraftPurgeAbsent(c, "shapes", shapeBodies.first.replace("RestoreShape1354", "SingleDraftShapeUi"), true)
             verifySingleDraftPurgeAbsent(c, "shapes", shapeBodies.first.replace("RestoreShape1354", "SingleDraftShapeJson"), false)
         }
@@ -756,7 +793,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         v3DraftBody: String,
         useUiTransport: Boolean,
     ) {
-        val c1 = mapper.readTree(PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$v1Body}""", c.authorJwt).asString()).path("data")
+        val c1 =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$v1Body}""", c.authorJwt).asString(),
+                ).path("data")
         val id = c1.path("id").asText()
         val h1 = c1.path("hash").asText()
         postLifecycleOn(c, "/$family/$id/release", h1, c1.path("revision").asLong())
@@ -782,8 +823,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
 
         // Stale hash & competing revision refuse 409.
         PagesTwoPeerEnrolledRig
-            .postSys(c.portA, c.wsA, "/$family/$id/restore", """{"version":1,"expected_hash":"${"0".repeat(64)}","expected_revision":$renderedRev}""", c.authorJwt)
-            .statusCode() shouldBe 409
+            .postSys(
+                c.portA,
+                c.wsA,
+                "/$family/$id/restore",
+                """{"version":1,"expected_hash":"${"0".repeat(64)}","expected_revision":$renderedRev}""",
+                c.authorJwt,
+            ).statusCode() shouldBe 409
         PagesTwoPeerEnrolledRig
             .postSys(c.portA, c.wsA, "/$family/$id/restore", """{"version":1,"expected_hash":"$h1","expected_revision":999}""", c.authorJwt)
             .statusCode() shouldBe 409
@@ -833,8 +879,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         // Ordinary ?version=1 returns 404 again, and purging released/discarded v1 refuses 409 (1354:319)!
         PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/$family/$id?version=1", c.authorJwt).statusCode() shouldBe 404
         PagesTwoPeerEnrolledRig
-            .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":1,"expected_hash":"$h1","expected_revision":$revAfterDiscard2}""", c.authorJwt)
-            .statusCode() shouldBe 409
+            .postSys(
+                c.portA,
+                c.wsA,
+                "/$family/$id/purge",
+                """{"version":1,"expected_hash":"$h1","expected_revision":$revAfterDiscard2}""",
+                c.authorJwt,
+            ).statusCode() shouldBe 409
         postUiLifecycleFormOn(c, family, id, "purge", 1, h1, revAfterDiscard2).statusCode() shouldBe 409
 
         // Save eligible v3 DRAFT on that same restored object!
@@ -855,8 +906,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             postUiLifecycleFormOn(c, family, id, "purge", 3, h3, revV3).statusCode() shouldBe 303
         } else {
             PagesTwoPeerEnrolledRig
-                .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":3,"expected_hash":"$h3","expected_revision":$revV3}""", c.authorJwt)
-                .statusCode() shouldBe 200
+                .postSys(
+                    c.portA,
+                    c.wsA,
+                    "/$family/$id/purge",
+                    """{"version":3,"expected_hash":"$h3","expected_revision":$revV3}""",
+                    c.authorJwt,
+                ).statusCode() shouldBe 200
         }
 
         // BOTH addressed confirmation forms (purge & restore) AND ordinary UI/JSON targets return 404 after purge!
@@ -872,7 +928,11 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         bodyJson: String,
         useUiTransport: Boolean,
     ) {
-        val created = mapper.readTree(PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$bodyJson}""", c.authorJwt).asString()).path("data")
+        val created =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/$family", """{"body":$bodyJson}""", c.authorJwt).asString(),
+                ).path("data")
         val id = created.path("id").asText()
         val hash = created.path("hash").asText()
         val rev = created.path("revision").asLong()
@@ -888,8 +948,13 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
             res.header("Location") shouldBe "/pages-admin/${c.wsA}/$family"
         } else {
             PagesTwoPeerEnrolledRig
-                .postSys(c.portA, c.wsA, "/$family/$id/purge", """{"version":1,"expected_hash":"$hash","expected_revision":$rev}""", c.authorJwt)
-                .statusCode() shouldBe 200
+                .postSys(
+                    c.portA,
+                    c.wsA,
+                    "/$family/$id/purge",
+                    """{"version":1,"expected_hash":"$hash","expected_revision":$rev}""",
+                    c.authorJwt,
+                ).statusCode() shouldBe 200
         }
         PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/purge?version=1", c.authorJwt).statusCode() shouldBe 404
         PagesTwoPeerEnrolledRig.getUi(c.portA, c.wsA, "/$family/$id/restore?version=1", c.authorJwt).statusCode() shouldBe 404
@@ -980,7 +1045,10 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
         val pg = SharedE2e.postgres
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
-                st.execute("UPDATE pipeline_versions SET status = 'RELEASED', released_at = now(), released_by = '$authorId' WHERE pipeline_id = '$pipeId' AND version = 1")
+                st.execute(
+                    "UPDATE pipeline_versions SET status = 'RELEASED', released_at = now(), released_by = '$authorId' " +
+                        "WHERE pipeline_id = '$pipeId' AND version = 1",
+                )
                 st.execute("UPDATE pipelines SET current_version = 1 WHERE id = '$pipeId'")
             }
         }
@@ -1009,7 +1077,8 @@ class PagesAuthoringIntegrationTest : SharedTwoProviderHighRateLimitE2eBase() {
                 )
                 st.execute(
                     "INSERT INTO pipeline_versions (pipeline_id, version, status, body_json, body_hash, created_by) " +
-                        """VALUES ('$pipeId', 1, 'DRAFT', '{"schema_version":1,"name":"pages1354/unpinned_ok","nodes":[]}'::jsonb, '${"c".repeat(64)}', '$authorId')""",
+                        """VALUES ('$pipeId', 1, 'DRAFT', '{"schema_version":1,"name":"pages1354/unpinned_ok","nodes":[]}'::jsonb, """ +
+                        """'${"c".repeat(64)}', '$authorId')""",
                 )
             }
         }

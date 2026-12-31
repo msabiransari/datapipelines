@@ -175,14 +175,22 @@ class PagesUiSiteController(
             )
         }
         return when (openKind) {
-            "policy" -> "/pages-admin/$workspaceId/sites/$site/policies/$raw/edit"
-            "editor-shape" -> "/pages-admin/$workspaceId/sites/$site/editor-shapes/$raw/edit"
+            "policy" -> {
+                "/pages-admin/$workspaceId/sites/$site/policies/$raw/edit"
+            }
+
+            "editor-shape" -> {
+                "/pages-admin/$workspaceId/sites/$site/editor-shapes/$raw/edit"
+            }
+
             "grant" -> {
                 val id = PagesSystemJsonSupport.parseCanonicalUuid(raw, "open_key")
                 "/pages-admin/$workspaceId/sites/$site/grants/$id/edit"
             }
 
-            else -> throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Unknown setting kind '$openKind'")
+            else -> {
+                throw DatapipelinesException(PagesErrorCodes.PAGE_INVALID_REQUEST, "Unknown setting kind '$openKind'")
+            }
         }
     }
 

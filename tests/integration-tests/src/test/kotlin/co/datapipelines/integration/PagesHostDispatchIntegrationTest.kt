@@ -582,7 +582,7 @@ class PagesHostDispatchIntegrationTest {
         platformForm.status shouldBe 413
         platformForm.body shouldContain """"code":"page.limit_exceeded""""
 
-        // Non-platform host bypasses PagesRequestBodyCap (customer/preview/unknown chains keep own dispatch).
+        // Non-platform host bypasses PagesRequestBodyCap and returns opaque 404 on reserved platform Pages paths (B:62, r6).
         val customerPost =
             rawHttp(
                 method = "POST",
@@ -591,9 +591,9 @@ class PagesHostDispatchIntegrationTest {
                 contentType = "application/x-www-form-urlencoded",
                 body = "body=%7B%7D",
             )
-        customerPost.status shouldBe 405
+        customerPost.status shouldBe 404
 
-        // Preview and unknown hosts do not hit PagesRequestBodyCap either.
+        // Preview and unknown hosts do not hit PagesRequestBodyCap either and return opaque 404.
         val previewPut =
             rawHttp(
                 method = "PUT",
@@ -602,7 +602,7 @@ class PagesHostDispatchIntegrationTest {
                 contentType = "application/json",
                 body = "{}",
             )
-        (previewPut.status in listOf(404, 405)) shouldBe true
+        previewPut.status shouldBe 404
         val unknownPost =
             rawHttp(
                 method = "POST",
@@ -722,6 +722,17 @@ class PagesHostDispatchIntegrationTest {
             PagesHostDispatchProductionPreviewSupport.verifyPreviewSelectorAndCanonicalReviewUrl(env)
         } finally {
             TestAuthorityConfig.useProductionAuth.set(false)
+        }
+    }
+
+    @Test
+    fun `wire-cap 4-host cross-product with stream byte counts, 4-config CSP, mixed inventory, and full redaction hold`() {
+        val env = productionPreviewEnv()
+        PagesWireCapMatrixSupport.verifyWireCapCrossProductAndCounting(env)
+        PagesWireCapMatrixSupport.verifyFourCspConfigurationsAndMixedInventory(env, context)
+        PagesTwoPeerEnrolledRig.withTwoPeerCluster(postgres) { cluster ->
+            PagesWireCapMatrixSupport.verifyBrandingPngHttpBoundaries(cluster)
+            PagesWitnessAndAcceptanceSupport.verifyComprehensiveAuthoringEventRedaction(env, cluster)
         }
     }
 

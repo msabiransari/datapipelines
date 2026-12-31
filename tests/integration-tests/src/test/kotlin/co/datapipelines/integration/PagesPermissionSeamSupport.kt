@@ -64,7 +64,7 @@ import javax.sql.DataSource
  * mapping removal `200`), and `PAGE_PREVIEW` (`published` vs `working` + fixture-local [WorkingEditorMappingLookup]
  * barrier switch before final authority check + mid-mint permission loss).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesPermissionSeamSupport {
     private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTQtc20="
     private const val PLATFORM_HOST = "platform.seam1354.test"
@@ -112,7 +112,12 @@ internal object PagesPermissionSeamSupport {
         postgres: PostgreSQLContainer,
         setWorkspacePermissions: (UUID, Set<String>?) -> Unit,
     ) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("sm$tag")).toRealPath()
         val dbName = "dp_sm_$tag"
         val dbUrl = "jdbc:postgresql://${postgres.host}:${postgres.firstMappedPort}/$dbName"
@@ -264,7 +269,16 @@ internal object PagesPermissionSeamSupport {
         )
         jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'viewer')", wsId, viewerId)
         E2eSession.seedAuthenticator(dbUrl, postgres.username, postgres.password, viewerId.toString(), epoch = 1)
-        val viewerJwt = E2eSession.jwt(JWT_SECRET, viewerId.toString(), viewerEmail, workspace = WS_NAME, mfaAt = Instant.now().epochSecond, mfaEpoch = 1, seedAuthenticator = false)
+        val viewerJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                viewerId.toString(),
+                viewerEmail,
+                workspace = WS_NAME,
+                mfaAt = Instant.now().epochSecond,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
 
         val shapeId = UUID.randomUUID()
         val shapeJson =
@@ -280,7 +294,11 @@ internal object PagesPermissionSeamSupport {
                     shapeJson.toByteArray(StandardCharsets.UTF_8),
                 ) as CompileResult.Compiled
             }
-        jdbc.update("INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'SeamFaq', NULL, 1, 2)", shapeId, wsId)
+        jdbc.update(
+            "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'SeamFaq', NULL, 1, 2)",
+            shapeId,
+            wsId,
+        )
         jdbc.update(
             "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                 "pins_json, requirements_json, created_by, released_at, released_by) " +
@@ -331,7 +349,12 @@ internal object PagesPermissionSeamSupport {
                 .then()
                 .extract()
         createResp.statusCode() shouldBe 201
-        val recId = mapper.readTree(createResp.asString()).path("data").path("id").asText()
+        val recId =
+            mapper
+                .readTree(createResp.asString())
+                .path("data")
+                .path("id")
+                .asText()
         given()
             .port(port)
             .asSession(viewerJwt)
@@ -431,8 +454,10 @@ internal object PagesPermissionSeamSupport {
             """{"name":"SeamPreviewPage","site":"seam-site","route":"/seam-faq","title":"SeamFAQ",""" +
                 """"metadata":{"description":"Seam","index":false},"layout":"single-column@1",""" +
                 """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-                """"slots":{"main":[{"id":"t1","component":"table@1","binding":"items","props":{"caption":"FAQ","columns":[{"field":"title","label":"Title"}]}}]},""" +
-                """"parameters":{},"bindings":{"items":{"type":"faq","records":"SeamFaq@1/public","cardinality":"many","required":true}},""" +
+                """"slots":{"main":[{"id":"t1","component":"table@1","binding":"items",""" +
+                """"props":{"caption":"FAQ","columns":[{"field":"title","label":"Title"}]}}]},""" +
+                """"parameters":{},"bindings":{"items":{"type":"faq","records":"SeamFaq@1/public",""" +
+                """"cardinality":"many","required":true}},""" +
                 """"demo":{"inputs":{},"rows":{"items":[{"title":"Demo"}]}}}"""
         val (pageId, pageHash) = seedReleasedPage(dataSource, jdbc, compilation, wsId, viewerId, pageBody)
         val scope = "/preview/$pageId/$pageHash"
@@ -441,7 +466,15 @@ internal object PagesPermissionSeamSupport {
         setWorkspacePermissions(wsId, setOf("page.preview"))
         val pubJson = mintPreviewJson(port, wsId, pageId, pageHash, "published", viewerJwt)
         io.kotest.assertions.withClue("pubJson=${pubJson.body}") { pubJson.status shouldBe 200 }
-        val pubCookie = exchangePreview(port, mapper.readTree(pubJson.body).path("data").path("handoff").asText())
+        val pubCookie =
+            exchangePreview(
+                port,
+                mapper
+                    .readTree(pubJson.body)
+                    .path("data")
+                    .path("handoff")
+                    .asText(),
+            )
         val pubDoc = getPreview(port, scope, pubCookie)
         pubDoc.status shouldBe 200
         pubDoc.body shouldContain "SeamPublishedMarker"
@@ -458,7 +491,15 @@ internal object PagesPermissionSeamSupport {
         setWorkspacePermissions(wsId, setOf("page.preview", "content.read"))
         val workJson = mintPreviewJson(port, wsId, pageId, pageHash, "working", viewerJwt)
         workJson.status shouldBe 200
-        val workCookie = exchangePreview(port, mapper.readTree(workJson.body).path("data").path("handoff").asText())
+        val workCookie =
+            exchangePreview(
+                port,
+                mapper
+                    .readTree(workJson.body)
+                    .path("data")
+                    .path("handoff")
+                    .asText(),
+            )
         getPreview(port, scope, workCookie).body shouldContain "SeamWorkingMarker"
         val workUi = mintPreviewUi(port, wsId, pageId, pageHash, "working", viewerJwt)
         workUi.status shouldBe 200
@@ -490,7 +531,12 @@ internal object PagesPermissionSeamSupport {
         try {
             val barrierMint = mintPreviewJson(port, wsId, pageId, pageHash, "working", viewerJwt)
             barrierMint.status shouldBe 200
-            val barrierTok = mapper.readTree(barrierMint.body).path("data").path("handoff").asText()
+            val barrierTok =
+                mapper
+                    .readTree(barrierMint.body)
+                    .path("data")
+                    .path("handoff")
+                    .asText()
             PagesHostDispatchTestSupport
                 .rawHttp(port, "POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$barrierTok")
                 .status shouldBe 404
@@ -499,7 +545,13 @@ internal object PagesPermissionSeamSupport {
         }
 
         // Restore mapping -> fresh working mint succeeds; withdraw CONTENT_READ before exchange -> 404!
-        val preRevokeTok = mapper.readTree(mintPreviewJson(port, wsId, pageId, pageHash, "working", viewerJwt).body).path("data").path("handoff").asText()
+        val preRevokeTok =
+            mapper
+                .readTree(
+                    mintPreviewJson(port, wsId, pageId, pageHash, "working", viewerJwt).body,
+                ).path("data")
+                .path("handoff")
+                .asText()
         setWorkspacePermissions(wsId, setOf("page.preview"))
         PagesHostDispatchTestSupport
             .rawHttp(port, "POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$preRevokeTok")
@@ -519,7 +571,13 @@ internal object PagesPermissionSeamSupport {
         val pageId = UUID.randomUUID()
         val compiled =
             dataSource.connection.use { conn ->
-                compilation.compile(conn, DesignAddress(wsId, DesignKind.PAGE, pageId), DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, rawJson.toByteArray())
+                compilation.compile(
+                    conn,
+                    DesignAddress(wsId, DesignKind.PAGE, pageId),
+                    DesignOperation.VALIDATE,
+                    BodyOrigin.SUBMITTED,
+                    rawJson.toByteArray(),
+                )
             } as CompileResult.Compiled
         val pinsJson =
             mapper.writeValueAsString(
@@ -527,7 +585,12 @@ internal object PagesPermissionSeamSupport {
                     mapOf("family" to p.family, "name" to p.name, "version" to p.version, "released" to p.released, "digest" to p.digest)
                 },
             )
-        jdbc.update("INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'SeamPreviewPage', NULL, 1, 2)", pageId, wsId)
+        jdbc.update(
+            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) " +
+                "VALUES (?, ?, 'SeamPreviewPage', NULL, 1, 2)",
+            pageId,
+            wsId,
+        )
         jdbc.update(
             "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                 "pins_json, requirements_json, created_by, created_at, released_at, released_by) " +
@@ -584,7 +647,15 @@ internal object PagesPermissionSeamSupport {
         port: Int,
         token: String,
     ): String {
-        val ex = PagesHostDispatchTestSupport.rawHttp(port, "POST", "/preview/exchange", PREVIEW_HOST, "application/x-www-form-urlencoded", "handoff=$token")
+        val ex =
+            PagesHostDispatchTestSupport.rawHttp(
+                port,
+                "POST",
+                "/preview/exchange",
+                PREVIEW_HOST,
+                "application/x-www-form-urlencoded",
+                "handoff=$token",
+            )
         ex.status shouldBe 303
         return requireNotNull(ex.header("set-cookie")).substringBefore(';')
     }
@@ -614,7 +685,10 @@ internal object PagesPermissionSeamSupport {
         val acl =
             buildString {
                 appendLine("user default on nopass ~* &* +@all")
-                appendLine("user pages-handoff on #$hh %R~dp:pages:pv:gen:* %RW~dp:pages:pv:tok:* %RW~dp:pages:pv:ck:* -@all +evalsha +get +set +del +pexpire +pttl +exists +ping +role +info")
+                appendLine(
+                    "user pages-handoff on #$hh %R~dp:pages:pv:gen:* %RW~dp:pages:pv:tok:* " +
+                        "%RW~dp:pages:pv:ck:* -@all +evalsha +get +set +del +pexpire +pttl +exists +ping +role +info",
+                )
                 appendLine("user pages-recovery on #$rh ~dp:pages:pv:* -@all +script|load +scan +del +get +set +ping +role +info")
             }
         Files.writeString(aclFile, acl)
@@ -634,7 +708,12 @@ internal object PagesPermissionSeamSupport {
         val javaExe = Path.of(System.getProperty("java.home"), "bin", "java").toString()
         val cp =
             Files.list(Path.of(distRaw).resolve("lib")).use { s ->
-                s.filter { it.fileName.toString().endsWith(".jar") }.map { it.toAbsolutePath().toString() }.toList().joinToString(java.io.File.pathSeparator)
+                s
+                    .filter {
+                        it.fileName.toString().endsWith(".jar")
+                    }.map { it.toAbsolutePath().toString() }
+                    .toList()
+                    .joinToString(java.io.File.pathSeparator)
             }
         val proc =
             ProcessBuilder(
@@ -729,8 +808,11 @@ internal object PagesPermissionSeamSupport {
                 "DP_PAGES_FLEET_CAPABILITIES_SHA256" to fleetSha,
             ),
         )
-        return SpringApplicationBuilder(DatapipelinesApplication::class.java, SeamEnrolledConfig::class.java, PermissionSeamE2eTest.SeamConfiguration::class.java)
-            .properties(props)
+        return SpringApplicationBuilder(
+            DatapipelinesApplication::class.java,
+            SeamEnrolledConfig::class.java,
+            PermissionSeamE2eTest.SeamConfiguration::class.java,
+        ).properties(props)
             .run("--server.port=0", "--management.server.port=0") as ServletWebServerApplicationContext
     }
 }

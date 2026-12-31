@@ -271,6 +271,7 @@ class PagesAdmissionConfiguration {
         compilation: DesignCompilation,
         compatibility: DesignCompatibility,
         ingress: ObjectProvider<PagesIngressConfig>,
+        properties: PagesProperties,
         org: OrgContext,
         guard: AuthoringGuard,
         handoff: ObjectProvider<PreviewHandoffPort>,
@@ -278,6 +279,8 @@ class PagesAdmissionConfiguration {
     ): LivePreviewCommand {
         val presentation = PagesPresentations.productionDefault(org.values[OrgContext.CURRENCY_CODE] as? String)
         val cfg = ingress.ifAvailable
+        val configuredOrigin = properties.normalizedPreviewOrigin()
+        val effectivePreviewOrigin = if (cfg != null && configuredOrigin != null) cfg.previewOrigin else null
         return LivePreviewCommand(
             jdbc = jdbc.jdbcOperations,
             compilation = compilation,
@@ -285,7 +288,7 @@ class PagesAdmissionConfiguration {
             presentation = presentation,
             authoringEnabled = guard.developmentPosture,
             installationId = cfg?.installationId,
-            previewOrigin = cfg?.previewOrigin,
+            previewOrigin = effectivePreviewOrigin,
             handoffPort = handoff.ifAvailable,
             authPort = previewAuth.ifAvailable ?: RefusingLivePreviewAuthorizationPort,
             continuity = compatibility.continuity,

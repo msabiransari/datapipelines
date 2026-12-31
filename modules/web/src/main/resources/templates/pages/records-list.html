@@ -11,7 +11,7 @@
     <ul>
       <li th:each="item : ${items}">
         <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + item.id}"
-           th:text="${item.slug}"></a>
+           th:text="${item.id}"></a>
         <span th:text="${'rev ' + item.editRevision}"></span>
       </li>
     </ul>

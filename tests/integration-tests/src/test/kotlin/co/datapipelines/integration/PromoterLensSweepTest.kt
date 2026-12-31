@@ -1071,6 +1071,7 @@ class PromoterLensSweepTest {
 
     @Test
     @Order(12)
+    @Suppress("LongMethod")
     fun `with the target unreachable the promoter sees nothing, is told once per window, and the counter moved`() {
         ensureSeeded()
         // A snapshot (#484): the booted application's threads log while the capture is attached.

@@ -177,7 +177,17 @@ class PagesUiShapeController(
                     sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
                     ReadLens.Everything
                 })
-            populateForm(model, workspaceId, id, detail.rawBody, detail.hash)
+            val draftSummary = detail.versions.firstOrNull { it.status == co.datapipelines.pages.DesignStatus.DRAFT }
+            val editDetail =
+                if (draftSummary != null && draftSummary.version != detail.version) {
+                    authoring.getDesign(workspaceId, DesignKind.SHAPE, id, draftSummary.version, {
+                        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.SHAPE_EDIT)
+                        ReadLens.Everything
+                    })
+                } else {
+                    detail
+                }
+            populateForm(model, workspaceId, id, editDetail.rawBody, draftSummary?.hash)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)

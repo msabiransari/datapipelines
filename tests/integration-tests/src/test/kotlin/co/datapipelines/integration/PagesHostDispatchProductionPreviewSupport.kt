@@ -48,7 +48,7 @@ import javax.sql.DataSource
  * across expiry, draft-eligibility loss retaining `PAGE_PREVIEW`, MFA factor reset, and saved draft edit),
  * `#1354-r2.7` (preview selector & canonical `review_url`), and mixed-boot `normalAuthoringBindings`.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesHostDispatchProductionPreviewSupport {
     private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTMtYWE="
     private const val PLATFORM_HOST = "platform.pages1353.test"
@@ -102,8 +102,14 @@ internal object PagesHostDispatchProductionPreviewSupport {
      * 0-write Redis/DB snapshots before/after refused mints, and full + fragment + `$scope/assets/{sha256}.png`
      * readbacks across logout, expiry, draft-eligibility loss retaining `PAGE_PREVIEW`, MFA reset, and draft edit.
      */
+    @Suppress("LongMethod")
     fun verifyLiveSessionLogoutAndRevocation(env: Env) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("pv$tag")).toRealPath()
         val dbName = "dp_pv_$tag"
         val dbUrl = "jdbc:postgresql://${env.postgres.host}:${env.postgres.firstMappedPort}/$dbName"
@@ -285,6 +291,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         }
     }
 
+    @Suppress("LongMethod")
     private fun verifyTwoPeerLogoutAndRealSubsequentSignIn(
         env: Env,
         peerBPort: Int,
@@ -421,7 +428,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
             """{"name":"DraftElig1354","site":"community","route":"/draft-elig-1354","title":"DraftElig",""" +
                 """"metadata":{"description":"D","index":false},"layout":"single-column@1",""" +
                 """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"DraftSecretMarker"}}]},"parameters":{},"bindings":{}}"""
+                """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"DraftSecretMarker"}}]},""" +
+                """"parameters":{},"bindings":{}}"""
         val (draftPageId, draftHash) = insertPageVersion(env, actorId, "DraftElig1354", draftBody, "DRAFT")
         val draftScope = "/preview/$draftPageId/$draftHash"
         val draftTok = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, draftPageId, draftHash, "published", sess2).body)
@@ -467,7 +475,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val cookie2 = exchangeToCookie(peerBPort, tok)
         assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie2, expectedStatus = 200)
 
-        // (iii) MFA factor reset invalidates existing cookie on Peer B across full/fragment/asset & refuses JSON/UI mint with 0 Redis writes.
+        // (iii) MFA factor reset invalidates existing cookie on Peer B across full/fragment/asset
+        // and refuses JSON/UI mint with 0 Redis writes.
         env.jdbc.update("UPDATE member_authenticators SET epoch = 2 WHERE member_id = ?", actorId)
         try {
             assertAllPreviewSurfaces(peerBPort, scope, "intro", peerBFp, env.logoHash, cookie2, expectedStatus = 404)
@@ -576,7 +585,12 @@ internal object PagesHostDispatchProductionPreviewSupport {
                     extraHeaders = sessionHeaders(jwt),
                 )
             jsonMint.status shouldBe 200
-            val reviewUrl = mapper.readTree(jsonMint.body).path("data").path("review_url").asText()
+            val reviewUrl =
+                mapper
+                    .readTree(jsonMint.body)
+                    .path("data")
+                    .path("review_url")
+                    .asText()
             reviewUrl shouldBe "/pages-admin/${env.workspaceId}/pages/$pageId/preview?version=$expectedVer"
 
             // GET review_url must NOT mint any Redis handoff!
@@ -749,7 +763,12 @@ internal object PagesHostDispatchProductionPreviewSupport {
 
     @Suppress("LongMethod")
     private fun verifyAuthoringDisabledPreviewPeer(env: Env) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("ao$tag")).toRealPath()
         val dbName = "dp_ao_$tag"
         val dbUrl = "jdbc:postgresql://${env.postgres.host}:${env.postgres.firstMappedPort}/$dbName"
@@ -891,11 +910,22 @@ internal object PagesHostDispatchProductionPreviewSupport {
                     """"name":"AoFaq","projections":{"editor":["title"],"public":["title"]}}"""
             val cShape =
                 ds.connection.use { conn ->
-                    comp.compile(conn, DesignAddress(wsId, DesignKind.SHAPE, shapeId), DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, shapeJson.toByteArray())
+                    comp.compile(
+                        conn,
+                        DesignAddress(wsId, DesignKind.SHAPE, shapeId),
+                        DesignOperation.VALIDATE,
+                        BodyOrigin.SUBMITTED,
+                        shapeJson.toByteArray(),
+                    )
                 } as CompileResult.Compiled
-            jdbc.update("INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'AoFaq', NULL, 1, 2)", shapeId, wsId)
             jdbc.update(
-                "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, pins_json, requirements_json, created_by, released_at, released_by) " +
+                "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'AoFaq', NULL, 1, 2)",
+                shapeId,
+                wsId,
+            )
+            jdbc.update(
+                "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, " +
+                    "body_hash, pins_json, requirements_json, created_by, released_at, released_by) " +
                     "VALUES (?, ?, 1, 'RELEASED', 1, ?::jsonb, ?, '[]'::jsonb, '[]'::jsonb, ?, now(), ?)",
                 wsId,
                 shapeId,
@@ -937,9 +967,32 @@ internal object PagesHostDispatchProductionPreviewSupport {
                     ),
                     true,
                 )
-            val createdRec = editorial.executeDirect(scActor, co.datapipelines.pages.RecordCommand.Create("ao-1", pin, mapOf("title" to "AO_PUBLISHED_REC"), "ao-k1"))
-            val pubRec = editorial.executeDirect(scActor, co.datapipelines.pages.RecordCommand.Publish(createdRec.id, createdRec.editRevision))
-            editorial.executeDirect(scActor, co.datapipelines.pages.RecordCommand.Replace(createdRec.id, pubRec.editRevision, "ao-1", pin, mapOf("title" to "AO_WORKING_REC")))
+            val createdRec =
+                editorial.executeDirect(
+                    scActor,
+                    co.datapipelines.pages.RecordCommand.Create(
+                        "ao-1",
+                        pin,
+                        mapOf("title" to "AO_PUBLISHED_REC"),
+                        "ao-k1",
+                    ),
+                )
+            val pubRec =
+                editorial.executeDirect(
+                    scActor,
+                    co.datapipelines.pages.RecordCommand
+                        .Publish(createdRec.id, createdRec.editRevision),
+                )
+            editorial.executeDirect(
+                scActor,
+                co.datapipelines.pages.RecordCommand.Replace(
+                    createdRec.id,
+                    pubRec.editRevision,
+                    "ao-1",
+                    pin,
+                    mapOf("title" to "AO_WORKING_REC"),
+                ),
+            )
 
             // Seed released v2 (bound to faq records) + post-start v3 DRAFT!
             val pageId = UUID.randomUUID()
@@ -948,22 +1001,53 @@ internal object PagesHostDispatchProductionPreviewSupport {
                     """"metadata":{"description":"AO","index":false},"layout":"single-column@1",""" +
                     """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
                     """"slots":{"main":[{"id":"h1","component":"heading@1","props":{"text":"AO_V2_RELEASED"}},""" +
-                    """{"id":"t1","component":"table@1","binding":"items","props":{"caption":"FAQ","columns":[{"field":"title","label":"Title"}]}}]},""" +
-                    """"parameters":{},"bindings":{"items":{"type":"faq","records":"AoFaq@1/public","cardinality":"many","required":true}},""" +
+                    """{"id":"t1","component":"table@1","binding":"items",""" +
+                    """"props":{"caption":"FAQ","columns":[{"field":"title","label":"Title"}]}}]},""" +
+                    """"parameters":{},"bindings":{"items":{"type":"faq","records":"AoFaq@1/public",""" +
+                    """"cardinality":"many","required":true}},""" +
                     """"demo":{"inputs":{},"rows":{"items":[{"title":"Demo"}]}}}"""
             val v3Body = v2Body.replace("AO_V2_RELEASED", "AO_V3_DRAFT_SECRET")
             val cV2 =
                 ds.connection.use { conn ->
-                    comp.compile(conn, DesignAddress(wsId, DesignKind.PAGE, pageId), DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, v2Body.toByteArray())
+                    comp.compile(
+                        conn,
+                        DesignAddress(wsId, DesignKind.PAGE, pageId),
+                        DesignOperation.VALIDATE,
+                        BodyOrigin.SUBMITTED,
+                        v2Body.toByteArray(),
+                    )
                 } as CompileResult.Compiled
             val cV3 =
                 ds.connection.use { conn ->
-                    comp.compile(conn, DesignAddress(wsId, DesignKind.PAGE, pageId), DesignOperation.VALIDATE, BodyOrigin.SUBMITTED, v3Body.toByteArray())
+                    comp.compile(
+                        conn,
+                        DesignAddress(wsId, DesignKind.PAGE, pageId),
+                        DesignOperation.VALIDATE,
+                        BodyOrigin.SUBMITTED,
+                        v3Body.toByteArray(),
+                    )
                 } as CompileResult.Compiled
-            jdbc.update("INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'AoPage1354', NULL, 3, 4)", pageId, wsId)
-            val pinsV2 = mapper.writeValueAsString(cV2.pins.map { mapOf("family" to it.family, "name" to it.name, "version" to it.version, "released" to it.released, "digest" to it.digest) })
             jdbc.update(
-                "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, pins_json, requirements_json, created_by, released_at, released_by) " +
+                "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) " +
+                    "VALUES (?, ?, 'AoPage1354', NULL, 3, 4)",
+                pageId,
+                wsId,
+            )
+            val pinsV2 =
+                mapper.writeValueAsString(
+                    cV2.pins.map {
+                        mapOf(
+                            "family" to it.family,
+                            "name" to it.name,
+                            "version" to it.version,
+                            "released" to it.released,
+                            "digest" to it.digest,
+                        )
+                    },
+                )
+            jdbc.update(
+                "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, " +
+                    "body_hash, pins_json, requirements_json, created_by, released_at, released_by) " +
                     "VALUES (?, ?, 2, 'RELEASED', 2, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?, now(), ?)",
                 wsId,
                 pageId,
@@ -974,7 +1058,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
                 actorId,
             )
             jdbc.update(
-                "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, pins_json, requirements_json, created_by) " +
+                "INSERT INTO page_versions(workspace_id, object_id, version, status, schema_format, body_json, " +
+                    "body_hash, pins_json, requirements_json, created_by) " +
                     "VALUES (?, ?, 3, 'DRAFT', 2, ?::jsonb, ?, ?::jsonb, '[]'::jsonb, ?)",
                 wsId,
                 pageId,
@@ -998,7 +1083,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
             getOmitted.body shouldContain """name="version" value="2""""
             getOmitted.body shouldContain cV2.design.digest
 
-            // (b) records=working on released v2 stays 200 on BOTH JSON POST (omitted & explicit v2) & UI CSRF POST rendering AO_WORKING_REC (B:235)!
+            // (b) records=working on released v2 stays 200 on BOTH JSON POST
+            // (omitted & explicit v2) & UI CSRF POST rendering AO_WORKING_REC (B:235)!
             val jsonOmittedWork =
                 PagesHostDispatchTestSupport.rawHttp(
                     port = port,
@@ -1023,7 +1109,8 @@ internal object PagesHostDispatchProductionPreviewSupport {
             val uiWorkCookie = exchangeToCookie(port, extractHtmlHandoff(uiWork.body))
             getPreview(port, "/preview/$pageId/${cV2.design.digest}", uiWorkCookie).body shouldContain "AO_WORKING_REC"
 
-            // (c) Explicit version=3 (DRAFT) refuses 403 page.authoring_disabled across GET, JSON POST, & UI CSRF POST with 0 forms & 0 handoffs!
+            // (c) Explicit version=3 (DRAFT) refuses 403 page.authoring_disabled across GET,
+            // JSON POST, & UI CSRF POST with 0 forms & 0 handoffs!
             val redisBefore = PagesTwoPeerHelpers.countRedisKeys(env.redisHost, env.redisPort)
             val getV3 =
                 PagesHostDispatchTestSupport.rawHttp(

@@ -69,6 +69,7 @@ import java.util.UUID
  * the same information from the same source; what it gives up is Spring's pattern
  * normalisation, which these routes do not use.
  */
+@Suppress("LargeClass")
 class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext
@@ -166,12 +167,17 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                 st.execute(
                     "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                         "pins_json, requirements_json, created_by, released_at, released_by) " +
-                        """VALUES ('$foreignWs', '$foreignShapeId', 1, 'RELEASED', 1, '{"name":"GlobexShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],"projections":{"public":["q"],"editor":["q"]}}'::jsonb, '${"a".repeat(64)}', '[]'::jsonb, '[]'::jsonb, '${WorkspaceIsolationIntegrationTest.BOB}', now(), '${WorkspaceIsolationIntegrationTest.BOB}') ON CONFLICT DO NOTHING""",
+                        """VALUES ('$foreignWs', '$foreignShapeId', 1, 'RELEASED', 1, """ +
+                        """'{"name":"GlobexShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],""" +
+                        """"projections":{"public":["q"],"editor":["q"]}}'::jsonb, '${"a".repeat(64)}', """ +
+                        """'[]'::jsonb, '[]'::jsonb, '${WorkspaceIsolationIntegrationTest.BOB}', now(), """ +
+                        """'${WorkspaceIsolationIntegrationTest.BOB}') ON CONFLICT DO NOTHING""",
                 )
                 st.execute("UPDATE shapes SET current_version = 1 WHERE workspace_id = '$foreignWs' AND id = '$foreignShapeId'")
                 st.execute(
                     "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
-                        "VALUES ('$foreignSiteId', '$foreignWs', 'globex-site-1354', false, 1, '{}'::jsonb, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+                        "VALUES ('$foreignSiteId', '$foreignWs', 'globex-site-1354', false, 1, '{}'::jsonb, '{}'::jsonb) " +
+                        "ON CONFLICT (id) DO NOTHING",
                 )
                 st.execute(
                     "INSERT INTO site_exposure_grants(workspace_id, site_id, grant_id, sources_json, shape_id, shape_version, " +
@@ -187,14 +193,32 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                     "INSERT INTO users(id, email, display_name, provider, provider_subject, is_active, is_admin, kind) " +
                         "VALUES ('$superUserId', '$superEmail', 'Acme Super', 'test', '$superEmail', true, true, 'human')",
                 )
-                st.execute("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$selectedWs', '$dualUserId', 'workspace_admin')")
-                st.execute("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$foreignWs', '$dualUserId', 'workspace_admin')")
+                st.execute(
+                    "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$selectedWs', '$dualUserId', 'workspace_admin')",
+                )
+                st.execute(
+                    "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES ('$foreignWs', '$dualUserId', 'workspace_admin')",
+                )
             }
         }
         E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, dualUserId.toString(), epoch = 1)
         E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, superUserId.toString(), epoch = 1)
-        val dualAcmeJwt = E2eSession.jwt(SharedApp.jwtSecret, dualUserId.toString(), dualEmail, workspace = "acme", seedAuthenticator = false)
-        val unselectedJwt = E2eSession.jwt(SharedApp.jwtSecret, dualUserId.toString(), dualEmail, workspace = null, seedAuthenticator = false)
+        val dualAcmeJwt =
+            E2eSession.jwt(
+                SharedApp.jwtSecret,
+                dualUserId.toString(),
+                dualEmail,
+                workspace = "acme",
+                seedAuthenticator = false,
+            )
+        val unselectedJwt =
+            E2eSession.jwt(
+                SharedApp.jwtSecret,
+                dualUserId.toString(),
+                dualEmail,
+                workspace = null,
+                seedAuthenticator = false,
+            )
         val acmeSuperJwt =
             E2eSession.jwt(
                 SharedApp.jwtSecret,
@@ -229,13 +253,26 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
             }
         }
 
-        // 2. Matched selected {workspaceId} (WS_ACME) with seeded foreign child IDs -> domain opaque 404 identical to absent UUIDs, 0 mutations!
+        // 2. Matched selected {workspaceId} (WS_ACME) with seeded foreign child IDs ->
+        // domain opaque 404 identical to absent UUIDs, 0 mutations!
         val absentUuid = "0d0e0000-0000-0000-0000-0000000000aa"
         val childPairs =
             listOf(
-                Triple("GET", "/api/system/v1/workspaces/$selectedWs/pages/$foreignPageId", "/api/system/v1/workspaces/$selectedWs/pages/$absentUuid"),
-                Triple("GET", "/api/system/v1/workspaces/$selectedWs/shapes/$foreignShapeId", "/api/system/v1/workspaces/$selectedWs/shapes/$absentUuid"),
-                Triple("GET", "/api/system/v1/workspaces/$selectedWs/sites/$foreignSiteId", "/api/system/v1/workspaces/$selectedWs/sites/$absentUuid"),
+                Triple(
+                    "GET",
+                    "/api/system/v1/workspaces/$selectedWs/pages/$foreignPageId",
+                    "/api/system/v1/workspaces/$selectedWs/pages/$absentUuid",
+                ),
+                Triple(
+                    "GET",
+                    "/api/system/v1/workspaces/$selectedWs/shapes/$foreignShapeId",
+                    "/api/system/v1/workspaces/$selectedWs/shapes/$absentUuid",
+                ),
+                Triple(
+                    "GET",
+                    "/api/system/v1/workspaces/$selectedWs/sites/$foreignSiteId",
+                    "/api/system/v1/workspaces/$selectedWs/sites/$absentUuid",
+                ),
                 Triple("GET", "/pages-admin/$selectedWs/pages/$foreignPageId", "/pages-admin/$selectedWs/pages/$absentUuid"),
                 Triple("GET", "/pages-admin/$selectedWs/shapes/$foreignShapeId", "/pages-admin/$selectedWs/shapes/$absentUuid"),
                 Triple("GET", "/pages-admin/$selectedWs/sites/$foreignSiteId", "/pages-admin/$selectedWs/sites/$absentUuid"),

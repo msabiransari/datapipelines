@@ -32,13 +32,18 @@ import kotlin.reflect.full.primaryConstructor
  * unexposed page `activate`, same-name source replacement & `B:269` renewal, `B:530` `diagnostics_pending=true`,
  * invalid setting & held reconcile error redisplay, and `B:531`/`B:324` disable/origin-remove/store-detach rollback.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesSiteUiJourneySupport {
     private val mapper = ObjectMapper()
 
     @Suppress("LongMethod")
     fun verifyRenderedHtmlSiteJourneyAndParity(c: PagesTwoPeerEnrolledRig.TwoPeerCluster) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val itemDb = "dp_sj_$tag"
         val dsName = "sj_pg_$tag"
         val pipeName = "sj/items"
@@ -127,7 +132,11 @@ internal object PagesSiteUiJourneySupport {
         val postDelHtml = getHtml(c.portA, sitePath, c.adminJwt)
         postDelHtml shouldContain """data-site-policy="public-directory""""
         postDelHtml shouldNotContain """data-site-policy="member-portal""""
-        val peerBJson = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
+        val peerBJson =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
         peerBJson.path("settings").path("policies").has("public-directory") shouldBe true
         peerBJson.path("settings").path("policies").has("member-portal") shouldBe false
     }
@@ -175,11 +184,16 @@ internal object PagesSiteUiJourneySupport {
         val afterDelHtml = getHtml(c.portA, sitePath, c.adminJwt)
         afterDelHtml shouldContain """data-site-editor-shape="faq""""
         afterDelHtml shouldNotContain """data-site-editor-shape="guide""""
-        val peerBJson = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
+        val peerBJson =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
         peerBJson.path("settings").path("editor_shapes").has("faq") shouldBe true
         peerBJson.path("settings").path("editor_shapes").has("guide") shouldBe false
     }
 
+    @Suppress("LongMethod")
     private fun verifyGrantsAndReplacementViaRenderedHtml(
         c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
         dsName: String,
@@ -192,9 +206,11 @@ internal object PagesSiteUiJourneySupport {
         val gRecId = UUID.randomUUID()
 
         val pipeGrantJson =
-            """{"source":"$pipeName@1","datasources":["$dsName"],"shape":"PeerFaq@1","fields":["title"],"predicate":"all","audience":"public","enabled":true}"""
+            """{"source":"$pipeName@1","datasources":["$dsName"],"shape":"PeerFaq@1",""" +
+                """"fields":["title"],"predicate":"all","audience":"public","enabled":true}"""
         val recGrantJson =
-            """{"source":"faq","store_binding_id":"${c.bindingA}","shape":"PeerFaq@1","fields":["title"],"predicate":"published_records","audience":"public","enabled":true}"""
+            """{"source":"faq","store_binding_id":"${c.bindingA}","shape":"PeerFaq@1",""" +
+                """"fields":["title"],"predicate":"published_records","audience":"public","enabled":true}"""
 
         for ((gid, payload) in listOf(gPipeId to pipeGrantJson, gRecId to recGrantJson)) {
             val editPath = followLauncher(c.portA, sitePath, "grant", gid.toString(), c.adminJwt)
@@ -245,8 +261,17 @@ internal object PagesSiteUiJourneySupport {
 
         val staleHtml = getHtml(c.portA, sitePath, c.adminJwt)
         staleHtml shouldContain """data-site-grant="$gPipeId" data-grant-source-current="false""""
-        val stalePeerB = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
-        stalePeerB.path("settings").path("grants").path(gPipeId.toString()).path("source_current").asBoolean() shouldBe false
+        val stalePeerB =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
+        stalePeerB
+            .path("settings")
+            .path("grants")
+            .path(gPipeId.toString())
+            .path("source_current")
+            .asBoolean() shouldBe false
 
         // B:269 renewal via rendered Edit link: remove stale grant -> approve replacement via rendered launcher -> source_current=true!
         val staleEditHtml = getHtml(c.portA, extractHref(staleHtml, "/grants/$gPipeId/edit"), c.adminJwt)
@@ -268,8 +293,17 @@ internal object PagesSiteUiJourneySupport {
         ).statusCode() shouldBe 303
         val renewedHtml = getHtml(c.portA, sitePath, c.adminJwt)
         renewedHtml shouldContain """data-site-grant="$renewedGrantId" data-grant-source-current="true""""
-        val renewedPeerB = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
-        renewedPeerB.path("settings").path("grants").path(renewedGrantId.toString()).path("source_current").asBoolean() shouldBe true
+        val renewedPeerB =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
+        renewedPeerB
+            .path("settings")
+            .path("grants")
+            .path(renewedGrantId.toString())
+            .path("source_current")
+            .asBoolean() shouldBe true
         return renewedGrantId
     }
 
@@ -291,7 +325,9 @@ internal object PagesSiteUiJourneySupport {
                 c.portA,
                 c.wsA,
                 "/pages/$pageId/release",
-                """{"version":1,"expected_hash":"${d.path("hash").asText()}","expected_revision":${d.path("revision").asLong()},"expose_first":false}""",
+                """{"version":1,"expected_hash":"${d.path(
+                    "hash",
+                ).asText()}","expected_revision":${d.path("revision").asLong()},"expose_first":false}""",
                 c.authorJwt,
             ).statusCode() shouldBe 200
 
@@ -312,7 +348,11 @@ internal object PagesSiteUiJourneySupport {
 
         val exposedHtml = getHtml(c.portA, sitePath, c.adminJwt)
         exposedHtml shouldContain """data-site-page="$pageId""""
-        val peerBJson = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
+        val peerBJson =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
         peerBJson.path("pages").any { it.path("page_id").asText() == pageId && it.path("exposed_version").asInt() == 1 } shouldBe true
     }
 
@@ -323,7 +363,11 @@ internal object PagesSiteUiJourneySupport {
         // Temporarily make public.pages_source_certifications unreadable by renaming it in a controlled owner txn?
         // Even cleaner: rename table during the check and restore in finally!
         DriverManager.getConnection(c.dbUrl, c.postgres.username, c.postgres.password).use { conn ->
-            conn.createStatement().use { it.execute("ALTER TABLE public.pages_source_certifications RENAME TO pages_source_certifications_paused") }
+            conn.createStatement().use {
+                it.execute(
+                    "ALTER TABLE public.pages_source_certifications RENAME TO pages_source_certifications_paused",
+                )
+            }
         }
         try {
             // Admissible PUT on siteA (which has a persistent pipeline grant) returns 200 compact receipt with diagnostics_pending=true!
@@ -348,13 +392,18 @@ internal object PagesSiteUiJourneySupport {
             PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/sites/$siblingSiteId", c.adminJwt).statusCode() shouldBe 200
         } finally {
             DriverManager.getConnection(c.dbUrl, c.postgres.username, c.postgres.password).use { conn ->
-                conn.createStatement().use { it.execute("ALTER TABLE public.pages_source_certifications_paused RENAME TO pages_source_certifications") }
+                conn.createStatement().use {
+                    it.execute(
+                        "ALTER TABLE public.pages_source_certifications_paused RENAME TO pages_source_certifications",
+                    )
+                }
             }
         }
         // Restored -> ordinary GET returns 200 again!
         PagesTwoPeerEnrolledRig.getSys(c.portA, c.wsA, "/sites/${c.siteA}", c.adminJwt).statusCode() shouldBe 200
     }
 
+    @Suppress("LongMethod")
     private fun verifyErrorRedisplayAndHeldReconcileUi(c: PagesTwoPeerEnrolledRig.TwoPeerCluster) {
         val sitePath = "/pages-admin/${c.wsA}/sites/${c.siteA}"
         val rev = PagesTwoPeerEnrolledRig.readSiteRev(c.jdbc, c.wsA, c.siteA)
@@ -372,7 +421,8 @@ internal object PagesSiteUiJourneySupport {
         badOrigin.asString() shouldContain "http://insecure.invalid/path"
         badOrigin.asString() shouldContain "data-error-code"
 
-        // (b) Hold workspace -> GET site detail renders site-held.html with <a href=".../reconcile"> -> invalid reconcile POST redisplays pages/site-reconcile -> settle!
+        // (b) Hold workspace -> GET site detail renders site-held.html with <a href=".../reconcile">
+        // -> invalid reconcile POST redisplays pages/site-reconcile -> settle!
         val custodyAuth = WorkspaceAuthority(DirectoryWitness(c.witnessDir, c.witnessIdentity))
         val scope = ContinuityScope(c.installationId, c.wsA)
         val held = custodyAuth.close(custodyAuth.observe(scope))
@@ -430,6 +480,7 @@ internal object PagesSiteUiJourneySupport {
         }
     }
 
+    @Suppress("LongMethod")
     private fun verifyDisableOriginAndStoreDetachRollback(
         c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
         siblingSiteId: UUID,
@@ -461,7 +512,8 @@ internal object PagesSiteUiJourneySupport {
         ).statusCode() shouldBe 303
         PagesTwoPeerEnrolledRig.postSys(c.portA, c.wsA, "/sites", """{"name":"community"}""", c.adminJwt).statusCode() shouldBe 409
 
-        // 2. Remove origin via rendered origin form (remove=true) -> cleared origin, exposures & grants, +1 revision, sibling settings intact!
+        // 2. Remove origin via rendered origin form (remove=true) ->
+        // cleared origin, exposures & grants, +1 revision, sibling settings intact!
         val origEdit = getHtml(c.portA, "$sitePath/origin/edit", c.adminJwt)
         val revBeforeOrig = extractInputValue(origEdit, "expected_revision").toLong()
         postForm(
@@ -471,7 +523,11 @@ internal object PagesSiteUiJourneySupport {
             c.adminJwt,
         ).statusCode() shouldBe 303
         PagesTwoPeerEnrolledRig.readSiteRev(c.jdbc, c.wsA, c.siteA) shouldBe revBeforeOrig + 1L
-        val afterOrigPeerB = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
+        val afterOrigPeerB =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
         afterOrigPeerB.path("origin").let { it.isMissingNode || it.isNull } shouldBe true
         afterOrigPeerB.path("pages").isEmpty shouldBe true
         afterOrigPeerB.path("settings").path("grants").has(pipeGrantId.toString()) shouldBe false
@@ -558,7 +614,11 @@ internal object PagesSiteUiJourneySupport {
             mapOf("expected_revision" to revBeforeCleanDetach.toString(), "remove" to "true"),
             c.adminJwt,
         ).statusCode() shouldBe 303
-        val afterDetachPeerB = mapper.readTree(PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString()).path("data")
+        val afterDetachPeerB =
+            mapper
+                .readTree(
+                    PagesTwoPeerEnrolledRig.getSys(c.portB, c.wsA, "/sites/${c.siteA}", c.adminJwt).asString(),
+                ).path("data")
         afterDetachPeerB.path("settings").path("store_binding_id").let { it.isMissingNode || it.isNull } shouldBe true
         afterDetachPeerB.path("settings").path("policies").has("public-directory") shouldBe true
         afterDetachPeerB.path("settings").path("editor_shapes").isEmpty shouldBe true
@@ -594,7 +654,13 @@ internal object PagesSiteUiJourneySupport {
         path: String,
         jwt: String,
     ): String {
-        val resp = given().port(port).asSession(jwt).get(path).then().extract()
+        val resp =
+            given()
+                .port(port)
+                .asSession(jwt)
+                .get(path)
+                .then()
+                .extract()
         resp.statusCode() shouldBe 200
         return resp.asString()
     }
@@ -617,8 +683,9 @@ internal object PagesSiteUiJourneySupport {
     }
 
     private fun extractFormAction(html: String): String {
-        val m = Regex("""<form\b[^>]*method="post"[^>]*action="([^"]+)"""").find(html)
-            ?: Regex("""<form\b[^>]*action="([^"]+)"[^>]*method="post"""").find(html)
+        val m =
+            Regex("""<form\b[^>]*method="post"[^>]*action="([^"]+)"""").find(html)
+                ?: Regex("""<form\b[^>]*action="([^"]+)"[^>]*method="post"""").find(html)
         return requireNotNull(m?.groupValues?.get(1)) { "Missing POST form action in HTML" }
     }
 
@@ -644,9 +711,14 @@ internal object PagesSiteUiJourneySupport {
     ): String {
         val m = Regex("""<textarea\b[^>]*\bname="$name"[^>]*>(.*?)</textarea>""", RegexOption.DOT_MATCHES_ALL).find(html)
         val raw = requireNotNull(m?.groupValues?.get(1)) { "Missing textarea $name" }
-        return raw.replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        return raw
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
     }
 
+    @Suppress("LongMethod")
     private fun seedPipelineAndDatasource(
         c: PagesTwoPeerEnrolledRig.TwoPeerCluster,
         itemDb: String,
@@ -693,7 +765,8 @@ internal object PagesSiteUiJourneySupport {
         val tplName = "sj/items-q"
         val sql = "SELECT item_id, title_col FROM sj_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows"
         c.jdbc.update(
-            "INSERT INTO templates(id, name, display_name, description, current_version, workspace_id, created_by) VALUES (?, ?, ?, '', 1, ?, ?)",
+            "INSERT INTO templates(id, name, display_name, description, current_version, workspace_id, created_by) " +
+                "VALUES (?, ?, ?, '', 1, ?, ?)",
             tplId,
             tplName,
             tplName,
@@ -702,7 +775,8 @@ internal object PagesSiteUiJourneySupport {
         )
         c.jdbc.update(
             "INSERT INTO template_versions(template_id, version, engine, dialect, is_library, imports_json, body, body_hash, status, " +
-                "created_by, released_by, released_at) VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
+                "created_by, released_by, released_at) " +
+                "VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
             tplId,
             sql,
             PagesHostDispatchBudgetSeeding.sha256Hex(sql.toByteArray()),
@@ -731,14 +805,15 @@ internal object PagesSiteUiJourneySupport {
         ref: String,
     ) {
         DriverManager.getConnection(c.dbUrl, c.postgres.username, c.postgres.password).use { conn ->
-            conn.prepareStatement(
-                "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
-            ).use { ps ->
-                ps.setObject(1, incarnationId)
-                ps.setLong(2, generation)
-                ps.setString(3, ref)
-                ps.executeUpdate()
-            }
+            conn
+                .prepareStatement(
+                    "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
+                ).use { ps ->
+                    ps.setObject(1, incarnationId)
+                    ps.setLong(2, generation)
+                    ps.setString(3, ref)
+                    ps.executeUpdate()
+                }
         }
     }
 }

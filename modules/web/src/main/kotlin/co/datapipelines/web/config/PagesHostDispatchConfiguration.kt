@@ -237,8 +237,17 @@ class PagesHostDispatchConfiguration {
         ingress: PagesIngressConfig,
         handlers: PagesMixedHandlers,
         listenerMatcher: PagesListenerMatcher,
+        properties: PagesProperties,
     ): FilterRegistrationBean<Filter> =
-        FilterRegistrationBean<Filter>(PagesHostClassifierFilter(ingress, handlers, listenerMatcher, instanceId)).apply {
+        FilterRegistrationBean<Filter>(
+            PagesHostClassifierFilter(
+                ingress = ingress,
+                handlers = handlers,
+                listenerMatcher = listenerMatcher,
+                instanceId = instanceId,
+                allowLivePreviewCsp = properties.normalizedPreviewOrigin() != null,
+            ),
+        ).apply {
             order = Ordered.HIGHEST_PRECEDENCE
             setDispatcherTypes(DispatcherType.REQUEST, DispatcherType.ERROR)
         }
@@ -385,6 +394,7 @@ class PagesHostClassifierFilter(
     private val handlers: PagesMixedHandlers,
     private val listenerMatcher: PagesListenerMatcher = PagesListenerMatcher.from(ingress.listeners, null),
     private val instanceId: UUID = UUID.randomUUID(),
+    private val allowLivePreviewCsp: Boolean = true,
 ) : Filter {
     @Suppress("ReturnCount")
     override fun doFilter(
@@ -428,10 +438,87 @@ class PagesHostClassifierFilter(
             reply.flushBuffer()
             return
         }
-        if (hostClass == PagesHostClass.PLATFORM && isLivePreviewFormPath(http)) {
-            SecurityHeaders.markLivePreviewForm(http, ingress.previewOrigin.url)
+        val outbound: HttpServletResponse =
+            if (allowLivePreviewCsp && hostClass == PagesHostClass.PLATFORM && isLivePreviewFormPath(http)) {
+                SecurityHeaders.markLivePreviewForm(http, ingress.previewOrigin.url)
+                LivePreviewCspStatusResponseWrapper(reply)
+            } else {
+                reply
+            }
+        chain.doFilter(request, outbound)
+    }
+
+    /**
+     * Restores the strict base [SecurityHeaders.CSP_POLICY] on any non-2xx response (e.g., `302` login redirect,
+     * `401`, `403` CSRF/role denial, `404`, `409`) so widened `frame-src` / `form-action` only ships on `200`
+     * live-preview form and exchange documents (#1354-r2.10, `1354:221-228`).
+     */
+    private class LivePreviewCspStatusResponseWrapper(
+        response: HttpServletResponse,
+    ) : jakarta.servlet.http.HttpServletResponseWrapper(response) {
+        private fun isNon2xx(code: Int): Boolean = code < HttpServletResponse.SC_OK || code >= HttpServletResponse.SC_MULTIPLE_CHOICES
+
+        private fun isCspHeader(name: String?): Boolean = name != null && name.equals(SecurityHeaders.CSP_HEADER, ignoreCase = true)
+
+        private fun enforceStrictIfNon2xx(statusCode: Int) {
+            if (isNon2xx(statusCode) && !isCommitted) {
+                super.setHeader(SecurityHeaders.CSP_HEADER, SecurityHeaders.CSP_POLICY)
+            }
         }
-        chain.doFilter(request, response)
+
+        override fun setHeader(
+            name: String?,
+            value: String?,
+        ) {
+            if (isCspHeader(name) && isNon2xx(status)) {
+                super.setHeader(name, SecurityHeaders.CSP_POLICY)
+            } else {
+                super.setHeader(name, value)
+            }
+        }
+
+        override fun addHeader(
+            name: String?,
+            value: String?,
+        ) {
+            if (isCspHeader(name)) {
+                setHeader(name, value)
+            } else {
+                super.addHeader(name, value)
+            }
+        }
+
+        override fun setStatus(sc: Int) {
+            enforceStrictIfNon2xx(sc)
+            super.setStatus(sc)
+        }
+
+        override fun sendError(sc: Int) {
+            enforceStrictIfNon2xx(sc)
+            super.sendError(sc)
+        }
+
+        override fun sendError(
+            sc: Int,
+            msg: String?,
+        ) {
+            enforceStrictIfNon2xx(sc)
+            super.sendError(sc, msg)
+        }
+
+        override fun sendRedirect(location: String?) {
+            enforceStrictIfNon2xx(HttpServletResponse.SC_FOUND)
+            super.sendRedirect(location)
+        }
+
+        override fun sendRedirect(
+            location: String?,
+            sc: Int,
+            clearBuffer: Boolean,
+        ) {
+            enforceStrictIfNon2xx(sc)
+            super.sendRedirect(location, sc, clearBuffer)
+        }
     }
 
     @Suppress("ReturnCount")

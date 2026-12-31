@@ -59,7 +59,7 @@ import kotlin.reflect.full.primaryConstructor
  * binding (`working` vs `published`), using production [SessionLivePreviewAuthorizationPort] across
  * BOTH System JSON `POST` and UI CSRF `POST` callers.
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal object PagesTwoSitePreviewSupport {
     private const val JWT_SECRET = "dGVzdC1qd3Qtc2VjcmV0LTMyLWJ5dGVzLTEzNTMtYWE="
     private const val PLATFORM_HOST = "platform.pages1353.test"
@@ -117,7 +117,12 @@ internal object PagesTwoSitePreviewSupport {
         recoveryFile: Path,
         installationId: UUID,
     ) {
-        val tag = UUID.randomUUID().toString().replace("-", "").take(6)
+        val tag =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(6)
         val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("ts$tag")).toRealPath()
         val dbName = "dp_ts_$tag"
         val dbUrl = "jdbc:postgresql://${postgres.host}:${postgres.firstMappedPort}/$dbName"
@@ -302,6 +307,7 @@ internal object PagesTwoSitePreviewSupport {
         verifyDisabledGrantAndPermissionToggles(f, scope)
     }
 
+    @Suppress("LongMethod")
     private fun verifySameNameReplacementAndB269Renewal(
         f: TwoSiteFixture,
         scope: String,
@@ -385,6 +391,7 @@ internal object PagesTwoSitePreviewSupport {
         mintUi(f, "working", f.authorJwt).status shouldBe 200
     }
 
+    @Suppress("LongMethod")
     private fun verifyDisabledGrantAndPermissionToggles(
         f: TwoSiteFixture,
         scope: String,
@@ -452,7 +459,7 @@ internal object PagesTwoSitePreviewSupport {
                     val u = mintUi(f, mode, f.authorJwt)
                     u.status shouldBe 403
                     u.body shouldNotContain "data-pages-preview-form"
-            u.body shouldNotContain "data-preview-exchange-form"
+                    u.body shouldNotContain "data-preview-exchange-form"
                 }
             }
             getPreview(f.port, scope, pubCookie).status shouldBe 404
@@ -469,7 +476,8 @@ internal object PagesTwoSitePreviewSupport {
         f.jdbc.update(
             "INSERT INTO site_exposure_grants(workspace_id, site_id, grant_id, sources_json, binding_id, shape_id, shape_version, " +
                 "fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) " +
-                "VALUES (?, ?, ?, ?::jsonb, NULL, ?, 1, '[\"title\"]'::jsonb, ?::jsonb, '{\"predicate\":\"all\"}'::jsonb, 'public', true, 1)",
+                "VALUES (?, ?, ?, ?::jsonb, NULL, ?, 1, '[\"title\"]'::jsonb, ?::jsonb, " +
+                "'{\"predicate\":\"all\"}'::jsonb, 'public', true, 1)",
             f.workspaceId,
             f.siteAId,
             f.pipeGrantId,
@@ -544,15 +552,37 @@ internal object PagesTwoSitePreviewSupport {
         seedUser(jdbc, dbUrl, postgres, workspaceId, authorId, authorEmail, "author")
         seedUser(jdbc, dbUrl, postgres, workspaceId, adminId, adminEmail, "workspace_admin")
         val now = Instant.now().epochSecond
-        val authorJwt = E2eSession.jwt(JWT_SECRET, authorId.toString(), authorEmail, workspace = WS_NAME, mfaAt = now, mfaEpoch = 1, seedAuthenticator = false)
-        val adminJwt = E2eSession.jwt(JWT_SECRET, adminId.toString(), adminEmail, workspace = WS_NAME, mfaAt = now, mfaEpoch = 1, seedAuthenticator = false)
+        val authorJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                authorId.toString(),
+                authorEmail,
+                workspace = WS_NAME,
+                mfaAt = now,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
+        val adminJwt =
+            E2eSession.jwt(
+                JWT_SECRET,
+                adminId.toString(),
+                adminEmail,
+                workspace = WS_NAME,
+                mfaAt = now,
+                mfaEpoch = 1,
+                seedAuthenticator = false,
+            )
 
         val shapeId = UUID.randomUUID()
         val shapeJson =
             """{"fields":[{"id":"title","label":"Title","nullable":false,"type":"STRING"}],""" +
                 """"name":"TwoSiteItem","projections":{"editor":["title"],"public":["title"]}}"""
         val shapeHash = PagesHostDispatchBudgetSeeding.sha256Hex(shapeJson.toByteArray())
-        jdbc.update("INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'TwoSiteItem', NULL, 1, 2)", shapeId, workspaceId)
+        jdbc.update(
+            "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'TwoSiteItem', NULL, 1, 2)",
+            shapeId,
+            workspaceId,
+        )
         jdbc.update(
             "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
                 "pins_json, requirements_json, created_by, released_at, released_by) " +
@@ -583,8 +613,10 @@ internal object PagesTwoSitePreviewSupport {
                 """"metadata":{"description":"Combo","index":false},"layout":"single-column@1",""" +
                 """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
                 """"slots":{"main":[""" +
-                """{"id":"pipe_tbl","component":"table@1","binding":"pipe_items","props":{"caption":"Pipe","columns":[{"field":"title","label":"Title"}]}},""" +
-                """{"id":"rec_tbl","component":"table@1","binding":"rec_items","props":{"caption":"Rec","columns":[{"field":"title","label":"Title"}]}}]},""" +
+                """{"id":"pipe_tbl","component":"table@1","binding":"pipe_items",""" +
+                """"props":{"caption":"Pipe","columns":[{"field":"title","label":"Title"}]}},""" +
+                """{"id":"rec_tbl","component":"table@1","binding":"rec_items",""" +
+                """"props":{"caption":"Rec","columns":[{"field":"title","label":"Title"}]}}]},""" +
                 """"parameters":{},"bindings":{""" +
                 """"pipe_items":{"pipeline":"twosite/items@1","shape":"TwoSiteItem@1/public","cardinality":"many","required":true,""" +
                 """"inputs":{},"fields":{"title":"title_col"},""" +
@@ -659,7 +691,7 @@ internal object PagesTwoSitePreviewSupport {
         jdbc.update("DELETE FROM site_editor_shapes WHERE workspace_id = ? AND site_id = ?", workspaceId, siteAId)
     }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongMethod", "LongParameterList")
     private fun registerDatasourceAndPipeline(
         app: ApplicationContext,
         jdbc: JdbcOperations,
@@ -694,7 +726,13 @@ internal object PagesTwoSitePreviewSupport {
             actorId,
         )
         val facts = jdbc.queryForMap("SELECT incarnation_id, generation FROM datasources WHERE name = ?", dsName)
-        insertCertificationAsOwner(dbUrl, postgres, facts["incarnation_id"] as UUID, (facts["generation"] as Number).toLong(), "twosite-cert")
+        insertCertificationAsOwner(
+            dbUrl,
+            postgres,
+            facts["incarnation_id"] as UUID,
+            (facts["generation"] as Number).toLong(),
+            "twosite-cert",
+        )
         val tplId = UUID.randomUUID()
         val tplName = "twosite/items-q"
         val sql = "SELECT item_id, title_col FROM budget_items ORDER BY item_id OFFSET :start_row LIMIT :fetch_rows"
@@ -708,7 +746,8 @@ internal object PagesTwoSitePreviewSupport {
         )
         jdbc.update(
             "INSERT INTO template_versions(template_id, version, engine, dialect, is_library, imports_json, body, body_hash, status, " +
-                "created_by, released_by, released_at) VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
+                "created_by, released_by, released_at) " +
+                "VALUES (?, 1, 'freemarker', 'POSTGRES', FALSE, '[]'::jsonb, ?, ?, 'RELEASED', ?, ?, NOW())",
             tplId,
             sql,
             PagesHostDispatchBudgetSeeding.sha256Hex(sql.toByteArray()),
@@ -744,7 +783,8 @@ internal object PagesTwoSitePreviewSupport {
         val c1 = compile(dataSource, compilation, workspaceId, pageId, v1RawJson)
         val c2 = compile(dataSource, compilation, workspaceId, pageId, v1RawJson.replace("two-site-a", "two-site-b"))
         jdbc.update(
-            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) VALUES (?, ?, 'TwoSiteComboPage', NULL, 2, 3)",
+            "INSERT INTO pages(id, workspace_id, name, current_version, revision, next_version) " +
+                "VALUES (?, ?, 'TwoSiteComboPage', NULL, 2, 3)",
             pageId,
             workspaceId,
         )
@@ -779,14 +819,15 @@ internal object PagesTwoSitePreviewSupport {
         evidenceRef: String,
     ) {
         DriverManager.getConnection(dbUrl, postgres.username, postgres.password).use { conn ->
-            conn.prepareStatement(
-                "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
-            ).use { ps ->
-                ps.setObject(1, incarnationId)
-                ps.setLong(2, generation)
-                ps.setString(3, evidenceRef)
-                ps.executeUpdate()
-            }
+            conn
+                .prepareStatement(
+                    "INSERT INTO public.pages_source_certifications(incarnation_id, generation, evidence_ref) VALUES (?, ?, ?)",
+                ).use { ps ->
+                    ps.setObject(1, incarnationId)
+                    ps.setLong(2, generation)
+                    ps.setString(3, evidenceRef)
+                    ps.executeUpdate()
+                }
         }
     }
 
@@ -925,12 +966,18 @@ internal object PagesTwoSitePreviewSupport {
         block: () -> Unit,
     ) {
         val redisBefore = PagesTwoPeerHelpers.countRedisKeys(f.redisHost, f.redisPort)
-        val pubBefore = f.recordService.counters.publishedReads.get()
-        val workBefore = f.recordService.counters.workingReads.get()
+        val pubBefore =
+            f.recordService.counters.publishedReads
+                .get()
+        val workBefore =
+            f.recordService.counters.workingReads
+                .get()
         block()
         PagesTwoPeerHelpers.countRedisKeys(f.redisHost, f.redisPort) shouldBe redisBefore
-        f.recordService.counters.publishedReads.get() shouldBe pubBefore
-        f.recordService.counters.workingReads.get() shouldBe workBefore
+        f.recordService.counters.publishedReads
+            .get() shouldBe pubBefore
+        f.recordService.counters.workingReads
+            .get() shouldBe workBefore
     }
 
     private fun currentSiteRevision(

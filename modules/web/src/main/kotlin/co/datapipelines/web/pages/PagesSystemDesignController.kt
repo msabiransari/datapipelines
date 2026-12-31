@@ -375,7 +375,9 @@ class PagesSystemDesignController(
             workspaceId = workspaceId,
             id = pageId,
             requestedVersion = requestedVersion,
-            access = co.datapipelines.application.pages.PreviewTargetAccess(canReadDrafts, visibleNames),
+            access =
+                co.datapipelines.application.pages
+                    .PreviewTargetAccess(canReadDrafts, visibleNames),
         )
     }
 }

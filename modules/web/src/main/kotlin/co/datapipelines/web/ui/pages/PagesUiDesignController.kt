@@ -52,6 +52,7 @@ class PagesUiDesignController(
     private val livePreview: LivePreviewCommand,
     private val compatibility: DesignCompatibility,
     private val ingress: ObjectProvider<PagesIngressConfig>,
+    private val pagesProperties: co.datapipelines.web.config.PagesProperties,
     private val jwtService: JwtService,
     private val authProperties: AuthProperties,
     private val text: PagesTextProvider,
@@ -147,7 +148,17 @@ class PagesUiDesignController(
                     sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
                     ReadLens.Everything
                 })
-            populateDesignForm(model, workspaceId, id, detail.rawBody, "", detail.hash)
+            val draftSummary = detail.versions.firstOrNull { it.status == co.datapipelines.pages.DesignStatus.DRAFT }
+            val editDetail =
+                if (draftSummary != null && draftSummary.version != detail.version) {
+                    authoring.getDesign(workspaceId, DesignKind.PAGE, id, draftSummary.version, {
+                        sessionAuthority.authorizeWorkspacePermission(principal, workspaceId, Permission.PAGE_EDIT)
+                        ReadLens.Everything
+                    })
+                } else {
+                    detail
+                }
+            populateDesignForm(model, workspaceId, id, editDetail.rawBody, "", draftSummary?.hash)
             "pages/design-form"
         } catch (ex: DatapipelinesException) {
             PagesUiSupport.applyError(model, response, ex, text)
@@ -412,7 +423,7 @@ class PagesUiDesignController(
         PagesUiSupport.noStore(response)
         PagesUiSupport.stampCommon(model, text)
         val cfg = ingress.ifAvailable
-        if (cfg == null) {
+        if (cfg == null || pagesProperties.normalizedPreviewOrigin() == null) {
             PagesUiSupport.applyError(
                 model,
                 response,
@@ -768,7 +779,9 @@ class PagesUiDesignController(
             workspaceId = workspaceId,
             id = pageId,
             requestedVersion = requestedVersion,
-            access = co.datapipelines.application.pages.PreviewTargetAccess(canReadDrafts, visibleNames),
+            access =
+                co.datapipelines.application.pages
+                    .PreviewTargetAccess(canReadDrafts, visibleNames),
         )
     }
 

@@ -239,7 +239,7 @@ internal object PagesTwoPeerHelpers {
     }
 
     /** Executes a REAL subsequent sign-in (`POST /login` + `POST /auth/mfa/challenge`) issuing a fresh `dp_session`. */
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "UnusedParameter")
     fun signInLocalWithMfa(
         port: Int,
         host: String,

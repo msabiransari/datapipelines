@@ -7,6 +7,7 @@ import co.datapipelines.pages.CustomerOriginEntry
 import co.datapipelines.pages.LivePreviewAuthResult
 import co.datapipelines.pages.LivePreviewAuthorizationPort
 import co.datapipelines.pages.NormalizedOrigin
+import co.datapipelines.pages.PageRouteReservations
 import co.datapipelines.pages.Pages
 import co.datapipelines.pages.PagesPresentation
 import co.datapipelines.pages.PagesTextKey
@@ -64,13 +65,17 @@ class PagesMixedHandlers(
         request: HttpServletRequest,
         response: HttpServletResponse,
     ) {
+        val path = request.requestURI.orEmpty()
+        if (isReservedPlatformPathForCustomer(path)) {
+            writeCustomerStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+            return
+        }
         val method = request.method.uppercase()
         if (method != "GET" && method != "HEAD") {
             response.setHeader("Allow", "GET, HEAD")
             writeCustomerStatus(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, PagesTextKey.STATUS_BAD_REQUEST)
             return
         }
-        val path = request.requestURI.orEmpty()
         if (path == "/robots.txt") {
             writeText(response, "text/plain; charset=utf-8", "User-agent: *\nAllow: /\nSitemap: ${entry.origin.url}/sitemap.xml\n")
             return
@@ -118,6 +123,11 @@ class PagesMixedHandlers(
             handlePreviewExchange(request, response)
             return
         }
+        if (isReservedPlatformPathForPreview(path)) {
+            applyPreviewBaseHeaders(response)
+            writePreviewStatus(response, HttpServletResponse.SC_NOT_FOUND, PagesTextKey.STATUS_NOT_FOUND)
+            return
+        }
         if (method != "GET" && method != "HEAD") {
             applyPreviewBaseHeaders(response)
             response.setHeader("Allow", "GET, HEAD")
@@ -125,6 +135,16 @@ class PagesMixedHandlers(
             return
         }
         handlePreviewGet(path, request, response)
+    }
+
+    private fun isReservedPlatformPathForCustomer(path: String): Boolean {
+        if (path == "/robots.txt" || path == "/sitemap.xml" || path.startsWith("/_pages/")) return false
+        return PageRouteReservations.intersects(path)
+    }
+
+    private fun isReservedPlatformPathForPreview(path: String): Boolean {
+        if (path == "/robots.txt" || path == "/preview" || path.startsWith("/preview/")) return false
+        return PageRouteReservations.intersects(path)
     }
 
     /** Writes a packaged localized fault document on internal `ERROR` dispatch with a correlation ID. */

@@ -251,6 +251,72 @@ class RequestNestingDepthE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     }
 
     @Test
+    fun `embedded-JSON UI form fields refuse depth 101 with 400 and accept depth 100 without depth refusal`() {
+        ensureSeeded()
+        val formCases =
+            listOf(
+                Triple("/pages-admin/$wsId/pages", "body", "page.invalid_design"),
+                Triple("/pages-admin/$wsId/pages", "demo", "page.invalid_design"),
+                Triple("/pages-admin/$wsId/pages/validate", "body", "page.invalid_design"),
+                Triple("/pages-admin/$wsId/shapes", "body", "shape.invalid_design"),
+                Triple("/pages-admin/$wsId/shapes/validate", "body", "shape.invalid_design"),
+                Triple("/pages-admin/$wsId/pages/${UUID.randomUUID()}/preview", "inputs", "page.invalid_request"),
+            )
+        assertSoftly {
+            for ((path, field, _) in formCases) {
+                val baseParams =
+                    when (field) {
+                        "demo" -> {
+                            mapOf("body" to """{"name":"DepthDemo"}""", "demo" to deepArray(MAX_NESTING_DEPTH + 1))
+                        }
+
+                        "inputs" -> {
+                            mapOf(
+                                "expected_hash" to "a".repeat(64),
+                                "records" to "published",
+                                "inputs" to deepArray(MAX_NESTING_DEPTH + 1),
+                            )
+                        }
+
+                        else -> {
+                            mapOf(field to deepArray(MAX_NESTING_DEPTH + 1))
+                        }
+                    }
+                val over = postUiForm(path, baseParams)
+                withClue("UI form $path ($field) depth 101: ${over.body().asString().take(300)}") {
+                    over.statusCode() shouldBe 400
+                    over.statusCode() shouldNotBe 500
+                }
+                val atParams = baseParams + (field to deepArray(MAX_NESTING_DEPTH))
+                val at = postUiForm(path, atParams)
+                withClue("UI form $path ($field) depth 100: ${at.body().asString().take(300)}") {
+                    at.statusCode() shouldNotBe 500
+                    at.body().asString() shouldNotContain "nesting depth"
+                }
+            }
+        }
+    }
+
+    private fun postUiForm(
+        path: String,
+        params: Map<String, String>,
+    ): ExtractableResponse<Response> {
+        val spec =
+            given()
+                .port(port)
+                .asSession(jwt())
+                .redirects()
+                .follow(false)
+                .contentType(ContentType.URLENC)
+        params.forEach { (k, v) -> spec.formParam(k, v) }
+        return spec
+            .`when`()
+            .post(path)
+            .then()
+            .extract()
+    }
+
+    @Test
     fun `the sweep covers every string request body in the product - bar the allowlisted`() {
         // Non-vacuity and completeness: the scan finds the handlers; the sweep's list must name
         // exactly as many routes per controller as the controller declares.

@@ -43,6 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @ContextConfiguration(initializers = [BrowserPreviewAuthInitializer::class])
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Suppress("LargeClass")
 class PagesDeliveryBrowserTest {
     @LocalServerPort
     private var appPort: Int = 0
@@ -223,10 +224,30 @@ class PagesDeliveryBrowserTest {
             page.waitForURL("**/pages-admin/${PagesDeliveryBrowserFixture.WORKSPACE_ID}/pages/${seededPage.pageId}/preview?version=1")
             page.locator("""input[name="expected_hash"]""").inputValue() shouldBe seededPage.bodyHash
             exchangedHandoffs.size shouldBe 1
+
+            // 8. Exercise UNCONSUMED top-level /preview/exchange fallback when pages-preview-exchange.js is blocked!
+            page.route("**/js/pages-preview-exchange.js") { route -> route.abort() }
+            try {
+                page.locator("""[data-pages-preview-form] button[type="submit"]""").click()
+                page.waitForSelector("""form[data-preview-exchange-form] button[data-preview-top-level-submit]""")
+                val exchangeForm = page.locator("""form[data-preview-exchange-form]""")
+                exchangeForm.getAttribute("target") shouldBe null
+                val unconsumedToken = page.locator("""form[data-preview-exchange-form] input[name="handoff"]""").inputValue()
+                unconsumedToken.isNotBlank() shouldBe true
+                page.locator("""button[data-preview-top-level-submit]""").isDisabled shouldBe false
+                page.locator("""button[data-preview-top-level-submit]""").click()
+                page.waitForURL("${fixture.previewOrigin}${seededPage.previewScope}")
+                page.getByText("marker-1353-row-1").waitFor()
+                val topLevelSinks = collectBrowserSinks(page, urls, referers, consoleAll)
+                topLevelSinks shouldNotContain unconsumedToken
+            } finally {
+                page.unroute("**/js/pages-preview-exchange.js")
+            }
         }
     }
 
     @Test
+    @Suppress("LongMethod")
     fun `generated operator record forms verify error redisplay, checkbox parity, working vs published, and viewer refusal`() {
         val ws = PagesDeliveryBrowserFixture.WORKSPACE_ID
         val site = PagesDeliveryBrowserFixture.SITE_ID
@@ -254,7 +275,12 @@ class PagesDeliveryBrowserTest {
             page.locator("#field-question").inputValue() shouldBe "First draft?"
             page.locator("#field-featured").isChecked shouldBe true
 
-            // Fix slug and submit via keyboard Enter -> creates record with featured=true.
+            // Fix slug and toggle checkbox via keyboard Space + submit via keyboard Enter -> creates record!
+            page.locator("#field-featured").focus()
+            page.keyboard().press("Space") // uncheck
+            page.locator("#field-featured").isChecked shouldBe false
+            page.keyboard().press("Space") // re-check via keyboard
+            page.locator("#field-featured").isChecked shouldBe true
             page.locator("#record-slug").focus()
             page.locator("#record-slug").fill("first-faq")
             page.keyboard().press("Enter")
@@ -265,6 +291,34 @@ class PagesDeliveryBrowserTest {
             page.locator("""[data-field-value="featured"]""").innerText() shouldContain "true"
 
             val recordUrl = page.url()
+            val createdId = recordUrl.substringAfterLast("/").substringBefore("?")
+            // Idempotent operator retry: replay POST with the form's preserved hidden idempotency_key -> same record, 0 duplicates!
+            val retryResp =
+                ctx.request().post(
+                    "${fixture.platformOrigin}$basePath",
+                    RequestOptions
+                        .create()
+                        .setMaxRedirects(0)
+                        .setHeader("Content-Type", "application/x-www-form-urlencoded")
+                        .setData(
+                            "_csrf=${PagesDeliveryBrowserFixture.CSRF_TOKEN}&idempotency_key=$initialKey&slug=first-faq" +
+                                "&shape_version=FaqEntry@1&field_question=First+draft%3F&field_featured=true",
+                        ),
+                )
+            try {
+                retryResp.status() shouldBe 303
+                retryResp.headers()["location"] shouldBe "$basePath/$createdId"
+            } finally {
+                retryResp.dispose()
+            }
+            val listResp = ctx.request().get("${fixture.platformOrigin}$basePath")
+            try {
+                listResp.status() shouldBe 200
+                Regex("""href="$basePath/$createdId"""").findAll(listResp.text()).count() shouldBe 1
+            } finally {
+                listResp.dispose()
+            }
+            page.locator("[data-edit-revision]").innerText().trim() shouldBe "1"
             editPublishAndVerifyWorkingVsPublished(page, recordUrl)
             withdrawAndArchiveRecord(page, recordUrl)
         }

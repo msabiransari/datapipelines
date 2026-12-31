@@ -233,19 +233,20 @@ internal object SiteManagementSupport {
         pipeVer: Int,
     ): AdmittedPagesGraph {
         val digest =
-            db.prepareStatement(
-                """
-                SELECT pv.body_hash
-                  FROM pipelines p
-                  JOIN pipeline_versions pv ON pv.pipeline_id = p.id AND pv.version = ?
-                 WHERE p.workspace_id = ? AND p.name = ? AND pv.status = 'RELEASED'
-                """.trimIndent(),
-            ).use { st ->
-                st.setInt(1, pipeVer)
-                st.setObject(2, workspaceId)
-                st.setString(3, pipeName)
-                st.executeQuery().use { rs -> if (rs.next()) rs.getString("body_hash").orEmpty() else "" }
-            }
+            db
+                .prepareStatement(
+                    """
+                    SELECT pv.body_hash
+                      FROM pipelines p
+                      JOIN pipeline_versions pv ON pv.pipeline_id = p.id AND pv.version = ?
+                     WHERE p.workspace_id = ? AND p.name = ? AND pv.status = 'RELEASED'
+                    """.trimIndent(),
+                ).use { st ->
+                    st.setInt(1, pipeVer)
+                    st.setObject(2, workspaceId)
+                    st.setString(PARAM_PIPE_NAME, pipeName)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.getString("body_hash").orEmpty() else "" }
+                }
         return when (
             val res =
                 graphAdmission.resolveGraph(
@@ -620,6 +621,8 @@ internal object SiteManagementSupport {
     @Suppress("UNCHECKED_CAST")
     fun parseMutableMap(raw: String): Map<String, Any?> =
         runCatching { JSON.readValue(raw, Map::class.java) as? Map<String, Any?> }.getOrNull().orEmpty()
+
+    private const val PARAM_PIPE_NAME = 3
 
     private fun parseSourcesMap(raw: String?): Map<String, UUID> {
         if (raw.isNullOrBlank()) return emptyMap()

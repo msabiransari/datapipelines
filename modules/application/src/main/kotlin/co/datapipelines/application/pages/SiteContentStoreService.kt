@@ -628,19 +628,13 @@ class SiteContentStoreService(
     ): Long {
         val pre = continuity.observe(ContinuityScope(continuity.installation, request.workspaceId))
         if (pre.state == co.datapipelines.pages.witness.WorkspacePrefix.State.READY) {
-            val expectedContent = pre.markers?.content
-            if (expectedContent == null || observedContent != expectedContent) {
-                throw DatapipelinesException(PagesErrorCodes.PAGE_INCOMPATIBLE, "Content store marker disagrees with active membership")
-            }
+            requireContentMarkerMatches(pre.markers?.content, observedContent)
         }
         val pin = continuity.pin(request.workspaceId)
         val before = continuity.observe(pin.scope)
         authorize()
         val beforeMarkers = checkNotNull(before.markers)
-        val expectedContent = beforeMarkers.content
-        if (expectedContent == null || observedContent != expectedContent) {
-            throw DatapipelinesException(PagesErrorCodes.PAGE_INCOMPATIBLE, "Content store marker disagrees with active membership")
-        }
+        val expectedContent = requireContentMarkerMatches(beforeMarkers.content, observedContent)
         val beforeMeta = beforeMarkers.metadata
         val nextSeq = Math.incrementExact(beforeMeta.committedSequence)
         val nextMeta = beforeMeta.copy(committedSequence = nextSeq, epoch = Math.incrementExact(beforeMeta.epoch))
@@ -758,6 +752,16 @@ class SiteContentStoreService(
                 db.autoCommit = true
             }
         }
+
+    private fun requireContentMarkerMatches(
+        expected: ContentMarker?,
+        observed: ContentMarker,
+    ): ContentMarker {
+        if (expected == null || observed != expected) {
+            throw DatapipelinesException(PagesErrorCodes.PAGE_INCOMPATIBLE, "Content store marker disagrees with active membership")
+        }
+        return expected
+    }
 
     private fun <T : Any> local(work: (Connection) -> T): T =
         checkNotNull(transaction.execute { checkNotNull(jdbc.execute(ConnectionCallback(work))) })
