@@ -98,6 +98,17 @@ dependencies {
     testImplementation(libs.jackson.module.kotlin)
 }
 
+// #1358: the configuration reference checks load the settings catalog from the application module's JAR, and that module's
+// shared catalog fixture from its test resources. `app` has no project edge to `application` (module-structure §4.2).
+sourceSets["test"].resources.srcDir(rootProject.layout.projectDirectory.dir("modules/application/src/test/resources/configuration"))
+
+tasks.named<Test>("test") {
+    inputs
+        .files(project(":modules:application").tasks.named("jar"))
+        .withPropertyName("settingsCatalogJar")
+        .withPathSensitivity(PathSensitivity.NAME_ONLY)
+}
+
 // Generates META-INF/build-info.properties → the BuildProperties bean that backs
 // the `version` field of /health (rest-api.md §11.1) and all of /info
 // (observability.md §6.3: version, commit hash, build timestamp).

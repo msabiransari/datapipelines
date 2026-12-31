@@ -91,15 +91,14 @@ class ManagedLakeMinioIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         owner =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES ('managed-it@example.com', 'Managed IT', 'google', 'sub-managed-it') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "managed-it@example.com",
+                displayName = "Managed IT",
+                provider = "google",
+                providerSubject = "sub-managed-it",
             )
         catalogTables = emptyList()
         projection = emptyList()

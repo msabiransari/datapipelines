@@ -44,6 +44,8 @@ dependencies {
     // starts anything; the reservation store and ExecuteRequest are dag types, the principal
     // is an auth type, and the parameter values are Jackson trees.
     implementation(libs.jackson.module.kotlin)
+    // #1358: the settings catalog's strict loader reads config/settings.yml. Already on the runtime classpath, same BOM.
+    implementation(libs.jackson.dataformat.yaml)
     implementation(libs.slf4j.api)
 
     // 074 — the published-endpoint registry and key bindings are JDBC repositories over
@@ -108,3 +110,47 @@ artifacts.add(settlementResources.name, settlementBundle) {
     type = "directory"
     builtBy(stageSettlement)
 }
+
+// #1358: config/settings.yml is the release catalog of settings. It is packaged here, once, for the server, the command line
+// tools and the offline export, and it renders the marked parts of docs/configuration.md.
+val settingsCatalog = rootProject.layout.projectDirectory.file("config/settings.yml")
+val settingsManual = rootProject.layout.projectDirectory.file("docs/configuration.md")
+
+tasks.named<ProcessResources>("processResources") {
+    from(settingsCatalog) { into("config") }
+}
+
+/** Runs the reference tool. It loads the catalog and the manual as files, and starts no application. */
+fun JavaExec.settingsReference(
+    mode: String,
+    output: Provider<RegularFile>,
+) {
+    mainClass.set("co.datapipelines.application.configuration.SettingsReferenceTool")
+    classpath = sourceSets["main"].runtimeClasspath
+    inputs.files(settingsCatalog, settingsManual)
+    outputs.file(output)
+    argumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(mode, settingsCatalog.asFile.path, settingsManual.asFile.path, output.get().asFile.path)
+        },
+    )
+}
+
+// The author's command, and the only task that writes a tracked document. -PsettingsReferenceOutput=<file> writes the
+// rendering somewhere else instead.
+tasks.register<JavaExec>("generateSettingsReference") {
+    group = "documentation"
+    description = "Renders config/settings.yml into the marked tables and example lists of docs/configuration.md."
+    val elsewhere = providers.gradleProperty("settingsReferenceOutput").map { rootProject.layout.projectDirectory.file(it) }
+    settingsReference("generate", elsewhere.orElse(settingsManual))
+    outputs.upToDateWhen { false }
+}
+
+val checkSettingsReference =
+    tasks.register<JavaExec>("checkSettingsReference") {
+        group = "verification"
+        description = "Fails when docs/configuration.md differs from what config/settings.yml renders. Writes no tracked file."
+        settingsReference("check", layout.buildDirectory.file("settings-reference/configuration.md"))
+    }
+
+tasks.named("check") { dependsOn(checkSettingsReference) }

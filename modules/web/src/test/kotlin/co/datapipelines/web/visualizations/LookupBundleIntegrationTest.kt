@@ -64,15 +64,19 @@ class LookupBundleIntegrationTest {
     @BeforeEach
     fun setUp() {
         tried = null
-        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE templates, auth_identity_bindings, auth_identities, users CASCADE")
         listOf(SOURCE to "default", TARGET to "other").forEach { (id, name) ->
             jdbc.jdbcTemplate.execute(
                 "INSERT INTO workspaces (id, name, display_name) VALUES ('$id', '$name', '$name') ON CONFLICT DO NOTHING",
             )
         }
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to actor, "email" to "u$actor@example.com", "sub" to "sub-$actor"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "u$actor@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$actor",
         )
         templates = TemplateRepository(jdbc)
         imports = TemplateImportService(templates, validator(), CitableFacts.NONE, TemplateImplementsRepository(jdbc))

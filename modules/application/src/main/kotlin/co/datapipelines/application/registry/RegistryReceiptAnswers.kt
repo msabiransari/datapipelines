@@ -53,7 +53,15 @@ internal object RegistryReceiptAnswers {
         val failureRef = if (state == StoredReceipt.REJECTED) StoredReceipt.REJECTED_PREFIX + TRANSITION_FAILED else null
         val settled = ledger.settleReceipt(receipt.id, state, failureRef) > 0
         if (settled && failureRef != null) {
-            ledger.audit(command.kind, command.targetUuid, RegistryAuditOutcome.CONFLICT, TRANSITION_FAILED, anchor, null)
+            ledger.audit(
+                command.kind,
+                command.targetUuid,
+                RegistryAuditOutcome.CONFLICT,
+                TRANSITION_FAILED,
+                anchor,
+                null,
+                command.auditApprovalId,
+            )
         }
         val stored = requireNotNull(ledger.findReceipt(identity)) { "Registry receipt vanished during settlement" }
         return repeated(ledger, command, stored, anchor, commit = settled)

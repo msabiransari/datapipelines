@@ -96,14 +96,14 @@ class LakeTablePreflightTest {
      */
     private fun registryWithNoTables(): Pair<DefaultDatasourceRegistry, UUID> {
         val jdbc = JdbcTemplate(SharedPostgres.pooledDataSource())
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         val owner =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES ('preflight@example.com', 'P', 'google', 'sub-pf') RETURNING id",
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc,
+                email = "preflight@example.com",
+                displayName = "P",
+                provider = "google",
+                providerSubject = "sub-pf",
             )
         val registry =
             DefaultDatasourceRegistry(

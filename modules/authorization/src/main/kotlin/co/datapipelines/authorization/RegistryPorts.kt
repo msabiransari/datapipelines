@@ -229,6 +229,11 @@ data class ResolvedClientAdmission(
      * adds that binding's fence to its own dependencies (#1239); a closed binding never ends a sign-in through another.
      */
     val providerBindingFenceTargets: Map<UUID, FenceTarget> = emptyMap(),
+    /**
+     * The one entry an interactive admission was resolved through (#1338); null for a confidential service admission. Its
+     * fences are already in [fenceTargets], and its pins are rechecked through [EntryRegistry.recheck] before each later effect.
+     */
+    val entry: ResolvedEntry? = null,
 ) {
     init {
         require(clientCode.isNotBlank() && displayName.isNotBlank() && audience.isNotBlank()) {
@@ -254,7 +259,12 @@ sealed interface ClientResolution {
     ) : ClientResolution
 }
 
-/** Primary-PostgreSQL resolution port for Business OAuth clients and principal admissions (#1293 §A.3 for #1239). */
+/**
+ * Primary-PostgreSQL resolution port for Business OAuth clients and principal admissions (#1293 §A.3 for #1239).
+ *
+ * The four-argument form resolves confidential service admissions only: a browser or native client is refused there
+ * with `entry_selection_required`, because interactive authority needs the verified entry the caller selected (#1338).
+ */
 interface ClientRegistry {
     fun resolve(
         clientId: UUID,
@@ -262,6 +272,33 @@ interface ClientRegistry {
         principalId: UUID,
         scope: BusinessScope,
     ): ClientResolution
+
+    /** Resolves an interactive admission through exactly the verified [entry]; fails closed when no entry reader is installed. */
+    fun resolve(
+        clientId: UUID,
+        audience: String,
+        principalId: UUID,
+        scope: BusinessScope,
+        entry: VerifiedEntryRequest,
+    ): ClientResolution = ClientResolution.Unavailable(ENTRY_REGISTRY_UNAVAILABLE)
+
+    companion object {
+        const val ENTRY_SELECTION_REQUIRED = "entry_selection_required"
+        const val ENTRY_REGISTRY_UNAVAILABLE = "entry_registry_unavailable"
+    }
+}
+
+/**
+ * Primary-PostgreSQL resolution port for approved interactive entries on either side (#1338, implementation §2.4).
+ *
+ * [resolveEntry] makes one joined lookup bounded to two matches, so an ambiguous request is detected and denied; it returns
+ * exactly one live tuple, a denial, or unavailability. [recheck] makes one joined lookup for the exact pins of an earlier
+ * resolution and resolves only while every pin still holds on primary. Neither reads a replica or a cache.
+ */
+interface EntryRegistry {
+    fun resolveEntry(request: VerifiedEntryRequest): EntryResolution
+
+    fun recheck(pins: EntryPins): EntryResolution
 }
 
 /**

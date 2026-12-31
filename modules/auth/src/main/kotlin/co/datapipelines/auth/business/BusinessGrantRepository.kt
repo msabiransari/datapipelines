@@ -131,6 +131,7 @@ class BusinessGrantRepository(
               JOIN business_auth.principals p ON p.id = a.principal_id
               LEFT JOIN business_auth.principals o ON o.id = p.owner_principal_id
              WHERE a.principal_id = ?
+               AND NOT ${tenantConflictOf("a")}
                AND a.status = 'ACTIVE'
                AND ${isCurrent("a")}
                AND p.status = 'ACTIVE'
@@ -199,6 +200,7 @@ class BusinessGrantRepository(
             .query(
                 """
                 SELECT $COLUMNS,
+                       ${tenantConflictOf("a")} AS tenant_assignment_conflict,
                        a.valid_from <= clock_timestamp() AS started,
                        COALESCE(a.valid_until <= clock_timestamp(), FALSE) AS ended,
                        (a.scope = 'business' OR COALESCE(t.status = 'ACTIVE', FALSE)) AS tenant_active,
@@ -210,13 +212,15 @@ class BusinessGrantRepository(
                  WHERE a.id = ?
                 """,
                 { rs, row ->
+                    val conflict = rs.getBoolean("tenant_assignment_conflict")
                     BusinessAssignmentUsabilityRow(
                         assignment = requireNotNull(ASSIGNMENT_MAPPER.mapRow(rs, row)),
                         started = rs.getBoolean("started"),
                         ended = rs.getBoolean("ended"),
                         tenantActive = rs.getBoolean("tenant_active"),
                         membershipCurrent = rs.getBoolean("membership_current"),
-                        roleUsable = rs.getBoolean("role_usable"),
+                        roleUsable = !conflict && rs.getBoolean("role_usable"),
+                        tenantAssignmentConflict = conflict,
                     )
                 },
                 assignmentId,
@@ -241,15 +245,15 @@ class BusinessGrantRepository(
                 .query(
                     """
                     INSERT INTO business_auth.assignments AS a
-                        (id, principal_id, role_namespace, role_id, standard_role_id, custom_role_id,
+                        (id, principal_id, principal_kind, role_namespace, role_id, standard_role_id, custom_role_id,
                          custom_role_version, scope, tenant_id, status, provenance, grant_revision,
                          source_revision, valid_from, valid_until)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?)
+                    SELECT ?, p.id, p.kind, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 1, ?, ?, ?
+                      FROM business_auth.principals p WHERE p.id = ?
                     RETURNING $COLUMNS
                     """,
                     ASSIGNMENT_MAPPER,
                     id,
-                    principalId,
                     roleNamespace,
                     roleId,
                     roleId.takeIf { roleNamespace == "standard" },
@@ -261,6 +265,7 @@ class BusinessGrantRepository(
                     sourceRevision,
                     Timestamp.from(validFrom),
                     validUntil?.let(Timestamp::from),
+                    principalId,
                 ).singleOrNull(),
         )
 
@@ -273,15 +278,22 @@ class BusinessGrantRepository(
         jdbc
             .query(
                 """
-                UPDATE business_auth.assignments AS a
-                   SET status = ?,
-                       grant_revision = grant_revision + 1,
-                       source_revision = GREATEST(source_revision, ?),
-                       revoked_at = CASE WHEN ? = 'REVOKED' THEN COALESCE(revoked_at, clock_timestamp()) ELSE NULL END,
-                       revoked_reason = CASE WHEN ? = 'REVOKED' THEN ? ELSE revoked_reason END,
-                       updated_at = clock_timestamp()
-                 WHERE id = ?
-                RETURNING $COLUMNS
+                WITH changed AS (
+                    UPDATE business_auth.assignments AS a
+                       SET status = ?,
+                           grant_revision = grant_revision + 1,
+                           source_revision = GREATEST(source_revision, ?),
+                           revoked_at = CASE WHEN ? = 'REVOKED' THEN COALESCE(revoked_at, clock_timestamp()) ELSE NULL END,
+                           revoked_reason = CASE WHEN ? = 'REVOKED' THEN ? ELSE revoked_reason END,
+                           updated_at = clock_timestamp()
+                     WHERE id = ?
+                    RETURNING $COLUMNS
+                ), removed_member AS (
+                    DELETE FROM business_auth.assignment_hold_members h USING changed c
+                     WHERE h.assignment_id = c.hold_assignment_id AND h.principal_id = c.principal_id
+                       AND h.tenant_id = c.tenant_id AND h.phase = 'active' AND c.status <> 'ACTIVE'
+                )
+                SELECT * FROM changed
                 """,
                 ASSIGNMENT_MAPPER,
                 status,
@@ -291,6 +303,52 @@ class BusinessGrantRepository(
                 reason,
                 assignmentId,
             ).singleOrNull()
+
+    /** Interval guards and settlement evidence share the same primary connection as the assignment writer. */
+    val tenantAssignments = BusinessTenantAssignmentRepository(jdbc)
+
+    /** Restore history local to the Business writer. */
+    val assignmentRestore = BusinessAssignmentRestoreRepository(jdbc)
+
+    /** The Business receipt and F02 close bindings read only under the canonical fence. */
+    val assignmentCloses = BusinessAssignmentCloseRepository(jdbc)
+
+    /** Restore-dependent held inventory completion work. */
+    val holdRecovery = BusinessAssignmentHoldRecoveryRepository(jdbc)
+
+    /** All ended human tenant predecessors whose stored intervals intersect the requested interval. */
+    fun overlappingEndedTenantAssignments(
+        principalId: UUID,
+        tenantId: UUID,
+        from: Instant,
+        until: Instant?,
+    ): List<BusinessAssignmentRow> =
+        jdbc.query(
+            """
+            SELECT $COLUMNS FROM business_auth.assignments a
+             WHERE a.principal_id = ? AND a.tenant_id = ? AND a.principal_kind = 'human' AND a.scope = 'tenant'
+               AND a.status <> 'ACTIVE' AND tstzrange(a.valid_from, a.valid_until, '[)') && tstzrange(?, ?, '[)')
+             ORDER BY a.id
+            """,
+            ASSIGNMENT_MAPPER,
+            principalId,
+            tenantId,
+            Timestamp.from(from),
+            until?.let(Timestamp::from),
+        )
+
+    /** Complete held inventory, including ended assignments whose active inventory key was removed. */
+    fun heldTenantAssignments(pair: BusinessAssignmentHeldPair): List<BusinessAssignmentRow> =
+        jdbc.query(
+            """
+            SELECT $COLUMNS FROM business_auth.assignments a
+             WHERE a.principal_id = ? AND a.tenant_id = ? AND a.hold_assignment_id IS NOT NULL
+             ORDER BY a.id
+            """,
+            ASSIGNMENT_MAPPER,
+            pair.principalId,
+            pair.tenantId,
+        )
 
     /**
      * Everything one grant resolution needs, read by one statement on the calling connection, with time from the
@@ -318,10 +376,32 @@ class BusinessGrantRepository(
                 actorAssignmentId,
             ).singleOrNull()
 
+    /** Current human tenant authority, evaluated without a client or a selected assignment in one primary snapshot. */
+    fun lookupTenantAssignment(
+        principalId: UUID,
+        tenantId: UUID,
+    ): BusinessTenantAssignmentSnapshot? =
+        jdbc
+            .query(
+                TENANT_SNAPSHOT,
+                { rs, row ->
+                    BusinessTenantAssignmentSnapshot(
+                        serviceState = rs.getString("service_state"),
+                        authorizationRevision = rs.getLong("authorization_revision"),
+                        evaluatedAt = rs.getTimestamp("evaluated_at").toInstant(),
+                        conflict = rs.getBoolean("tenant_assignment_conflict"),
+                        assignment = rs.getObject("id", UUID::class.java)?.let { ASSIGNMENT_MAPPER.mapRow(rs, row) },
+                        roleVersion = (rs.getObject("usable_role_version") as Number?)?.toInt(),
+                    )
+                },
+                principalId,
+                tenantId,
+            ).singleOrNull()
+
     companion object {
         private const val COLUMNS =
             "a.id, a.principal_id, a.role_namespace, a.role_id, a.custom_role_version, a.scope, a.tenant_id, a.status, " +
-                "a.provenance, a.grant_revision, a.source_revision, a.valid_from, a.valid_until, a.revoked_at"
+                "a.provenance, a.grant_revision, a.source_revision, a.valid_from, a.valid_until, a.revoked_at, a.hold_assignment_id"
 
         private const val SAME_GRANT =
             "a.principal_id = ? AND a.role_namespace = ? AND a.role_id = ? AND a.scope = ? AND a.tenant_id IS NOT DISTINCT FROM ?"
@@ -331,19 +411,27 @@ class BusinessGrantRepository(
                 "WHERE a.role_namespace = 'standard' AND a.role_id = ? AND a.scope = 'business' AND a.status = 'ACTIVE' " +
                 "AND p.status = 'ACTIVE' AND p.kind = 'human'"
 
-        private fun isCurrent(alias: String): String =
-            "($alias.valid_from <= (SELECT clock_timestamp()) " +
-                "AND ($alias.valid_until IS NULL OR (SELECT clock_timestamp()) < $alias.valid_until))"
+        private fun isCurrent(
+            alias: String,
+            now: String = "(SELECT clock_timestamp())",
+        ): String = "($alias.valid_from <= $now AND ($alias.valid_until IS NULL OR $now < $alias.valid_until))"
 
-        private fun tenantUsable(alias: String): String =
+        private fun tenantUsable(
+            alias: String,
+            now: String = "(SELECT clock_timestamp())",
+        ): String =
             """
             ($alias.scope = 'business' OR EXISTS (
                 SELECT 1
                   FROM business_auth.tenants ut
                   JOIN business_auth.memberships um ON um.tenant_id = ut.id AND um.principal_id = $alias.principal_id
-                 WHERE ut.id = $alias.tenant_id AND ut.status = 'ACTIVE' AND um.status = 'ACTIVE' AND ${isCurrent("um")}
+                 WHERE ut.id = $alias.tenant_id AND ut.status = 'ACTIVE' AND um.status = 'ACTIVE' AND ${isCurrent("um", now)}
             ))
             """
+
+        private fun tenantConflictOf(alias: String): String =
+            "COALESCE($alias.principal_kind = 'human' AND $alias.scope = 'tenant' " +
+                "AND ${BusinessTenantAssignmentSql.conflict("$alias.principal_id", "$alias.tenant_id")}, FALSE)"
 
         /** The version a role resolves to now, or null when the role confers nothing (unselected, unreleased, retired, disabled). */
         private fun usableRoleVersion(alias: String): String =
@@ -369,24 +457,26 @@ class BusinessGrantRepository(
             """
             WITH req AS (
                 SELECT ?::uuid AS principal_id, ?::uuid AS client_id, ?::text AS audience, ?::uuid AS assignment_id,
-                       ?::uuid AS actor_principal_id, ?::uuid AS actor_assignment_id
+                       ?::uuid AS actor_principal_id, ?::uuid AS actor_assignment_id, clock_timestamp() AS evaluated_at
             )
-            SELECT clock_timestamp() AS evaluated_at, i.service_state, i.restore_epoch, i.authorization_revision,
+            SELECT req.evaluated_at, i.service_state, i.restore_epoch, i.authorization_revision,
                    p.id AS p_id, p.kind AS p_kind, p.status AS p_status, p.owner_principal_id AS p_owner, p.revision AS p_revision,
                    COALESCE(o.kind = 'human' AND o.status = 'ACTIVE', FALSE) AS owner_active,
                    ap.id AS ap_id, ap.kind AS ap_kind, ap.status AS ap_status, ap.owner_principal_id AS ap_owner,
                    ap.revision AS ap_revision,
-                   COALESCE(aa.status = 'ACTIVE' AND ${isCurrent("aa")} AND ${tenantUsable("aa")}
+                   ${tenantConflictOf("aa")} AS actor_tenant_assignment_conflict,
+                   COALESCE(aa.status = 'ACTIVE' AND ${isCurrent("aa", "req.evaluated_at")} AND ${tenantUsable("aa", "req.evaluated_at")}
                             AND ${usableRoleVersion("aa")} IS NOT NULL, FALSE) AS actor_assignment_usable,
                    COALESCE(c.enabled, FALSE) AS client_enabled,
                    ca.id AS ca_id, ca.client_id AS ca_client, ca.principal_id AS ca_principal, ca.audience AS ca_audience,
                    ca.status AS ca_status, ca.revision AS ca_revision,
                    $COLUMNS,
-                   COALESCE(a.status = 'ACTIVE' AND ${isCurrent("a")}, FALSE) AS assignment_current,
+                   ${tenantConflictOf("a")} AS tenant_assignment_conflict,
+                   COALESCE(a.status = 'ACTIVE' AND ${isCurrent("a", "req.evaluated_at")}, FALSE) AS assignment_current,
                    COALESCE(t.status = 'ACTIVE', FALSE) AS tenant_active,
                    m.id AS m_id, m.tenant_id AS m_tenant, m.principal_id AS m_principal, m.status AS m_status,
                    m.valid_from AS m_from, m.valid_until AS m_until, m.revision AS m_revision,
-                   COALESCE(m.status = 'ACTIVE' AND ${isCurrent("m")}, FALSE) AS membership_current,
+                   COALESCE(m.status = 'ACTIVE' AND ${isCurrent("m", "req.evaluated_at")}, FALSE) AS membership_current,
                    ${usableRoleVersion("a")} AS usable_role_version,
                    g.per_role_generation, g.eviction_generation
               FROM business_auth.installation i
@@ -403,6 +493,29 @@ class BusinessGrantRepository(
               LEFT JOIN business_auth.tenants t ON t.id = a.tenant_id
               LEFT JOIN business_auth.memberships m ON m.tenant_id = a.tenant_id AND m.principal_id = a.principal_id
               LEFT JOIN business_auth.role_generations g ON g.role_namespace = a.role_namespace AND g.role_id = a.role_id
+             WHERE i.singleton_key = 1
+            """
+
+        private val TENANT_SNAPSHOT =
+            """
+            WITH req AS MATERIALIZED (
+                SELECT ?::uuid AS principal_id, ?::uuid AS tenant_id, clock_timestamp() AS evaluated_at
+            ), pair AS MATERIALIZED (
+                SELECT req.*, p.status,
+                       ${BusinessTenantAssignmentSql.conflict("req.principal_id", "req.tenant_id")} AS conflicted
+                  FROM req
+                  JOIN business_auth.principals p ON p.id = req.principal_id AND p.kind = 'human'
+                  JOIN business_auth.tenants t ON t.id = req.tenant_id
+            )
+            SELECT req.evaluated_at, i.service_state, i.authorization_revision,
+                   COALESCE(pair.conflicted, FALSE) AS tenant_assignment_conflict, $COLUMNS,
+                   ${usableRoleVersion("a")} AS usable_role_version
+              FROM business_auth.installation i CROSS JOIN req
+              LEFT JOIN pair ON TRUE
+              LEFT JOIN business_auth.assignments a ON a.principal_id = pair.principal_id AND a.tenant_id = pair.tenant_id
+               AND NOT pair.conflicted AND pair.status = 'ACTIVE'
+               AND a.principal_kind = 'human' AND a.scope = 'tenant' AND a.status = 'ACTIVE'
+               AND ${isCurrent("a", "req.evaluated_at")} AND ${tenantUsable("a", "req.evaluated_at")}
              WHERE i.singleton_key = 1
             """
 
@@ -423,6 +536,7 @@ class BusinessGrantRepository(
                     validFrom = rs.getTimestamp("valid_from").toInstant(),
                     validUntil = rs.getTimestamp("valid_until")?.toInstant(),
                     revokedAt = rs.getTimestamp("revoked_at")?.toInstant(),
+                    holdAssignmentId = rs.getObject("hold_assignment_id", UUID::class.java),
                 )
             }
     }
@@ -453,6 +567,8 @@ internal object BusinessGrantSnapshotMapper : RowMapper<BusinessGrantLookupRow> 
             perRoleGeneration = rs.getObject("per_role_generation")?.let { (it as Number).toLong() },
             evictionGeneration = rs.getObject("eviction_generation")?.let { (it as Number).toLong() },
             evaluatedAt = rs.getTimestamp("evaluated_at").toInstant(),
+            tenantAssignmentConflict = rs.getBoolean("tenant_assignment_conflict"),
+            actorTenantAssignmentConflict = rs.getBoolean("actor_tenant_assignment_conflict"),
         )
 
     private fun principal(

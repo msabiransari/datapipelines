@@ -33,9 +33,10 @@ class WebMetricsTest {
     @Test
     fun `a cut whose subscriber's token has expired records close_reason expired`() {
         val judge = mockk<ExecutionStreamAuthority>()
-        every { judge.verdict(any(), any()) } returns StreamVerdict.EXPIRED
+        every { judge.verdict(any(), any()) } returnsMany listOf(StreamVerdict.ALLOWED, StreamVerdict.EXPIRED)
         val stream = ExecutionStream(executionId, userId, CapturingSseEmitter(), mapper, subscriber = subscriber, authority = judge)
 
+        stream.send("execution_started", 1, emptyMap()) shouldBe true
         stream.heartbeat() shouldBe false
         metrics.streamClosed(stream)
 
@@ -45,9 +46,10 @@ class WebMetricsTest {
     @Test
     fun `a cut whose subscriber's standing was revoked records close_reason revoked`() {
         val judge = mockk<ExecutionStreamAuthority>()
-        every { judge.verdict(any(), any()) } returns StreamVerdict.REVOKED
+        every { judge.verdict(any(), any()) } returnsMany listOf(StreamVerdict.ALLOWED, StreamVerdict.REVOKED)
         val stream = ExecutionStream(executionId, userId, CapturingSseEmitter(), mapper, subscriber = subscriber, authority = judge)
 
+        stream.send("execution_started", 1, emptyMap()) shouldBe true
         stream.heartbeat() shouldBe false
         metrics.streamClosed(stream)
 

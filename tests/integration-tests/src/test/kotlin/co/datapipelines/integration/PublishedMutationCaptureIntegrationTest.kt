@@ -1294,8 +1294,10 @@ class PublishedMutationCaptureIntegrationTest : SharedLocalAuthE2eBase() {
 
     private fun seedRows() {
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                "VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'Cap Admin', 'test', 'cap1043-admin', TRUE, FALSE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                    "VALUES ('$ADMIN_USER', '$ADMIN_EMAIL', 'Cap Admin', 'test', 'cap1043-admin', TRUE, FALSE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$DEFAULT_WORKSPACE', '$ADMIN_USER', 'workspace_admin')")
         sql(

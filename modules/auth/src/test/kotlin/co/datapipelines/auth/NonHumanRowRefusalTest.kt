@@ -68,9 +68,9 @@ class NonHumanRowRefusalTest {
         val mfaRepository =
             mockk<MfaRepository> {
                 every { readLiveSessionAuthority(identityId) } returns
-                    LiveSessionAuthority(identityId, true, false, UserKind.SERVICE, MfaFactorStatus.ACTIVE, 1)
+                    LiveSessionAuthority(identityId, true, false, UserKind.SERVICE, MfaFactorStatus.ACTIVE, 1, true)
                 every { readLiveSessionAuthority(systemId) } returns
-                    LiveSessionAuthority(systemId, true, false, UserKind.SYSTEM, MfaFactorStatus.ACTIVE, 1)
+                    LiveSessionAuthority(systemId, true, false, UserKind.SYSTEM, MfaFactorStatus.ACTIVE, 1, true)
             }
         val filter = JwtAuthenticationFilter(jwtService, mfaRepository, properties, ClientAddressResolver(emptyList()))
         val now = Instant.now().epochSecond

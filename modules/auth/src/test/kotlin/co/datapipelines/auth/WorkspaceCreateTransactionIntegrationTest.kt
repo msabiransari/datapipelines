@@ -62,7 +62,7 @@ class WorkspaceCreateTransactionIntegrationTest {
         jdbc = NamedParameterJdbcTemplate(dataSource)
         SharedPostgres.ownerJdbc.execute("CREATE TABLE IF NOT EXISTS dp823_grant_marker (workspace_id UUID PRIMARY KEY)")
         SharedPostgres.ownerJdbc.execute("GRANT SELECT, INSERT, DELETE ON dp823_grant_marker TO ${MetadataLogins.RUNTIME}")
-        val user = UserRepository(jdbc).insert(creatorEmail, "Root 823", null, "test", "sub-823-$suffix", isAdmin = true)
+        val user = UserRepository(jdbc).insertHumanFixture(creatorEmail, "Root 823", null, "test", "sub-823-$suffix", isAdmin = true)
         creator =
             AuthenticatedPrincipal(
                 userId = user.id,

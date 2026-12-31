@@ -1,7 +1,15 @@
 package co.datapipelines.web.config
 
+import co.datapipelines.application.configuration.ConfigurationStore
+import co.datapipelines.application.configuration.LockedConfiguration
+import co.datapipelines.application.configurationstore.BoundedConfigurationStore
+import co.datapipelines.application.configurationstore.ConfigurationProcess
+import co.datapipelines.application.configurationstore.ConfigurationTimings
+import co.datapipelines.application.configurationstore.MetadataConfigurationObservations
 import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.auth.AuditProperties
+import co.datapipelines.auth.PinnedOidcMetadata
+import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.ManagedLakeCatalog
 import co.datapipelines.executor.ExecutorConfig
@@ -13,10 +21,14 @@ import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.parameters.ParametersConfig
 import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.visualization.DashboardRuntimeConfig
+import co.datapipelines.web.configuration.ConfigurationReconciliationJob
+import co.datapipelines.web.configuration.ServedSettings
 import co.datapipelines.web.dashboards.runtime.DashboardRuntimeConfiguration
 import co.datapipelines.web.release.JdbcReleaseMutationGuard
+import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.longs.shouldBeInRange
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -29,6 +41,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -159,6 +172,42 @@ class ScheduledJobsStatementBoundsTest {
         recording.timeoutOf("DELETE FROM public.member_mfa_enrollment_authorizations") shouldBe RETENTION_BOUND
         recording.everyTimeout() shouldBe setOf(RETENTION_BOUND)
         recording.everySocketTimeout() shouldBe setOf(RETENTION_SOCKET)
+    }
+
+    @Test
+    fun `every statement of the provider metadata renewal carries the retention bound (#1411)`() {
+        val renewalRecording = RecordingTimeoutDataSource(LAKE, updateRowsAffected = 1)
+        val renewalJdbc = NamedParameterJdbcTemplate(renewalRecording)
+        val client =
+            mockk<ProviderMetadataHttpClient> {
+                every { renewOidcMetadata(any(), any(), any(), any(), any()) } returns
+                    PinnedOidcMetadata(
+                        issuerUri = "https://idp.example",
+                        discoveryUri = "https://idp.example/.well-known/openid-configuration",
+                        authorizationUri = "https://idp.example/auth",
+                        tokenUri = "https://idp.example/token",
+                        jwksUri = "https://idp.example/jwks",
+                        userInfoUri = "https://idp.example/userinfo",
+                        metadataDigest = "a".repeat(64),
+                        jwksDigest = "b".repeat(64),
+                        refreshedAt = Instant.now(),
+                        expiresAt = Instant.now().plusSeconds(3600),
+                    )
+            }
+        RetentionSchedulingConfiguration()
+            .providerMetadataRenewal(
+                renewalJdbc,
+                providerOf(ObjectMapper()),
+                providerOf(client),
+                providerOf(DataSourceTransactionManager(renewalRecording)),
+                SimpleMeterRegistry(),
+            ).renewOnce()
+
+        renewalRecording.timeoutOf("SELECT id, registration_id") shouldBe RETENTION_BOUND
+        renewalRecording.timeoutOf("UPDATE public.auth_providers") shouldBe RETENTION_BOUND
+        renewalRecording.timeoutOf("INSERT INTO public.auth_registry_audit") shouldBe RETENTION_BOUND
+        renewalRecording.everyTimeout() shouldBe setOf(RETENTION_BOUND)
+        renewalRecording.everySocketTimeout() shouldBe setOf(RETENTION_SOCKET)
     }
 
     @Test
@@ -394,6 +443,57 @@ class ScheduledJobsStatementBoundsTest {
         recording.statementCount() shouldBe 0
     }
 
+    /**
+     * #1363 — the configuration tick over the production store and reports: each statement of its transactions, the lock of the
+     * singleton included, runs with the 10 s socket bound and is preceded by a `lock_timeout` and a `statement_timeout` from
+     * the one 5 s budget. The first tick reads a good state from memory, so the report and the cleanup are reached. The second
+     * reads through the bounded store.
+     */
+    @Test
+    fun `the configuration tick caps every wait at 5 s and every statement at the 10 s socket bound - #1363`() {
+        val recording = RecordingTimeoutDataSource(LAKE, recordPlainStatements = true)
+        val transactions = DataSourceTransactionManager(recording)
+        val bounded = BoundedConfigurationStore(recording, transactions)
+        var primary: ConfigurationStore? = null
+        val served =
+            ServedSettings(
+                reads = { memory ->
+                    object : ConfigurationStore {
+                        override fun <T> withLockedState(block: (LockedConfiguration) -> T): T = (primary ?: memory).withLockedState(block)
+                    }
+                },
+                observations =
+                    MetadataConfigurationObservations(
+                        recording,
+                        transactions,
+                        ConfigurationProcess.of("i-fixture", null),
+                        ConfigurationTimings(Duration.ofSeconds(CONFIGURATION_EXPIRY_SECONDS), Duration.ofDays(1)),
+                    ),
+            ).initialized()
+        val job = ConfigurationReconciliationJob(served.coordinator)
+        recording.statementCount() shouldBe 0
+
+        job.reconcile()
+        val reported = recording.trace()
+        primary = bounded
+        job.reconcile()
+        val trace = recording.trace()
+
+        val (limits, statements) = trace.partition { it.first.startsWith("SELECT set_config('lock_timeout'") }
+        withClue("the statements of the two ticks, in order: ${trace.map { it.first }}") {
+            for (expected in listOf("SELECT generation FROM public.system_config_state", "INSERT INTO", "UPDATE", "DELETE FROM")) {
+                reported.count { it.first.startsWith(expected) } shouldBeGreaterThan 0
+            }
+            (trace.size > reported.size) shouldBe true
+            limits.size shouldBe statements.size
+            trace.map { it.third }.toSet() shouldBe setOf(CONFIGURATION_SOCKET)
+            limits.flatMap { it.second }.also { it.size shouldBe limits.size * 2 }.forEach {
+                it.endsWith("ms") shouldBe true
+                it.removeSuffix("ms").toLong() shouldBeInRange 1L..CONFIGURATION_BUDGET_MILLIS
+            }
+        }
+    }
+
     /** The production registrar over the unbounded template (the shared fixture). */
     private fun registrar(): ManagedLakeDatasourceRegistrar = scheduledJobsRegistrar(jdbc, LAKE_PROPERTIES)
 
@@ -460,6 +560,11 @@ class ScheduledJobsStatementBoundsTest {
         /** #1432: the pages recovery sweep's statement bound and its +5 s socket bound — literals. */
         const val PAGES_RECOVERY_BOUND = 5
         const val PAGES_RECOVERY_SOCKET = 10_000
+
+        /** #1363: one budget for all the waits of a configuration transaction, and that plus five seconds — literals. */
+        const val CONFIGURATION_BUDGET_MILLIS = 5_000L
+        const val CONFIGURATION_SOCKET = 10_000
+        const val CONFIGURATION_EXPIRY_SECONDS = 30L
 
         const val LAKE = SCHEDULED_JOBS_TEST_LAKE
 

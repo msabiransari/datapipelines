@@ -1762,6 +1762,10 @@ Returns: the retired fact in the full shape (`trust: "retired"`, `retired_at`, `
 
 The served manual's catalog, as a tool (120, ruling R3; the by-area shape is the 242a record §4). Without `area`: the operating core first, then one entry per functional area — the area guide, or the area's tools reference where no guide exists yet — with each area's other documents nested under `references`, so the top-level list stays a short routing table and nothing is invisible. With `area`: that area's documents, flat. The same rendered set the resources (§7.2.4) and the HTTP twin serve, from the same `DocSet`.
 
+Use `docs_list(area="core")` to discover `core-configuration`. Read the category sections with
+`docs_get` and follow `next` when present. Each answer keeps every included setting whole.
+The reference contains public setting definitions, examples, defaults and change instructions.
+
 ```json
 {
   "name": "docs_list",
@@ -2886,13 +2890,11 @@ Returns datasource metadata as JSON, with the password field redacted. Workspace
 
 #### 7.2.4 `datapipelines://docs/skill`
 
-Returns the agent skill's `SKILL.md`, content-type `text/markdown` — the same bytes the
-deployment serves at `GET /skill.md` and the same file the repository holds at
-`modules/mcp-server/src/main/resources/skill/core.md`, the manual's core rendered at boot (§15). `datapipelines://docs/skill/{reference}`
-returns one file of `references/` by name, with or without the `.md` suffix
-(`…/skill/templates` and `…/skill/templates.md` are the same resource); an unknown name is
-`RESOURCE_NOT_FOUND` like any other unknown URI. `{reference}` is a NAME, never a path — it
-is looked up in a map of packaged files, so no caller string reaches a file system.
+Returns the rendered operating core as `text/markdown`, with the same bytes as `GET /skill.md`.
+`datapipelines://docs/skill/{reference}` resolves a document name with an optional `.md` suffix.
+The generated resource `datapipelines://docs/skill/core-configuration` contains the installed public
+configuration reference and uses `docs.read`. It matches `GET /skill/core-configuration.md`.
+The server resolves names against the prepared document set. An unknown name returns `RESOURCE_NOT_FOUND`.
 
 ### 7.3 Resource discovery
 

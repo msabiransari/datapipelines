@@ -398,7 +398,11 @@ class BusinessContractsTest {
                 1L,
                 now,
             )
-        InMemoryBusinessGrantStore(mapOf(req to resolved)).resolve(req) shouldBe resolved
+        val tenantResolved = TenantAssignmentResult.Resolved(assignment, 1, 1L, now)
+        val grants = InMemoryBusinessGrantStore(mapOf(req to resolved), mapOf((p1 to tenantId) to tenantResolved))
+        grants.resolve(req) shouldBe resolved
+        grants.current(p1, tenantId) shouldBe tenantResolved
+        grants.current(p1, UUID.randomUUID()) shouldBe TenantAssignmentResult.Rejected(BusinessError.DENIED, "assignment_inactive")
     }
 
     private fun <E> verifyEnumCodec(

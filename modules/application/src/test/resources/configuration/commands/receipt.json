@@ -1,0 +1,10 @@
+{
+    "operation_id": "00000000-0000-4000-8000-0000000000b1",
+    "generation": "00000000-0000-4000-8000-000000000001",
+    "revision": 2,
+    "changed_keys": [
+        "test.window-days"
+    ],
+    "saved_at": "2026-01-01T00:01:00Z",
+    "replayed": false
+}

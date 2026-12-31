@@ -98,7 +98,12 @@ class McpServerAutoConfigurationTest {
     @Test
     fun `the rendered scripts-evaluation carries the wired script budgets, not the defaults`() {
         runner.run { context ->
-            val markdown = context.getBean(co.datapipelines.mcp.docs.DocSet::class.java).get("scripts-evaluation").markdown
+            val markdown =
+                context
+                    .getBean(co.datapipelines.mcp.docs.DocRenderer::class.java)
+                    .render()
+                    .get("scripts-evaluation")
+                    .markdown
             // the renderer re-wraps prose to its own width; compare on one line (DocSetStructureTest's pattern)
             val oneLine = markdown.replace(Regex("\\s+"), " ")
             assertAll(
@@ -114,6 +119,11 @@ class McpServerAutoConfigurationTest {
     /** The collaborator beans `app` supplies; mocked, since none of them is under test here. */
     @Configuration(proxyBeanMethods = false)
     internal class EngineStubs {
+        @Bean
+        fun docSetSource(renderer: co.datapipelines.mcp.docs.DocRenderer): co.datapipelines.mcp.docs.DocSetSource =
+            co.datapipelines.mcp.docs
+                .DocSetSource { renderer.render() }
+
         @Bean fun pipelines(): PipelineRepository = mockk()
 
         // #1245 — the deployment's org tier, `web`'s OrgConfiguration in the assembled application.

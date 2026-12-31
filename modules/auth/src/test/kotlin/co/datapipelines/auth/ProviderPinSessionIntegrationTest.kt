@@ -124,7 +124,7 @@ class ProviderPinSessionIntegrationTest {
         fx.provider()
         fx.owner.update("UPDATE public.auth_providers SET state = 'DISABLED'")
         val sub = UUID.randomUUID().toString()
-        val admin = fx.users.insert("$sub@local.example", "Local Admin", null, "local", sub, isAdmin = true)
+        val admin = fx.users.insertHumanFixture("$sub@local.example", "Local Admin", null, "local", sub, isAdmin = true, jdbc = fx.owner)
         fx.users.setPassword(admin.id, "hash-not-read", mustChange = false)
         TestMfaSupport.seedActiveAuthenticator(fx.mfaRepository, MfaSealer(TestMfaSupport.sealer), admin.id)
         val usable = fx.owner.queryForObject("SELECT count(*) FROM public.auth_providers WHERE state = 'ACTIVE'", Int::class.java)

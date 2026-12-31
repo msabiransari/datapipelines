@@ -274,8 +274,10 @@ class OverviewApiE2eTest(
             (USERS.map { (role, id) -> Triple(role, id, WS_ID) } + Triple(WORKSPACE_ADMIN, OTHER_ADMIN, OTHER_WS_ID))
                 .forEach { (role, id, workspace) ->
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                            "('$id', '$id@apihome.test', '$role', 'test', '$id-apihome-sub', TRUE, FALSE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                                "('$id', '$id@apihome.test', '$role', 'test', '$id-apihome-sub', TRUE, FALSE)",
+                        ),
                     )
                     statement.execute("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$workspace', '$id', '$role')")
                 }

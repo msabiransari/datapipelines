@@ -208,11 +208,13 @@ internal class GuardRows : AutoCloseable {
     private val datasourceNames = mutableListOf<String>()
 
     init {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'G0', 'google', ?)",
-            user,
-            "g0-$user@example.com",
-            "g0-$user",
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc,
+            id = user,
+            email = "g0-$user@example.com",
+            displayName = "G0",
+            provider = "google",
+            providerSubject = "g0-$user",
         )
     }
 
@@ -274,5 +276,6 @@ internal class GuardRows : AutoCloseable {
             jdbc.update("DELETE FROM workspaces WHERE id = ?", id)
         }
         jdbc.update("DELETE FROM users WHERE id = ?", user)
+        jdbc.update("DELETE FROM public.auth_identities WHERE local_account_id = ? AND side = 'system'", user)
     }
 }

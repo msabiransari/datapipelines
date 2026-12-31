@@ -92,6 +92,27 @@ class ProviderPinSignInIntegrationTest {
         removed(repository, mapOf(ID to p.id.toString(), REV to p.revision.toString())).shouldNotBeNull()
     }
 
+    /** #1337 r14 N2: refused here, the callback never reaches the token request, so neither code nor client secret leaves DP. */
+    @Test
+    fun `a stored request is refused once its provider's namespace is no longer verified`() {
+        val repository = CookieOAuth2AuthorizationRequestRepository(fx.jwt, ObjectMapper(), providerRepository = fx.providers)
+        val changes =
+            listOf(
+                "UPDATE public.auth_provider_namespaces SET state = 'QUARANTINED' WHERE provider_id = ?",
+                "UPDATE public.auth_provider_namespaces SET state = 'DISPUTED' WHERE provider_id = ?",
+                "DELETE FROM public.auth_provider_namespaces WHERE provider_id = ?",
+            )
+        changes.forEach { change ->
+            val p = fx.provider()
+            val pin = mapOf(ID to p.id.toString(), REV to p.revision.toString())
+            withClue(change) {
+                removed(repository, pin).shouldNotBeNull()
+                fx.owner.update(change, p.id) shouldBe 1
+                removed(repository, pin).shouldBeNull()
+            }
+        }
+    }
+
     @Test
     fun `P3 - a callback pinned at r while the provider is at r plus 1 is refused and writes nothing`() {
         val p = fx.provider()

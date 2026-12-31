@@ -69,6 +69,38 @@ internal class BusinessAdministratorInvariantIntegrationTest : BusinessPortSuite
     }
 
     @Test
+    fun `a held tenant grant confers no assignment management and an independent administrator can still reduce it`() {
+        biz.multiTenant(admin)
+        val tenant = biz.tenant(admin)
+        val scope = BusinessScope.tenant(tenant)
+        val manager = biz.human(admin)
+        val managerRole = biz.standardRole(admin, BusinessSeedPins.ASSIGNMENTS_MANAGE_ID)
+        biz.member(admin, tenant, manager)
+        val appointment = biz.grant(manager, managerRole, scope)
+        val id = biz.granted(admin, appointment, approved = true)
+        val role = biz.standardRole(admin, biz.ordinaryPermission(admin))
+        val beneficiary = biz.human(admin)
+        val other = biz.human(admin)
+        biz.member(admin, tenant, beneficiary)
+        biz.member(admin, tenant, other)
+        biz.granted(manager, biz.grant(beneficiary, role, scope), approved = false)
+
+        bed.markLegacyAssignments(id)
+        val revision = biz.revision()
+        val refused = biz.grant(other, role, scope)
+        biz.refused(refused, manager) shouldBe denied("caller_not_authorized")
+        biz.count("business_auth.assignments", "id = '${refused.assignmentId}'") shouldBe 0L
+        biz.revision() shouldBe revision
+        administrators() shouldContainExactly listOf(admin)
+
+        biz.applied(BusinessAdminCommand.DisableAssignment(id, scope, 2L, "reconcile"), admin)
+        bed.repositories.grants
+            .findAssignment(id)
+            ?.status shouldBe "DISABLED"
+        administrators() shouldContainExactly listOf(admin)
+    }
+
+    @Test
     fun `recovery opens when the only administrator has expired`() {
         moveGrant(admin, "valid_until = clock_timestamp()")
         val target = UUID.randomUUID()

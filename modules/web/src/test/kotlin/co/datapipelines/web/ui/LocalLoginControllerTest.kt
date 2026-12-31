@@ -36,7 +36,10 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post 
 class LocalLoginControllerTest {
     private val localAuthService = mockk<LocalAuthService>()
     private val clientAddressResolver = mockk<ClientAddressResolver>()
-    private val mfaService = mockk<MfaService>()
+    private val mfaService =
+        mockk<MfaService> {
+            every { primaryOnlyLogin(any(), any(), any(), any(), any()) } returns null
+        }
     private val controller =
         LocalLoginController(
             localAuthService,

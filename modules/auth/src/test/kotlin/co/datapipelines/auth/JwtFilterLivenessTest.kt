@@ -7,6 +7,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -32,12 +33,14 @@ class JwtFilterLivenessTest {
     private val authProperties = AuthProperties()
     private val jwtService = JwtService(JwtProperties(secret), authProperties)
     private val mfaRepository = mockk<MfaRepository>()
+    private val auditLogger = mockk<AuditLogger>(relaxed = true)
     private val filter =
         JwtAuthenticationFilter(
             jwtService,
             mfaRepository,
             authProperties,
             ClientAddressResolver(emptyList()),
+            auditLogger = auditLogger,
         )
 
     private val userId = UUID.randomUUID()
@@ -54,6 +57,7 @@ class JwtFilterLivenessTest {
         isActive: Boolean = true,
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         factorEpoch: Int? = 1,
+        holdsDirectoryLogin: Boolean = true,
     ) = LiveSessionAuthority(
         userId = userId,
         isActive = isActive,
@@ -61,6 +65,7 @@ class JwtFilterLivenessTest {
         kind = UserKind.HUMAN,
         factorStatus = factorStatus,
         factorEpoch = factorEpoch,
+        holdsDirectoryLogin = holdsDirectoryLogin,
     )
 
     @AfterEach
@@ -92,7 +97,7 @@ class JwtFilterLivenessTest {
                 val pinnedService = JwtService(JwtProperties(secret), authProperties, Clock.fixed(at, ZoneOffset.UTC))
                 val repository = mockk<MfaRepository>()
                 val pinned = JwtAuthenticationFilter(pinnedService, repository, authProperties, ClientAddressResolver(emptyList()), { at })
-                val live = LiveSessionAuthority(subject, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 3)
+                val live = LiveSessionAuthority(subject, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 3, holdsDirectoryLogin = true)
                 every { repository.readLiveSessionAuthority(subject) } returns live
 
                 run(fixture.token, pinned)
@@ -143,6 +148,39 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a password session whose directory login is no longer active is auth session_invalid and the cookie is cleared`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
+
+        val (request, response) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.SESSION_INVALID
+        // The answer is the ordinary session_invalid; only the audit row says why (#1337 r11 D5).
+        verify(exactly = 1) {
+            auditLogger.log(
+                JwtAuthenticationFilter.SESSION_LOGIN_IDENTITY_INACTIVE,
+                userId,
+                null,
+                any(),
+                any(),
+                mapOf("reason" to "login_identity_inactive"),
+            )
+        }
+    }
+
+    @Test
+    fun `a live session with its directory login writes no session audit row`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+
+        run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldNotBeNull()
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `a session whose person no longer exists is auth principal_deactivated, as before MFA, and the cookie is cleared`() {
         every { mfaRepository.readLiveSessionAuthority(userId) } returns null
 
@@ -171,6 +209,19 @@ class JwtFilterLivenessTest {
     }
 
     @Test
+    fun `a session whose factor epoch moved on is auth mfa_required and writes no session audit row`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(factorEpoch = 2)
+
+        val (request, _) = run(token)
+
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        val stashed = request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException
+        stashed.code shouldBe AuthErrorCodes.MFA_REQUIRED
+        // The #1337 r11 D5 audit row belongs to the directory refusal alone.
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `primary database unavailability fails closed with 503 without clearing dp_session`() {
         every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("db down")
 
@@ -182,6 +233,97 @@ class JwtFilterLivenessTest {
         stashed.code shouldBe AuthErrorCodes.AUTHORIZATION_UNAVAILABLE
         stashed.status shouldBe 503
     }
+
+    /**
+     * #1338 r6 S1: the filter asks [LiveBindingPin], the rule every later judgement of the session asks. Each row of its
+     * answer table, through the filter: a live provider binding authenticates and carries its pin; a reset or moved binding
+     * and a missing pin are `auth.session.invalid` with the cookie cleared; a failing read is 503 with the cookie kept; a
+     * password session reads no binding.
+     */
+    @Test
+    fun `the filter's binding answers follow the shared credential-pin rule`() {
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+        val directory = mockk<SharedLoginDirectoryPort>()
+        val pinned =
+            JwtAuthenticationFilter(
+                jwtService,
+                mfaRepository,
+                authProperties,
+                ClientAddressResolver(emptyList()),
+                sharedLoginDirectory = directory,
+            )
+        val bindingId = UUID.randomUUID()
+        val provider = providerToken(bindingId)
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.ACTIVE, 3L)
+        run(provider, pinned)
+        (SecurityContextHolder.getContext().authentication?.principal as AuthenticatedPrincipal).bindingPin shouldBe
+            LoginBindingPin(bindingId, 3L)
+        SecurityContextHolder.clearContext()
+
+        listOf(
+            "reset" to binding(bindingId, DirectoryReservationState.REVOKED, 4L),
+            "revision moved" to binding(bindingId, DirectoryReservationState.ACTIVE, 4L),
+        ).forEach { (label, row) ->
+            withClue(label) {
+                every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns row
+                assertSessionInvalid(run(provider, pinned))
+            }
+        }
+        withClue("no pin") { assertSessionInvalid(run(providerToken(null), pinned)) }
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } throws DataAccessResourceFailureException("db down")
+        val (failedRequest, failedResponse) = run(provider, pinned)
+        failedResponse.getCookie(OidcSuccessHandler.SESSION_COOKIE).shouldBeNull()
+        (failedRequest.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.AUTHORIZATION_UNAVAILABLE
+        SecurityContextHolder.clearContext()
+
+        run(token, pinned)
+        SecurityContextHolder.getContext().authentication.shouldNotBeNull()
+        verify(exactly = 4) { directory.findBindingForSide(any(), any()) }
+    }
+
+    private fun assertSessionInvalid(result: Pair<MockHttpServletRequest, MockHttpServletResponse>) {
+        val (request, response) = result
+        SecurityContextHolder.getContext().authentication.shouldBeNull()
+        response.getCookie(OidcSuccessHandler.SESSION_COOKIE)?.maxAge shouldBe 0
+        (request.getAttribute(AuthAttributes.AUTH_ERROR) as AuthException).code shouldBe AuthErrorCodes.SESSION_INVALID
+    }
+
+    private fun providerToken(bindingId: UUID?): String =
+        jwtService.issue(
+            User(userId, "u@c.com", "U", null, "kc", "s", true, false, now, now, null),
+            loginMethod = LoginMethod.OIDC,
+            mfaAtEpochSeconds = now.epochSecond,
+            mfaEpoch = 1,
+            primaryAtEpochSeconds = now.epochSecond,
+            bindingId = bindingId,
+            bindingRevision = bindingId?.let { 3L },
+        )
+
+    private fun binding(
+        id: UUID,
+        state: DirectoryReservationState,
+        revision: Long,
+    ) = AuthIdentityBindingRow(
+        id = id,
+        identityId = UUID.randomUUID(),
+        side = LoginSide.SYSTEM,
+        localAccountId = userId,
+        providerId = UUID.randomUUID(),
+        providerRevision = 1L,
+        namespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue = "https://idp.example",
+        subject = "subject",
+        state = state,
+        everActive = true,
+        generation = 1L,
+        revision = revision,
+        intentId = null,
+        createdAt = Instant.EPOCH,
+        updatedAt = Instant.EPOCH,
+        revokedAt = null,
+    )
 
     @Test
     fun `a malformed token authenticates nobody and clears the cookie`() {

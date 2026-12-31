@@ -205,11 +205,13 @@ class ViewerAccessE2eTest : SharedTwoProviderOidcE2eBase() {
                 connection.createStatement().use { statement ->
                     statement.execute("INSERT INTO workspaces (id, name, display_name) VALUES ('$WS_ACME', 'acme', 'Acme')")
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                            ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
-                            ('$VERA', 'vera@acme.test', 'Vera', 'test', 'vera-sub', TRUE, FALSE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                                ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
+                                ('$VERA', 'vera@acme.test', 'Vera', 'test', 'vera-sub', TRUE, FALSE)
+                            """.trimIndent(),
+                        ),
                     )
                     // Alice is the AUTHOR (the positive control — a promoter authors nothing, D5);
                     // Vera is a plain viewer.

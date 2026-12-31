@@ -17,6 +17,7 @@ internal class BusinessAdminGrantOps(
     private val repos: BusinessRepositories,
     private val rolePins: BusinessRolePins,
     private val identityOps: BusinessAdminIdentityOps,
+    private val assignmentRecovery: BusinessAssignmentRecoveryConsumer,
 ) {
     private val installationRepo = repos.installation
     private val identityRepo = repos.identity
@@ -62,7 +63,6 @@ internal class BusinessAdminGrantOps(
         val tenantMissing = cmd.targetScope.tenantId != null && tenant == null
         val tenantRefusal = tenant?.let { identityOps.newTenantAccessRefusal(it, facts) }
         val endedAt = endedSourceRevision(cmd)
-        val overlaps = activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) }
         val failure =
             when {
                 principal == null -> OpResult.Fail(BusinessError.CONCEALED, BusinessAdminIdentityOps.PRINCIPAL_NOT_FOUND)
@@ -72,10 +72,22 @@ internal class BusinessAdminGrantOps(
                 rolePins.ofGrant(cmd) == null -> OpResult.Fail(BusinessError.CONFLICT, "role_version_not_assignable")
                 endedAt != null && cmd.sourceRevision <= endedAt -> staleSource()
                 grantRepo.findAssignment(cmd.assignmentId) != null -> OpResult.Fail(BusinessError.CONFLICT, "assignment_id_taken")
-                overlaps -> OpResult.Fail(BusinessError.CONFLICT, "overlapping_active_assignment")
-                else -> null
+                else -> grantConflict(cmd, principal.kind, facts)?.let { OpResult.Fail(BusinessError.CONFLICT, it) }
             }
         return failure ?: OpResult.Ok("assignment:${cmd.assignmentId}", subjectPrincipalId = cmd.principalId) { insert(cmd) }
+    }
+
+    private fun grantConflict(
+        cmd: BusinessAdminCommand.GrantAssignment,
+        principalKind: String,
+        facts: CommandFacts,
+    ): String? {
+        val tenantId = cmd.targetScope.tenantId
+        return if (principalKind == "human" && tenantId != null) {
+            assignmentRecovery.grantRefusal(cmd, facts, tenantId)
+        } else {
+            "overlapping_active_assignment".takeIf { activeAssignments(cmd).any { it.interval().overlaps(cmd.validity) } }
+        }
     }
 
     private fun insert(cmd: BusinessAdminCommand.GrantAssignment) {
@@ -130,8 +142,13 @@ internal class BusinessAdminGrantOps(
                 staleSource()
             }
 
+            assignment.status == "DISABLED" && isHumanTenantRevoke(assignment, facts) &&
+                assignmentRecovery.needsProtectiveClose(assignment, facts) -> {
+                assignmentRecovery.repeatReduction(assignment, facts, end.sourceRevision)
+            }
+
             assignment.status == end.status -> {
-                OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.ALREADY_APPLIED)
+                repeatReduction(assignment, facts, end.sourceRevision)
             }
 
             assignment.status == "REVOKED" -> {
@@ -154,6 +171,22 @@ internal class BusinessAdminGrantOps(
             }
         }
     }
+
+    private fun repeatReduction(
+        assignment: BusinessAssignmentRow,
+        facts: CommandFacts,
+        sourceRevision: Long,
+    ): OpResult {
+        if (!isHumanTenantRevoke(assignment, facts)) return OpResult.Fail(BusinessError.CONFLICT, BusinessAdminIdentityOps.ALREADY_APPLIED)
+        return assignmentRecovery.repeatReduction(assignment, facts, sourceRevision)
+    }
+
+    private fun isHumanTenantRevoke(
+        assignment: BusinessAssignmentRow,
+        facts: CommandFacts,
+    ): Boolean =
+        facts.attempt.command is BusinessAdminCommand.RevokeAssignment && assignment.tenantId != null &&
+            facts.principals[assignment.principalId]?.kind == "human"
 
     private fun breaksLastAdmin(
         assignment: BusinessAssignmentRow,
@@ -225,11 +258,12 @@ internal class BusinessAdminGrantOps(
     ): OpResult =
         OpResult.Ok("restore_quarantine:epoch=${facts.installation.restoreEpoch + 1}", rotateRestoreEpoch = true) {
             val reason = cmd.reason.trim()
-            cmd.revokedAssignmentIds.sortedBy { it.toString() }.mapNotNull(grantRepo::findAssignmentForUpdate).forEach {
+            // The rows and their directory keys are locked already (r4 E9): this write takes no lock of its own.
+            facts.restored.assignments.forEach {
                 if (it.status != "REVOKED") grantRepo.updateAssignmentStatus(it.id, "REVOKED", it.sourceRevision + 1, reason)
             }
-            cmd.revokedLinkIds.sortedBy { it.toString() }.mapNotNull(identityRepo::findIdentityLinkForUpdate).forEach {
-                if (it.status != "REVOKED") identityRepo.revokeIdentityLink(it.id, it.sourceRevision + 1, reason)
+            facts.restored.links.forEach {
+                if (it.status != "REVOKED") identityOps.revokeWithDirectory(facts, it, it.sourceRevision + 1, reason)
             }
             identityRepo.quarantinePendingLinks()
             identityRepo.revokeAllActiveSessions()

@@ -71,12 +71,16 @@ class ReleaseStatementBudgetPostgresTest {
 
     @BeforeEach
     fun seed() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE auth_identity_bindings, auth_identities, users CASCADE")
         userId = UUID.randomUUID()
         workspaceId = UUID.randomUUID()
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'T', 'google', :sub)",
-            mapOf("id" to userId, "email" to "u$userId@example.com", "sub" to "sub-$userId"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = userId,
+            email = "u$userId@example.com",
+            displayName = "T",
+            provider = "google",
+            providerSubject = "sub-$userId",
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, :name, 'W', :owner)",
@@ -196,14 +200,17 @@ class ReleaseStatementBudgetPostgresTest {
         lockAfter(statement = 2, spent = Duration.ofSeconds(9))
         val marker = UUID.randomUUID()
         val walk = walk(budget = Duration.ofSeconds(10), limit = Duration.ofSeconds(30))
+        // The address is reserved beforehand (#1337), so the caller's own write stays the one statement counted above.
+        val identity = reserveAddress(marker, "m$marker@example.com")
         var closure: ReleaseClosure? = null
 
         val refusal =
             shouldThrow<DatapipelinesException> {
                 TransactionTemplate(manager).executeWithoutResult {
                     NamedParameterJdbcTemplate(statements.dataSource).update(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :e, 'M', 'google', :s)",
-                        mapOf("id" to marker, "e" to "m$marker@example.com", "s" to "m-$marker"),
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, auth_identity_id, auth_identity_side) " +
+                            "VALUES (:id, :e, 'M', 'google', :s, :identity, 'system')",
+                        mapOf("id" to marker, "e" to "m$marker@example.com", "s" to "m-$marker", "identity" to identity),
                     )
                     closure = walk.walkInCurrentTransaction(pipelineRoot(), userId)
                 }
@@ -216,6 +223,22 @@ class ReleaseStatementBudgetPostgresTest {
             closure shouldBe null
             jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE id = :id", mapOf("id" to marker), Int::class.java) shouldBe 0
         }
+    }
+
+    private fun reserveAddress(
+        accountId: UUID,
+        email: String,
+    ): UUID {
+        val identity = UUID.randomUUID()
+        SharedPostgres.ownerJdbc.update(
+            "INSERT INTO public.auth_identities " +
+                "(id, normalized_email, side, local_account_id, state, ever_active, generation, revision) " +
+                "VALUES (?, ?, 'system', ?, 'ACTIVE', TRUE, nextval('public.auth_directory_generation_seq'), 1)",
+            identity,
+            email,
+            accountId,
+        )
+        return identity
     }
 
     @Test

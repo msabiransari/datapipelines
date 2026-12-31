@@ -216,11 +216,18 @@
       var match = /^\/pages-admin\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/pages(?:\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?$/.exec(path.split("?")[0]);
       return !!match && match[1] === selected;
     }
-    if (!section || !path) return false;
+    if (!section || !path || path === "/admin/configuration") return false;
     return ownsPath(section, path) || ownsPath("/overview" + section, path);
   }
 
   function syncNavActive(doc, path) {
+    var sub = doc.querySelector && doc.querySelector('[data-nav-sub="configuration"]');
+    if (sub) {
+      var current = path === "/admin/configuration";
+      sub.classList.toggle("active", current);
+      if (current) sub.setAttribute("aria-current", "page");
+      else sub.removeAttribute("aria-current");
+    }
     var links = doc.querySelectorAll(".app-nav-link[data-nav-section]");
     for (var i = 0; i < links.length; i++) {
       var on = isActiveSection(links[i].getAttribute("data-nav-section"), path);
@@ -1037,9 +1044,10 @@
     for (var i = 0; i < links.length; i++) {
       if (isActiveSection(links[i].getAttribute("data-nav-section"), path)) active = links[i];
     }
-    if (!active) return null;
-    var group = active.getAttribute("data-nav-group") || "";
-    var label = active.getAttribute("data-nav-label") || "";
+    var configuration = path === "/admin/configuration";
+    if (!active && !configuration) return null;
+    var group = configuration ? "Admin" : active.getAttribute("data-nav-group") || "";
+    var label = configuration ? "Configuration" : active.getAttribute("data-nav-label") || "";
     var groupEl = crumbs.querySelector(".app-crumb-group");
     var sepEl = crumbs.querySelector(".app-crumb-sep");
     var pageEl = crumbs.querySelector(".app-crumb-page");

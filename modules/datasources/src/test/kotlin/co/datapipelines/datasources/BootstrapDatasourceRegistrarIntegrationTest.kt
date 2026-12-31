@@ -55,7 +55,7 @@ class BootstrapDatasourceRegistrarIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         actor = insertActor()
         repository = DatasourceRepository(jdbc)
         registrar =
@@ -340,16 +340,13 @@ class BootstrapDatasourceRegistrarIntegrationTest {
         )
 
     private fun insertActor(): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                """
-                INSERT INTO users (email, display_name, provider, provider_subject, is_admin)
-                VALUES ('bootstrap-admin@example.com', 'bootstrap-admin', 'bootstrap', 'bootstrap-admin@example.com', TRUE)
-                RETURNING id
-                """.trimIndent(),
-                emptyMap<String, Any>(),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "bootstrap-admin@example.com",
+            displayName = "bootstrap-admin",
+            provider = "bootstrap",
+            providerSubject = "bootstrap-admin@example.com",
+            isAdmin = true,
         )
 
     private fun dataSource(): DriverManagerDataSource = SharedPostgres.dataSource()

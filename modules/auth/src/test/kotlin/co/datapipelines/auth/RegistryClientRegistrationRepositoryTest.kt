@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -47,6 +48,7 @@ class RegistryClientRegistrationRepositoryTest {
         every { repo.findProviderByRegistrationId("expired-idp") } returns expiredRow
         every { repo.findProviderByRegistrationId("tampered") } returns badAadRow
         every { repo.listActiveSystemProviders() } returns listOf(activeRow, expiredRow, badAadRow)
+        every { repo.findProviderNamespace(any(), 1L) } answers { namespace(firstArg(), AuthProviderNamespaceRow.STATE_VERIFIED) }
 
         val registrations = RegistryClientRegistrationRepository(repo, sealer) { now }
         val resolved = registrations.findByRegistrationId("google")!!
@@ -57,6 +59,59 @@ class RegistryClientRegistrationRepositoryTest {
         registrations.findByRegistrationId("tampered") shouldBe null
         registrations.listActiveRegistrations().map { it.registrationId } shouldBe listOf("google")
     }
+
+    /**
+     * #1337 r14 N2: every lookup a sign-in starts from answers for an unverified registration what it answers for a disabled
+     * one. The namespace counts at the row's own revision only.
+     */
+    @Test
+    fun `a registration without a verified namespace at its current revision is answered as a disabled one`() {
+        val repo = mockk<AuthProviderRepository>()
+        val states =
+            mapOf(
+                "verified" to AuthProviderNamespaceRow.STATE_VERIFIED,
+                "quarantined" to AuthProviderNamespaceRow.STATE_QUARANTINED,
+                "disputed" to AuthProviderNamespaceRow.STATE_DISPUTED,
+                "missing" to null,
+            )
+        val rows = states.mapValues { (name, _) -> UUID.randomUUID().let { sampleRow(it, name, systemEnabled = true, it.toString()) } }
+        val disabled = UUID.randomUUID().let { sampleRow(it, "disabled", systemEnabled = true, it.toString()) }.copy(state = "DISABLED")
+        (rows + ("disabled" to disabled)).forEach { (name, row) ->
+            every { repo.findProviderByRegistrationId(name) } returns row
+            every { repo.findProviderById(row.id) } returns row
+            every { repo.findProviderNamespace(row.id, 1L) } returns
+                (if (name == "disabled") AuthProviderNamespaceRow.STATE_VERIFIED else states[name])?.let { namespace(row.id, it) }
+        }
+        every { repo.listActiveSystemProviders() } returns rows.values.toList()
+        val registrations = RegistryClientRegistrationRepository(repo, sealer) { now }
+
+        fun answers(name: String) =
+            listOf(
+                registrations.findByRegistrationId(name)?.registrationId,
+                registrations.findActiveSystemProvider(name)?.registrationId,
+                registrations.findActiveSystemProviderById((rows[name] ?: disabled).id)?.registrationId,
+            )
+
+        answers("disabled") shouldBe listOf(null, null, null)
+        listOf("quarantined", "disputed", "missing").forEach { withClue(it) { answers(it) shouldBe answers("disabled") } }
+        answers("verified") shouldBe List(3) { "verified" }
+        registrations.listActiveRegistrations().map { it.registrationId } shouldBe listOf("verified")
+    }
+
+    private fun namespace(
+        providerId: UUID,
+        state: String,
+    ) = AuthProviderNamespaceRow(
+        providerId = providerId,
+        providerRevision = 1L,
+        namespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue = "https://idp.example",
+        subjectRuleId = "oidc:sub:v1",
+        evidenceRevision = "rev:1",
+        state = state,
+        createdAt = now,
+        updatedAt = now,
+    )
 
     private fun sampleRow(
         id: UUID,

@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
+import co.datapipelines.web.config.ManagementMfaDecision
 import co.datapipelines.web.config.PagesProperties
 import co.datapipelines.web.config.PagesStartup
 import jakarta.annotation.PostConstruct
@@ -29,13 +30,15 @@ class ConfigValidator(
     private val environment: Environment,
     /** #819 — the container memory limit's input, separate from the heap; injectable for tests. */
     private val containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
+    /** #1363 — whether PostgreSQL holds the activity window. Its deployment text is then neither read nor judged. */
+    private val activityManaged: Boolean = false,
 ) {
     private val log = LoggerFactory.getLogger(ConfigValidator::class.java)
     internal val pagesStartup = PagesStartup(environment)
 
     @PostConstruct
     fun validateOnStartup() {
-        val report = validate(startupSnapshot(environment, containerMemoryLimit, pagesStartup))
+        val report = validate(startupSnapshot(environment, activityManaged, containerMemoryLimit, pagesStartup))
         report.warnings.forEach { log.warn(it) }
         report.notices.forEach { log.info(it) }
         if (report.violations.isNotEmpty()) {
@@ -97,8 +100,12 @@ class ConfigValidator(
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
          * 62 since #1348 added Pages enrollment pin and independent limit validation (§7).
+         * 66 since #1363 added `ConfigurationTimerRules.checkConfigurationReconcileSeconds`,
+         * `checkConfigurationExpirySeconds`, `checkConfigurationPollSeconds` and `checkConfigurationRetentionSeconds`
+         * (§3.38 / §7). The §3.10 activity window is judged only while the deployment owns it.
+         * 67 since #1417 added `ManagementMfaRules.checkManagementMfaRequired` (§3.4 / §7 — MFA off only on a local app).
          */
-        internal const val CHECK_COUNT = 62
+        internal const val CHECK_COUNT = 67
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -141,6 +148,7 @@ class ConfigValidator(
             checkKeyProvider(snapshot, violations)
             checkUiTheme(snapshot, violations, warnings)
             UiRules.checkUiActivelyDevelopedDays(snapshot, violations)
+            validateConfigurationTimers(snapshot, violations)
             checkOidcProviders(snapshot, violations)
             // §3.4 (#655) — each provider entry against its protocol, its own file like the mail rules.
             AuthProviderRules.checkProviderProtocols(snapshot, violations)
@@ -168,6 +176,7 @@ class ConfigValidator(
             checkLocalAuth(snapshot, violations)
             AuthOAuthRules.checkOAuthMfaLimit(snapshot, violations)
             AuthOAuthRules.checkOAuthOrigin(snapshot, violations)
+            ManagementMfaRules.checkManagementMfaRequired(snapshot, violations, warnings)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
             checkStagingBudgetPressure(snapshot, warnings)
             ExecutorRules.checkExecutorQueryTimeoutByDialect(snapshot, violations)
@@ -795,6 +804,17 @@ class ConfigValidator(
             }
         }
 
+        /** §3.38 (#1363) — one check per timer, so the refusal names each bad key. */
+        private fun validateConfigurationTimers(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            ConfigurationTimerRules.checkConfigurationReconcileSeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationExpirySeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationPollSeconds(snapshot, violations)
+            ConfigurationTimerRules.checkConfigurationRetentionSeconds(snapshot, violations)
+        }
+
         /**
          * Reads the snapshot out of the live [Environment] (relaxed binding, per module keys).
          *
@@ -804,12 +824,14 @@ class ConfigValidator(
         @Suppress("LongMethod")
         internal fun snapshotFrom(
             environment: Environment,
+            activityManaged: Boolean = false,
             containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
-        ): ConfigSnapshot = startupSnapshot(environment, containerMemoryLimit, PagesStartup(environment))
+        ): ConfigSnapshot = startupSnapshot(environment, activityManaged, containerMemoryLimit, PagesStartup(environment))
 
         @Suppress("LongMethod")
         private fun startupSnapshot(
             environment: Environment,
+            activityManaged: Boolean,
             containerMemoryLimit: ContainerMemoryLimitSource,
             pagesStartup: PagesStartup,
         ): ConfigSnapshot =
@@ -835,7 +857,12 @@ class ConfigValidator(
                         .orElseGet { emptyMap() },
                 dbEncryptionKeyCurrent = environment.getProperty("datapipelines.db.encryption-key-current"),
                 uiTheme = environment.getProperty("datapipelines.ui.theme"),
-                uiActivelyDevelopedDays = environment.getProperty("datapipelines.ui.actively-developed-days"),
+                uiActivelyDevelopedDays =
+                    if (activityManaged) null else environment.getProperty("datapipelines.ui.actively-developed-days"),
+                configurationReconcileSeconds = environment.getProperty("datapipelines.configuration.reconcile-seconds"),
+                configurationExpirySeconds = environment.getProperty("datapipelines.configuration.expiry-seconds"),
+                configurationPollSeconds = environment.getProperty("datapipelines.configuration.poll-seconds"),
+                configurationRetentionSeconds = environment.getProperty("datapipelines.configuration.retention-seconds"),
                 oidcProviders = oidcProviders(environment),
                 resultTtlMinSeconds = environment.getProperty("datapipelines.result.ttl-min-seconds", Long::class.java),
                 resultTtlDefaultSeconds = environment.getProperty("datapipelines.result.ttl-default-seconds", Long::class.java),
@@ -877,6 +904,7 @@ class ConfigValidator(
                 authBaseUrl = environment.getProperty("datapipelines.auth.base-url"),
                 oauthEnabled = environment.getProperty("datapipelines.auth.oauth.enabled", Boolean::class.java) ?: false,
                 oauthMfaPerAccount = environment.getProperty("datapipelines.auth.oauth.mfa-per-account"),
+                authMfaRequired = environment.getProperty(ManagementMfaDecision.KEY),
                 providerReadTimeoutSeconds = environment.getProperty("datapipelines.auth.oidc.provider-read-timeout-seconds"),
                 // 050/R2 §7 — the executor concurrency alias pair (raw values; presence is the signal).
                 executorMaxConcurrentGlobal = environment.getProperty("datapipelines.executor.max-concurrent-executions-global"),
@@ -1126,6 +1154,11 @@ internal data class ConfigSnapshot(
     val uiTheme: String?,
     /** §3.10 (#598b) — the actively developed window in days, raw so a bad value is a NAMED violation; null = key absent. */
     val uiActivelyDevelopedDays: String? = null,
+    /** §3.38 (#1363) — the configuration refresh timers, raw so a bad value is a NAMED violation; null = key absent. */
+    val configurationReconcileSeconds: String? = null,
+    val configurationExpirySeconds: String? = null,
+    val configurationPollSeconds: String? = null,
+    val configurationRetentionSeconds: String? = null,
     val oidcProviders: List<OidcProviderSnapshot>,
     val resultTtlMinSeconds: Long?,
     val resultTtlDefaultSeconds: Long?,
@@ -1172,6 +1205,8 @@ internal data class ConfigSnapshot(
     val oauthEnabled: Boolean = false,
     /** §3.4 (#1237) — raw so malformed MFA per-account budgets produce a named startup violation. */
     val oauthMfaPerAccount: String? = null,
+    /** §3.4 (#1417) — raw `datapipelines.auth.mfa.required`; empty = derived, anything but `true`/`false` is a violation. */
+    val authMfaRequired: String? = null,
     /** §3.4 — raw so malformed provider timeouts produce a named startup violation. */
     val providerReadTimeoutSeconds: String? = null,
     /** §3.2/§7 — raw values; ALIAS presence is the deprecation signal (050/R2). */
@@ -1298,6 +1333,10 @@ internal data class ConfigSnapshot(
             "dbEncryptionKeyCurrent=$dbEncryptionKeyCurrent, " +
             "uiTheme=$uiTheme, " +
             "uiActivelyDevelopedDays=$uiActivelyDevelopedDays, " +
+            "configurationReconcileSeconds=$configurationReconcileSeconds, " +
+            "configurationExpirySeconds=$configurationExpirySeconds, " +
+            "configurationPollSeconds=$configurationPollSeconds, " +
+            "configurationRetentionSeconds=$configurationRetentionSeconds, " +
             "oidcProviders=$oidcProviders, " +
             "resultTtlMinSeconds=$resultTtlMinSeconds, " +
             "resultTtlDefaultSeconds=$resultTtlDefaultSeconds, " +
@@ -1316,6 +1355,7 @@ internal data class ConfigSnapshot(
             "authBaseUrl=$authBaseUrl, " +
             "oauthEnabled=$oauthEnabled, " +
             "oauthMfaPerAccount=$oauthMfaPerAccount, " +
+            "authMfaRequired=$authMfaRequired, " +
             "executorMaxConcurrentGlobal=$executorMaxConcurrentGlobal, " +
             "executorMaxConcurrentPerInstance=$executorMaxConcurrentPerInstance, " +
             "executorNodeQueryTimeoutMaxSeconds=$executorNodeQueryTimeoutMaxSeconds, " +
@@ -1386,6 +1426,7 @@ internal data class MailSnapshot(
  * the §7-checked keys only; `AuthProperties.Provider` is the full binding.
  */
 internal data class OidcProviderSnapshot(
+    val approvedOrigins: List<String> = emptyList(),
     val name: String = "",
     val clientId: String = "",
     val clientSecret: String = "",

@@ -62,7 +62,7 @@ class DatasourceRegistryIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE datasources, users, auth_identities CASCADE")
         owner = insertUser()
     }
 
@@ -1240,16 +1240,12 @@ class DatasourceRegistryIntegrationTest {
     }
 
     private fun insertUser(): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                """
-                INSERT INTO users (email, display_name, provider, provider_subject)
-                VALUES ('owner@example.com', 'Owner', 'google', 'sub-1')
-                RETURNING id
-                """.trimIndent(),
-                emptyMap<String, Any>(),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "owner@example.com",
+            displayName = "Owner",
+            provider = "google",
+            providerSubject = "sub-1",
         )
 
     /** The `datasource_workspaces` row that makes [datasource] visible to [workspaceId] (D-R7). */

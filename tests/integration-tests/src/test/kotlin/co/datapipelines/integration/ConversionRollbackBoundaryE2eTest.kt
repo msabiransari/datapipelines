@@ -90,8 +90,10 @@ class ConversionRollbackBoundaryE2eTest {
         val context = boot(Recorder())
         try {
             sql(
-                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
-                    " VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'Rollback Admin', 'test', 'rollback-admin-sub', TRUE, TRUE)",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)" +
+                        " VALUES ('$ADMIN_ID', '$ADMIN_EMAIL', 'Rollback Admin', 'test', 'rollback-admin-sub', TRUE, TRUE)",
+                ),
             )
             listOf(WA to WA_NAME, WB to WB_NAME).forEach { (id, name) ->
                 sql("INSERT INTO workspaces (id, name, display_name, created_by) VALUES ('$id', '$name', 'RB', '$ADMIN_ID')")

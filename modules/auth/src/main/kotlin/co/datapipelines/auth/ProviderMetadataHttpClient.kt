@@ -136,6 +136,73 @@ class ProviderMetadataHttpClient(
         ttl: Duration = defaultMetadataTtl,
     ): PinnedOidcMetadata {
         val canonicalOrigins = approvedOrigins.map(::canonicalizeOrigin).toSet()
+        val discovered = fetchAndValidateDiscovery(expectedIssuerUri, discoveryUri, canonicalOrigins)
+        val jwksUri = requireNotNull(discovered.endpoints.jwksUri)
+        val jwksDigest = fetchAndValidateJwks(URI(jwksUri), canonicalOrigins)
+        val now = clock()
+        return PinnedOidcMetadata(
+            issuerUri = discovered.issuer,
+            discoveryUri = discovered.discoveryUri,
+            authorizationUri = requireNotNull(discovered.endpoints.authorizationUri),
+            tokenUri = requireNotNull(discovered.endpoints.tokenUri),
+            jwksUri = jwksUri,
+            userInfoUri = discovered.endpoints.userInfoUri,
+            metadataDigest = discovered.digest,
+            jwksDigest = jwksDigest,
+            refreshedAt = now,
+            expiresAt = now.plus(ttl),
+        )
+    }
+
+    /**
+     * Renews OIDC discovery and JWKS metadata for a pinned provider strictly inside [approvedOrigins] (#1411 D4, D6).
+     *
+     * Sends at most two requests — the stored [discoveryUri] and the stored [storedEndpoints.jwksUri] — and refuses any
+     * discovery document whose validated endpoints differ from [storedEndpoints] (`metadata_endpoints_changed`) before
+     * requesting the key set.
+     */
+    @Suppress("LongParameterList")
+    fun renewOidcMetadata(
+        expectedIssuerUri: String,
+        discoveryUri: String,
+        storedEndpoints: PinnedOidcEndpoints,
+        approvedOrigins: Set<String>,
+        ttl: Duration = defaultMetadataTtl,
+    ): PinnedOidcMetadata {
+        val canonicalOrigins = approvedOrigins.map(::canonicalizeOrigin).toSet()
+        val discovered = fetchAndValidateDiscovery(expectedIssuerUri, discoveryUri, canonicalOrigins)
+        requireMetadata(oidcEndpointsMatch(storedEndpoints, discovered.endpoints), "metadata_endpoints_changed") {
+            "Discovery document endpoints differ from stored pins"
+        }
+        val storedJwks = validateEndpointUri(storedEndpoints.jwksUri.orEmpty(), canonicalOrigins, "jwks_uri")
+        val jwksDigest = fetchAndValidateJwks(storedJwks, canonicalOrigins)
+        val now = clock()
+        return PinnedOidcMetadata(
+            issuerUri = discovered.issuer,
+            discoveryUri = discovered.discoveryUri,
+            authorizationUri = requireNotNull(storedEndpoints.authorizationUri),
+            tokenUri = requireNotNull(storedEndpoints.tokenUri),
+            jwksUri = storedJwks.toASCIIString(),
+            userInfoUri = storedEndpoints.userInfoUri,
+            metadataDigest = discovered.digest,
+            jwksDigest = jwksDigest,
+            refreshedAt = now,
+            expiresAt = now.plus(ttl),
+        )
+    }
+
+    private data class ValidatedDiscovery(
+        val issuer: String,
+        val discoveryUri: String,
+        val endpoints: PinnedOidcEndpoints,
+        val digest: String,
+    )
+
+    private fun fetchAndValidateDiscovery(
+        expectedIssuerUri: String,
+        discoveryUri: String,
+        canonicalOrigins: Set<String>,
+    ): ValidatedDiscovery {
         val issuer = parseStrictUri(expectedIssuerUri.trim(), "invalid_issuer_uri").toASCIIString()
         val issuerOrigin = originOf(URI(issuer))
         requireMetadata(issuerOrigin in canonicalOrigins, "origin_not_allowlisted") {
@@ -153,25 +220,24 @@ class ProviderMetadataHttpClient(
         val userInfoRaw = root.path("userinfo_endpoint").asText("").trim()
         val userInfoEndpoint =
             userInfoRaw.takeIf { it.isNotEmpty() }?.let { validateEndpointUri(it, canonicalOrigins, "userinfo_endpoint").toASCIIString() }
+        return ValidatedDiscovery(
+            issuer = issuer,
+            discoveryUri = discovery.toASCIIString(),
+            endpoints = PinnedOidcEndpoints(authEndpoint, tokenEndpoint, jwksEndpoint, userInfoEndpoint),
+            digest = sha256Hex(discoveryBytes),
+        )
+    }
 
-        val jwksBytes = fetchBoundedBytes(URI(jwksEndpoint), canonicalOrigins, maxJwksBytes, "jwks_fetch_failed")
+    private fun fetchAndValidateJwks(
+        jwksUri: URI,
+        canonicalOrigins: Set<String>,
+    ): String {
+        val jwksBytes = fetchBoundedBytes(jwksUri, canonicalOrigins, maxJwksBytes, "jwks_fetch_failed")
         val jwksNode = parseJsonOrThrow(jwksBytes, "invalid_jwks_json", "Invalid JWKS JSON")
         requireMetadata(jwksNode.path("keys").isArray && jwksNode.path("keys").size() > 0, "empty_jwks") {
             "JWKS document must carry at least one key"
         }
-        val now = clock()
-        return PinnedOidcMetadata(
-            issuerUri = issuer,
-            discoveryUri = discovery.toASCIIString(),
-            authorizationUri = authEndpoint,
-            tokenUri = tokenEndpoint,
-            jwksUri = jwksEndpoint,
-            userInfoUri = userInfoEndpoint,
-            metadataDigest = sha256Hex(discoveryBytes),
-            jwksDigest = sha256Hex(jwksBytes),
-            refreshedAt = now,
-            expiresAt = now.plus(ttl),
-        )
+        return sha256Hex(jwksBytes)
     }
 
     private fun parseJsonOrThrow(

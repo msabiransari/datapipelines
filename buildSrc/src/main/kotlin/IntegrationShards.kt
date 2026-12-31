@@ -23,15 +23,12 @@ import java.util.Locale
  * The integration suite's CI partition and durable incremental XML checkpoints (#1308).
  *
  * CI runs `:tests:integration-tests:test` across [INTEGRATION_SHARDS] parallel legs, each passing
- * `-Pdp.integration.shard=<i>/<n>`. Whole multi-class shared-context groups from
- * [BalancedTestForks.extractGroups] are assigned intact to one shard (largest group first, tie-broken
- * by group name) onto the shard with the fewest classes, followed by byte-sorted singletons onto the
- * shard with the fewest classes — zero timing weights in shard membership, deterministic, complete,
- * and disjoint by construction.
+ * `-Pdp.integration.shard=<i>/<n>`. Shared contexts stay intact. CI uses frozen class seconds and
+ * charges each distinct release build once per shard. Local fork order uses its own samples.
  */
 object IntegrationShards {
     /** The CI integration shard count. CI's `integration-shard` matrix lists 1..this. */
-    const val INTEGRATION_SHARDS = 3
+    const val INTEGRATION_SHARDS = 7
 
     /** The project property carrying `<i>/<n>`; absent = the unfiltered local suite. */
     const val PROPERTY = "dp.integration.shard"
@@ -76,54 +73,89 @@ object IntegrationShards {
             .distinct()
             .sorted()
 
-    /**
-     * Group-preserving deterministic partition of [names] into [count] shards, returning the sorted
-     * class list for 1-based shard [index]. Whole multi-class groups (size >= 2) are placed first in
-     * `(-members.size, groupName)` order onto the least-populated shard, followed by byte-sorted
-     * remaining classes onto the least-populated shard.
-     */
+    /** CI times exclude the fixed setup shared by all legs. The shipped JAR needs only a copy. */
+    data class Estimates(
+        val seconds: Map<String, Double> = emptyMap(),
+        val consumers: Map<String, List<String>> = emptyMap(),
+    ) {
+        fun medianSeconds(names: List<String>): Double {
+            val known = names.mapNotNull { seconds[it] }.filter { it > 0 }.sorted()
+            return known.getOrNull(known.size / 2) ?: 1.0
+        }
+
+        fun builds(names: List<String>): Set<String> = names.flatMap { consumers[it].orEmpty() }.toSet() - "shipped"
+    }
+
+    private const val BUILD_SECONDS = 210
+
+    private data class Batch(
+        val key: String,
+        val members: List<String>,
+        val seconds: Double,
+        val builds: Set<String>,
+    ) {
+        val cost = seconds + builds.size * BUILD_SECONDS
+    }
+
+    private class Leg {
+        val classes = mutableListOf<String>()
+        private val builds = mutableSetOf<String>()
+        private var seconds = 0.0
+
+        fun including(batch: Batch) = seconds + batch.seconds + (builds + batch.builds).size * BUILD_SECONDS
+
+        fun add(batch: Batch) {
+            classes.addAll(batch.members)
+            builds.addAll(batch.builds)
+            seconds += batch.seconds
+        }
+    }
+
+    /** Largest standalone cost first. Equal candidate costs go to the first leg in index order. */
+    private fun assign(
+        names: List<String>,
+        groups: Map<String, BalancedTestForks.GroupMember>,
+        count: Int,
+        estimates: Estimates,
+    ): List<List<String>> {
+        require(count >= 1) { "shard count must be >= 1, was $count" }
+        val unique = names.distinct().sorted()
+        val median = estimates.medianSeconds(unique)
+        val batches =
+            unique.groupBy { groups[it]?.group ?: it }.map { (key, members) ->
+                val seconds = members.sumOf { estimates.seconds[it] ?: median }
+                Batch(key, members, seconds, estimates.builds(members))
+            }
+        val legs = List(count) { Leg() }
+        for (batch in batches.sortedWith(compareByDescending<Batch> { it.cost }.thenBy { it.key })) {
+            legs.minBy { it.including(batch) }.add(batch)
+        }
+        return legs.map { it.classes.sorted() }
+    }
+
     fun partition(
         names: List<String>,
         groups: Map<String, BalancedTestForks.GroupMember>,
         index: Int,
         count: Int,
+        estimates: Estimates = Estimates(),
     ): List<String> {
-        require(count >= 1) { "shard count must be >= 1, was $count" }
         require(index in 1..count) { "shard index $index is outside 1..$count" }
-        val unique = names.distinct().sorted()
-        val byGroup = unique.groupBy { groups[it]?.group }
-        val multiClassGroups =
-            byGroup
-                .filter { (group, members) -> group != null && members.size >= 2 }
-                .entries
-                .map { (group, members) -> group!! to members.sorted() }
-                .sortedWith(compareByDescending<Pair<String, List<String>>> { it.second.size }.thenBy { it.first })
-        val groupedMembers = multiClassGroups.flatMapTo(mutableSetOf()) { it.second }
-        val singletons = unique.filter { it !in groupedMembers }
-
-        val shards = List(count) { mutableListOf<String>() }
-        for ((_, members) in multiClassGroups) {
-            val target = shards.indices.minWith(compareBy<Int>({ shards[it].size }, { it }))
-            shards[target].addAll(members)
-        }
-        for (singleton in singletons) {
-            val target = shards.indices.minWith(compareBy<Int>({ shards[it].size }, { it }))
-            shards[target].add(singleton)
-        }
-        return shards[index - 1].sorted()
+        return assign(names, groups, count, estimates)[index - 1]
     }
 
-    /** Convenience overload reading class names and shared-context groups directly from [sourceRoot]. */
     fun partition(
         sourceRoot: File,
         index: Int,
         count: Int,
+        estimates: Estimates = Estimates(),
     ): List<String> =
         partition(
             names = BrowserShards.testClassNames(sourceRoot),
             groups = BalancedTestForks.extractGroups(sourceRoot),
             index = index,
             count = count,
+            estimates = estimates,
         )
 
     /**
@@ -136,6 +168,7 @@ object IntegrationShards {
         minClasses: Int = MIN_CLASSES,
         shardCount: Int = INTEGRATION_SHARDS,
         shardsOverride: List<List<String>>? = null,
+        estimates: Estimates = Estimates(),
     ): List<List<String>> {
         val names = BrowserShards.testClassNames(sourceRoot)
         val groups = BalancedTestForks.extractGroups(sourceRoot)
@@ -146,7 +179,7 @@ object IntegrationShards {
         (names.toSet() - groups.keys).sorted().forEach {
             problems += "$it has no source-derived group-map row (expected concrete top-level class)"
         }
-        val shards = shardsOverride ?: (1..shardCount).map { partition(names, groups, it, shardCount) }
+        val shards = shardsOverride ?: assign(names, groups, shardCount, estimates)
         checkShardCoverage(names, shards, shardCount, problems)
         checkGroupContainment(names, groups, shards, problems)
         if (problems.isNotEmpty()) {

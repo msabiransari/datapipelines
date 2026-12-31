@@ -32,6 +32,7 @@ the handler judges anything:
 
 | status | code | details members | Retry-After | message (as sent) | user_message (as sent) | who fixes |
 | ---- | ---- | ---- | ---- | ---- | ---- | ---- |
+| 503 | `configuration.unavailable` | — | no | "Managed configuration is unavailable on this server" | "Settings are temporarily unavailable on this server. Try again in a moment." | operator — this instance latched on a configuration history it must not go on with and refuses every request but its readiness probes, before the key is read; only a restart of a compatible build serves again (not provoked: a latch is permanent for the process and the walk shares its database) |
 | 401 | `auth.api_key.missing` | — | no | "No credentials provided" | "You are not signed in. Sign in and try again." | operator — the relay's key is missing from its environment |
 | 401 | `auth.api_key.invalid` | — | no | "API key not recognized or revoked" | "That key is not valid. An MCP key is created on the Keys page; an API key is created there too." | operator — rotate or re-mint the key |
 | 401 | `auth.api_key.expired` | — | no | "API key past expiration" | "That key has expired. Create a new one on the Keys page." | operator |

@@ -306,8 +306,10 @@ class FamilyRootsReleaseCascadeE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                     )
                     // A super admin (instance datasources) who is also this workspace's admin.
                     statement.execute(
-                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
-                            " ('$ADMIN_ID', 'e2e-873-roots@datapipelines.test', 'E2E 873', 'test', 'e2e-873-roots-sub', TRUE, TRUE)",
+                        SharedE2e.withHumanDirectory(
+                            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES" +
+                                " ('$ADMIN_ID', 'e2e-873-roots@datapipelines.test', 'E2E 873', 'test', 'e2e-873-roots-sub', TRUE, TRUE)",
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

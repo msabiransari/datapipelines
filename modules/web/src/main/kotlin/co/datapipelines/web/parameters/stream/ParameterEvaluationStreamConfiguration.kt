@@ -2,6 +2,7 @@ package co.datapipelines.web.parameters.stream
 
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.PrincipalLiveness
+import co.datapipelines.auth.SharedLoginDirectoryPort
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.web.config.SseProperties
@@ -28,7 +29,9 @@ class ParameterEvaluationStreamConfiguration {
         workspaces: WorkspaceService,
         users: UserService,
         mfaRepository: MfaRepository,
-    ): ParameterEvaluationStreamAuthority = ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository)
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+    ): ParameterEvaluationStreamAuthority =
+        ParameterEvaluationStreamAuthority(liveness, workspaces, users, mfaRepository, sharedLoginDirectory.getIfAvailable())
 
     @Bean
     fun parameterEvaluationStreamRegistry(

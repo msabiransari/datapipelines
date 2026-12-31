@@ -1,0 +1,2 @@
+spring.config.activate.on-profile: configuration-bootstrap-test
+datapipelines.fixture.window-days: '${DP_TEST_WINDOW:9}'

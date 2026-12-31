@@ -43,6 +43,7 @@ internal class RecordingTimeoutDataSource(
      * arguments (the writer guard's `SHOW`). Off by default, so the other cases' counts are unchanged.
      */
     private val recordPlainStatements: Boolean = false,
+    private val updateRowsAffected: Int = 0,
 ) : DataSource by mockk(relaxed = true) {
     private val statements = mutableListOf<Pair<String, IntArray>>()
 
@@ -103,7 +104,7 @@ internal class RecordingTimeoutDataSource(
             every { connection } returns owner
             every { executeUpdate() } answers {
                 socket[0] = network[0]
-                0
+                updateRowsAffected
             }
             every { executeQuery() } answers {
                 socket[0] = network[0]
@@ -126,11 +127,30 @@ internal class RecordingTimeoutDataSource(
                 every { getObject(column, UUID::class.java) } returns UUID.randomUUID()
             }
             listOf("started_at", "completed_at").forEach { column -> every { getTimestamp(column) } returns Timestamp(0) }
+            listOf("metadata_expires_at", "created_at", "updated_at").forEach { column ->
+                every { getTimestamp(column) } returns Timestamp(0)
+            }
+            every { getTimestamp("revoked_at") } returns null
+            every { getObject("encryption_key_version") } returns null
+            every { getString("scopes_json") } returns "[]"
+            every { getString("picture_hosts_json") } returns "[]"
+            every { getString("approved_redirects_json") } returns "[]"
+            every { getString("approved_origins_json") } returns """["https://idp.example"]"""
+            every { getString("issuer_uri") } returns "https://idp.example"
+            every { getString("discovery_uri") } returns "https://idp.example/.well-known/openid-configuration"
+            every { getString("jwks_uri") } returns "https://idp.example/jwks"
+            every { getString("authorization_uri") } returns "https://idp.example/auth"
+            every { getString("token_uri") } returns "https://idp.example/token"
+            every { getString("user_info_uri") } returns "https://idp.example/userinfo"
+            every { getString("details_json") } returns "{}"
             every { getString("status") } returns "ABORTED"
             // #841 R4: the guarded repair's discovery read finds one workspace lacking the grant, so every phase runs.
             every { getObject(1, UUID::class.java) } returns LACKING_WORKSPACE
             every { getArray("namespace").array } returns arrayOf(lakeName, "sales")
             tableName?.let { every { getString("name") } returns it }
+            // #1363: the installed generation that a report is checked against, and the document it extends.
+            every { getObject("generation", UUID::class.java) } returns INSTALLED_GENERATION
+            every { getString("observations_json") } returns "{}"
         }
     }
 
@@ -202,6 +222,9 @@ internal class RecordingTimeoutDataSource(
 
         /** The one workspace a recorded discovery read answers. */
         val LACKING_WORKSPACE: UUID = UUID.fromString("00000000-0000-0000-0000-000000000841")
+
+        /** #1363 — the generation the configuration singleton answers. */
+        val INSTALLED_GENERATION: UUID = UUID.fromString("00000000-0000-4000-8000-000000001363")
     }
 }
 

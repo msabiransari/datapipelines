@@ -49,7 +49,8 @@ class OidcSignedInBounceFilterTest {
         active: Boolean = true,
         factorStatus: MfaFactorStatus? = MfaFactorStatus.ACTIVE,
         epoch: Int? = 1,
-    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch)
+        holdsDirectoryLogin: Boolean = true,
+    ) = LiveSessionAuthority(userId, active, false, UserKind.HUMAN, factorStatus, epoch, holdsDirectoryLogin)
 
     @Test
     fun `a valid MFA-assured session on the authorization endpoint is bounced to the dashboard`() {
@@ -152,6 +153,85 @@ class OidcSignedInBounceFilterTest {
     }
 
     @Test
+    fun `an owner whose directory login is no longer active proceeds to the provider rather than bouncing`() {
+        every { jwtService.validate("live") } returns claimsFor(userId.toString())
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority(holdsDirectoryLogin = false)
+        val response = MockHttpServletResponse()
+
+        filter.doFilter(request(cookie = "live"), response, chain)
+
+        response.status shouldBe 200
+        verify(exactly = 1) { chain.doFilter(any(), any()) }
+    }
+
+    /**
+     * #1338 r6 S1, place 6: a provider cookie counts as signed in only while the directory binding it was signed in with is
+     * live, the request filter's rule. A reset binding lets the provider sign-in start; a live one still bounces; a password
+     * cookie reads no binding.
+     */
+    @Test
+    fun `a provider cookie whose binding was reset proceeds to the provider and a live one still bounces`() {
+        val directory = mockk<SharedLoginDirectoryPort>()
+        val pinned = OidcSignedInBounceFilter(jwtService, mfaRepository, AuthProperties(), sharedLoginDirectory = directory)
+        val bindingId = UUID.randomUUID()
+        every { jwtService.validate("provider") } returns providerClaims(bindingId)
+        every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.ACTIVE)
+        val live = MockHttpServletResponse()
+        pinned.doFilter(request(cookie = "provider"), live, chain)
+        live.status shouldBe 302
+        live.getHeader("Location") shouldBe OidcSignedInBounceFilter.DASHBOARD_PATH
+
+        every { directory.findBindingForSide(bindingId, LoginSide.SYSTEM) } returns binding(bindingId, DirectoryReservationState.REVOKED)
+        val reset = MockHttpServletResponse()
+        pinned.doFilter(request(cookie = "provider"), reset, chain)
+        reset.status shouldBe 200
+        verify(exactly = 1) { chain.doFilter(any(), any()) }
+
+        every { jwtService.validate("password") } returns claimsFor(userId.toString())
+        val password = MockHttpServletResponse()
+        pinned.doFilter(request(cookie = "password"), password, chain)
+        password.status shouldBe 302
+        verify(exactly = 2) { directory.findBindingForSide(any(), any()) }
+    }
+
+    private fun providerClaims(bindingId: UUID): SessionClaims =
+        SessionClaims(
+            mapOf(
+                "sub" to userId.toString(),
+                JwtService.MFA_AT_CLAIM to Instant.now().epochSecond,
+                JwtService.MFA_EPOCH_CLAIM to 1,
+                JwtService.AMR_CLAIM to LoginMethod.OIDC.amr,
+                JwtService.BINDING_ID_CLAIM to bindingId.toString(),
+                JwtService.BINDING_REV_CLAIM to BINDING_REVISION,
+            ),
+        )
+
+    private fun binding(
+        id: UUID,
+        state: DirectoryReservationState,
+    ) = AuthIdentityBindingRow(
+        id = id,
+        identityId = UUID.randomUUID(),
+        side = LoginSide.SYSTEM,
+        localAccountId = userId,
+        providerId = UUID.randomUUID(),
+        providerRevision = 1L,
+        namespaceKind = NamespaceKind.OIDC_ISSUER,
+        namespaceValue = "https://idp.example",
+        subject = "subject",
+        state = state,
+        everActive = true,
+        generation = 1L,
+        revision = if (state == DirectoryReservationState.ACTIVE) BINDING_REVISION else BINDING_REVISION + 1,
+        intentId = null,
+        createdAt = Instant.EPOCH,
+        updatedAt = Instant.EPOCH,
+        revokedAt = null,
+    )
+
+    @Test
     fun `every route but the authorization endpoint passes straight through`() {
         every { jwtService.validate(any()) } returns claimsFor(userId.toString())
         every { mfaRepository.readLiveSessionAuthority(userId) } returns authority()
@@ -162,5 +242,9 @@ class OidcSignedInBounceFilterTest {
             response.status shouldBe 200
         }
         verify(exactly = 5) { chain.doFilter(any(), any()) }
+    }
+
+    private companion object {
+        const val BINDING_REVISION = 3L
     }
 }

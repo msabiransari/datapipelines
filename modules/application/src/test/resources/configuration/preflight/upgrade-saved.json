@@ -1,0 +1,1 @@
+{"mode":"upgrade","changes":[{"key":"test.window-days","version":2,"policy":"DEFINITION_ONLY","input":7,"proposed":7},{"key":"test.window-days","version":3,"policy":"VALUE_ONLY","input":7,"proposed":10},{"key":"test.window-days","version":4,"policy":"BOTH","input":7,"proposed":12}],"errors":[]}

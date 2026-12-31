@@ -1,5 +1,6 @@
 package co.datapipelines.scheduler
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -9,6 +10,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * **The §3 policies** (scheduler design revision §3, D-9.6, R4): the lateness window, skip versus
@@ -256,6 +260,93 @@ class SchedulerPolicyIntegrationTest {
         h.runs.find(run.id)!!.state shouldBe RunState.QUEUED
         h.executor.startCount.get() shouldBe 0
         h.capacity.held.get() shouldBe 0
+    }
+
+    @Test
+    fun `a fenced gate leaves the run queued, and starting it again does not admit`() {
+        val h = SchedulerHarness()
+        val run = dueRun(h)
+
+        h.admission.fence()
+        h.admission.start()
+
+        h.worker.handle(run.id).shouldBeInstanceOf<WorkerDecision.RetryAt>()
+        h.runs.find(run.id)!!.state shouldBe RunState.QUEUED
+        h.executor.startCount.get() shouldBe 0
+    }
+
+    @Test
+    fun `a closed deployment refuses a queued and a revived delivery at the gate, before it reads or counts anything`() {
+        val permission =
+            object : LaunchPermission {
+                @Volatile override var closed = false
+
+                override fun permits(run: Admission): Boolean = true
+            }
+        val h = SchedulerHarness(launches = permission)
+        val run = dueRun(h)
+        permission.closed = true
+        val retry = WorkerDecision.RetryAt(h.clock.instant().plus(ScheduledRunWorker.SHUTDOWN_RETRY))
+
+        h.worker.handle(run.id) shouldBe retry
+
+        h.runs.find(run.id) shouldBe run
+        listOf(h.capacity.asked.get(), h.executor.prepared.size, h.executor.startCount.get()) shouldBe listOf(0, 0, 0)
+
+        val revived = JsonNodeFactory.instance.objectNode()
+        h.runs.claim(run.id, UUID.randomUUID(), revived, "a lost worker", h.clock.instant()) shouldBe true
+        val starting = h.runs.find(run.id)
+        h.worker.handle(run.id) shouldBe retry
+        h.runs.find(run.id) shouldBe starting
+        starting?.state shouldBe RunState.STARTING
+    }
+
+    @Test
+    fun `a launch that is held back stays queued without a lease or an attempt, and goes ahead once it is permitted`() {
+        val permitted = AtomicBoolean(false)
+        val asked = CopyOnWriteArrayList<Admission>()
+        val h =
+            SchedulerHarness(
+                launches = { run ->
+                    asked += run
+                    permitted.get()
+                },
+            )
+        val run = dueRun(h)
+
+        val held = h.worker.handle(run.id)
+
+        held.shouldBeInstanceOf<WorkerDecision.RetryAt>().at shouldBe h.clock.instant().plus(ScheduledRunWorker.PERMISSION_RETRY)
+        h.runs.find(run.id)!!.let { listOf(it.state, it.attempts) } shouldBe listOf(RunState.QUEUED, 0)
+        h.executor.prepared shouldHaveSize 0
+        h.capacity.held.get() shouldBe 0
+        asked.single().let { it.runId to it.payload } shouldBe (run.id to run.payload)
+
+        permitted.set(true)
+        h.worker.handle(run.id)
+
+        h.runs.find(run.id)!!.state shouldBe RunState.RUNNING
+        h.executor.startCount.get() shouldBe 1
+    }
+
+    @Test
+    fun `a launch held back past its window is missed`() {
+        val h = SchedulerHarness(launches = { false })
+        val run = dueRun(h)
+        h.worker.handle(run.id)
+
+        h.setTime(run.admitBy.plusSeconds(1))
+        h.worker.handle(run.id) shouldBe WorkerDecision.Done
+
+        h.runs.find(run.id)!!.let { it.state to it.reason } shouldBe (RunState.SKIPPED to RunReasons.MISSED)
+    }
+
+    /** One occurrence of a new schedule, queued five seconds after it fell due. */
+    private fun dueRun(h: SchedulerHarness): ScheduleRun {
+        val schedule = h.create()
+        h.setTime(schedule.nextDueAt!!.plusSeconds(5))
+        h.tick()
+        return h.runsOf(schedule.id).single()
     }
 
     @Test

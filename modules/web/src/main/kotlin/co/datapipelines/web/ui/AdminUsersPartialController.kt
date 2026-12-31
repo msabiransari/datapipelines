@@ -3,6 +3,8 @@ package co.datapipelines.web.ui
 import co.datapipelines.auth.AuthException
 import co.datapipelines.auth.AuthMethod
 import co.datapipelines.auth.AuthenticatedPrincipal
+import co.datapipelines.auth.DirectoryReservationConflictException
+import co.datapipelines.auth.DirectoryUnavailableException
 import co.datapipelines.auth.LocalPasswordService
 import co.datapipelines.auth.MailKind
 import co.datapipelines.auth.MailProperties
@@ -20,6 +22,7 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PatchMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -100,6 +103,10 @@ class AdminUsersPartialController(
         return when (result) {
             is LocalPasswordService.CreateResult.EmailTaken -> {
                 refusedToast(HttpStatus.CONFLICT, "User not created", "An account with that email already exists")
+            }
+
+            is LocalPasswordService.CreateResult.DirectoryUnavailable -> {
+                refusedToast(HttpStatus.SERVICE_UNAVAILABLE, "User not created", DIRECTORY_UNAVAILABLE)
             }
 
             is LocalPasswordService.CreateResult.Success -> {
@@ -354,6 +361,20 @@ class AdminUsersPartialController(
     }
 
     /**
+     * A row action the shared login directory refused (#1337): nothing was changed. A held or unreadable directory is a
+     * retry later (503); any other refusal is a conflict with the account's current state (409).
+     */
+    @ExceptionHandler(DirectoryReservationConflictException::class)
+    fun directoryRefused(refusal: DirectoryReservationConflictException): ResponseEntity<String> {
+        log.warn("Admin user action refused by the login directory: reason={} correlation={}", refusal.reasonCode, refusal.correlationId)
+        return if (refusal is DirectoryUnavailableException) {
+            refusedToast(HttpStatus.SERVICE_UNAVAILABLE, "Action refused", DIRECTORY_UNAVAILABLE)
+        } else {
+            refusedToast(HttpStatus.CONFLICT, "Action refused", "The account's sign-in state changed. Refresh and try again.")
+        }
+    }
+
+    /**
      * A row action's response: the refreshed row, the one-time password notice when the action
      * minted one, and the toast — composed by `partials/admin-user-saved`, which renders the
      * PAGE's row fragment rather than a second copy of it.
@@ -494,6 +515,7 @@ class AdminUsersPartialController(
 
     private companion object {
         private val log = LoggerFactory.getLogger(AdminUsersPartialController::class.java)
+        const val DIRECTORY_UNAVAILABLE = "Sign-in accounts can't be changed right now. Try again in a few minutes."
 
         /**
          * The `toggle` actions that mint or rotate an interactive credential and are

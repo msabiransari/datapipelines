@@ -11,6 +11,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
@@ -200,6 +201,11 @@ class AuditLogRetentionE2eTest {
 
         /** Generated per run, the LocalAdminSeedE2eTest shape — no literal secret in any fixture (HIGH-2). */
         private fun seedPassword(): String = "e2e-seed-" + (1..24).map { BASE32[random.nextInt(BASE32.length)] }.joinToString("")
+
+        /** The bootstrap admin is seeded at boot, which needs a READY shared-login directory: clear earlier suites' people first. */
+        @JvmStatic
+        @BeforeAll
+        fun clearTheSharedDatabase() = E2eClean.beforeContext()
 
         @DynamicPropertySource
         @JvmStatic

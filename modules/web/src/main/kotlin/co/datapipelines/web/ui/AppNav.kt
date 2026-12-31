@@ -95,7 +95,7 @@ object AppNav {
         path: String?,
         workspaceId: String? = null,
     ): Item? {
-        if (path.isNullOrBlank()) return null
+        if (path.isNullOrBlank() || path == "/admin/configuration") return null
         return ITEMS
             .filter { matches(it.section, path, workspaceId) }
             .maxByOrNull { it.section.length }
@@ -134,6 +134,7 @@ object AppNav {
         path: String?,
         workspaceId: String? = null,
     ): Pair<String?, String>? {
+        if (path == "/admin/configuration") return "Admin" to "Configuration"
         if (path != null && owns("/admin/auth", path)) return "Admin" to "Auth"
         val item = activeFor(path, workspaceId)
         if (item != null) return item.group to item.label

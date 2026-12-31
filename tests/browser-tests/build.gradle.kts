@@ -37,6 +37,21 @@ dependencies {
     testRuntimeOnly(libs.graalvm.js.isolate.community)
 }
 
+// The proxy is one shared test source. The browser module has no dependency on the integration module.
+val stageConfigurationProxy by tasks.registering(Sync::class) {
+    from(rootProject.file("tests/integration-tests/src/test/kotlin/co/datapipelines/integration/ConfigurationCachingProxy.kt"))
+    into(layout.buildDirectory.dir("generated/configuration-proxy"))
+}
+kotlin.sourceSets.named("test") { kotlin.srcDir(stageConfigurationProxy) }
+sourceSets["test"].resources.srcDir(rootProject.file("modules/application/src/test/resources/configuration"))
+
+val configurationJar = project(":modules:app").tasks.named("bootJar").map { it.outputs.files.singleFile }
+tasks.named<Test>("test") {
+    dependsOn(":modules:app:bootJar")
+    inputs.file(configurationJar)
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Ddp.bootJar.path=" + configurationJar.get().absolutePath) })
+}
+
 // `siteShots` — the marketing site's screenshots, produced by a script (070 §C). Wired the
 // way `websiteExport` is (modules/web/build.gradle.kts): a JavaExec over this module's TEST
 // runtime classpath, because the driver shares the browser suite's Playwright dependency and
@@ -234,3 +249,62 @@ val verifyBrowserShardPartition = tasks.register("verifyBrowserShardPartition") 
     }
 }
 tasks.named("check") { dependsOn(verifyBrowserShardPartition) }
+
+// #1367 — these three functions stand in tests/integration-tests/build.gradle.kts as well: a build file cannot share one.
+
+/** The `--tests` patterns that this invocation gives to [task]. Empty means it runs every class its filter admits. */
+fun requestedTests(task: Test): List<String> {
+    val patterns = mutableListOf<String>()
+    for (request in gradle.startParameter.taskRequests) {
+        var here = false
+        val words = request.args.iterator()
+        while (words.hasNext()) {
+            val word = words.next()
+            when {
+                word == "--tests" -> words.next().let { if (here) patterns += it }
+                word.startsWith("--tests=") -> if (here) patterns += word.substringAfter('=')
+                !word.startsWith("-") -> here = word.removePrefix(":") in setOf(task.path.removePrefix(":"), task.name)
+            }
+        }
+    }
+    return patterns
+}
+
+/** Whether the test filter's [pattern] names the class [name], in full or by its simple name. */
+fun namesClass(
+    pattern: String,
+    name: String,
+): Boolean =
+    Regex(pattern.split('*').joinToString(".*") { Regex.escape(it) }).let {
+        it.matches(name) || it.matches(name.substringAfterLast('.'))
+    }
+
+/** Whether this run of [task] can select a case of the class [name], by the shard's filter and the invocation's `--tests`. */
+fun selects(
+    task: Test,
+    name: String,
+): Boolean =
+    listOf(task.filter.includePatterns, requestedTests(task)).all { patterns ->
+        // What follows the last dot may name a method.
+        patterns.isEmpty() || patterns.any { namesClass(it, name) || namesClass(it.substringBeforeLast('.'), name) }
+    } && task.filter.excludePatterns.none { namesClass(it, name) }
+
+// #1367 — the releases that ConfigurationRolloutBrowserTest starts, built by the integration module. Only a leg or a filtered
+// run that can select that class builds them. The filter is complete only when Gradle draws the task graph.
+tasks.named<Test>("test") {
+    val rollout = "tests/integration-tests"
+    val consumers = "$rollout/src/test/resources/configuration-rollout/releases/consumers.tsv"
+    val name = "ConfigurationRolloutBrowserTest"
+    val started =
+        providers.fileContents(rootProject.layout.projectDirectory.file(consumers)).asText.map { text ->
+            text.lines().single { it.startsWith("$name\t") }.substringAfter('\t').split(' ')
+        }
+    val releases = provider { if (selects(this, "co.datapipelines.browser.$name")) started.get() else emptyList() }
+    dependsOn(releases.map { all -> all.map { ":tests:integration-tests:configurationRelease" + it.replaceFirstChar(Char::uppercase) } })
+    val built = rootProject.layout.projectDirectory.dir("$rollout/build/configuration-rollout/releases")
+    inputs
+        .files(releases.map { all -> all.map { built.file("$it/$it.jar") } })
+        .withPropertyName("rolloutReleases")
+        .withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("dp.rollout.releases", built.asFile.absolutePath)
+}

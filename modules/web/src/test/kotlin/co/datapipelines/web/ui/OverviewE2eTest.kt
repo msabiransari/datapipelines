@@ -61,9 +61,13 @@ class OverviewE2eTest {
 
     @BeforeEach
     fun seedContext() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Overview', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@overview.test"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@overview.test",
+            displayName = "Overview",
+            provider = "google",
+            providerSubject = "$actor@overview.test",
         )
         listOf(workspace, otherWorkspace, familyWorkspace).forEach { id ->
             jdbc.update(

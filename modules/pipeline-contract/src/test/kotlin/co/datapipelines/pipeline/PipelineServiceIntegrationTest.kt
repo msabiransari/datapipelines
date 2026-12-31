@@ -66,7 +66,7 @@ class PipelineServiceIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = PipelineRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name)" +
                 " VALUES ('defa0000-0000-0000-0000-000000000001', 'default', 'Default')",
@@ -1207,16 +1207,12 @@ class PipelineServiceIntegrationTest {
         email: String = "owner@example.com",
         subject: String = "sub-1",
     ): UUID =
-        checkNotNull(
-            jdbc.queryForObject(
-                """
-                INSERT INTO users (email, display_name, provider, provider_subject)
-                VALUES (:email, 'Owner', 'google', :subject)
-                RETURNING id
-                """.trimIndent(),
-                mapOf("email" to email, "subject" to subject),
-                UUID::class.java,
-            ),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = email,
+            displayName = "Owner",
+            provider = "google",
+            providerSubject = subject,
         )
 
     private fun countRows(table: String): Int =

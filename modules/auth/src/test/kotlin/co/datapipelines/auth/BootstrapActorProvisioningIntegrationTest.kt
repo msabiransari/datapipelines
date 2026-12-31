@@ -39,7 +39,7 @@ class BootstrapActorProvisioningIntegrationTest {
 
     @BeforeEach
     fun setUp() {
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log")
@@ -49,7 +49,14 @@ class BootstrapActorProvisioningIntegrationTest {
     /** The production wiring, with the real audit writer. [bootstrapAdmin] mirrors the config key. */
     private fun service(bootstrapAdmin: String? = ADMIN_EMAIL_MIXED_CASE): UserService {
         val properties = AuthProperties(bootstrapAdminEmail = bootstrapAdmin)
-        return UserService(users, AuthCache(properties), properties, AuditLogger(jdbc, ObjectMapper()))
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        return UserService(
+            users,
+            AuthCache(properties),
+            properties,
+            AuditLogger(jdbc, ObjectMapper()),
+            sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+        )
     }
 
     // -------------------------------------------------------------------- pre-provisioning
@@ -160,11 +167,11 @@ class BootstrapActorProvisioningIntegrationTest {
     @Test
     fun `an ordinary user's display_name refreshes on re-login too`() {
         val service = service(bootstrapAdmin = null)
-        service.findOrCreateByEmail("bob@example.com", "Bob", null, "google", "bob-sub")
+        service.signInFederated("bob@example.com", "Bob", null, "google", "bob-sub")
 
         // The SAME identity re-login refreshes the profile (#187: a DIFFERENT identity under
         // the same email is a refusal now, not a re-link).
-        val relogin = service.findOrCreateByEmail("bob@example.com", "Robert", null, "google", "bob-sub").user
+        val relogin = service.signInFederated("bob@example.com", "Robert", null, "google", "bob-sub").user
 
         relogin.displayName shouldBe "Robert"
         relogin.provider shouldBe "google"
@@ -176,7 +183,7 @@ class BootstrapActorProvisioningIntegrationTest {
     @Test
     fun `the admin logging in BEFORE registration is the same single grant - provisioning then adds nothing`() {
         val service = service()
-        val fromLogin = service.findOrCreateByEmail(ADMIN_EMAIL, "Alice Admin", null, "google", "google-sub-1").user
+        val fromLogin = service.signInFederated(ADMIN_EMAIL, "Alice Admin", null, "google", "google-sub-1").user
         fromLogin.isAdmin shouldBe true
         adminGrantedEvents() shouldBe 1
 

@@ -261,7 +261,7 @@ class MfaPurgeAndLockOrderIntegrationTest {
 
     private fun insertMember(prefix: String): User {
         val suffix = UUID.randomUUID().toString().take(8)
-        return users.insert("$prefix-$suffix@example.test", "Member", null, "test", "$prefix-$suffix", isAdmin = false)
+        return users.insertHumanFixture("$prefix-$suffix@example.test", "Member", null, "test", "$prefix-$suffix", isAdmin = false)
     }
 
     private fun challengeExists(id: UUID): Boolean =

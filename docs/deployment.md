@@ -1,6 +1,6 @@
 # Deployment & Packaging Specification
 
-**Status:** v2.01
+**Status:** v1.113
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-27
@@ -14,6 +14,16 @@ This spec defines **how datapipelines.co is packaged, distributed, and deployed*
 This is **lighter than the core specs** — most operational concerns are the operator's responsibility (we ship the artifact, they run it). We document our artifacts, required infrastructure, configuration surface, and recommended deployment patterns.
 
 ---
+
+
+#### Activity window on first start
+
+Before the first startup with managed settings, check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS`
+on the importing instance. Supply an integer from 1 to 36500 or keep the default of 14. The first
+successful import records the value and its source as the reset baseline. A bad initial value refuses
+the import. Correct it and retry. After import, even a malformed deployment override is ignored on
+restart. Change the window in **Admin → Configuration**. Only settings with an installed consumer,
+a supported control and an editable catalog definition are eligible.
 
 ## 2. Design Principles
 
@@ -231,6 +241,18 @@ Registering a datasource whose dialect has no driver on the classpath fails at s
 - **Database size**: small (a typical deployment has < 1 GB metadata).
 
 Connection keys (URL, credentials, Hikari pool size) are defined in [Configuration §2 / §3.13](configuration.md#2-required-configuration).
+
+Business V5 is the first Datapipelines migration to install a PostgreSQL extension. The server must make `btree_gist`
+available to the database-owning migration login. V5 installs it in `business_auth` if absent and verifies its namespace
+and GiST operator classes. A missing extension or an installation in another schema stops the Business upgrade.
+Drain and exclude all earlier Business writers before starting the migration. Standalone installations skip Business V5.
+[PostgreSQL 16 documentation for btree_gist](https://www.postgresql.org/docs/16/btree-gist.html)
+
+Before upgrading Business to V6, drain and exclude earlier Business processes and verify a compatible checkpoint.
+Fence replacement primaries before traffic whenever continuity is unknown. An announced restore keeps applicable
+assignment scopes closed until an independent verifier attests the lost history and the current projection. That verifier
+and the pre-traffic admission fence are deployment prerequisites for using restored scopes. Continue to use the checkpoint
+and downgrade procedure for a fenced rollback. [Metadata DB §7.20](metadata-db.md#720-business-v6-assignment-restore-obligations-and-downgrade)
 
 #### 4.1.1 The metadata database's logins
 
@@ -642,18 +664,25 @@ The app **fail-fasts** on startup if any of the following is missing. Full defin
 
    **The operator's first-admin story with local accounts** (no IdP): set `datapipelines.auth.bootstrap-admin-email` to the admin address, enable `datapipelines.auth.local.enabled`, and seed the one-time credential — preferably as a pre-computed hash from `./gradlew :modules:auth:hashPassword` into `datapipelines.auth.local.bootstrap-password-hash` (the plaintext form exists for demos). Hand the password to the admin out-of-band; the app forces a change at first login ([Auth §5A.2](auth.md#5a2-seeding-the-first-admin)), and a deployment still running the seeded credential announces itself with a startup WARN. Every account after the first is created by an admin on the user-administration screen — there is no self-registration and no self-service email reset: a forgotten password means an admin resets it there, which issues a new one-time credential under the same forced-change rule. **With outbound mail configured** (`DATAPIPELINES_MAIL_HOST` + `DATAPIPELINES_MAIL_FROM` — any SMTP server, Postmark's included; the nine variables are [Configuration §3.27](configuration.md#327-mail) and `deploy/secrets.env.example` names them) that credential is **emailed to the user** and sys-ops (`DATAPIPELINES_MAIL_OPS_TO`) hears about each new local account or a social member's first verified sign-in ([Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)); the admin screen then shows where the password went, not what it was. Mail is on exactly when those two are set — there is no flag — and it then also requires `DATAPIPELINES_AUTH_BASE_URL` (the login URL in the mail).
 
-   **Management MFA bootstrap and last-admin recovery (#1237):** every management sign-in (local password or OIDC) requires an enrolled TOTP authenticator app ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). First-time enrollment and recovery require a single-use 15-minute enrollment authorization token:
+   **Sign-in without an authenticator is for local development only (#1417).** When `DATAPIPELINES_ENV` is `local`, the posture is `development` and `DATAPIPELINES_AUTH_BASE_URL` names a loopback host, sign-in does not ask for an authenticator and the app says so in one WARN line at startup ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). Every other deployment requires one, and `DATAPIPELINES_AUTH_MFA_REQUIRED=false` there refuses startup.
+
+   **Accepted risk: the decision trusts configuration, not the network.** An app that is configured this way but can be reached from other machines serves them without MFA. The shipped `./app.sh --start` is such a case: a bare `APP_HOST_PORT` (the default `8080`) gives a `localhost` base URL while Compose publishes the port on every interface of the host. On a machine that others can reach, do one of these:
+   - bind the port to loopback: `APP_HOST_PORT=127.0.0.1:8080`;
+   - require the authenticator: `DATAPIPELINES_AUTH_MFA_REQUIRED=true` in `deploy/secrets.env`.
+
+   **Management MFA bootstrap and last-admin recovery (#1237):** outside that local case every management sign-in (local password or OIDC) requires an enrolled TOTP authenticator app ([Auth §5B](auth.md#5b-management-authenticator-mfa-1237)). First-time enrollment and recovery require a single-use 15-minute enrollment authorization token:
    - **First admin (local password):** after the seeded bootstrap admin starts and changes their temporary password at `/auth/mfa/password`, issue the token from the host using the existing app service and `/usr/local/bin/dp-admin`: `docker compose -f deploy/compose.yml exec -T datapipelines dp-admin mfa-bootstrap --bootstrap-admin` (stdout emits only the single-use token; diagnostics go to stderr). Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **First admin (OIDC-only):** sign in once through the configured IdP so the bootstrap admin row is materialized and lands on `/auth/mfa/enroll`, then run `dp-admin mfa-bootstrap --bootstrap-admin` (or `--member <uuid>` for any eligible active human member) on the host. `dp-admin` runs under the existing restricted runtime database login and never creates or elevates users. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Subsequent members & assisted recovery:** any enrolled super admin calls `POST /api/v1/auth/mfa/members/{id}/recovery` to reset a member's factor (immediately invalidating all active sessions across replicas) and obtain a 15-minute single-use enrollment token (`Cache-Control: no-store`). If the last super admin loses their authenticator, recover them on the host with `dp-admin mfa-bootstrap --bootstrap-admin` or `dp-admin mfa-bootstrap --member <uuid>`. Issuing the token ends every open sign-in for that member. Sign in again and enter the token on the new `/auth/mfa/enroll` page within 15 minutes.
    - **Encryption key rotation rewrap:** after every replica is running with the new key version as current (for multi-replica rolling restarts, configure the new key everywhere before switching `datapipelines.db.encryption-key-current`), run `dp-admin mfa-rewrap --batch-size 100` until one run exits `0` with stdout `rewrapped=<n> remaining=0 pending=0 current_key_version=<v>`. On exit `0`, stdout prints `rewrapped=<n> remaining=<n> pending=<n> current_key_version=<v>`: `remaining` counts active authenticators still on an older key (run `dp-admin mfa-rewrap` again to rewrap them), and `pending` counts every setup in progress (enrollment or replacement) still open on an older key. Each run first closes the setups on an older key that expired more than a minute ago, waiting for one that is completing at that moment, so a setup leaves `pending` only by completing (its seed is then counted in `remaining`) or by being closed (`pending` above `0` with no failed row is exit `0` — wait until those setups finish or expire, then run `dp-admin mfa-rewrap` again after the minute has passed). Each member's seed is rewrapped in its own transaction. A seed that cannot be opened, resealed or verified is left as it was and passed over; the run then exits `1` with nothing on stdout, and stderr names each such member (`dp-admin: rewrap failed member=<uuid> failure=<class>`) and ends with `dp-admin: rewrap incomplete rewrapped=<n> failed=<n> remaining=<n> pending=<n> current_key_version=<v>`. Seeds rewrapped in that run stay rewrapped. A failed seed keeps `remaining` above `0`, so the old key cannot be retired yet: reset that member's factor with assisted recovery or `dp-admin mfa-bootstrap --member <uuid>` (an inactive factor is no longer counted), then run the rewrap again. Remove an additional version (by deleting its entry from `datapipelines.db.encryption-keys`) only after every replica runs with a newer version as current, one `dp-admin mfa-rewrap` run prints `remaining=0 pending=0`, and every other store in the [shared-key retirement checklist](datasources.md#73-key-rotation) is clear of that version. Version 1 (`datapipelines.db.encryption-key`) stays configured: the shipped `env` provider refuses to start without it.
-   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, or the rewrap summary) as its last step, and only on exit `0`. A nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization). A failure while the command shuts down after its result is one stderr line and does not change the exit code.
+   - **Exit codes and stdout:** `dp-admin` writes its one stdout line (the token, the rewrap summary, the configuration report, or the JSON object of `config-export`, `config-reset` and `config-rotate-generation`) as its last step. Every command except `config-preflight` writes it only on exit `0`. For those commands a nonzero exit means no usable output was delivered: discard anything that reached stdout and run the command again (a second `mfa-bootstrap` revokes the first authorization; a `config-reset` or `config-rotate-generation` repeated with the same arguments returns the receipt of the change it already made, [§8.2](#82-database-migrations)). `config-preflight` also writes its report on exit `1` when the upgrade would be refused, so read that report ([§8.2](#82-database-migrations)). Exit `1` with an empty stdout means it could not produce a report, and stderr says why. Exit `2` is a usage error. A failure while the command shuts down after its result is one stderr line and does not change the exit code.
    - **Optional Business metadata bootstrap and recovery (#1292):** gated on `DATAPIPELINES_BUSINESS_ENABLED=true` (exits `1` when disabled). `dp-admin` exposes three internal host commands using the restricted runtime database login:
      - `dp-admin business-bootstrap --target <uuid> --operator <id> --evidence <ref> --reason <code> --revision <positive-int>` — valid only while setup is incomplete and no usable administrator exists (an active person with an active, currently valid "business.admin" grant at Business scope); persists only the SHA-256 digest of a 256-bit 10-minute one-time proof, supersedes prior pending bootstrap proofs, and writes only the token to stdout on exit `0`.
      - `dp-admin business-recover --target <uuid> --operator <id> --reviewer <id> --evidence <ref> --reason <code> --revision <positive-int>` — break-glass recovery valid only after prior setup and total administrator loss (zero usable administrators), requiring a reviewer distinct from both operator and target; writes only the 10-minute one-time token to stdout on exit `0`.
      - `dp-admin business-confirm --target <uuid> --revision <positive-int>` — reads the one-time proof token from protected **stdin** only (passing `--proof` or `--token` on argv is refused with exit `2`), rechecks digest/expiry/binding/revision/epoch/administrator predicates under singleton lock, inserts the human principal if absent (identity linking stays separately gated), grants "business.admin" at explicit Business scope, consumes the proof once, and writes `OK` to stdout on exit `0`. A target that is not a person, is disabled or revoked, or already holds an overlapping "business.admin" grant is refused when the proof is issued and again here; a disabled person is never reactivated.
      - **Shared identity provider registry (#1293, V77):** startup imports `datapipelines.auth.oidc.providers` into `public.auth_providers` once (`auth_registry_state.initialized = TRUE`); later restarts never overwrite or resurrect disabled/revoked providers and record startup configuration drift in `auth_registry_state` and `auth_registry_audit`. Keep local management recovery (`datapipelines.auth.local.enabled=true` with an active local super admin) available when disabling or revoking the last active System provider. Disabling or revoking a provider, turning `system_enabled` off, and every Business registry change that ends or restores an authority needs the transition runtime: this build declares none, so those commands answer `503` `transition_runtime_unavailable` and change nothing until a later release registers it (#1293 round 2).
-     - **Upgrade order with Business enabled (#1293 round 5):** one start-up runs the public migration (V77), then the one-time provider configuration import (committed), then the Business migration (V2), which binds every `business_auth.identity_links` row to the configured OIDC provider of its issuer. Before enabling Business on an installation with links, configure a provider in `datapipelines.auth.oidc.providers` for every issuer those links name: a link with no matching provider stops start-up with `backfill stopped: N links have no matching OIDC provider`, and the Business history stays at V1 until the provider is configured and the application restarted. With Business off, start-up runs V77 and the import only; enabling Business later runs V1 and V2 against the providers already imported.
+     - **Application entries (#1338, V79 + Business V4):** V79 runs after V78 and Business V4 after Business V3 in the same start-up, with no step or hold of their own. Stop every instance of an earlier version before the first V79 instance starts; its repeatable barrier then refuses them. Every legacy client, redirect and provider binding is kept with zero approvals and zero entries, so after the upgrade an interactive client admits nobody until a System super admin approves its exact origin and return and a Business client manager binds it ([Auth §5.7](auth.md#57-application-entries-1338)); plan that review before the upgrade. Rollback: [Metadata DB §7.18](metadata-db.md#718-rolling-back-v79-publicauth_entry_approvals-auth_system_entries-and-business-v4-1338), refused once any entry closure is recorded.
+     - **Upgrade order with Business enabled (#1293 round 5, #1337 V78 + Business V3):** one start-up runs the public migration (V77–V78, committing `public.auth_directory_readiness.phase = 'HELD'`), then the one-time provider configuration import (committed in BOTH standalone and Business-enabled modes, populating `public.auth_provider_namespaces`), then the optional Business migration (V1–V3, binding `business_auth.identity_links` to configured OIDC providers and backfilling legacy Business links individually into `QUARANTINED` email-less bindings in `public.auth_identity_bindings`), and finally privileged reconciliation (`V78__shared_login_directory_reconcile.sql` on the migration login) which verifies bidirectional System/Business inventory counts before releasing `HELD` -> `READY`. Before enabling Business on an installation with legacy links, configure a provider in `datapipelines.auth.oidc.providers` for every issuer those links name: a link with no matching provider stops start-up at V2 while `public.auth_directory_readiness` stays `HELD` for every replica. With Business off, start-up runs V78, the provider import, and reconciliation on proven empty Business inventory; enabling Business later holds readiness during V1–V3 and re-runs reconciliation against the already-imported providers without re-importing. Offline reruns of `V78__shared_login_directory_reconcile.sql` MUST run only under the migration login with all System and Business writers drained/excluded. Stop every instance of an earlier version before the first V78 instance starts and keep it stopped; the hold reasons and repairs are in [Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337).
      - Every refused command leaves one `business_auth.audit_events` row with the operator, the reviewer when given, the target and the reason, and never the proof or its digest.
 
 Everything else has a default and is optional. One optional key adds a startup requirement of its own: `datapipelines.scheduler.notifications.enabled=true` (scheduler notification mail, off by default — [Scheduler §2.3](scheduler.md#23-notification-settings-442), #442b) refuses to start, naming the keys, unless the shared mail transport (`datapipelines.mail.host` and `.from`, [Configuration §3.27](configuration.md#327-mail)) and `datapipelines.auth.base-url` (the link every notice carries) are set; under the `development` posture it also sends nothing until `datapipelines.scheduler.notifications.recipient-domains` lists a domain.
@@ -803,6 +832,38 @@ front of it:
 The reference edge for datapipelines.co lives in its own repository by design; this
 section is the contract it implements, not its configuration.
 
+#### How the instances follow the installed settings (#1363)
+
+The settings that PostgreSQL manages are applied by every instance on its own. Each reads them again after a change saved
+on it, on a Redis message from another instance, when its Redis subscription returns, and once per
+[reconciliation period](configuration.md#338-configuration-refresh-1363). Redis only shortens the wait: with Redis down, a
+change arrives within one period. The new values and the revision they belong to change together, so work that starts
+during a change sees either the old set or the new one, and never a mixture.
+
+`/ready` also depends on this. `/health` does not, and its three components stay the same.
+
+| Condition | `/ready` | New work | What ends it |
+|---|---|---|---|
+| Starting: the first read, readback and report are not done | 503 | Not open yet | The first complete round. |
+| Degraded: PostgreSQL did not answer, or a value could not be applied or read back | 503 | Scheduled runs that need a managed setting wait and are tried again. Running work goes on with the values it started with. Changes to the settings are refused. | A read, a readback and a stored report that all succeed. The instance keeps trying. |
+| Latched: PostgreSQL holds a history this process must not go on with, such as another generation, a lower revision, an altered entry or a release that needs a newer build | 503 | No scheduled run starts from that moment. The scheduler stops for good on this instance and its running executions are cancelled, as in a shutdown | A restart of a compatible build. Repairing the database does not reopen the running process. |
+
+An installation that a newer build has already upgraded in a compatible way does not take the older instances out of
+service. They keep running, report the entries they do not know as unknown, and refuse to preview or save a change.
+
+One read, one report, one cleanup and one status answer each take at most 5 seconds of database work, and the wait for a
+connection counts. An instance therefore keeps up to 3 connections of its own for them, besides those of
+`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`: with the default of 10, plan 13 connections per instance under the runtime
+login. They use the same address, login and settings as the metadata pool, wait at most 4 seconds for a free connection (less
+if the metadata pool waits less), and leave the wait of the metadata pool as it is configured. An instance whose metadata pool
+is busy can still confirm its settings.
+
+A reading that disagrees with the installed value is a failed attempt, not a new status: the instance is degraded, and the time
+and the deadlines of its last good reading stay.
+
+A crash or a lost network leaves the last status of an instance in place until it expires; then it reads as unknown, and it
+is no longer listed after the retention time. An orderly stop removes it at once.
+
 #### What's stateless (any instance serves any request)
 
 - REST API (all CRUD, list, detail, execute endpoints)
@@ -825,12 +886,12 @@ section is the contract it implements, not its configuration.
 | Requirement | How |
 |---|---|
 | Shared Postgres | All instances connect to the same external Postgres. |
-| Shared Redis | All instances connect to the same Redis (results, idempotency keys, cancellation flags, event log, datasource pool invalidation) with `maxmemory-policy noeviction` — §4.2.1. A per-instance Redis breaks cross-instance cancel, result reads and pool invalidation. |
+| Shared Redis | All instances connect to the same Redis (results, idempotency keys, cancellation flags, event log, datasource pool invalidation, the configuration change message) with `maxmemory-policy noeviction` — §4.2.1. A per-instance Redis breaks cross-instance cancel, result reads and pool invalidation. |
 | Identical image | Same Docker image on every instance — design system CSS, JS, templates baked in. |
 | DB migrations | Flyway uses Postgres advisory locks — concurrent startup is safe (one runs, others wait). |
 | SSE heartbeat | Server sends `: heartbeat` comments every 15s to prevent LB idle-timeout kills. See [REST API §6.6](rest-api.md#66-heartbeat-keepalive) and this section's §6.2B for the hop's own settings. |
 | LB idle timeout | Silence limit 60 s or more (the heartbeat is every 15 s), and the total request limit above the longest refresh; see §6.2B. |
-| Health checks | `/health` and `/ready` work independently per instance. |
+| Health checks | `/health` and `/ready` work independently per instance. `/ready` is also 503 while the instance cannot confirm the settings it runs (above). |
 | Size per-instance limits by replica count | The execution-slot ceiling `datapipelines.executor.max-concurrent-executions-per-instance` (default 100) is **per instance** (050/R2): N replicas admit **N × the setting** in total against the source databases, and the tempdb heap multiplier of [Configuration §3.2](configuration.md#32-executor) applies per box the same way. Raise replicas with that multiplication in mind, not just the per-instance number. |
 
 ### 6.2A Vendored browser assets — provenance and the rebuild recipe (#10 L3a)
@@ -1481,11 +1542,13 @@ Since v1.4 the app serves the marketing site and the documentation itself — th
 
 - **`GET /`** — the marketing site (public). Template `templates/site/index.html`, assets under `static/site/**`, referencing the app's vendored design system at `/vendor/design-system/**` (the retired `website/` directory carried a second vendored copy — the app copy is now the single sync target of `scripts/sync-design-system.sh`). The only dynamic fact (the MCP tool count) is a compile-time constant baked at render time; public routes touch no database.
 - **`GET /dashboard`** — the signed-in dashboard, moved off `/`. There is no auto-redirect: signed-in users hitting `/` get the marketing page.
-- **`GET /docs`, `GET /docs/{slug}`** — the packaged spec set (`docs/*.md` minus the contributor/research exclusions, packaged by `processResources` in `modules/web/build.gradle.kts`). **Public since 073**: the viewer renders Markdown out of the jar and reaches no principal, no workspace and no datastore, and the identical content is already public in the AGPL repository — so exposing it moves ~25 pages of documentation into this domain's search index instead of GitHub's. Anonymous readers get the public site chrome; signed-in readers keep the application chrome.
+- **`GET /docs`, `GET /docs/{slug}`** — the public documentation index and manuals. The running configuration manual combines packaged prose with the installed public setting definitions. Anonymous readers get the public site chrome and signed-in readers keep the application chrome.
 - **`GET /mcp-server-for-sql-databases`, `/mcp-server/{engine}`, `/add-mcp-server-to-claude-code`, `/ai-data-pipeline`, `/text-to-sql-agent`, `/compare/{airflow,dbt}`, `/federated-query`** — the intent-cluster pages (073), same shape as `/`: GET-only, anonymous, constant content, no database. See [UI Screens §4.15](ui-screens.md#415-marketing-site-public).
 - **`GET /robots.txt`, `GET /sitemap.xml`** — crawler surfaces (073). `robots.txt` is a static file; `sitemap.xml` is generated from the page registry and the packaged doc slugs, with no `lastmod` (145 §7 — a build timestamp on every URL read as "every page changed" on every deploy).
-- **`GET /llms.txt`, `GET /llms-full.txt`, `GET /docs/{slug}.md`** — the agent surface (173): the llmstxt.org index and full text generated from the same two registries as the sitemap, and every packaged doc as raw Markdown with its links rewritten. Same shape as the sitemap — GET-only, anonymous, no database — and in the allowlist with their reasons ([Auth §8.3](auth.md#83-public-endpoints-no-auth-required)). See [UI Screens §4.15a](ui-screens.md#415a-crawler-surfaces-073).
-- **Public-surface defence is cache headers, not a rate limiter.** `/` is `Cache-Control: public, max-age=300`; `/site/**` is public with a 1-hour TTL plus `Last-Modified` revalidation. The login rate limiter is deliberately NOT applied here (033/D1): the content is constant between deploys, so a shared-cache TTL costs nothing per request — and the T46 remoteAddr-keying concern is closed regardless: the limiter now resolves the CLIENT address through `datapipelines.auth.trusted-proxies` (§6.2), so pointing it at `/` would no longer create an LB-address-wide bucket.
+- **Agent documentation.** `/llms.txt` lists the public documents with Markdown links. `/llms-full.txt` includes the installed configuration manual. Individual Markdown twins are available at `/docs/{slug}.md` and by sending `Accept: text/markdown` to `/docs/{slug}`.
+- **Marketing cache policy.** `/` uses `Cache-Control: public, max-age=300`. `/site/**` uses a one-hour public lifetime and `Last-Modified` revalidation. The public marketing routes use shared caches. The login rate limiter applies to the login surface (033/D1) and resolves the client address through `datapipelines.auth.trusted-proxies` (§6.2).
+- **Cache policy.** The HTML and Markdown configuration manual, `/llms-full.txt` and `/skill/core-configuration.md` send `Cache-Control: no-store`. Fixed title indexes and other anonymous documentation keep their public cache windows. Both site templates render the installed examples as literal data alongside validated documentation links.
+- **Cache rollout.** After switching origins, purge cached variants of `/docs/configuration`, including HTML and negotiated Markdown, `/docs/configuration.md` and `/llms-full.txt`. Include cached slug spellings and every cache-key variant. As an alternative, wait 300 seconds from the last cacheable origin response. The new header takes effect when a proxy next contacts the origin. The new `/skill/core-configuration.md` URL has no successful pre-rollout response.
 - **Allowlist.** `/` and `/site/**` join the `permitAll` list in `SecurityConfig` with their reasons inline; 073 added the seven cluster-page matchers (enumerated, not globbed), `/docs` + `/docs/*`, `/robots.txt` and `/sitemap.xml`, each with its own comment. Nothing else was widened, and `anyRequest().authenticated()` still closes the list.
 
 #### Search Console and the sitemap (operator note, 073)
@@ -1658,6 +1721,197 @@ Operators should run a quarterly restore drill: restore metadata DB from backup 
 - Applied automatically on app startup.
 - Forward-only; no rollback (restore from backup if needed).
 
+**Configuration first import (V80).** Back up the metadata database and drain and stop every pre-module server before
+starting the coordinated upgrade. Give the new servers matching deployment inputs. Startup validates the bootstrap
+connection, runs the guarded public migrations and any enabled Business migrations, then initializes configuration
+before application readiness. The first import takes the values the deployment resolves from environment variables,
+configuration files and active profiles. An entry for a managed setting that cannot be resolved stops the first start.
+When several servers start together, one commits the catalog, revision 1, the initial origins and the completion
+marker. The other servers load that committed generation and revision.
+
+After completion PostgreSQL supplies managed settings at startup. Correct invalid database access or incompatible
+configuration before restarting. The bootstrap connection and other early infrastructure still use deployment
+configuration. For rollback within this module, use a compatible build that understands the installed reader floor and
+history. Keep pre-module binaries offline once the database enters this rollout. Prefer a compatible forward repair.
+A database restore requires an independent recovery decision and reconciliation of writes made after the backup.
+
+**Preview a configuration change (`dp-admin config-preflight`, #1361).** Run the command from the **new** build against
+the metadata database before starting the new servers, with the same environment, configuration files and profiles they
+will use. It takes no arguments, runs no migration and writes nothing. It reads the database in one read-only
+transaction and takes no lock, so the current servers can keep running. With Compose, once the `datapipelines` service
+names the new image, run it in a separate container:
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-preflight
+```
+
+The one line on stdout is a JSON report:
+
+```json
+{"mode":"upgrade","changes":[{"key":"…","version":2,"policy":"BOTH","input":21,"proposed":14}],"errors":[]}
+```
+
+- `mode` is `import` when the database has not completed its first configuration import, otherwise `upgrade`.
+- An import lists each managed setting once. `input` is the value the deployment supplies, or `null` when it supplies
+  none, and `proposed` is the value that would be stored.
+- An upgrade lists each pending release step in order. `input` is the value held before the upgrade and is repeated on
+  every step of that setting. `proposed` is the value after that step. For a setting that becomes managed, `input` on
+  its introducing step is the value the deployment supplies today. When the upgrade is refused before any step is
+  planned, `changes` is empty and `errors` gives the reason, with the setting's key when the refusal concerns one
+  setting.
+- `policy` is explained in [Configuration §9](configuration.md#9-keeping-this-reference-current). A setting that is not
+  managed shows `null` for both values. So does a secret, and so does supplied input that is not valid.
+- `proposed` is also `null` when the step is refused or the resulting value is absent. `errors` tells the two apart.
+- `errors` holds `key` and `reason` pairs. A `null` key means the refusal covers the whole release history.
+
+| Exit | stdout | Meaning |
+|---|---|---|
+| `0` | Report | The change is accepted. Empty `changes` means nothing is pending. |
+| `1` | Report with `errors` | Startup of this build would refuse the change, or this build is older than the database (`incompatible`). |
+| `1` | Empty | No report: the connection failed or the stored configuration is incomplete or contradictory. stderr gives the reason. |
+| `2` | Empty | Usage error. |
+
+The preview describes the database at that moment. Startup reads it again under its lock and decides for itself.
+
+**Inspect the stored configuration (`dp-admin config-export`, #1362).** Prints the active values as one JSON line. It
+takes no arguments and no input, and writes nothing.
+
+```json
+{"generation":"…","revision":4,"values":{"…":14},"origins":{"…":{"value":14,"input_kind":"packaged_default","alias":null}}}
+```
+
+- `values` holds the stored value of every managed setting and `origins` holds its baseline, the value a reset returns
+  to. `input_kind` and `alias` say where the baseline came from when the setting became managed.
+- `null` means the setting is absent.
+- The export is complete or there is none. When one stored value is missing or not valid, or this build cannot read the
+  database, the command exits `1` with an empty stdout and stderr gives the reason and the setting's key.
+- A build without managed settings prints empty `values` and `origins`.
+
+**Repair a stored value (`dp-admin config-reset`, #1362).** Use this when a stored value prevents the servers from
+starting. Use the same build as the last server that started: a build with a different release history is refused
+(`incompatible`). Find the active generation and revision in stderr of the refused command or in the last export.
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-reset \
+  --operator "<name>" --reason "<why>" \
+  --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> < proposal.json
+```
+
+The proposal is a JSON document of at most 64 KiB on stdin:
+
+```json
+{"changes":[{"key":"…","action":"set","value":9},{"key":"…","action":"reset"}]}
+```
+
+- `set` stores the given value. `reset` returns the setting to its stored baseline. Neither reads a deployment value.
+- One proposal must repair every broken setting. If anything is still missing or not valid after the changes, the whole
+  proposal is refused and the database is unchanged.
+- A document longer than 64 KiB is refused like any other invalid one (`malformed_proposal`), whatever it holds.
+- The repair is a new revision with a receipt and an audit event. Earlier revisions stay as they were.
+- It repairs values only. It does not repair a lost baseline, a damaged release history or a dangling pointer. Restore
+  a verified backup for those.
+- Do not put a secret in `--operator`, `--reason`, `--backup-ref` or a value. All four are stored, each in its own place:
+
+  | Input | Stored in | Shown in the history |
+  |---|---|---|
+  | `--operator` | The actor of the revision, the accepted command and the audit event, as `host:<name>` | The actor, as `host:<name>`. A principal ID or `system:upgrade` typed here is stored and shown the same way. |
+  | `--reason`, `--backup-ref` | The accepted command only ([Metadata DB §4.101](metadata-db.md#4101-system_config_commands-1360-v80)) | Nothing. They are kept for audit, and so that a repeat of the same command is recognized. |
+  | A value in the proposal | The revision and the accepted command | The value before and after each changed key, with a secret's value left out |
+
+  The history does not show the submitted document.
+
+**Start a new generation after a restore (`dp-admin config-rotate-generation`, #1362).** A restored database holds an
+older revision number that the running servers and open editors may have seen before with other values. A new
+generation makes every earlier tag stale. The values, baselines and installed release steps are carried over unchanged.
+
+The command cannot tell whether other servers are still running or whether the backup is the right one. Before you run
+it:
+
+1. Drain the writers and stop every instance.
+2. Isolate the database so that no other server can reach it. An absent heartbeat is not proof of isolation.
+3. Confirm out of band which backup was restored and that the deployment material (image, environment, configuration
+   files, encryption keys) belongs to it. Keep that evidence yourself. `--backup-ref` records only a reference to it.
+4. If results are shared, quarantine them ([§7.2](#72-redis)). Rotation does not do it.
+5. Run `config-export` and compare the values with the backup you intended to restore.
+
+```bash
+docker compose -f deploy/compose.yml run --rm --no-deps -T --entrypoint dp-admin datapipelines config-rotate-generation \
+  --operator "<name>" --reason "<why>" \
+  --expected-generation <uuid> --expected-revision <n> --operation-id <new uuid> --backup-ref "<reference>"
+```
+
+Then run `config-export` again. Its generation must be the receipt's `new_generation`, its revision `1` and its values
+those you compared before. End the isolation only when all of them agree. On any doubt keep it in place.
+
+Use the build that last started on the restored database. A build with a different release history is refused
+(`incompatible`), whether it is older or newer. Upgrade after the rotation.
+
+**Rules both changes share.**
+
+- Every flag is required once, with its value as a separate argument. Limits are 128 characters for the operator, 512
+  for the reason and 256 for the backup reference, without control characters. UUIDs are lowercase with hyphens.
+- `--expected-generation` and `--expected-revision` must name the active revision, otherwise the command is refused
+  (`stale`).
+- Create a new `--operation-id` for each change. If the answer was lost, run the **same** command again with the same
+  arguments and proposal. It returns the first receipt with `"replayed":true` and changes nothing. The same ID with
+  anything different is refused (`command_conflict`), including a number sent in another form: `7.0` and `7e0` are not
+  `7`. After `commit_failed` the outcome is not known, and this repeat settles it.
+- Success writes a receipt to stdout and exits `0`. `config-reset` prints `operation_id`, `generation`, `revision`,
+  `changed_keys`, `saved_at` and `replayed`. `config-rotate-generation` prints `operation_id`, `old_generation`,
+  `new_generation`, `head_revision` and `replayed`.
+
+| Exit | stdout | Meaning |
+|---|---|---|
+| `0` | JSON | The export, or the receipt of a committed or repeated change. |
+| `1` | Empty | Refused or failed. A refusal gives `reason=…` on stderr, the key and active revision when known, and a correlation ID, and tries to write one audit row with that ID, where storage permits (below). Any other failure says what failed in a `dp-admin:` line, without a reason or a correlation ID. |
+| `2` | Empty | Usage error: a flag is missing, repeated, unknown or malformed, `config-reset` got no proposal, or another command got input. |
+
+If `config-reset` cannot read its proposal from stdin, it exits `1` with one such line, which holds nothing of the input.
+Nothing was submitted and nothing was stored, so the same command can be run again on a sound input.
+
+These commands never import a configuration and never install a release step. On a database that has not completed its
+first start they exit `1`. A refused change (`config-reset` or `config-rotate-generation`) then tries to write one audit
+row and nothing more, where storage permits ([Metadata DB §4.102](metadata-db.md#4102-system_config_audit-1360-v80)):
+
+- A migrated database on which nothing has started gets no row, because its first start refuses a store that holds any
+  event. The first import stays possible.
+- An initialized installation whose completion marker was reset or removed gets one row that names no revision, because
+  its stored history shows that the first import is behind it. Such an installation is damaged: the row records the
+  refusal and does not repair the marker. Recover it from a verified backup.
+- If the row cannot be written, the command still exits `1` with its original reason on stderr.
+
+`config-export`, a usage error (exit `2`), a proposal that could not be read and a repeated successful change write no
+audit row.
+
+**Configuration changes on later starts (#1361).** Each start compares the release history in the database with the one
+in the build.
+
+| The build compared with the database | What startup does |
+|---|---|
+| Same history | Loads the stored values and writes nothing. |
+| Build has more steps | Applies every pending step in order and commits them as one new revision with one audit event. A refused step stops startup and leaves the database unchanged. |
+| Database has more steps | Installs nothing. The older build starts only when its reader version is high enough and it can read the stored values safely. |
+| Each has steps the other lacks, a shared step differs, or a step is missing | Refuses to start and changes nothing. |
+
+Deployment values for managed settings are read only by the first import. Changing an environment variable afterwards
+does not change a stored value. When several new servers start together, one installs the steps and the others load the
+result.
+
+**When a release changes managed values.** A release that makes an existing setting managed, or replaces the value of
+one that already is, says so in its release notes. For each such setting the notes give:
+
+1. The setting's key.
+2. The exact value the release stores. A setting that becomes managed on an initialized installation starts from this
+   value and not from the installation's own configuration.
+3. The effect on an existing override. An environment variable, file or profile entry for that setting is not carried
+   over and has no effect after the upgrade. A saved value is replaced when the step's policy is `VALUE_ONLY` or `BOTH`.
+4. How to restore a different value. Record `input` from the preview before upgrading, then enter that value again in
+   the configuration editor once the new servers are running. If the build has no configuration editor, treat the new
+   value as final before you upgrade.
+
+This build ships one managed setting, `datapipelines.ui.actively-developed-days`. It has had one value step, which the first
+import takes from the deployment inputs, so there is nothing to reapply for it.
+
 **Upgrading to API versions (#786).** This upgrade converts every existing API in place: stop the one server, apply
 the new version, and start it. After Flyway and before it serves a request, the server gives each API that has no
 version a v1 pinning its pipeline's current version — RELEASED when that pipeline version is released, DRAFT
@@ -1698,8 +1952,8 @@ with the instruction to stop every other instance on the database. The success l
 
 ### 8.3 Upgrade procedure (recommended)
 
-1. Review release notes for breaking changes.
-2. Backup metadata DB.
+1. Review release notes for breaking changes and for managed settings whose values the release replaces (§8.2).
+2. Backup metadata DB. Then run `dp-admin config-preflight` from the new build and keep its report. Do not continue while it exits nonzero.
 3. **Pre-deploy check for builds after 2026-09-19 (R-EP5, #274):** a database holding a
    `published_endpoints` row saved under the old two-segment grammar used to refuse the boot.
    Since V41 the migration retires such rows (disabled, `retired_reason = 'pre-R-EP5 path'`,
@@ -1907,6 +2161,56 @@ lifecycle:
 - **For MINOR upgrades**: schema changes are additive; rollback usually works.
 - **For MAJOR upgrades**: take a DB backup before upgrade; restore it to roll back.
 
+### 8.5 Coordinated configuration rollout and restore
+
+This section gives the order of the steps for the settings that PostgreSQL manages. [§8.2](#82-database-migrations) has the
+commands with their input, output and refusals, and [§6.2](#how-the-instances-follow-the-installed-settings-1363) says what an
+instance does while the installed settings change.
+
+**Roll out a build that installs settings.** This covers the first start of the configuration module and every later release
+that adds or replaces a managed value.
+
+1. Give every new instance the same deployment inputs. The first import takes the inputs of the one instance that commits it,
+   so two instances with different inputs leave the result to chance.
+2. Back up the metadata database (§7.1). Write down which backup it is and which image, configuration and encryption keys
+   belong to it.
+3. Run the preview from the new build, once for each deployment and with that deployment's own inputs. Keep each report. Do
+   not go on while one exits nonzero. Where `input` and `proposed` differ, decide now whether to enter the old value again
+   afterwards.
+4. Drain and stop the instances that cannot work with the new history. Before a first import that is every instance of an
+   older build. When the release raises the reader version it is every instance of a build that does not reach it. Any other
+   older build may keep running until you replace it: it serves what it knows and refuses to change the settings.
+5. Start one new instance and wait for `/ready`. It has then read the installed values, applied them and confirmed them.
+6. Start the others. On the **Configuration** page compare the installed revision with the revision each instance reports, as
+   in [Configuration §4.1](configuration.md#41-change-a-managed-setting-and-check-every-instance).
+7. Send traffic to the instances once each of them is ready and reports the installed revision.
+
+**Restore the metadata database.** A restored database can repeat a revision number that a running instance or an open editor
+already saw with other values. The instances and the database must therefore stay apart until the last step.
+
+1. Stop every writer: each instance, and each `dp-admin` command. Then isolate the database so that nothing can reach it. An
+   instance that reports nothing may still be running.
+2. Establish which backup you hold from the records of the backup, not from the restored database. Separately establish that
+   the image, the configuration files and the environment are the ones that belong to it.
+3. Put back the encryption keys and the signing secret of that installation from the secret source. Stored credentials cannot
+   be read without their keys (§5.1). The backup does not contain them.
+4. Restore. If results are shared, [quarantine them](#restoring-postgresql-or-redis-while-results-are-shared) before any
+   instance starts. A new configuration generation does not do that.
+5. Look at what was restored:
+   - **The configuration was already initialized.** Export the values and compare them with the backup. Start a new generation
+     and keep the receipt. Export again. The generation must be the new one of the receipt, the revision must be 1 and the
+     values must be the ones you compared. Use the build that last started on this database, and upgrade afterwards.
+   - **The backup is older than the configuration module, or older than the first import.** There is no generation to replace,
+     and the command refuses. Review the deployment inputs, run the preview, and make the first import with one instance while
+     the database is still isolated. It creates a generation of its own.
+6. Start one instance in isolation. Check that `/ready` answers 200, that the Configuration page shows the expected revision
+   as applied, and that a scheduled run is admitted.
+7. End the isolation and start the others only when the backup, the receipt, the export and the readback agree. If one of them
+   is missing or ambiguous, keep the isolation and find out why.
+
+An instance that survived the restore refuses all work as soon as it reads the other history, and only a restart ends that. It
+is a safety net for a mistake in step 1 and no substitute for it.
+
 ---
 
 ## 9. Security Hardening Checklist (Deployment)
@@ -2088,8 +2392,14 @@ datapipelines:
           client-id: ${GOOGLE_CLIENT_ID}
           client-secret: ${GOOGLE_CLIENT_SECRET}
           issuer-uri: https://accounts.google.com
+          approved-origins: ${DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS:https://oauth2.googleapis.com,https://www.googleapis.com,https://openidconnect.googleapis.com}
           display-name: "Sign in with Google"
 ```
+
+The shipped Google entry approves the token, signing-key and user-info origins shown above.
+To trust only the issuer, put `DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS=` in `deploy/secrets.env` before first import.
+A comma-separated list replaces all three defaults. An omitted variable keeps them.
+Restarting reports changes to an imported entry. Use the identity provider administration to change its stored approvals.
 
 Format and further provider examples: [Auth §5.1](auth.md#51-provider-configuration-generic) and [§11.1](auth.md#111-oidc-provider-configuration). Full key template: [Configuration §5](configuration.md#5-full-applicationyml-template).
 
@@ -2451,9 +2761,21 @@ operator.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-29 | v2.01 | 1350 (#1350) | **New §3.1A:** the Pages store operator image. **§7.4:** sizing and compatibility of managed content stores, migration consent, capacity reservations, the WAL custodian with its permit helper and drain probe, backup, restore and recovery evidence, and the `custody-v1` upgrade of both witness kinds. |
-| 2026-12-27 | v2.00 | 1431 (#1431) | **§4.1.1:** the three refusals of an interrupted, held or disagreeing workspace, the exclusive V83 and V84 cutover with its rollback checks, and what a restore may leave. |
-| 2026-12-25 | v1.99 | 1348 (#1348) | §6.4 documents Pages limits and deployment custody. |
+| 2026-12-29 | v1.113 | 1350 (#1350) — renumbered at merge after v1.110 | **New §3.1A:** the Pages store operator image. **§7.4:** sizing and compatibility of managed content stores, migration consent, capacity reservations, the WAL custodian with its permit helper and drain probe, backup, restore and recovery evidence, and the `custody-v1` upgrade of both witness kinds. |
+| 2026-12-27 | v1.112 | 1431 (#1431) — renumbered at merge after v1.110 | **§4.1.1:** the three refusals of an interrupted, held or disagreeing workspace, the exclusive V83 and V84 cutover with its rollback checks, and what a restore may leave. |
+| 2026-12-25 | v1.111 | 1348 (#1348) — renumbered at merge after v1.110 | §6.4 documents Pages limits and deployment custody. |
+| 2026-12-27 | v1.110 | local sign-in (#1417) | **§5.1:** which app signs in without an authenticator, the network exposure this accepts, and how to close it. |
+| 2026-12-26 | v1.109 | Google startup (#1410) | The Google example lists the additional origins used during discovery. |
+| 2026-12-23 | v1.108 | 1338 (#1338, browser entry approval) | **§5.1, Business bullets:** V79 and Business V4 in the start-up order, the zero-entry upgrade and the entry review it needs, and the rollback pointer. |
+| 2026-12-22 | v1.107 | 1337 (#1337, shared login directory) — renumbered at merge after #1329's v1.98 | **§5.1, Business bullets:** the start-up order gains V78, Business V3 and the final reconciliation; earlier versions must be stopped before the first V78 instance starts. |
+| 2026-12-25 | v1.106 | configuration acceptance (#1367) | **§8.5** (new): the order of the steps when a release installs managed settings on every deployment, and when a metadata database is restored. **§8.2** names the one managed setting that this build ships. |
+| 2026-12-25 | v1.105 | configuration editor (#1366) — renumbered at merge after #1329's v1.98 | **§1** gains "Activity window on first start": check `DATAPIPELINES_UI_ACTIVELY_DEVELOPED_DAYS` before the first start with managed settings, what a bad value does, and where the window is changed afterwards. |
+| 2026-12-23 | v1.104 | configuration refresh (#1363) — renumbered at merge after #1329's v1.98 | **§6.2** adds how each instance follows the settings held in PostgreSQL, the three conditions in which `/ready` is 503 because of them, what ends each one, and the 3 connections per instance that the refresh has to itself. |
+| 2026-12-23 | v1.103 | configuration commands (#1362, round 4) — renumbered at merge after #1329's v1.98 | **§8.2** says that a proposal `config-reset` cannot read from stdin is a failure and not a refusal: exit `1`, one line on stderr, nothing submitted and no audit row. The exit-1 row says which stderr a refusal gives and which any other failure gives. A document longer than 64 KiB is refused like any other invalid one, whatever it holds. |
+| 2026-12-23 | v1.102 | configuration commands (#1362, round 3) — renumbered at merge after #1329's v1.98 | **§8.2** separates what the host commands store from what the history shows: the operator is the actor (`host:<name>`), the reason and the backup reference stay in the accepted command, and the history shows only the changed keys' before and after values, never the submitted document. The exit-1 row and the first-start paragraphs say that a refused change tries to write one audit row where storage permits: none on a database that never started, one without a revision on an initialized installation whose marker was reset or removed. A repeat under the same operation ID with a number in another form (`7.0`, `7e0` for `7`) is a conflict. |
+| 2026-12-22 | v1.101 | configuration commands (#1362) — renumbered at merge after #1329's v1.98 | **§8.2** adds the offline procedures: export, repair of a stored value, and a new generation after a restore, with the steps the operator confirms outside the command. **§5.1** adds the three commands to the stdout and exit rule. |
+| 2026-12-22 | v1.100 | configuration upgrades (#1361) — renumbered at merge after #1329's v1.98 | **§5.1** states the stdout and exit rule of `dp-admin config-preflight`. **§8.2** adds the preview command, what startup does for each release history, what a release that replaces managed values must disclose, and why an upgrade refused before any step lists no changes. **§8.3** runs the preview before the upgrade. |
+| 2026-12-22 | v1.99 | configuration bootstrap (#1360) — renumbered at merge after #1329's v1.98 | **§5.1 and §8.2** cover guarded startup and the V80 first import, including resolved deployment values and refusal before startup when a managed entry cannot be resolved. |
 | 2026-12-22 | v1.98 | 1329 (#1329) | **§4.3:** a new "The app must reach" bullet — a LAKE runtime without the bundled extension directory downloads a missing DuckDB extension directly from `extensions.duckdb.org`, never through the managed lake's store-only proxy; the shipped image bundles the four extensions at build time, and reference Compose and the default Helm chart make no runtime extension download. No behaviour change. |
 | 2026-12-21 | v1.97 | 1009 (#1009) | **§6.6:** explain how the cgroup v1 inherited limit enters process memory admission and which ancestors are visible on v2. |
 | 2026-12-18 | v1.96 | 1293 (#1293, provider registry, round 5) | **§5.1, Business bullets:** the start-up order with Business enabled — public migration, provider configuration import, Business migration — and what an operator configures before enabling Business on an installation with identity links. |

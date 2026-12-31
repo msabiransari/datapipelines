@@ -17,6 +17,7 @@ import org.springframework.boot.health.actuate.endpoint.HealthEndpoint
 import org.springframework.boot.health.actuate.endpoint.IndicatedHealthDescriptor
 import org.springframework.boot.health.contributor.Status
 import org.springframework.boot.info.BuildProperties
+import org.springframework.http.HttpStatus
 import java.time.Instant
 import java.util.Properties
 
@@ -171,6 +172,16 @@ class HealthResponseSerializationTest {
     }
 
     @Test
+    fun `ready is 503 while the managed settings are not admitted, and the body still reports the components`() {
+        val refused = controller(configured = false)
+
+        refused.ready().statusCode shouldBe HttpStatus.SERVICE_UNAVAILABLE
+        refused.ready().body shouldBe refused.health()
+        refused.health() shouldBe controller().health()
+        controller().ready().statusCode shouldBe HttpStatus.OK
+    }
+
+    @Test
     fun `info reports the build version and timestamp`() {
         val props =
             BuildProperties(
@@ -212,10 +223,12 @@ class HealthResponseSerializationTest {
                 every { readinessState } returns ReadinessState.ACCEPTING_TRAFFIC
             },
         buildProperties: BuildProperties? = null,
+        configured: Boolean = true,
     ): HealthController =
         HealthController(
             healthEndpoint = endpoint,
             availability = availability,
+            configuration = mockk { every { admitted } returns configured },
             buildProperties = objectProviderOf(buildProperties),
         )
 

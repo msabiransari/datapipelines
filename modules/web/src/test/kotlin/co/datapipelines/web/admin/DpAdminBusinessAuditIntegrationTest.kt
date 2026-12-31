@@ -17,7 +17,9 @@ import org.slf4j.LoggerFactory
 import org.springframework.context.ApplicationContextInitializer
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets
@@ -31,11 +33,16 @@ class DpAdminBusinessAuditIntegrationTest {
 
     private fun migrate(database: SharedPostgres.DatabaseRef) {
         MetadataLogins.provision(database.jdbcUrl, database.username, database.password)
-        val owner = JdbcTemplate(DriverManagerDataSource(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password))
+        val dataSource = DriverManagerDataSource(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password)
+        val owner = JdbcTemplate(dataSource)
+        val resources = "modules/app/src/main/resources/db"
+        TestRepoFiles.migrationPaths().forEach { path -> owner.execute(MetadataLogins.migration(TestRepoFiles.read(path))) }
         owner.execute("CREATE SCHEMA IF NOT EXISTS business_auth")
-        owner.execute(
-            MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql")),
-        )
+        val transactions = TransactionTemplate(DataSourceTransactionManager(dataSource))
+        TestRepoFiles.migrationPaths("$resources/business-auth").forEach { path ->
+            transactions.executeWithoutResult { owner.execute(MetadataLogins.migration(TestRepoFiles.read(path))) }
+        }
+        owner.execute(TestRepoFiles.read("$resources/reconciliation/V78__shared_login_directory_reconcile.sql"))
     }
 
     private data class Run(

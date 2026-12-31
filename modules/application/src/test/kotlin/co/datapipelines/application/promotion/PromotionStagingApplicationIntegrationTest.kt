@@ -91,13 +91,12 @@ class PromotionStagingApplicationIntegrationTest {
                 "published_endpoint_versions, published_endpoints, pipeline_versions, pipelines, workspaces, users CASCADE",
         )
         actorId =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES (:email, 'Actor', 'google', :sub) RETURNING id",
-                    mapOf("email" to "stg-${UUID.randomUUID()}@example.com", "sub" to "sub-${UUID.randomUUID()}"),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc,
+                email = "stg-${UUID.randomUUID()}@example.com",
+                displayName = "Actor",
+                provider = "google",
+                providerSubject = "sub-${UUID.randomUUID()}",
             )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name, created_by) VALUES (:id, 'ws_stg_a', 'A', :actor)",

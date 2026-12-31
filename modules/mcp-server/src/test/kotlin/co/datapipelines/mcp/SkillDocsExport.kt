@@ -1,5 +1,7 @@
 package co.datapipelines.mcp
 
+import co.datapipelines.application.configuration.SettingsCatalogLoader
+import co.datapipelines.application.configuration.SettingsProjection
 import co.datapipelines.mcp.docs.DocContext
 import co.datapipelines.mcp.docs.DocErrorCatalog
 import co.datapipelines.mcp.docs.DocRenderer
@@ -32,7 +34,11 @@ object SkillDocsExport {
         context: DocContext = DocContext.DEFAULTS,
         errorCatalog: DocErrorCatalog = webErrorCatalog(),
         tools: List<McpTool> = realShippedTools(),
-    ): DocSet = DocRenderer(context, errorCatalog, tools).render()
+    ): DocSet {
+        val renderer = DocRenderer(context, errorCatalog, tools)
+        val projection = SettingsProjection.of(SettingsCatalogLoader.loadPackagedReference())
+        return renderer.withConfiguration(renderer.render(), projection)
+    }
 
     /** Loads `web`'s implementation off the execution classpath — no `web` types at compile time. */
     private fun webErrorCatalog(): DocErrorCatalog =

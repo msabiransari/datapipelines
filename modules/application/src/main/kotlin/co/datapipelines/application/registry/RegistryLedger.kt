@@ -1,6 +1,7 @@
 package co.datapipelines.application.registry
 
 import co.datapipelines.auth.business.BusinessReductionPin
+import co.datapipelines.auth.business.BusinessReductionTarget
 import co.datapipelines.authorization.ClosureScope
 import co.datapipelines.authorization.FenceTarget
 import co.datapipelines.authorization.ResolvedTargetScope
@@ -105,6 +106,8 @@ internal interface RegistryLedger {
     /** Moves the registry or authorization revision on by one and returns the new value. */
     fun advanceRevision(): Long
 
+    /** [approvalId] is the entry approval an approval event changed (#1338); [targetId] stays the row that owns it. */
+    @Suppress("LongParameterList")
     fun audit(
         kind: String,
         targetId: UUID?,
@@ -112,6 +115,7 @@ internal interface RegistryLedger {
         reason: String,
         beforeRevision: Long?,
         afterRevision: Long?,
+        approvalId: UUID? = null,
     )
 
     /** The transition this command's closure recorded under [targetRef], and whether it waits for admitted writes. */
@@ -187,8 +191,17 @@ internal class RegistryCommand<T>(
     val correlationId: UUID,
     val successStatus: Int = RegistryCommandOutcome.HTTP_OK,
     val verifyTarget: () -> RegistryCommandOutcome.Rejected? = { null },
+    /** The entry approval a withdrawal names, recorded on its refusal's audit row (#1338). */
+    val auditApprovalId: UUID? = null,
     val plan: (locked: Boolean) -> RegistryPlan<T>,
 )
+
+/**
+ * The audit row's target and approval for a write that stored [pin]: an approval event is owned by the provider the
+ * command targets and names the approval it changed (#1338); every other event names the row it wrote.
+ */
+internal fun RegistryCommand<*>.auditIdsOf(pin: BusinessReductionPin): Pair<UUID?, UUID?> =
+    if (pin.target == BusinessReductionTarget.ENTRY_APPROVAL) targetUuid to pin.id else pin.id to null
 
 /** The authorization and receipt check shared by direct commands, closures, and retries. */
 internal sealed interface RegistryReceiptCheck {

@@ -15,6 +15,7 @@ import co.datapipelines.datasources.crypto.CredentialEncryptor
 import co.datapipelines.datasources.crypto.KeyProviderConfig
 import co.datapipelines.datasources.crypto.KeyProviders
 import co.datapipelines.persistence.FailureShape
+import co.datapipelines.web.configuration.ConfigurationCatalogConfiguration
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.boot.Banner
 import org.springframework.boot.WebApplicationType
@@ -34,6 +35,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
+import java.io.IOException
 import java.io.InputStream
 import java.io.PrintStream
 import java.sql.SQLException
@@ -49,15 +51,20 @@ import kotlin.system.exitProcess
  * Boots a minimal non-web Spring context with JDBC + Jackson only — no web listener, no Flyway,
  * no schedulers, no seeders, and no Redis — using the deployment's existing restricted runtime
  * database credentials. All framework output and diagnostics go to `stderr`. On exit 0,
- * `stdout` carries the single one-time authorization token (or rewrap summary). A nonzero
- * exit means nothing usable was delivered, and callers discard anything on `stdout`.
+ * `stdout` carries the single one-time authorization token, the rewrap summary, or the one JSON
+ * object of `config-export`, `config-reset` and `config-rotate-generation` (#1362). A nonzero
+ * exit means nothing usable was delivered, and callers discard anything on `stdout`. The one
+ * exception is `config-preflight` (#1361): its report is one JSON line on exit 0 and also on exit 1
+ * when the report itself names a refusal. Its other failures leave `stdout` empty.
  *
  * Order of a run (#1237 r2 C3): the action computes its exit code and its one stdout line without
  * writing it; the context is closed in its own `try` (a close failure is one stderr diagnostic and
- * never changes the exit code); only then, and only for exit 0, the line is written to stdout,
- * flushed and checked with `checkError()`. A failed write is a stderr diagnostic and exit 1. So a
- * nonzero exit means no usable output was delivered: anything that reached stdout is discarded and
- * the operator runs the command again (a second bootstrap revokes the first authorization).
+ * never changes the exit code); only then, and only for exit 0 or a preflight report, the line is
+ * written to stdout, flushed and checked with `checkError()`. A failed write is a stderr diagnostic
+ * and exit 1. So for every other command a nonzero exit means no usable output was delivered:
+ * anything that reached stdout is discarded and the operator runs the command again (a second
+ * bootstrap revokes the first authorization, and a reset or rotation with the same operation ID
+ * returns the receipt of the one that was committed).
  */
 object DpAdminMain {
     private const val EXIT_OK = 0
@@ -65,6 +72,8 @@ object DpAdminMain {
     private const val EXIT_USAGE = 2
     private const val MAX_CAUSE_DEPTH = 16
     private const val BOOTSTRAP_ADMIN_EMAIL_PROPERTY = "datapipelines.auth.bootstrap-admin-email"
+    private const val RESET_UNREADABLE =
+        "dp-admin: config-reset could not read its proposal from stdin; nothing was submitted. Run the command again."
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -118,11 +127,20 @@ object DpAdminMain {
         beforeIssue: () -> Unit = {},
         stdin: InputStream = System.`in`,
     ): Int {
+        // Only config-reset reads its document while the command is parsed, before any context exists: a failed read submits nothing.
         val command =
-            parseCommand(args) ?: run {
-                printUsage(err)
-                return EXIT_USAGE
+            try {
+                parseCommand(args, stdin)
+            } catch (
+                _: IOException,
+            ) {
+                err.println(RESET_UNREADABLE)
+                return EXIT_ERROR
             }
+        if (command == null) {
+            printUsage(err)
+            return EXIT_USAGE
+        }
         val outcome =
             runWithContext(propertyOverrides, err, closeContext, extraInitializers) { ctx ->
                 when (command) {
@@ -142,36 +160,50 @@ object DpAdminMain {
                         val res = DpAdminBusinessCommands.run(ctx, command.business, stdin, err)
                         Outcome(res.exitCode, res.stdoutLine)
                     }
+
+                    Command.ConfigurationPreflight -> {
+                        val report = DpAdminConfigurationPreflight.run(ctx)
+                        Outcome(if (report.errors.isEmpty()) EXIT_OK else EXIT_ERROR, report.json(), reportsRefusal = true)
+                    }
+
+                    is Command.Configuration -> {
+                        DpAdminConfigurationCommands.run(ctx, command.host, err)?.let { Outcome(EXIT_OK, it) } ?: FAILED
+                    }
                 }
             }
         return deliver(outcome, out, err)
     }
 
-    /** An action's exit code and the one stdout line it would deliver on exit 0 (never written by the action). */
+    /**
+     * An action's exit code and the one stdout line it would deliver on exit 0 (never written by the action). With
+     * [reportsRefusal] the line is a report that is delivered on a refusal too.
+     */
     private data class Outcome(
         val exitCode: Int,
         val stdoutLine: String? = null,
+        val reportsRefusal: Boolean = false,
     ) {
         override fun toString(): String = "Outcome(exitCode=$exitCode, stdoutLine=${if (stdoutLine == null) "none" else "[REDACTED]"})"
     }
 
     private val FAILED = Outcome(EXIT_ERROR)
 
-    /** The last step of a run: write the line for exit 0 only, flush, and prove it was delivered. */
+    /** The last step of a run: write the line for exit 0 or a preflight report only, flush, and prove it was delivered. */
     private fun deliver(
         outcome: Outcome,
         out: PrintStream,
         err: PrintStream,
     ): Int {
         val line = outcome.stdoutLine
-        if (outcome.exitCode != EXIT_OK || line == null) return outcome.exitCode
+        val delivers = outcome.exitCode == EXIT_OK || outcome.reportsRefusal
+        if (!delivers || line == null) return outcome.exitCode
         out.println(line)
         out.flush()
         if (out.checkError()) {
             err.println("dp-admin: failed to write the result to stdout; nothing usable was delivered. Run the command again.")
             return EXIT_ERROR
         }
-        return EXIT_OK
+        return outcome.exitCode
     }
 
     private sealed interface Command {
@@ -188,10 +220,19 @@ object DpAdminMain {
         data class Business(
             val business: DpAdminBusinessCommands.BusinessCommand,
         ) : Command
+
+        data object ConfigurationPreflight : Command
+
+        class Configuration(
+            val host: DpAdminConfigurationCommands.HostRequest,
+        ) : Command
     }
 
     @Suppress("ReturnCount")
-    private fun parseCommand(args: Array<String>): Command? {
+    private fun parseCommand(
+        args: Array<String>,
+        stdin: InputStream,
+    ): Command? {
         if (args.isEmpty()) return null
         return when (args[0]) {
             "mfa-bootstrap" -> {
@@ -204,6 +245,14 @@ object DpAdminMain {
 
             "business-bootstrap", "business-recover", "business-confirm" -> {
                 DpAdminBusinessCommands.parse(args[0], args.drop(1))?.let(Command::Business)
+            }
+
+            "config-preflight" -> {
+                Command.ConfigurationPreflight.takeIf { args.size == 1 }
+            }
+
+            "config-export", "config-reset", "config-rotate-generation" -> {
+                DpAdminConfigurationCommands.parse(args[0], args.drop(1), stdin)?.let(Command::Configuration)
             }
 
             else -> {
@@ -507,6 +556,8 @@ object DpAdminMain {
         err.println("  dp-admin mfa-bootstrap --bootstrap-admin")
         err.println("  dp-admin mfa-rewrap [--batch-size <1..1000>]")
         DpAdminBusinessCommands.printUsageLines(err)
+        err.println("  dp-admin config-preflight")
+        DpAdminConfigurationCommands.printUsageLines(err)
     }
 
     private class EnvKeyProviderConfig(
@@ -534,6 +585,7 @@ object DpAdminMain {
         JdbcTemplateAutoConfiguration::class,
         org.springframework.boot.jackson2.autoconfigure.Jackson2AutoConfiguration::class,
         MfaFactorResetHooksConfiguration::class,
+        ConfigurationCatalogConfiguration::class,
     )
     class DpAdminContext
 }

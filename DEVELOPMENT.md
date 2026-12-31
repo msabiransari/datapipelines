@@ -96,6 +96,12 @@ The app uses **generic OIDC** — any OIDC-compliant provider works (Google, Mic
 5. Authorized redirect URIs: `http://localhost:8080/login/oauth2/code/google`
 6. Copy the **Client ID** and **Client Secret**.
 
+The Google entry approves `https://oauth2.googleapis.com`, `https://www.googleapis.com` and
+`https://openidconnect.googleapis.com` for tokens, signing keys and user info at first import.
+An empty `DATAPIPELINES_AUTH_GOOGLE_APPROVED_ORIGINS=` in `deploy/secrets.env` restricts it to the issuer.
+For a single-origin provider omit `approved-origins`. The Microsoft example adds `https://graph.microsoft.com`
+for user info. See [Configuration §3.4](docs/configuration.md#34-auth).
+
 ### 3.2 Microsoft (Entra ID / Azure AD) — optional, single-tenant only in v1
 
 The stock `application.yml` ships **Google only**; Microsoft is a commented-out provider
@@ -897,6 +903,7 @@ Sharing is safe because of a rule the suites already follow: **each spec cleans 
 - a per-class container is for a suite whose SUBJECT is the separate instance — a second deployment (`PromotionTwoDeploymentE2eTest`), a fresh-install walkthrough (`SampleDataBootstrapE2eTest`), a private Redis whose pub/sub the suite kills or counts, an engine pinned to the compose stack's exact image — and its KDoc says so;
 - a shared Keycloak means the realm fixtures are read-only: a suite that must create or edit users, clients or sessions through the admin API declares its own container;
 - clean what you touch, and give your seeds identities no other suite uses (emails, ids, names);
+- a person seeded with `SharedE2e.withHumanDirectory` owns a login-directory row; a test that deletes the person deletes that row too (person first), because the next application start in the same test JVM recounts both and holds the directory on a mismatch;
 - if your assertions are global (exact-set listings, whole-table counts) or your suite re-seeds the shared `acme`/`globex` fixture world, call `E2eClean.beforeSeeding()` from your first-test seed hook;
 - if you need the schema in a partial migration state, take `SharedPostgres.scratchDatabase("your_name")` — a fresh empty database on the same container.
 
@@ -917,7 +924,7 @@ Sharing is safe because of a rule the suites already follow: **each spec cleans 
 
 **Scheduler default and joining a base:** the scheduler is off (API mode) in every shared context by the module default (`tests/integration-tests/src/test/resources/config/application.properties`). A new integration class joins its auth family's Tier-2 root (`SharedTwoProviderOidcE2eBase`, `SharedOneProviderOidcE2eBase`, or `SharedLocalAuthE2eBase`) unless it needs a scalar property the root does not carry — it needs **no** variant base to keep the scheduler off. A class that needs live scheduler dispatch declares `datapipelines.scheduler.enabled=true` via `@TestPropertySource` on its own concrete class and runs as a singleton.
 
-**State synchronization and scheduling:** `IntegrationSpringTraceListener` clears cross-class in-memory caches (`AuthCache`, `LoginRateLimitFilter`, `EndpointKeyBudgetFilter`, `DatasourceMetadataCache`, `LakeIntrospectionCache`, `PromotionTargetClient`) and reconciles/reaps datasource pools (`reconcilePools()`, `reapRetiredPools()`) once per shared class and after every `E2eClean` truncation. `balanceIntegrationTestForks` (`buildSrc`) and `SharedContextClassOrderer` keep shared-context groups contiguous within each worker JVM and 64-class batch, running clean members before any `@DirtiesContext(AFTER_CLASS)` member. `IntegrationContextSharingGuardTest` enforces the 5-tier ownership rules on every build.
+**State synchronization and scheduling:** `IntegrationSpringTraceListener` clears cross-class in-memory caches (`AuthCache`, `LoginRateLimitFilter`, `EndpointKeyBudgetFilter`, `DatasourceMetadataCache`, `LakeIntrospectionCache`, `PromotionTargetClient`) and reconciles/reaps datasource pools (`reconcilePools()`, `reapRetiredPools()`) once per shared class and after every `E2eClean` truncation. `balanceIntegrationTestForks` (`buildSrc`) and `SharedContextClassOrderer` keep shared-context groups contiguous within each worker JVM and 64-class batch, running clean members before any `@DirtiesContext(AFTER_CLASS)` member. `IntegrationContextSharingGuardTest` enforces the 5-tier ownership rules on every build. The class-boundary trace also checks the shared database's login directory and fails the class that leaves it mismatched or not ready (`[DIRECTORY-BOUNDARY]`).
 
 ### 9.2 Reusing test containers across runs (opt-in, OFF by default)
 
@@ -1070,9 +1077,9 @@ reports are counted (`older reports exist, not from this step: N`), never attrib
 The pre-gate also keeps the lines in `stage-<id>.crash-reports.txt` beside the run's manifest.
 
 **One recount over a CI run (#669, #1308).** The gate, browser, and integration results span
-seven artifacts: `gate-reports` (every test task of the gate job), `browser-reports-1` …
+eleven artifacts: `gate-reports` (every test task of the gate job), `browser-reports-1` …
 `browser-reports-3` (one per browser shard), and `integration-reports-1` …
-`integration-reports-3` (one per integration shard). Download each into its OWN directory.
+`integration-reports-7` (one per integration shard). Download each into its OWN directory.
 `gh run download` preserves the artifact's member paths under `-D`: the gate's upload paths
 share `modules/`, so its XML lands under `app/build/test-results/` and its sibling module
 directories; the browser paths share that module's build directory, so its XML lands under
@@ -1088,14 +1095,18 @@ every root to one recount, which prints ONE line over all of them:
   gh run download "$R" -n gate-reports -D "$D/gate" || exit
   for i in 1 2 3; do
     gh run download "$R" -n "browser-reports-$i" -D "$D/browser-$i" || exit
+  done
+  for i in 1 2 3 4 5 6 7; do
     gh run download "$R" -n "integration-reports-$i" -D "$D/integration-$i" || exit
   done
   ./scripts/test-recount.sh \
     "$D/gate" \
     "$D/browser-1" "$D/browser-2" "$D/browser-3" \
-    "$D/integration-1" "$D/integration-2" "$D/integration-3" || exit
+    "$D/integration-1" "$D/integration-2" "$D/integration-3" "$D/integration-4" "$D/integration-5" "$D/integration-6" "$D/integration-7" || exit
   ./scripts/test-recount.sh "$D/browser-1" "$D/browser-2" "$D/browser-3"             # the browser suite alone
-  ./scripts/test-recount.sh "$D/integration-1" "$D/integration-2" "$D/integration-3" # the integration suite alone
+  # The integration suite alone
+  ./scripts/test-recount.sh \
+    "$D/integration-1" "$D/integration-2" "$D/integration-3" "$D/integration-4" "$D/integration-5" "$D/integration-6" "$D/integration-7"
 )
 ```
 
@@ -1113,7 +1124,7 @@ no `$D/integration-$i/TEST-_InterruptedIntegrationShard.xml` sentinel and zero `
 attributes appear across `$D/integration-*/TEST-*.xml`. The browser legs are 1..`BROWSER_SHARDS`
 (`buildSrc/src/main/kotlin/BrowserShards.kt`) and the integration legs are
 1..`INTEGRATION_SHARDS` (`buildSrc/src/main/kotlin/IntegrationShards.kt`); if either constant
-changes, so does the loop. A browser leg's `browser-reports-<i>` also carries the #698
+changes, update its loop and both recounts. A browser leg's `browser-reports-<i>` also carries the #698
 site-section captures (`reports/site-section-alignment/`), which the recount's globs never match.
 Each browser leg is its own runner, so its own Postgres (#933): `BrowserSuite.checkConnectionBudget`
 prints the shared server's client count once per class and fails a class above 340 — on the first
@@ -1366,34 +1377,22 @@ independent JUnit tasks can start while Node runs. The workstation runs up to fo
 (`dp.test.js.forks`) and retains a process, time limit, TAP log and completeness check for each file.
 Under that floor it uses the serial limits. On the wide profile, selected browser and integration tests run in the same Gradle invocation as
 the touched modules. The manifest records a shared exit status and stage 2 records their combined wall time.
-Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. A web check that includes the fixed-port dashboard relay suite reserves both
-verification slots to avoid localhost port collisions across worktrees. On the wide profile that suite runs first; its timing assertions are sensitive to JVM load. After it finishes, ordinary JavaScript files and the selected JVM tests can run together. Both JavaScript groups share one whole-suite deadline and TAP total. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
+Each group retains its own XML under `2/` or `2b/` before the guard stage decides what remains to run. The dashboard relay uses fixed ports. The wrappers run only that Node test and its children
+with private loopback via bubblewrap (`bwrap`, with network namespaces enabled). On the wide profile that suite runs first; its timing assertions are sensitive to JVM load. After it finishes, ordinary JavaScript files and the selected JVM tests can run together. Both JavaScript groups share one whole-suite deadline and TAP total. Lint and other lanes can share. Inspect the effective command for each stage with `--plan <base>`.
 
 **Local resource protection (#472, #485).** By default pregate runs serial Gradle tasks with
 `--no-parallel --max-workers=1 -Pdp.test.forks=1 -Pdp.test.forks.e2e=1 -Pdp.test.heap=2g`: one
 test JVM at a time, so its 2g ceiling is not multiplied by forks (#1058, §9.5). Every wrapper takes a
 nonblocking `flock` under `${XDG_CACHE_HOME:-~/.cache}/datapipelines/` before touching logs or
-starting Gradle, and every refusal exits 75 naming each live holder's slot, kind, PID, checkout
-and start time. Two slot files, `verification.slot.0` and `verification.slot.1`, admit two
-ordinary holders (a focused lane run, `docsExport` under the lock) at once, in different
-checkouts. Lint (`--lint-only`, `--lint-fix`) takes no slot: it conflicts only with work in its
-own checkout, so it takes that checkout's `verification.lint.<key>.lock` and runs beside any gate,
-pre-gate or lint in another checkout, at most 4 Gradle workers so a gate it runs beside feels
-little of it; inside its checkout it is refused by, and refuses, every other holder. An exclusive holder (a gate or fixed-port relay pre-gate) takes both slots and the
-pre-#485 `verification.lock`, so it is refused while any holder lives and refuses every contender
-while it runs, older script copies included. A second holder for the SAME checkout is refused even
-with a slot free: one `build/` and one `.pregate-logs/` per checkout. Before taking anything a
+starting Gradle. Gates, pre-gates, lint and metadata share one `verification.lint.<key>.lock`
+per canonical checkout path. A second writer in that checkout exits 75. Separate checkouts
+may run concurrently, including two full gates. Before taking the lock a
 wrapper reads `MemAvailable` from `/proc/meminfo` and refuses below
 `DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB` (default 10240 MB: the estimate from the recorded JVM peaks rounded up to the GB (Gradle daemon 2000 MB + Kotlin daemon 3738 MB + the test JVM 4468 MB at its 2g heap; the terms are peaks from separate observations of the daemons and web test JVM; the separate 6g integration heap and container memory are outside this estimate, and the floor follows the gate's precedent of omitting a 1.5 × margin); `0` turns the floor off, a
-non-integer falls back to the default with a warning). A pregate-class holder keeps its slot on
-fd 9 only, which is why a hand-typed run such as the focused example above needs exactly `9>&-`
-on its `./gradlew` line: an idle daemon that inherits the descriptor would hold the slot after the
-wrapper exits. Use the same cache root across sessions; never remove a slot or lock file. The
-kernel releases a slot when its holder exits. Standalone Gradle commands do not participate, and
-older script copies only through `verification.lock`: a new wrapper refuses while an old one holds
-it and a gate keeps old ones out, but an old gate or pregate does not see new pregate-class slots; update
-lane copies before their next verification run and coordinate direct tests. This limits new
-wrapper runs; it does not change already-running builds or host OOM policy.
+non-integer falls back to the default with a warning). The wrapper holds fd 9 until exit. Close it
+with `9>&-` in Gradle children so a daemon cannot retain the lock. Use the same cache
+root across sessions. Never unlink a live lock. Standalone Gradle commands bypass this
+protection. Use the workstation runner for resource checks and for older revisions.
 
 **Per-stage evidence survives the run (#441).** Stage 3 may rerun guard classes FILTERED in
 modules stage 2 already ran, and Gradle deletes a test task's result directory before it writes:
@@ -1487,10 +1486,10 @@ The gate's wall time is decided by three knobs and one budget. All three live in
 `gradle.properties` (repo defaults, sized for the 96-thread dev box) and can be overridden per
 machine in `~/.gradle/gradle.properties` or per run with `-P`. CI is the worked example: every
 job in `.github/workflows/ci.yml` first writes that file for GitHub's 2-vCPU runner (workers 2,
-no forks, 2 GB daemons) — at the repo defaults the runner is oversubscribed and load-sensitive
-UI assertions lose their race. One gate step stands outside these knobs entirely:
-`./scripts/helm-check.sh`, the pinned-helm lint and render of the reference Helm chart
-(deployment.md §6.4), runs before the build.
+no forks, 2 GB daemons; the integration legs give the Kotlin compile daemon 3 GB) — at the repo
+defaults the runner is oversubscribed and load-sensitive UI assertions lose their race. One gate
+step stands outside these knobs entirely: `./scripts/helm-check.sh`, the pinned-helm lint and
+render of the reference Helm chart (deployment.md §6.4), runs before the build.
 
 | Knob | Default | What it buys | What it costs |
 |---|---|---|---|
@@ -1526,9 +1525,13 @@ at `c3c1dad1a` (2026-11-14), measured the successful gate build step at 32.48 mi
 whole gate job at 35.80. The build step's limit became 50 minutes: 1.5 times the observation,
 rounded up to five minutes. The job's 70 minutes kept another 20 for setup, reports and
 uploads. These replace the initial 60/80 projections; at that time the serial integration job
-retained its own 90-minute budget (since #1308, integration runs across three parallel
+retained its own 90-minute budget (sharded since #1308, now running across seven parallel
 `integration-shard` legs with a **60-minute** test-step ceiling and **75-minute** job ceiling,
-summarized by the 5-minute `integration` verdict job). 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
+summarized by the 5-minute `integration` verdict job). Each shared context stays together.
+CI places the most expensive groups and individual classes first, minimizing the resulting step
+time including 210 seconds per distinct release build. Refresh `tests/integration-tests/ci-shard-seconds.txt`
+from passing class XML as described in its header when the suite or runner changes. New classes
+use the median positive tracked sample (one second when none exist). 2026-11-28: step 50 → 70, job 70 → 90, when the build step of run 46102983573
 exceeded 50 minutes. 2026-12-10 (#1230): step 70 → 95, job 90 → 115, by the same rule from the
 60 min 31 s of run 48279815646's successful build step. The build step's limit is **95 minutes**
 and the job's is **115 minutes**. One cold run is the measurement; the headroom is a sizing choice.
@@ -1601,8 +1604,8 @@ arguments, not environment. Since #1165 the gate chooses numbers of this kind by
 the machine has the memory (the wide tier, below); the command line remains the way to force
 them or to choose others.
 
-**The gate picks its own integration forks (#974).** A gate is exclusive (#485), and
-`scripts/gate.sh` spends that exclusivity: it appends `-Pdp.test.forks.e2e=4` for the integration
+**The gate picks its own integration forks (#974).**
+`scripts/gate.sh` appends `-Pdp.test.forks.e2e=4` for the integration
 suite by itself, and a value in `GATE_GRADLE_ARGS` still wins when it already pins one. Four forks
 need memory: when `MemAvailable` at the gate's start is below `GATE_E2E_MEM_FLOOR_MB` — default
 24576 MB (24 GB), the gate's own measured peak footprint (java 21822 MiB + containers 2261 MiB,
@@ -2564,7 +2567,7 @@ The verdict is read from the JUnit XML, not the exit code. A class with no resul
 zero tests or a skip fails the stage: Gradle exits 0 when one `--tests` filter of
 several matches nothing, and the XML is the only thing that notices. The full build
 has already run these classes; the stage gives them a line nobody can lose among
-thousands. CI's sharded integration legs (`integration-shard` 1..3, summarized by the
+thousands. CI's sharded integration legs (`integration-shard` 1..7, summarized by the
 `integration` verdict job) re-run them cold.
 
 **The mutation runner** (`scripts/security-mutations/`). Ten curated defects (record §9,
@@ -2739,5 +2742,10 @@ set -a && . deploy/env/defaults.env && . deploy/secrets.env && set +a && \
 ```
 
 Then sign in at `http://localhost:8080` as the address you put in `DATAPIPELINES_AUTH_BOOTSTRAP_ADMIN_EMAIL`, with the `DATAPIPELINES_AUTH_LOCAL_BOOTSTRAP_PASSWORD` the scaffold generated (one-time — you set a new password on first login). Edit the address BEFORE the first boot: the seed fires once, at row creation. To use an OIDC provider instead, put its credentials in `deploy/secrets.env` (§3).
+
+Sign-in asks for no authenticator here, because the app is local, in the `development` posture and on a loopback
+`DATAPIPELINES_AUTH_BASE_URL`. To test the authenticator steps, set `DATAPIPELINES_AUTH_MFA_REQUIRED=true` in
+`deploy/secrets.env` and restart ([auth.md §5B](docs/auth.md#5b-management-authenticator-mfa-1237)). Test JVMs always
+require it: `CommonConventionsPlugin` sets that variable for every test task, and a test of the local case overrides it.
 
 Then open `http://localhost:8080/login`.

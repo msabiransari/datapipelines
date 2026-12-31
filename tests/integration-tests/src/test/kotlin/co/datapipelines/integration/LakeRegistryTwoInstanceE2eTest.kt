@@ -296,12 +296,14 @@ class LakeRegistryTwoInstanceE2eTest {
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$ADMIN_USER_ID', 'e2e-mi2-lake@datapipelines.test', 'E2E MI2 Lake', 'test',
-                                'e2e-mi2-lake-sub', TRUE, TRUE)
-                        ON CONFLICT (id) DO NOTHING
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                            VALUES ('$ADMIN_USER_ID', 'e2e-mi2-lake@datapipelines.test', 'E2E MI2 Lake', 'test',
+                                    'e2e-mi2-lake-sub', TRUE, TRUE)
+                            ON CONFLICT (id) DO NOTHING
+                            """.trimIndent(),
+                        ),
                     )
                 }
             }

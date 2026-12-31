@@ -6,12 +6,15 @@ import co.datapipelines.application.registry.AuthRegistryFacade
 import co.datapipelines.application.registry.BusinessAuthRegistryService
 import co.datapipelines.application.registry.BusinessTrustedOrigins
 import co.datapipelines.application.registry.ClientRegistryRuntime
+import co.datapipelines.application.registry.EntryRegistryRuntime
 import co.datapipelines.application.registry.RegistryRequestDigester
 import co.datapipelines.application.registry.SystemAuthProviderService
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.SameOriginGuard
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
@@ -43,8 +46,10 @@ import org.springframework.transaction.PlatformTransactionManager
 @EnableConfigurationProperties(BusinessProperties::class)
 class BusinessAuthRegistryAutoConfiguration {
     @Bean
-    fun clientRegistryRuntime(repository: BusinessProviderRegistryRepository): ClientRegistryRuntime =
-        ClientRegistryRuntime.create(repository)
+    fun clientRegistryRuntime(
+        repository: BusinessProviderRegistryRepository,
+        entries: EntryRegistryRuntime,
+    ): ClientRegistryRuntime = ClientRegistryRuntime.create(repository, entries)
 
     @Bean
     @Suppress("LongParameterList")
@@ -60,6 +65,8 @@ class BusinessAuthRegistryAutoConfiguration {
         businessMetadataRuntime: BusinessMetadataRuntime,
         registryRequestDigester: RegistryRequestDigester,
         businessProperties: BusinessProperties,
+        entryApprovals: AuthEntryRepository,
+        entryRepository: BusinessEntryRepository,
     ): BusinessAuthRegistryService =
         BusinessAuthRegistryService(
             authProviderRepo = authProviderRepo,
@@ -84,6 +91,8 @@ class BusinessAuthRegistryAutoConfiguration {
                             .map(metadataHttpClient::canonicalizeOrigin)
                             .toSet(),
                 ),
+            entryRepository = entryRepository,
+            entryApprovals = entryApprovals,
         )
 }
 

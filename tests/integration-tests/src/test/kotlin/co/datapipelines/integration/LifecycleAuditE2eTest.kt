@@ -292,10 +292,12 @@ class LifecycleAuditE2eTest : SharedOneProviderNoSchedulerE2eBase() {
                             "('$WORKSPACE_ID', '$WORKSPACE', 'Lifecycle audit E2E') ON CONFLICT (id) DO NOTHING",
                     )
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES
-                            ('$ADMIN_ID', 'lae-admin@e2e.test', 'LAE Admin', 'test', 'lae-admin-sub', TRUE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active) VALUES
+                                ('$ADMIN_ID', 'lae-admin@e2e.test', 'LAE Admin', 'test', 'lae-admin-sub', TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                     statement.execute(
                         "INSERT INTO workspace_members (workspace_id, user_id, role)" +

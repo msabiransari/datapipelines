@@ -14,7 +14,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.assertTimeoutPreemptively
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -57,6 +59,9 @@ class DraftFirstGoldenPathE2eTest : SharedOneProviderOidcE2eBase() {
     @LocalServerPort
     private var port: Int = 0
 
+    @Autowired
+    private lateinit var context: ApplicationContext
+
     private val mapper = ObjectMapper()
 
     @Test
@@ -84,7 +89,7 @@ class DraftFirstGoldenPathE2eTest : SharedOneProviderOidcE2eBase() {
     @Test
     @Order(1)
     fun `an agent creates a pipeline and gets a DRAFT it can run, not a release`() {
-        E2eClean.beforeSeeding()
+        LiveAdmission(context, port).shouldSurvive { E2eClean.beforeSeeding() }
         seedAuthRows()
         seedH2()
         registerH2Datasource()
@@ -368,11 +373,13 @@ class DraftFirstGoldenPathE2eTest : SharedOneProviderOidcE2eBase() {
         DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    """
-                    INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                    VALUES ('$ADMIN_USER_ID', 'e2e-draft-first@datapipelines.test', 'E2E Draft First',
-                            'test', 'e2e-draft-first-sub', TRUE, TRUE)
-                    """.trimIndent(),
+                    SharedE2e.withHumanDirectory(
+                        """
+                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
+                        VALUES ('$ADMIN_USER_ID', 'e2e-draft-first@datapipelines.test', 'E2E Draft First',
+                                'test', 'e2e-draft-first-sub', TRUE, TRUE)
+                        """.trimIndent(),
+                    ),
                 )
             }
         }

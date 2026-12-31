@@ -56,18 +56,17 @@ class PipelineRestorePinsIntegrationTest {
     @BeforeEach
     fun setUp() {
         repository = PipelineRepository(jdbc)
-        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE pipelines, users, auth_identities CASCADE")
         jdbc.jdbcTemplate.execute(
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE', 'default', 'Default') ON CONFLICT DO NOTHING",
         )
         owner =
-            checkNotNull(
-                jdbc.queryForObject(
-                    "INSERT INTO users (email, display_name, provider, provider_subject) " +
-                        "VALUES ('owner@example.com', 'Owner', 'google', 'sub-1') RETURNING id",
-                    emptyMap<String, Any>(),
-                    UUID::class.java,
-                ),
+            SharedPostgres.insertHumanUser(
+                jdbc = jdbc.jdbcTemplate,
+                email = "owner@example.com",
+                displayName = "Owner",
+                provider = "google",
+                providerSubject = "sub-1",
             )
         templateStatuses.clear()
         templateStatuses[ORDERS to 1] = PipelineVersionStatus.RELEASED

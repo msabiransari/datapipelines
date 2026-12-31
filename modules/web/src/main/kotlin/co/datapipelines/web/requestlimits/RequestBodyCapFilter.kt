@@ -448,8 +448,8 @@ class RequestBodyCapFilter(
     }
 
     companion object {
-        /** Just after the CORS filter ([co.datapipelines.web.CorrelationIdFilter.ORDER] + 1), before the security chain. */
-        const val ORDER: Int = co.datapipelines.web.CorrelationIdFilter.ORDER + 2
+        /** Just after the CORS filter ([co.datapipelines.web.CorrelationIdFilter.ORDER] + 2), before the security chain. */
+        const val ORDER: Int = co.datapipelines.web.CorrelationIdFilter.ORDER + 3
 
         private val BODY_LESS_METHODS = setOf("GET", "HEAD", "OPTIONS")
         private const val DRAIN_BUFFER_BYTES = 8192

@@ -3,6 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.application.business.SampleWrite
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessProviderBindingRow
 import co.datapipelines.authorization.BusinessAdminCommand
 import co.datapipelines.authorization.BusinessClientAdmissionStatus
 import co.datapipelines.authorization.BusinessScope
@@ -23,7 +24,7 @@ class RegistryAdmissionSessionsIntegrationTest {
     private val rig = RegistryRig()
     private val biz = rig.biz
     private val registry = rig.business
-    private val clientRegistry = JdbcClientRegistry(rig.registryRepo)
+    private val clientRegistry = rig.clientRegistry
 
     @BeforeEach
     fun reset() = rig.reset()
@@ -68,9 +69,11 @@ class RegistryAdmissionSessionsIntegrationTest {
     private fun assertSiblingSurvives(scenario: Scenario) {
         val write = scenario.write
         biz.sessionState(write.sid) shouldBe "ACTIVE"
-        clientRegistry.resolve(write.clientId, FIRST, write.subject, BusinessScope.BUSINESS).shouldBeInstanceOf<ClientResolution.Denied>()
         clientRegistry
-            .resolve(write.clientId, SECOND, write.subject, BusinessScope.BUSINESS)
+            .resolve(write.clientId, FIRST, write.subject, BusinessScope.BUSINESS, entry(write.clientId, FIRST))
+            .shouldBeInstanceOf<ClientResolution.Denied>()
+        clientRegistry
+            .resolve(write.clientId, SECOND, write.subject, BusinessScope.BUSINESS, entry(write.clientId, SECOND))
             .shouldBeInstanceOf<ClientResolution.Resolved>()
         val admitted =
             rig.bed
@@ -95,16 +98,20 @@ class RegistryAdmissionSessionsIntegrationTest {
                         code = "sibling-session",
                         displayName = "Sibling session",
                         kind = "browser",
-                        browserOrigin = "https://example.test",
-                        redirects = listOf("https://example.test/return"),
+                        browserOrigin = ORIGIN,
+                        redirects = listOf(RETURN),
                         audiences = listOf(FIRST, SECOND),
                     ),
                 ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ClientProfileView>>()
                 .value.client
+        val approval = rig.entries.approve(rig.superAdmin(), RegistryRig.SEEDED_PROVIDER, ORIGIN, RETURN)
         listOf(FIRST, SECOND).forEach { audience ->
-            registry
-                .createProviderBinding(operator, ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, client.id, audience, audience))
-                .shouldBeInstanceOf<RegistryCommandOutcome.Applied<*>>()
+            val binding =
+                registry
+                    .createProviderBinding(operator, ProviderBindingCreateCmd(RegistryRig.SEEDED_PROVIDER, client.id, audience, audience))
+                    .shouldBeInstanceOf<RegistryCommandOutcome.Applied<BusinessProviderBindingRow>>()
+                    .value
+            rig.entries.bind(operator, client.id, approval, binding.id, audience)
         }
         val first = admit(operator, client.id, subject, FIRST)
         val second = admit(operator, client.id, subject, SECOND)
@@ -149,7 +156,14 @@ class RegistryAdmissionSessionsIntegrationTest {
         val write: SampleWrite,
     )
 
+    private fun entry(
+        clientId: UUID,
+        audience: String,
+    ) = EntryFixture.request(clientId, RegistryRig.SEEDED_PROVIDER, audience, ORIGIN, RETURN)
+
     private companion object {
+        const val ORIGIN = "https://example.test"
+        const val RETURN = "https://example.test/return"
         const val FIRST = "https://api.example.test/one"
         const val SECOND = "https://api.example.test/two"
     }

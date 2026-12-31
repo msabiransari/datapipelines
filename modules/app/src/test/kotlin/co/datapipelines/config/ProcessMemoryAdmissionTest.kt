@@ -465,7 +465,7 @@ class ProcessMemoryAdmissionTest {
         val base = snapshot(lake = mapOf(LakeRules.ENABLED to "false"))
 
         fun report(limit: ContainerMemoryLimit) = ConfigValidator.validate(base.copy(containerMemoryLimit = limit))
-        val effective = requireNotNull(ConfigValidator.snapshotFrom(MockEnvironment(), reader).containerMemoryLimit)
+        val effective = requireNotNull(ConfigValidator.snapshotFrom(MockEnvironment(), containerMemoryLimit = reader).containerMemoryLimit)
 
         // 5 GiB fits under the visible 16 GiB with headroom, but exceeds the inherited 4 GiB.
         val refused = report(effective)

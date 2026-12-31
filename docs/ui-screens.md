@@ -1,9 +1,9 @@
 # UI Screens Inventory
 
-**Status:** v1.259
+**Status:** v1.269
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-27
 ---
 
 ## 1. Purpose
@@ -696,6 +696,8 @@ Rules the table rides on, all testable:
 
 ### 3.7 The data table (282, normative)
 
+On a complete table, `data-dt-filters` on the frame keeps each labelled header input or select beside the sort button. A paged frame ignores it. The page manages the filters and count. Sorting includes hidden rows so clearing a filter keeps the chosen order.
+
 Owner, 2026-09-27: *"UI is the first thing people see."* Before 282 the app's tables were plain HTML: a card scrolled sideways (`.app-card-table`, `overflow-x: auto`), the PAGE scrolled the rows, every header scrolled away, and in the editor's result dock the viewport's scrollbar ran beside the header (the owner's report: *"a vertical scrollbar in the header"*). #282 is the house table that replaces them, ported from the owner-approved preview (the store's `notes/design/282-data-table-v2/`, *"Love this."*) — the preview is the look; this section is the contract.
 
 **Markup** — the server renders it; nothing here builds a cell from data:
@@ -722,6 +724,7 @@ The table stays a `.ds-table` (the vendored primitive's type, padding and hover)
 
 | Template | Table | Kind | Modifiers |
 |---|---|---|---|
+| `admin/configuration.html` | settings | FIXED | `data-dt-filters` |
 | `partials/executions.html` (§4.8) | the executions list | FIXED | `dt-nowrap`, `data-dt-paged` (20 a page); empty = a state row |
 | `partials/recent-executions.html` + `dashboard.html` (§4.2) | recent executions | FIXED `dt-h-sm` | `dt-flush` (the card's body), `dt-nowrap`; loading = three skeleton rows under the same `head` fragment; empty = a state row |
 | `pipelines/editor.html` (§4.4) | the result dock | FIXED by its pane (`dt-fill`) | `dt-nowrap`, `dt-freeze`, `data-dt-paged` |
@@ -799,7 +802,7 @@ by `OidcSignedInBounceFilter`, installed ahead of Spring Security's `OAuth2Autho
 same `JwtService.validate` + `UserService.isActive` pair the JWT filter uses). Everything that is not a live
 session — no cookie, expired, invalid, deactivated owner — proceeds to the provider untouched.
 
-Failure states are inline banners in the `?error=` idiom: `expired`, `domain_not_allowed`, `oidc_error` (OIDC), `identity_mismatch` (#187 — the email is already linked to a different sign-in identity; nothing was changed, and the banner says to ask an administrator for a reset, [Auth §4.2](auth.md#42-user-provisioning)); `credentials` (unknown email or wrong password — deliberately identical, [Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)), `locked` (per-account lockout), `inactive` (deactivated account, either method — and, since 180, where a live session lands when its account is deactivated mid-life: the JWT filter clears the cookie and the entry point sends the next page navigation here, [Auth §11A.3](auth.md#11a3-deactivation)).
+Failure states are inline banners in the `?error=` idiom: `expired`, `domain_not_allowed`, `oidc_error` (OIDC), `identity_mismatch` (#187, #1337 r11 — someone else owns the address or the credential: a password-only or differently linked account, another owner's or another side's reservation, or a subject bound through another registration of the same service; nothing was changed, and every class shows the one banner "This sign-in cannot be used for this email. Ask an administrator.", which names no side, owner or account state, [Auth §4.2](auth.md#42-user-provisioning)); `credentials` (unknown email or wrong password — deliberately identical, [Auth §5A.5](auth.md#5a5-enumeration-resistance-and-the-password-policy)), `locked` (per-account lockout), `inactive` (deactivated account, either method — and, since 180, where a live session lands when its account is deactivated mid-life: the JWT filter clears the cookie and the entry point sends the next page navigation here, [Auth §11A.3](auth.md#11a3-deactivation)).
 
 ### 4.2 Dashboard
 
@@ -1789,7 +1792,8 @@ Content: table of all users (email, display_name, `is_active` and `is_admin` as 
 - Partials delegate to [REST §16.3](rest-api.md#163-user-administration-super-admin--usermanage) (`activate`, `deactivate`, `grant-admin`, `revoke-admin`), which writes the `auth.user.*` audit events. Every row action keeps its `#user-row-{id}` outerHTML swap and reports the outcome as a success toast naming the action and the user's email (§5.1 Shape A).
 - **Create local user** (rendered only when local accounts are enabled): email + optional display name, plus the OPTIONAL workspace and its role (113 §B.3, [Auth §4.6](auth.md#46-invitations)) — a workspace name field and the same single-select role dropdown the workspaces page uses (D22: `viewer` / `author` / `promoter` / `workspace admin`). When the workspace is named, the new account's membership is written in the same act: no invitation is needed because the user row exists by the time the membership is written ([Auth §4.6](auth.md#46-invitations) rule 1), and a workspace the super admin cannot add to is refused as a toast note while the USER ROW still stands (the fix is the workspaces screen). The server generates a random one-time password shown to the admin exactly once (out-of-band notice — PERSISTENT and inline per §5.1's hard rule; the success toast only points at it) with `must_change_password = TRUE` — there is no email flow, so the admin conveys it out-of-band ([Auth §5A.1](auth.md#5a1-accounts)). A taken email answers `409` and an invalid email `400`, both as danger toasts (§5.1 Shape C) — before the toast bridge existed these refusals were invisible: htmx never swapped the 4xx bodies and the screen had no error listener.
 - **Reset PW** issues a new one-time password under the same rules (and clears any lockout); **Disable local** clears the hash (account becomes OIDC-only); **Unlock** clears the lockout only. The `Local` column shows `local`, `local · locked`, or `—` (OIDC-only).
-- **Reset identity** (#187) — the explicit answer to a refused login with `?error=identity_mismatch`: returns the row to the bootstrap placeholder so the NEXT OIDC sign-in with that email claims it (audited `auth.user.identity_reset`, [Auth §4.2](auth.md#42-user-provisioning)). Liveness, admin flag, password and memberships are untouched — a deactivated user stays deactivated. Never needed after a mere role change; only when an account must move to a different sign-in identity.
+- **Reset identity** (#187) — the explicit answer to a refused login with `?error=identity_mismatch`: returns the row to the bootstrap placeholder so the NEXT OIDC sign-in with that email claims it (audited `auth.user.identity_reset`, [Auth §4.2](auth.md#42-user-provisioning)). Liveness, admin flag, password and memberships are untouched — a deactivated user stays deactivated. Never needed after a mere role change; only when an account must move to a different sign-in identity. It ends the account's provider sessions, and the old sign-in identity can not claim the account again (#1337).
+- **When the shared login directory refuses** (#1337, [Auth §4.2](auth.md#42-user-provisioning)): creating a user, activating, deactivating and resetting an identity answer `503` while the directory is held or can not be read, and `409` when the account's sign-in state changed meanwhile, both as danger toasts (§5.1 Shape C). Nothing was changed. An address that Business holds answers like any taken address.
 - **When mail is configured** (137, [Configuration §3.27](configuration.md#327-mail), [Auth §5A.8](auth.md#5a8-mail-the-welcome-mail-and-the-new-user-notice)) the create and reset responses **do not show the one-time password** — it was emailed to the user, and two copies of a credential are one too many. The same persistent `#admin-notice` box says *Emailed to \<address\> — sending…* and polls its own outcome (`hx-get="/partials/admin/users/{id}/mail/{kind}?act={act}"`, every 2 s, swapping itself) until the claim row is terminal: *sent* (with the first-login sentence) or *failed: \<error\>* (with "reset the password to send again"). A terminal render carries no `hx-get`. The toast says the password was emailed and, as before, only points at the notice. `AdminUsersPartialController` reads `MailProperties.enabled` — one Thymeleaf branch in `partials/admin-user-saved`; with mail off the password renders exactly as above.
 - Deactivation copy states the effect window: existing JWTs and API keys stop working within the liveness-cache TTL (~60s — `datapipelines.auth.api-keys.cache-ttl-seconds`, default 60), not instantly and not at JWT expiry. Since 180 the refusal is `auth.principal_deactivated` on every API surface, a page navigation lands on `/login?error=inactive`, and the promotion peer folds a deactivated owner into its one answer ([Auth §11A.3](auth.md#11a3-deactivation)). Nothing is revoked: Activate restores the same sessions and keys.
 - There are no scopes ([Auth §7.5](auth.md#75-key-roles)): what a person may do is their membership's role in each workspace, and the "grant admin" toggle is the one INSTANCE authority (`users.is_admin`, super admin) — there is no per-user permission editor to build. The list shows people only (`kind = 'human'`, [Auth §4.7](auth.md#47-key-identities)): a key's identity is managed through its key, and every row action answers 404 for one.
@@ -1968,8 +1972,8 @@ Chrome is shared: `templates/site/_layout.html` owns the `<head>`, the header an
 | `/robots.txt` | `static/robots.txt` | Allow all, plus the `Sitemap:` line. The private surface is deliberately not listed — `robots.txt` is public, and the filter chain is the control |
 | `/sitemap.xml` | `SitemapController` | Generated from `SitePages.ALL` + the docs index + every packaged doc slug. No `lastmod`, deliberately (145 §7): a build timestamp on every URL told crawlers every page had changed on every deploy |
 | `/llms.txt` | `LlmsTxtController` → `LlmsText.index` | The agent index (173 §C.1), in the llmstxt.org shape: H1, a blockquote summary (`SITE_SUMMARY`), then the four `/explore` groups as `- [title](absolute url): description` lines, docs linked at their `.md` twins, and the directory itself. `text/markdown`, the pages' 5-minute public cache. Derived from the same registries as the sitemap — `LlmsTextTest` holds every marketing `<loc>` in it and nothing beyond the sitemap |
-| `/llms-full.txt` | `LlmsTxtController` → `LlmsText.full` | The same header, then every packaged doc's link-rewritten Markdown under `# <title>` with a `Source:` line naming its `.md` address (the doc's own leading H1 is folded into the separator) |
-| `/docs/{slug}.md` — and `/docs/{slug}` with `Accept: text/markdown` | `DocsController.markdown` (one handler, two patterns; Spring's `produces` negotiation picks it only when Markdown is asked for) | The packaged Markdown itself (173 §C.2) with the §4.16 link rewrite applied to the source: a relative link to a packaged doc becomes `/docs/{slug}.md#fragment`, anything else the GitHub URL. Unknown slug → a Markdown 404 naming `/llms.txt`. The HTML page carries `<link rel="alternate" type="text/markdown" href="/docs/{slug}.md">`; `SiteDocsE2eTest` fetches every twin anonymously and walks every site-relative link in the served text to a 200 |
+| `/llms-full.txt` | `LlmsTxtController` → `LlmsText.full` | The same header, then each documentation page's link-rewritten Markdown, including the installed configuration reference, under `# <title>` with a `Source:` line naming its `.md` address. `Cache-Control: no-store` |
+| `/docs/{slug}.md` — and `/docs/{slug}` with `Accept: text/markdown` | `DocsController.markdown` (one handler, two patterns; Spring's `produces` negotiation picks it only when Markdown is asked for) | The prepared Markdown with the §4.16 link rewrite applied to the source. A relative link to a packaged doc becomes `/docs/{slug}.md#fragment`. Other relative links go to GitHub. Unknown slug → a Markdown 404 naming `/llms.txt`. The HTML page carries `<link rel="alternate" type="text/markdown" href="/docs/{slug}.md">`. `SiteDocsE2eTest` fetches every twin anonymously and walks every site-relative link in the served text to a 200 |
 
 
 
@@ -1978,13 +1982,13 @@ Chrome is shared: `templates/site/_layout.html` owns the `<head>`, the header an
 | Attribute | Value |
 |---|---|
 | URL | `GET /docs` (grouped index), `GET /docs/{slug}`; since 173 `GET /docs/{slug}.md` (the raw Markdown — §4.15a) |
-| Auth required | **No, since 073** — both routes are `permitAll`. The viewer renders Markdown packaged in the jar (`DocsCatalog`'s only collaborator is a `ClassLoader`); no principal, no workspace and no datastore is reached on either route, and the same content is already public in the AGPL repository |
-| Purpose | The operations manual and spec set for the version being run — packaged into the jar, so the docs can never describe a different server |
+| Auth required | **No, since 073**. The index and manual routes are public GETs and serve a prepared documentation view |
+| Purpose | The operations manual and specs for this build, including the installed public configuration reference |
 | Design primitives | `.ds-card` (index); `.doc-body` typography from `static/css/docs.css` (token-derived) |
 | JS | None |
 | htmx | No |
 
-Content: the packaged `docs/*.md` set (the exclusion policy — `docs/superpowers/`, `semantic-layer-research.md`, `SPEC-REVIEW-2026-08.md` — lives in `modules/web/build.gradle.kts`), grouped Operations manual / Contracts / Reference, rendered to HTML once at startup. Relative links resolve in-app to `/docs/{slug}` or rewrite to their canonical GitHub URL; heading anchors use the same slug algorithm `scripts/docs-audit.sh` validates against. Rendered markdown is inserted as data (`th:utext`) — `${...}` placeholders in config examples display verbatim.
+Content: the packaged `docs/*.md` set (the exclusion policy — `docs/superpowers/`, `semantic-layer-research.md`, `SPEC-REVIEW-2026-08.md` — lives in `modules/web/build.gradle.kts`), grouped Operations manual / Contracts / Reference. The configuration page replaces its setting tables and examples when installed definitions change. Its HTML and Markdown send `Cache-Control: no-store`. The fixed index keeps its public cache window. Relative links resolve in-app to `/docs/{slug}` or rewrite to their canonical GitHub URL; heading anchors use the same slug algorithm `scripts/docs-audit.sh` validates against. Rendered markdown is inserted as data (`th:utext`) — `${...}` placeholders in config examples display verbatim.
 
 **Two chromes, one body (073).** An anonymous request renders `docs/index-public` / `docs/doc-public` — the marketing header and footer, an SEO head (`<title>` = the doc's H1 + " — datapipelines.co docs", a meta description taken from the doc's first real paragraph, a canonical at `https://datapipelines.co/docs/{slug}`, `og:` tags and breadcrumbs) and no link into the signed-in app. A signed-in request keeps `docs/index` / `docs/doc` in the application chrome, unchanged: making the docs public must not evict a logged-in reader to the marketing site. `DocsController` chooses on the `authenticated` model attribute `UiWorkspaceAdvice` already fills, so there is one definition of "is there a principal". The meta description skips each spec's `**Status:** …` metadata block by design — it describes the file's bookkeeping, not its subject.
 
@@ -3084,7 +3088,8 @@ Released, Events.
 **Actively developed** is the strip's fourth metric: admitted pipelines holding an admitted DRAFT
 last written (`COALESCE(updated_at, created_at)`) at or after `:now` minus
 `datapipelines.ui.actively-developed-days` days (configuration §3.10, default 14, inclusive at the
-edge). A draft keeps only its last write, so this is a count today, not a history. Per-week draft
+boundary). Each request captures the database window once. A change applies to the first new
+request after this server publishes the revision. A draft keeps only its last write, so this is a count today, not a history. Per-week draft
 edits are not shown (the owner's ruling on #598). Through a promoter's lens no DRAFT is admitted, so
 it reads 0. `ChartInventory` refuses an actively developed count above the pipelines holding a
 draft, or more created in the weeks than pipelines in total, and the page then reads unavailable.
@@ -3238,6 +3243,8 @@ served (inventory only) and its menu item still links the catalog.
   - `GET /admin/auth/system` — System super-admin view (`auth.providers.manage`) for System sign-in posture, startup configuration drift summary, and provider registration/management via `/static/js/admin-auth.js` (CSP-clean external script, inline `DP-CSRF-Token`).
   - `GET /admin/auth/providers` — shared identity provider inventory; System super admins see System provider actions (`create`, `disable`, `enable`, `revoke`), while Business callers see read-only eligible OIDC providers with zero System mutation controls. The register form (#1293 round 5) has `registration_id`, `display_name`, `protocol`, `issuer_uri`, `client_id` and `client_secret`; choosing OAuth 2.0 shows the six OAuth 2.0 inputs `authorization_uri`, `token_uri`, `user_info_uri`, `user_name_attribute`, `scopes` (separated by spaces) and the optional `emails_uri`. A stale disable, enable or revoke shows the `409` message in the feedback line and changes nothing. The register form and the five Business create forms carry `method="post"` and `hx-boost="false"`: the boosted `#app-main` would otherwise also send a script-handled form as a GET navigation, which puts every field, the client secret included, in the URL.
   - `GET /admin/auth/business` — conditional Business authentication administration workspace (`business.auth.admin`), registered ONLY when `datapipelines.business.enabled=true` and a verified `BusinessBrowserCallerPort` is wired; renders provider bindings, clients, confidential services, admissions, and tenant bindings with zero System controls. Each of the five sections (#1293 round 5) renders its create form only for a holder of that collection's permission: provider bindings (`provider_id`, `client_id`, `audience`, `label`), clients (`code`, `display_name`, `kind`, `browser_origin`, `redirects` and `audiences` one per line, optional `default_audience`), services (`client_id`, `service_principal_id` and the initial key `kid`, `key_source`, `public_key_jwk_json` or `managed_jwks_uri`, `owner_principal_id`, `valid_from`, `valid_until`), admissions (`client_id`, `principal_id`, `audience`) and tenant bindings (`admission_id`, `scope`, `tenant_id` for tenant scope). `admin-auth.js` posts each as JSON with `DP-CSRF-Token` and `X-Page-Context` from `#business-auth-root`; a refusal's message (for example the `409` `page_context_stale` after the page's proof went stale) is shown in the feedback line. Lists and per-row state changes are not on this page yet.
+
+**Application entries (#1338, [Auth §5.7](auth.md#57-application-entries-1338)).** For a System super admin with current MFA, `/admin/auth/providers` adds an **Application entries** card: `entry-list` (one provider's approvals, a page at a time with the returned cursor; a stored cursor belongs to the item it came from, so another item starts at its first page), `entry-approve` (provider, provider revision, side, kind, exact origin for a browser entry, exact return) and `entry-withdraw` (approval, its revision and a reason). For a caller holding `clients.manage`, `/admin/auth/business` adds a **Client entries** card: `client-entry-list`, `client-entry-bind` (client and its revision, approval and its revision, provider binding, audience, optional fixed tenant and optional sibling entry with its revision) and `client-entry-end`. Each sends `application/vnd.datapipelines.entry.v1+json`, a fresh `Idempotency-Key`, the CSRF token and, on the Business page, `X-Page-Context`; a list renders its rows as text cells in the table's column order; a refusal shows the registry message in the page's feedback line. No other role sees either card.
 
 `admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
@@ -3431,9 +3438,16 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-27 | v1.262 | #1349 | §4.3d lists visible site grants in the removal dialogs, §4.17 the paused promotion and §4.27 the enrolled refusals of the list, detail and sample. |
-| 2026-12-26 | v1.261 | #1348 | §§3 and 4 describe navigation and saved samples in Pages. |
-| 2026-12-25 | v1.260 | #1348 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
+| 2026-12-27 | v1.269 | #1349 — renumbered at merge after v1.266 | §4.3d lists visible site grants in the removal dialogs, §4.17 the paused promotion and §4.27 the enrolled refusals of the list, detail and sample. |
+| 2026-12-26 | v1.268 | #1348 — renumbered at merge after v1.266 | §§3 and 4 describe navigation and saved samples in Pages. |
+| 2026-12-25 | v1.267 | #1348 — renumbered at merge after v1.266 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
+| 2026-12-27 | v1.266 | Configuration (#1430) | Configuration administration adds the **Value** column and header filter from `GET /status` `data.running_values`, labels the answering server in `#fleet`, shows units and provenance (`Default`, `Explicit`, `Source unknown`) or accessible non-value states (`Masked`, `Set`, `Not set`, `Unknown`), and documents single-process deployment scope. |
+| 2026-12-27 | v1.265 | Configuration (#1429) | Configuration administration opens on a complete table with header filters (§3.7), one detail panel and a History tab. The rail and breadcrumb select Admin / Configuration. |
+| 2026-12-25 | v1.264 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |
+| 2026-12-24 | v1.263 | 1337 r11 (#1337, shared login directory) | **Login page:** `?error=identity_mismatch` is the one answer to every ownership refusal at sign-in; its banner now reads "This sign-in cannot be used for this email. Ask an administrator." No new screen, route or control. |
+| 2026-12-23 | v1.262 | 1338 (#1338, browser entry approval) | **§ admin auth:** a stored next cursor of the two entry lists belongs to the item it came from; listing another item sends none. |
+| 2026-12-23 | v1.261 | 1338 (#1338, browser entry approval) | **§ admin auth:** the Application entries card on the provider page and the Client entries card on the Business page, their six controls and what each sends. No new screen or route. |
+| 2026-12-22 | v1.260 | 1337 (#1337, shared login directory) | **§4.12:** the `503` and `409` toasts when the shared login directory refuses an account action; what an identity reset ends. No new screen, route or control. |
 | 2026-12-18 | v1.258 | 1293 (#1293 round 6) | **§4.26:** one set of registry listeners per document, including after in-app navigation. |
 | 2026-12-18 | v1.259 | 1293 (#1293 round 6) | **§4.26:** registry requests use the shared sign-in redirect when the session ends. |
 | 2026-12-18 | v1.257 | 1293 (#1293, provider registry, round 5) | **§4.26:** the System register form gains the OAuth 2.0 inputs; the Business page's five create buttons become forms posted by `admin-auth.js` with the page proof. |
@@ -3698,3 +3712,41 @@ reachability gap this round left open and the one-line fix it needs.
 
 | 2026-09-19 | v1.57 | 173 (#173) SEO and AI-readiness coverage before indexing | §4.15: the `/compare/dagster-vs-airflow` editorial page; every measured search phrase pinned to a page and surface by `SiteKeywordCoverageTest` (heading renames on eleven pages, retired with reasons in the outline fixture; `/for/analysts` retargeted to "AI data analyst", owner ruling); engine `searchAliases` ("PostgreSQL", "MSSQL"); the homepage `Organization` block and the docs' `TechArticle` + `BreadcrumbList`. §4.15a: `/llms.txt`, `/llms-full.txt`, `/docs/{slug}.md` (+ `Accept: text/markdown`), and the sitemap row corrected — `lastmod` has been absent since 145. §4.16: the `.md` twin. |
 | 2026-09-18 | v1.56 | the header search becomes real (161) | **§3.4 amended — the placeholder is gone (#155)**. The shell's search is a real `<input role="combobox">` (and the same control in the drawer's head), opening a palette on focus/click or ⌘K / Ctrl+K and fetching `GET /partials/search?q=…` over htmx (`input changed delay:200ms`; a BLANK query never reaches the server — `shell.js` cancels it). `SearchController` / `SearchBrowseModel` answer Pipelines / Templates / Executions, ≤ 8 each, workspace- and role-scoped through the screens' own queries (`PipelineService.list`, `TemplateRepository.list`, the execution-history fork), every hit a link (editor / template editor / execution detail; executions show status + started-at) and a "more…" row per group to the FILTERED list page. Combobox keyboard: ↑/↓ move the active row (`aria-activedescendant`; focus stays in the input), Enter opens it, Esc / outside click / any boosted navigation close. §4.3e gains the search's read-only inventory row. Guards: `ShellRenderTest` (real input, no `aria-hidden` search), `SearchControllerTest` / `SearchPartialRenderTest`, the palette half of `shell.test.mjs`, `RoleVisibilityRenderTest`'s viewer arm, and `HeaderSearchBrowserTest` (⌘K → type → arrow → Enter → editor, screenshot). |
+
+
+### Configuration administration
+
+A System super admin with current MFA can open **Admin → Configuration** with or without a workspace.
+**Settings** opens on the complete catalog, editable settings first. Search by name, key, environment
+alias, description or example help. Combine the search with Category, Changed through, Value and Action.
+The **Value** column renders the answering server's `running_values` entry for each setting — showing the
+value with its declared unit and origin (**Default**, **Explicit**, or **Source unknown**) for approved
+settings, or accessible status text (**Masked**, **Set**, **Not set**, **Unknown**) otherwise. The **Value**
+header filter trims its query and matches a literal case-insensitive substring of visible value and unit
+only (excluding all non-value states and ignoring origin and status labels, with default plain-text sorting
+over visible cell text and no value-based server requests). No hidden data or presence is embedded in
+attributes, tooltips or accessible names.
+
+The status line (`#fleet`) labels the answering server (`instance_id`, `boot_id`, and `observed_at`) from
+the same accepted poll, or explains when the answering server is stale, ambiguous, missing or unreachable
+(clearing any prior server label, stale Value cells and Value filter matches). Deployment values reflect
+only the answering process — there is no fleet-wide deployment value view, and alternating polls across
+replicas replace the server label and Value cells together even when the saved revision is unchanged.
+**Needs attention** covers pending, failed and unknown managed readings. Clear filters resets all five
+header filters and shows the entire catalog. Choose **Edit** or **View** to open one setting. Escape or
+Close returns to the table. Drafts and previews leave live Value cells unchanged until a new observation
+arrives, and drafts survive sorting, filtering and switching settings or tabs while the authorized page
+stays open. The **History** tab compares a revision with the current one. Follow a changed setting back to
+review an undo, then preview and save it as a new revision.
+
+Compare the saved target with the observed values on each reporting instance. Preview an edit, a reset
+to the first imported value or a restore from history. **Save and apply** records a revision. A saved
+revision may still be pending on other instances. Check the serving instance and the observation times.
+After a conflict, compare your draft with the refreshed target and preview it again. If the reply is lost,
+retry the original save. History shows the actor and time of each change.
+
+The browser never keeps this page in its history store: Back or Forward asks the server for it again, and
+an unsaved draft is not kept. When the server answers that the session has ended or that the person may no
+longer manage configuration, the page removes everything it shows and asks the person to sign in again,
+while a read-only setting, a revision that is no longer available, a draft made stale by another save and a
+store that cannot be reached keep the draft and say what to do next.

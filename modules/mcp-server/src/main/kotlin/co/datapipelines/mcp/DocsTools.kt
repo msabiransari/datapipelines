@@ -16,9 +16,8 @@ import io.modelcontextprotocol.spec.McpSchema
  * With `area`: that area's documents flat. A document over the [DocSet.BUDGET_CHARS] response
  * budget is flagged `over_budget` — it is served by section only.
  *
- * The `read` floor is the [CalculatorsListTool] reasoning: the answer is a property of the
- * BUILD — the manual this deployment ships — identical for every caller, every key and every
- * workspace.
+ * The `read` floor covers the built-in manual and the installed public setting definitions.
+ * Every authorized caller of a given snapshot sees the same documents.
  */
 class DocsListTool(
     private val docSet: () -> DocSet,
@@ -180,7 +179,7 @@ class DocsGetTool(
             }
             return mapOf("name" to doc.name, "title" to doc.title, "area" to doc.area.wire, "markdown" to doc.markdown)
         }
-        val parts = sectionParts(doc)
+        val parts = doc.answerableParts()
         val part = parts.firstOrNull { it.id == sectionArg } ?: throw sectionNotFound(doc, sectionArg)
         val response =
             linkedMapOf(
@@ -197,13 +196,6 @@ class DocsGetTool(
         }
         return response
     }
-
-    /** Every answerable part of [doc]: its sections, each pre-split to the budget. */
-    private fun sectionParts(doc: co.datapipelines.mcp.docs.Doc): List<co.datapipelines.mcp.docs.MarkdownSections.Section> =
-        doc.sections.flatMap { section ->
-            co.datapipelines.mcp.docs.MarkdownSections
-                .splitToBudget(section, DocSet.BUDGET_CHARS)
-        }
 
     private fun sectionNotFound(
         doc: co.datapipelines.mcp.docs.Doc,

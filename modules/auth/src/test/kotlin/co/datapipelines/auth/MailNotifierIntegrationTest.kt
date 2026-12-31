@@ -59,10 +59,10 @@ class MailNotifierIntegrationTest {
         sends = MailSendRepository(jdbc)
         sender = RecordingMailSender()
         audit = RecordingSink()
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
-        user = users.insert("ada@company.com", "Ada Lovelace", null, "local", "ada@company.com", isAdmin = false)
+        user = users.insertHumanFixture("ada@company.com", "Ada Lovelace", null, "local", "ada@company.com", isAdmin = false)
     }
 
     private fun notifier(
@@ -243,7 +243,7 @@ class MailNotifierIntegrationTest {
         sender.sent shouldHaveSize 1
         sends.find(user.id, MailKind.WELCOME, user.id).shouldNotBeNull().status shouldBe MailSend.Status.SENT
 
-        val other = users.insert("bob@company.com", "Bob", null, "local", "bob@company.com", isAdmin = false)
+        val other = users.insertHumanFixture("bob@company.com", "Bob", null, "local", "bob@company.com", isAdmin = false)
         tx.executeWithoutResult { status ->
             notifier().welcome(other, ONE_TIME)
             status.setRollbackOnly()

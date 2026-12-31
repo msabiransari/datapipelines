@@ -48,6 +48,9 @@ class AppNavTest {
         AppNav.crumbFor("/settings/password") shouldBe (null to "Password")
         AppNav.crumbFor("/settings/api-keysx") shouldBe (null to "Settings")
         AppNav.crumbFor(null) shouldBe null
+        AppNav.activeFor("/admin/configuration") shouldBe null
+        AppNav.crumbFor("/admin/configuration") shouldBe ("Admin" to "Configuration")
+        AppNav.activeFor("/admin/configuration/other") shouldBe AppNav.bySection("/admin")
         AppNav.activeFor("") shouldBe null
     }
 }

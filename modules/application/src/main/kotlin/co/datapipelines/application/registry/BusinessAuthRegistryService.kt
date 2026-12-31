@@ -5,11 +5,13 @@ import co.datapipelines.application.business.BusinessRegistryAccess
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.ACTIVE
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.DISABLED
 import co.datapipelines.application.registry.BusinessAuthRegistrySupport.Companion.MAX_PAGE
+import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.business.BusinessAdmissionScopeRow
 import co.datapipelines.auth.business.BusinessClientAdmissionRow
+import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
 import co.datapipelines.auth.business.BusinessInstallationRepository
 import co.datapipelines.auth.business.BusinessProviderBindingRow
@@ -47,14 +49,29 @@ class BusinessAuthRegistryService(
     private val digester: RegistryRequestDigester,
     clock: () -> Instant = Instant::now,
     trustedOrigins: BusinessTrustedOrigins = BusinessTrustedOrigins(),
+    entryRepository: BusinessEntryRepository? = null,
+    entryApprovals: AuthEntryRepository? = null,
+    r5Verifier: R5HostVerifier = R5HostVerifier.FAIL_CLOSED,
 ) {
     private val tx = TransactionTemplate(transactionManager)
     private val engine = RegistryCommandEngine(transactionManager, authority)
     private val support = BusinessAuthRegistrySupport(registryRepo, metadataHttpClient, objectMapper, trustedOrigins)
-    private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, clock)
+    private val clients = BusinessClientPlans(authProviderRepo, identityRepo, registryRepo, support, entryRepository, clock)
     private val services = BusinessServicePlans(identityRepo, registryRepo)
     private val admissions = BusinessAdmissionPlans(installationRepo, identityRepo, registryRepo, access)
     private val targetAccess = BusinessRegistryTargetAccess(identityRepo, registryRepo)
+    private val entryPlans =
+        if (entryRepository != null && entryApprovals != null) {
+            BusinessEntryPlans(authProviderRepo, entryApprovals, registryRepo, installationRepo, entryRepository, trustedOrigins, clock)
+        } else {
+            null
+        }
+
+    /** The private writer #1298's R5 host adapter calls inside its own transaction; null without the entry store (#1338). */
+    val entryWriter: EntryWriter? = entryPlans?.let { plans -> entryRepository?.let { JdbcEntryWriter(it, plans, r5Verifier) } }
+
+    /** The recorded-closure reader #1298 uses at repair; null without the entry store (#1338). */
+    val entryClosure: EntryClosure? = entryRepository?.let { entries -> JdbcEntryClosure(entries) { authority.fenceKey(it).bytes() } }
 
     // ------------------------------------------------------------------ 1. provider-bindings
 
@@ -221,6 +238,72 @@ class BusinessAuthRegistryService(
             cmd.expectedRevision,
         ) { _, locked ->
             clients.revokeClient(id, cmd, locked)
+        }
+    }
+
+    // ------------------------------------------------------------------ 2a. client entries (#1338)
+
+    /** One page of this client's entry bindings; authorization comes before the client lookup. */
+    fun listClientEntries(
+        caller: BusinessBrowserPrincipal,
+        clientId: UUID,
+        cursor: String?,
+    ): RegistryCommandOutcome<EntryPage<ClientEntryView>> {
+        val plans = entryPlans ?: return BusinessRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+        return read(caller, CLIENTS, BusinessScope.BUSINESS) {
+            when (val decoded = EntryCursors.decode(cursor, EntryCursors.ENTRIES, clientId)) {
+                EntryCursors.Decoded.Invalid -> {
+                    BusinessRegistryErrors.invalid(INVALID_CURSOR, INVALID_CURSOR)
+                }
+
+                else -> {
+                    val after = (decoded as? EntryCursors.Decoded.After)?.lastId
+                    plans.page(clientId, after)?.let { RegistryCommandOutcome.Applied(it) }
+                        ?: BusinessRegistryErrors.notFound(BusinessClientPlans.CLIENT_NOT_FOUND)
+                }
+            }
+        }
+    }
+
+    fun bindClientEntry(
+        caller: BusinessBrowserPrincipal,
+        clientId: UUID,
+        cmd: ClientEntryBindCommand,
+    ): RegistryCommandOutcome<ClientEntryView> {
+        val plans = entryPlans ?: return BusinessRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+        plans.bindInputRefusal(cmd)?.let { return it }
+        return execute(
+            caller,
+            CLIENTS,
+            BusinessScope.BUSINESS,
+            KIND_ENTRY_BIND,
+            clientId,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedClientRevision,
+        ) { context, locked ->
+            plans.bind(clientId, cmd, context, locked)
+        }
+    }
+
+    fun endClientEntry(
+        caller: BusinessBrowserPrincipal,
+        clientId: UUID,
+        cmd: ClientEntryEndCommand,
+    ): RegistryCommandOutcome<ClientEntryView> {
+        val plans = entryPlans ?: return BusinessRegistryErrors.unavailable(ENTRY_STORE_UNAVAILABLE)
+        plans.endInputRefusal(cmd)?.let { return it }
+        return execute(
+            caller,
+            CLIENTS,
+            BusinessScope.BUSINESS,
+            BusinessEntryPlans.KIND_ENTRY_END,
+            clientId,
+            cmd.idempotencyKey,
+            cmd,
+            cmd.expectedClientRevision,
+        ) { context, locked ->
+            plans.end(clientId, cmd, context, locked)
         }
     }
 
@@ -581,5 +664,8 @@ class BusinessAuthRegistryService(
         /** The field an approval's change digest leaves out (R2-D8). */
         const val APPROVAL_FIELD = "approvalId"
         const val PRIMARY_UNAVAILABLE = "primary_unavailable"
+        const val ENTRY_STORE_UNAVAILABLE = "entry_store_unavailable"
+        const val INVALID_CURSOR = "invalid_cursor"
+        const val KIND_ENTRY_BIND = "client_entry.bind"
     }
 }

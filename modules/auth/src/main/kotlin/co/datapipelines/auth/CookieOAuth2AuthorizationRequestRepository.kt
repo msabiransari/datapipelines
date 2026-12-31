@@ -109,13 +109,9 @@ class CookieOAuth2AuthorizationRequestRepository(
     ): Boolean {
         val providerId = runCatching { UUID.fromString(pinnedIdRaw) }.getOrNull()
         val pinnedRevision = pinnedRevRaw.toLongOrNull()
-        val current = providerId?.let(repo::findProviderById)
-        val stillValid =
-            current != null &&
-                pinnedRevision != null &&
-                current.isUsableForSystem(clock()) &&
-                current.revision == pinnedRevision
-        if (!stillValid && current != null) {
+        val current = providerId?.let(repo::findProviderById) ?: return false
+        val stillValid = pinnedRevision != null && current.isUsableForSystem(clock()) && current.revision == pinnedRevision
+        if (!stillValid) {
             log.info(
                 "Rejecting in-flight OAuth2 callback: provider_id={} pinned_rev={} current_state={} current_rev={}",
                 providerId,
@@ -123,8 +119,14 @@ class CookieOAuth2AuthorizationRequestRepository(
                 current.state,
                 current.revision,
             )
+            return false
         }
-        return stillValid
+        // #1337 r14 N2: this runs before the token request, so an unverified registration receives neither code nor secret.
+        if (!repo.hasVerifiedNamespace(current)) {
+            log.warn(UNVERIFIED_SIGN_IN_REFUSED, current.registrationId)
+            return false
+        }
+        return true
     }
 
     private fun readCookie(request: HttpServletRequest): String? =

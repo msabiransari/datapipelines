@@ -83,11 +83,8 @@ internal object HttpsLakeMinio {
     /** The secret a suite asserts never leaks into a message or a log line. */
     val secret: String get() = password
 
-    /** Creates [bucket] (a signed `PUT`), verifying the server against the throwaway CA. */
-    fun createBucket(bucket: String) {
-        val response = signed("PUT", "/$bucket")
-        check(response.statusCode() == 200) { "bucket creation answered ${response.statusCode()}" }
-    }
+    /** Creates [bucket] (a signed `PUT`), verifying the server against the throwaway CA; waits out a store still starting. */
+    fun createBucket(bucket: String) = BucketCreation.create { signed("PUT", "/$bucket").statusCode() }
 
     fun properties(bucket: String): LakeProperties =
         LakeProperties(

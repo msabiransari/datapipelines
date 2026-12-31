@@ -6,6 +6,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.SQLTransientConnectionException
 import java.sql.Statement
 import java.util.concurrent.atomic.AtomicLong
 import javax.sql.DataSource
@@ -24,6 +25,13 @@ internal class StatementCountingDataSource(
     val read = AtomicLong()
     val written = AtomicLong()
     private val recording = ThreadLocal<MutableList<ContractStatement>>()
+
+    @Volatile private var interruptBeforeCommit: ((Connection) -> Boolean)? = null
+
+    /** Roll back one matching scratch transaction at the JDBC commit boundary. */
+    fun interruptCommitWhen(match: (Connection) -> Boolean) {
+        interruptBeforeCommit = match
+    }
 
     fun record(block: () -> Unit): List<ContractStatement> {
         val statements = mutableListOf<ContractStatement>()
@@ -48,6 +56,11 @@ internal class StatementCountingDataSource(
     override fun getConnection(): Connection {
         val connection = super.getConnection()
         return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+            if (method.name == "commit" && interruptBeforeCommit?.invoke(connection) == true) {
+                interruptBeforeCommit = null
+                connection.rollback()
+                throw SQLTransientConnectionException("scratch transaction interrupted before commit", "08006")
+            }
             val result = call(connection, method, args)
             if (method.name == "commit" || method.name == "rollback") observe(connection, TRANSACTION_END)
             if (result is Statement && method.name in FACTORIES) counted(connection, result, args?.firstOrNull() as? String) else result

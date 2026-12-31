@@ -27,6 +27,7 @@ import co.datapipelines.authorization.BusinessScope
 import co.datapipelines.authorization.BusinessScopeKind
 import co.datapipelines.authorization.BusinessSeedPins
 import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.VerifiedEntryRequest
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAdmissionOutcome
 import co.datapipelines.authorization.WriteAuthorityContext
@@ -36,6 +37,7 @@ import co.datapipelines.authorization.WriteFenceTargets
 import co.datapipelines.authorization.WriteScopeKind
 import co.datapipelines.authorization.WriteSubjectKind
 import co.datapipelines.logcapture.SnapshotListAppender
+import io.kotest.assertions.fail
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -91,6 +93,16 @@ internal class RegistryDeployment(
     val admin: UUID = existingAdmin ?: biz.administrator()
     val caller: BusinessBrowserPrincipal = RegistryContractFixtures.businessAdminCaller(biz, admin)
     val superAdmin: AuthenticatedPrincipal = RegistryContractFixtures.seedSuperAdmin(harness)
+    private val entries by lazy { RegistryContractEntries(harness, r1, superAdmin) }
+
+    /** #1338: the approved, bound entry an interactive client resolves through, as its verified callback request. */
+    fun enter(
+        clientId: UUID,
+        providerId: UUID,
+        audience: String,
+        exactReturn: String? = null,
+        tenant: UUID? = null,
+    ): VerifiedEntryRequest = entries.enter(caller, clientId, providerId, audience, tenant, exactReturn)
 
     /** Runs a forced race over [BusinessMetadataContractHarness.race] and asserts the observer printed `wait_event_type=Lock`. */
     fun <A, B> race(
@@ -113,12 +125,13 @@ internal class RegistryDeployment(
             }
         }
 
+    /** Creates a provider that the caller needs in place; a refusal or a failure names the outcome and what the stub saw. */
     fun createProvider(
         slug: String,
         on: RegistryContractReplica = r1,
-    ): ProviderView =
-        on.systemService
-            .createProvider(
+    ): ProviderView {
+        val outcome =
+            on.systemService.createProvider(
                 superAdmin,
                 ProviderCreateCommand(
                     registrationId = slug,
@@ -129,8 +142,12 @@ internal class RegistryDeployment(
                     clientId = "client-$slug",
                     clientSecret = "secret-$slug",
                 ),
-            ).shouldBeInstanceOf<RegistryCommandOutcome.Applied<ProviderView>>()
-            .value
+            )
+        if (outcome !is RegistryCommandOutcome.Applied) {
+            fail("createProvider($slug) did not apply, outcome was $outcome; ${idp.describe()}")
+        }
+        return outcome.value
+    }
 
     fun createBrowserClient(
         code: String,

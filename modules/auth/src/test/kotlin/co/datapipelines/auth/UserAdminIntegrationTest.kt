@@ -42,8 +42,17 @@ class UserAdminIntegrationTest {
     fun setUp() {
         users = UserRepository(jdbc)
         cache = AuthCache(AuthProperties())
-        service = UserService(users, cache, AuthProperties(), AuditLogger(jdbc, ObjectMapper()))
-        SharedPostgres.ownerJdbc.execute("TRUNCATE users CASCADE")
+        val ds = requireNotNull(jdbc.jdbcTemplate.dataSource)
+        service =
+            UserService(
+                users,
+                cache,
+                AuthProperties(),
+                AuditLogger(jdbc, ObjectMapper()),
+                sharedLoginDirectory = SharedPostgres.testDirectoryPort(ds),
+                mfaRepository = MfaRepository(jdbc),
+            )
+        SharedPostgres.ownerJdbc.execute("TRUNCATE public.auth_identity_bindings, public.auth_identities, users CASCADE")
         // The CASCADE takes `workspaces` with it (by constraint, not data); both go back (#146).
         DefaultWorkspaceFixture.ensure(jdbc)
         SharedPostgres.ownerJdbc.execute("TRUNCATE audit_log CASCADE")
@@ -55,7 +64,7 @@ class UserAdminIntegrationTest {
         admin: Boolean = false,
     ): User {
         val local = email.substringBefore('@')
-        return users.insert(email, local.replaceFirstChar(Char::titlecase), null, "keycloak", "sub-$local", isAdmin = admin)
+        return users.insertHumanFixture(email, local.replaceFirstChar(Char::titlecase), null, "keycloak", "sub-$local", isAdmin = admin)
     }
 
     private fun events(): List<String> =
@@ -149,8 +158,8 @@ class UserAdminIntegrationTest {
 
     @Test
     fun `emails are stored and matched lowercase so provider casing cannot fork a row`() {
-        val first = service.findOrCreateByEmail("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
-        val second = service.findOrCreateByEmail("ALICE@company.com", "Alice Wang", null, "keycloak", "sub-1")
+        val first = service.signInFederated("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
+        val second = service.signInFederated("ALICE@company.com", "Alice Wang", null, "keycloak", "sub-1")
         val created = first.user
         val again = second.user
 
@@ -165,11 +174,11 @@ class UserAdminIntegrationTest {
 
     @Test
     fun `the same email under a DIFFERENT identity is refused, the row untouched (#187)`() {
-        val first = service.findOrCreateByEmail("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
+        val first = service.signInFederated("Alice@Company.COM", "Alice", null, "keycloak", "sub-1")
 
         val refused =
             shouldThrow<IdentityMismatchException> {
-                service.findOrCreateByEmail("ALICE@company.com", "Alice Wang", null, "okta", "sub-2")
+                service.signInFederated("ALICE@company.com", "Alice Wang", null, "okta", "sub-2")
             }
 
         refused.userId shouldBe first.user.id

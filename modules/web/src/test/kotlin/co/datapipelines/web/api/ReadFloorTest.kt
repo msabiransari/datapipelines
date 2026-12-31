@@ -447,6 +447,13 @@ class ReadFloorTest {
             },
         ),
 
+        /** #1365 — the managed settings' five administration reads (`configuration.manage`, super admin + MFA, session only). */
+        CONFIGURATION(
+            floor = 5,
+            permissions = setOf(Permission.CONFIGURATION_MANAGE),
+            matches = { path -> path == "/admin/configuration" || path.startsWith("/api/system/v1/admin/configuration/") },
+        ),
+
         /** A super admin's dialog: which workspaces may see a datasource (D-R7). */
         DATASOURCE_GRANTS(
             floor = 1,

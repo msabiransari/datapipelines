@@ -1241,16 +1241,19 @@ class PromotionTransferBrowserTest : BrowserSuite() {
                 System.arraycopy(encrypted, 0, this, 1 + nonce.size, encrypted.size)
             }
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            insertHumanUser(
+                connection = conn,
+                id = userUuid,
+                email = email,
+                displayName = "Pair Admin",
+                provider = "local",
+                providerSubject = email,
+                isActive = true,
+                isAdmin = true,
+                passwordHash = hash,
+                mustChangePassword = false,
+            )
             conn.createStatement().use { st ->
-                st.execute(
-                    """
-                    INSERT INTO users (
-                        id, email, display_name, provider, provider_subject,
-                        password_hash, must_change_password, is_active, is_admin
-                    )
-                    VALUES ('$userId', '$email', 'Pair Admin', 'local', '$email', '$hash', FALSE, TRUE, TRUE)
-                    """.trimIndent(),
-                )
                 st.execute(
                     """
                     INSERT INTO workspace_members (workspace_id, user_id, role)

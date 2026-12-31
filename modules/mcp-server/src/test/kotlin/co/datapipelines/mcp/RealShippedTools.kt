@@ -84,8 +84,10 @@ fun realShippedTools(
         // 056/D6 pattern); the tools-only callers never resolve it, so a minimal set here
         // keeps this fixture acyclic with DocSetTestSupport.
         docSet =
-            mockk<ObjectProvider<co.datapipelines.mcp.docs.DocSet>>().also { provider ->
-                every { provider.getObject() } returns DocSetTestSupport.minimalDocSet()
+            mockk<ObjectProvider<co.datapipelines.mcp.docs.DocSetSource>>().also { provider ->
+                every { provider.getObject() } returns
+                    co.datapipelines.mcp.docs
+                        .DocSetSource { DocSetTestSupport.minimalDocSet() }
             },
         // #10 L1b — the visualization/dashboard tools' collaborators; the tools under these tests never reach them.
         visualizationService = mockk<co.datapipelines.visualization.VisualizationService>(),

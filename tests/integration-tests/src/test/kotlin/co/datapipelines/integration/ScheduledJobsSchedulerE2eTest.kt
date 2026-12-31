@@ -458,8 +458,10 @@ class ScheduledJobsSchedulerE2eTest {
         connection().use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute(
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                        "('$ADMIN', '$ADMIN_EMAIL', 'Scheduler 316', 'test', 'scheduler-316', TRUE, TRUE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                            "('$ADMIN', '$ADMIN_EMAIL', 'Scheduler 316', 'test', 'scheduler-316', TRUE, TRUE)",
+                    ),
                 )
                 statement.execute(
                     "INSERT INTO workspace_members (workspace_id, user_id, role) " +
@@ -628,6 +630,8 @@ class ScheduledJobsSchedulerE2eTest {
                 "co.datapipelines.web.config.WriteRecoveryScheduler.sweep",
                 // #1349: Pages reservation recovery on `dp-scheduled`; reads nothing without enrolled continuity.
                 "co.datapipelines.web.config.PagesRecoveryScheduler.sweep",
+                // #1363: the managed settings are read again on `dp-scheduled`, each tick within its work budget.
+                "co.datapipelines.web.configuration.ConfigurationReconciliationJob.reconcile",
             )
         val WRITERS = listOf("audit", "execution_events", "replay_log")
 

@@ -144,8 +144,9 @@ class ScopeMatrixSpecDriftTest {
          * 116 -> 117 with #1348: the one private session permission for saved page reads.
          * 117 -> 127 with #1354: ten private session permissions for Pages authoring,
          * preview, editorial content, release, and site management.
+         * 127 -> 128 with #1365: `configuration.manage` (System session-only instance, the managed settings).
          */
-        const val PERMISSION_COUNT = 127
+        const val PERMISSION_COUNT = 128
 
         /** Documented rows with no code behind them yet — each one a decision the record made ahead of a surface. */
         val RESERVED_ROWS = listOf("Read the audit log — **reserved** (D12)")

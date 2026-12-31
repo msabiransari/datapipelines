@@ -18,7 +18,7 @@ import java.util.UUID
 /**
  * [OidcSuccessHandler] with an OAuth 2.0 principal (#655): a `DefaultOAuth2User` — attributes,
  * no ID token — goes down the SAME provisioning path as an OIDC login, and the per-provider trust
- * knob is consulted only when the entry has no `emails-uri` (F5).
+ * knob admits no unverified claim, with or without an `emails-uri` (F5, #1337 A13).
  */
 class OidcSuccessHandlerOAuth2PrincipalTest {
     private val userService = mockk<UserService>(relaxed = true)
@@ -27,6 +27,7 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
         mockk<MfaService> {
             every { beginPrimaryLogin(any(), any(), any()) } returns
                 MfaService.PreSessionStarted("mfa-tx-token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
+            every { primaryOnlyLogin(any(), any(), any(), any(), any()) } returns null
         }
 
     private fun user() =
@@ -108,13 +109,13 @@ class OidcSuccessHandlerOAuth2PrincipalTest {
     }
 
     @Test
-    fun `without an emails-uri the knob applies to an oauth2 entry as it does to an OIDC one - audited`() {
-        provisions()
-
+    fun `without an emails-uri the knob admits no unverified oauth2 claim either (#1337 A13)`() {
         val response = run(attributes(), provider(emailsUri = null, trust = true))
 
-        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldNotBeNull()
-        verify(exactly = 1) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
+        response.getCookie(MfaTokens.TRANSACTION_COOKIE).shouldBeNull()
+        response.redirectedUrl shouldBe "/login?error=oidc_error"
+        verify(exactly = 0) { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { auditLogger.log("auth.login.email_verified_assumed", any(), any(), any(), any(), any()) }
     }
 
     private companion object {

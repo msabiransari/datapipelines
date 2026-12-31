@@ -34,6 +34,7 @@ class AuthPropertiesSpecDriftTest {
         documented.getValue("datapipelines.auth.rate-limit.login-per-minute") shouldBe props.rateLimit.loginPerMinute.toString()
         documented.getValue("datapipelines.auth.oidc.provider-read-timeout-seconds") shouldBe
             props.oidc.providerReadTimeoutSeconds.toString()
+        documented.getValue("datapipelines.auth.mfa.required") shouldBe renderDefault(props.mfa.required.orEmpty())
         documented.getValue("datapipelines.auth.oauth.enabled") shouldBe props.oauth.enabled.toString()
         documented.getValue("datapipelines.auth.oauth.mfa-per-account") shouldBe props.oauth.mfaPerAccount.toString()
     }
@@ -56,6 +57,7 @@ class AuthPropertiesSpecDriftTest {
                 "scopes" to provider.scopes,
                 "emails-uri" to provider.emailsUri,
                 "trust-email-without-verified-claim" to provider.trustEmailWithoutVerifiedClaim,
+                "approved-origins" to provider.approvedOrigins,
                 "picture-hosts" to provider.pictureHosts,
             )
         val rows = documented.filterKeys { it.startsWith(PROVIDER_PREFIX) }

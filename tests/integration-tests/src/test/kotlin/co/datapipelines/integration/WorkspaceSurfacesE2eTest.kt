@@ -809,13 +809,15 @@ class WorkspaceSurfacesE2eTest : SharedTwoProviderMemberDatasourcesE2eBase() {
                         """.trimIndent(),
                     )
                     statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                            ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
-                            ('$BOB', 'bob@globex.test', 'Bob', 'test', 'bob-sub', TRUE, FALSE),
-                            ('$CAROL', 'carol@acme.test', 'Carol', 'test', 'carol-sub', TRUE, FALSE),
-                            ('$ROOT', 'root@company.test', 'Root', 'test', 'root-sub', TRUE, TRUE)
-                        """.trimIndent(),
+                        SharedE2e.withHumanDirectory(
+                            """
+                            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                                ('$ALICE', 'alice@acme.test', 'Alice', 'test', 'alice-sub', TRUE, FALSE),
+                                ('$BOB', 'bob@globex.test', 'Bob', 'test', 'bob-sub', TRUE, FALSE),
+                                ('$CAROL', 'carol@acme.test', 'Carol', 'test', 'carol-sub', TRUE, FALSE),
+                                ('$ROOT', 'root@company.test', 'Root', 'test', 'root-sub', TRUE, TRUE)
+                            """.trimIndent(),
+                        ),
                     )
                     statement.execute(
                         """

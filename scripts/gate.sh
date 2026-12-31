@@ -4,7 +4,7 @@
 #
 #   ./scripts/gate.sh                             # 1 cycle
 #   ./scripts/gate.sh 5                           # 5 consecutive cycles
-#   ./scripts/gate.sh 5 --strict                  # also FAIL (not warn) if another build actor is active
+#   ./scripts/gate.sh 5 --strict                  # also FAIL (not warn) if another build actor is active in this checkout
 #   ./scripts/gate.sh 1 --with-workstation-browser # also run the full browser suite under the same lock
 #
 # One cycle is three BARE gradle invocations:
@@ -117,12 +117,12 @@ for arg in "$@"; do
 done
 cd "$(dirname "$0")/.." || gate_early_exit 2
 ROOT="$PWD"
-# Shared with pregate, including other worktrees; refuse before clearing evidence.
-# A gate holds every slot (fd 9, 10) and the pre-#485 lock (fd 11): exclusive (#485).
+# Refuse a duplicate writer before clearing this checkout's evidence.
 source "$ROOT/scripts/lib/verification-lock.sh"
 read -r -a GATE_EXTRA_ARGS <<< "${GATE_GRADLE_ARGS:-}"
 verification::check_gradle_args "${GATE_EXTRA_ARGS[@]}" || gate_early_exit 2
 verification::lock gate "$ROOT" || gate_early_exit $?
+verification::isolate_relay || gate_early_exit $?
 LOGDIR="$ROOT/.gate-logs"
 rm -rf "$LOGDIR"; mkdir -p "$LOGDIR"
 
@@ -145,7 +145,14 @@ else
 fi
 
 # ---- rule 3: other build actors -------------------------------------------
-foreign=$(pgrep -fl 'GradleWrapperMain|GradleDaemon|KotlinCompileDaemon' 2>/dev/null | grep -vc "^$$ " || true)
+foreign=0
+while read -r pid; do
+  cwd=$(readlink -e "/proc/$pid/cwd") || continue
+  if [[ $cwd == "$ROOT" || $cwd == "$ROOT/"* ]]; then
+    [[ $cwd != "$ROOT/.claude/worktrees/"* ]] || continue
+    foreign=$((foreign+1))
+  fi
+done < <(pgrep -f 'GradleWrapperMain|GradleDaemon|KotlinCompileDaemon' || true)
 if [ "${foreign:-0}" -gt 0 ]; then
   echo
   echo "  !! $foreign gradle/kotlin JVM(s) already running."
@@ -241,7 +248,7 @@ fails=0; crashes=0; skips=0
 # sourced so the branches are drivable by fixtures without running the gate.
 source "$ROOT/scripts/lib/gate-stages.sh"
 
-# The gate's own parallelism (#974, #1165): the gate is exclusive (#485), so it picks
+# The gate's own parallelism (#974, #1165): the gate picks
 # its own -Pdp.test.forks.e2e= for :tests:integration-tests unless GATE_GRADLE_ARGS
 # already pins one. Four forks need memory: when MemAvailable at this point is below the
 # floor (GATE_E2E_MEM_FLOOR_MB, default derived from the #974 run — see gate-stages.sh)
@@ -366,12 +373,12 @@ esac
 [ "$bverdict" = pass ] || gate_crash_note "$LOGDIR/buildsrc-test.log" | sed 's/^/        /'
 
 # ---- wrapper safety self-test (#485) ------------------------------------------
-# The verification-slot, pregate planner and evidence guards: fixture wrappers with
+# The checkout lock, pregate planner and evidence guards: fixture wrappers with
 # a recording Gradle stand-in and their own cache dir, so no JVM starts and the
-# gate's held slots are not contended. No crash class: a non-zero exit is a FAIL.
+# gate's checkout stays independent. No crash class: a non-zero exit is a FAIL.
 echo
 if [ "$stest" -eq 0 ]; then
-  echo "  pregate self-test  PASS — slots, floor, planner and evidence guards (log: $LOGDIR/pregate-selftest.log)"
+  echo "  pregate self-test  PASS — checkout, floor, planner and evidence guards (log: $LOGDIR/pregate-selftest.log)"
 else
   fails=$((fails + 1))
   echo "  pregate self-test  EXIT=$stest  (log: $LOGDIR/pregate-selftest.log)"
@@ -512,7 +519,7 @@ if [ "$fails" -eq 0 ]; then
   fi
 
   # Workstation browser tail (invoked only via dp-test gate --with-workstation-browser):
-  # runs under the SAME held gate lock without releasing slots between Gate A and Browser,
+  # runs under the SAME held gate lock across Gate A and Browser,
   # keeping browser argv independent of GATE_GRADLE_ARGS.
   echo
   BROWSER_RESULTS="$ROOT/tests/browser-tests/build/test-results/test"

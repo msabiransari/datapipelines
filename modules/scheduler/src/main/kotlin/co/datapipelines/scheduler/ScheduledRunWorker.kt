@@ -17,6 +17,7 @@ import java.util.UUID
  * 2. **Policy under the run's lock**: a run whose schedule was deleted, blocked, or (for a
  *    non-manual run) paused since it was recorded is `skipped`; one past its `admit_by` is
  *    `skipped` / `missed`, or `not_started` / `capacity` when capacity is what kept it waiting.
+ *    One that [LaunchPermission] holds back stays `queued` and comes back, within that same window.
  * 3. **Capacity BEFORE the claim** (R4, A6): no lease — a trail row, the attempt counted, the task
  *    rescheduled within the lateness window; beyond it, `not_started` / `capacity`.
  * 4. **Prepare** (the executor freezes its snapshot; executes nothing). A refusal is a definitive
@@ -41,6 +42,7 @@ class ScheduledRunWorker(
     private val transactions: TransactionTemplate,
     private val clock: Clock,
     private val metrics: SchedulerMetrics,
+    private val launches: LaunchPermission = LaunchPermission.ALWAYS,
 ) {
     /** Handles one delivery of [runId]; returns whether its task is done or must run again at an instant. */
     fun handle(runId: UUID): WorkerDecision =
@@ -65,6 +67,7 @@ class ScheduledRunWorker(
             ledger.move(run.id, QUEUED, state, reason, if (state == RunState.SKIPPED) TrailKind.SKIPPED else TrailKind.NOT_STARTED)
             return WorkerDecision.Done
         }
+        if (!launches.permits(admissionOf(run))) return WorkerDecision.RetryAt(clock.instant().plus(PERMISSION_RETRY))
         val lease = capacity.tryAcquire() ?: return waitForCapacity(run)
         var handedOver = false
         try {
@@ -283,6 +286,9 @@ class ScheduledRunWorker(
 
         /** How soon a delivery refused by the closed gate comes back (the next instance, or this one after restart). */
         val SHUTDOWN_RETRY: Duration = Duration.ofSeconds(10)
+
+        /** How soon a launch held back by [LaunchPermission] asks again. */
+        val PERMISSION_RETRY: Duration = Duration.ofSeconds(10)
 
         /** A `not_started` reason when the run's executor is no longer registered (a removed executor; blocks). */
         const val EXECUTOR_UNAVAILABLE = "executor_unavailable"

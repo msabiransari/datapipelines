@@ -167,6 +167,9 @@ class WorkspaceCrudServiceTest {
         every { repository.findByName("acme") } returns ws
         every { userRepository.findByEmail("bob@company.com") } returns
             User(memberB, "bob@company.com", "Bob", null, "google", "s", true, false, Instant.EPOCH, Instant.EPOCH, null)
+        // #1337 D6: the 200 path is the active System human the shared directory maps the address to.
+        every { userRepository.findDirectoryHumanForShare("bob@company.com") } returns
+            User(memberB, "bob@company.com", "Bob", null, "google", "s", true, false, Instant.EPOCH, Instant.EPOCH, null)
         every { repository.addMember(ws.id, memberB, WorkspaceRole.VIEWER) } returns memberRow(memberB, WorkspaceRole.VIEWER)
 
         val outcome = service.addMember(wsAdmin(), "acme", "bob@company.com")
@@ -178,6 +181,8 @@ class WorkspaceCrudServiceTest {
     fun `adding a member with the admin flag normalises admin to imply author`() {
         every { repository.findByName("acme") } returns ws
         every { userRepository.findByEmail(any()) } returns
+            User(memberB, "bob@company.com", "Bob", null, "google", "s", true, false, Instant.EPOCH, Instant.EPOCH, null)
+        every { userRepository.findDirectoryHumanForShare(any()) } returns
             User(memberB, "bob@company.com", "Bob", null, "google", "s", true, false, Instant.EPOCH, Instant.EPOCH, null)
         every { repository.addMember(ws.id, memberB, any()) } returns memberRow(memberB, wsAdminRole)
 
@@ -192,6 +197,7 @@ class WorkspaceCrudServiceTest {
     fun `an unknown member email becomes an INVITATION - the latest admin decision wins, audited`() {
         every { repository.findByName("acme") } returns ws
         every { userRepository.findByEmail(any()) } returns null
+        every { userRepository.findDirectoryHumanForShare(any()) } returns null
 
         val outcome = service.addMember(wsAdmin(), "acme", "Ghost@Company.com", WorkspaceRole.AUTHOR)
 
@@ -208,6 +214,7 @@ class WorkspaceCrudServiceTest {
     fun `a second invite with a DIFFERENT role replaces the first - the upsert, not an error`() {
         every { repository.findByName("acme") } returns ws
         every { userRepository.findByEmail(any()) } returns null
+        every { userRepository.findDirectoryHumanForShare(any()) } returns null
 
         service.addMember(wsAdmin(), "acme", "ghost@company.com", WorkspaceRole.AUTHOR)
         service.addMember(wsAdmin(), "acme", "ghost@company.com", WorkspaceRole.WORKSPACE_ADMIN)

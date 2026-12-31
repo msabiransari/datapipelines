@@ -564,12 +564,14 @@ class ScheduleNotificationDeliveryE2eTest {
             "INSERT INTO workspaces (id, name, display_name) VALUES ('$WORKSPACE_ID', '$WORKSPACE', 'Notification delivery E2E')",
         )
         sql(
-            """
-            INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
-                ('$ADMIN_ID', 'notify-admin@e2e.test', 'Notify Admin', 'test', 'notify-admin-sub', TRUE, TRUE),
-                ('$AUTHOR_ID', 'notify-author@e2e.test', 'Notify Author', 'test', 'notify-author-sub', TRUE, FALSE),
-                ('$VIEWER_ID', 'notify-viewer@e2e.test', 'Notify Viewer', 'test', 'notify-viewer-sub', TRUE, FALSE)
-            """.trimIndent(),
+            SharedE2e.withHumanDirectory(
+                """
+                INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES
+                    ('$ADMIN_ID', 'notify-admin@e2e.test', 'Notify Admin', 'test', 'notify-admin-sub', TRUE, TRUE),
+                    ('$AUTHOR_ID', 'notify-author@e2e.test', 'Notify Author', 'test', 'notify-author-sub', TRUE, FALSE),
+                    ('$VIEWER_ID', 'notify-viewer@e2e.test', 'Notify Viewer', 'test', 'notify-viewer-sub', TRUE, FALSE)
+                """.trimIndent(),
+            ),
         )
         sql(
             """

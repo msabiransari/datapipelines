@@ -1,7 +1,8 @@
 package co.datapipelines.web.ui.site
 
-import co.datapipelines.web.ui.DocsCatalog
+import co.datapipelines.web.ui.DocsCatalogSource
 import co.datapipelines.web.ui.ShellPage
+import co.datapipelines.web.ui.captureDocumentation
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -15,13 +16,12 @@ import org.springframework.web.bind.annotation.GetMapping
  * the pair is a unit: both exist to route a reader from the redesigned front door to the
  * specialist pages the site already had.
  *
- * `/explore` is the only page here with an input beyond the registry: the packaged docs
- * catalog, the same bean `/sitemap.xml` reads — fixed at startup, so the page is as constant
- * as the tool count.
+ * `/explore` uses the fixed titles and summaries from the same prepared documentation
+ * view as `/sitemap.xml`.
  */
 @Controller
 class SiteHubController(
-    private val docs: DocsCatalog,
+    private val docs: DocsCatalogSource,
 ) : ShellPage {
     @GetMapping("/use-cases")
     fun useCases(
@@ -34,7 +34,8 @@ class SiteHubController(
         model: Model,
         response: HttpServletResponse,
     ): String {
-        model.addAttribute("exploreGroups", SiteExplore.groups(docs))
+        val catalog = captureDocumentation(response, docs::capture)
+        model.addAttribute("exploreGroups", SiteExplore.groups(catalog))
         return PublicPage.render(model, response, SitePages.EXPLORE)
     }
 }

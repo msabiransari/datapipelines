@@ -55,7 +55,7 @@ class BusinessMetadataStartupIntegrationTest {
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'business_auth' AND table_type = 'BASE TABLE'",
             Int::class.java,
-        ) shouldBe 35 // 34 product tables + flyway_schema_history
+        ) shouldBe 48 // 47 product tables through Business V6 + flyway_schema_history
         admin.queryForObject(
             "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'customer_auth'",
             Int::class.java,
@@ -68,10 +68,34 @@ class BusinessMetadataStartupIntegrationTest {
         runtime.queryForObject("SELECT count(*) FROM business_auth.permissions", Int::class.java) shouldBe 6
         runtime.queryForObject("SELECT count(*) FROM business_auth.principals", Int::class.java) shouldBe 0
         runtime.queryForObject("SELECT count(*) FROM business_auth.assignments", Int::class.java) shouldBe 0
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_hold_members", Int::class.java) shouldBe 0
 
         assertSqlState42501 { runtime.queryForObject("SELECT count(*) FROM business_auth.flyway_schema_history", Int::class.java) }
         assertSqlState42501 { runtime.execute("CREATE TABLE business_auth.unwanted (id int)") }
         assertSqlState42501 { runtime.execute("TRUNCATE business_auth.audit_events") }
+        // The writer takes a share lock on the readiness row (#1337), which needs one column's UPDATE and no more.
+        runtime.queryForObject("SELECT phase FROM public.auth_directory_readiness FOR SHARE", String::class.java) shouldBe "READY"
+        assertSqlState42501 { runtime.update("UPDATE public.auth_directory_readiness SET phase = 'HELD'") }
+        runtime.queryForObject(
+            "SELECT phase FROM public.auth_directory_readiness WHERE singleton_key = 1",
+            String::class.java,
+        ) shouldBe "READY"
+    }
+
+    @Test
+    fun `btree_gist in another schema refuses Business enablement but standalone still starts`() {
+        val url = provisionFresh("business_gist_wrong_schema")
+        start(url, businessEnabled = false)
+        val admin = adminJdbc(url)
+        admin.execute("CREATE EXTENSION btree_gist WITH SCHEMA public")
+        start(url, businessEnabled = false)
+        val refusal = shouldThrow<RuntimeException> { start(url, businessEnabled = true) }
+        refusal.message shouldContain "Business V5 requires btree_gist in business_auth"
+        admin.queryForObject("SELECT to_regclass('business_auth.assignment_hold_members')::text", String::class.java) shouldBe null
+        admin.queryForObject(
+            "SELECT count(*) FROM business_auth.flyway_schema_history WHERE script = 'R__tenant_role_cardinality_downgrade_barrier.sql'",
+            Long::class.java,
+        ) shouldBe 1L
     }
 
     @Test
@@ -147,6 +171,7 @@ class BusinessMetadataStartupIntegrationTest {
             String::class.java,
             linkId,
         ) shouldBe "QUARANTINED"
+        runtime.queryForObject("SELECT count(*) FROM business_auth.assignment_restore_boundaries", Long::class.java) shouldBe 0L
         val auditTypes = runtime.queryForList("SELECT action FROM business_auth.audit_events", String::class.java)
         auditTypes shouldContain "business.disabled"
         auditTypes shouldContain "business.reenabled"
@@ -196,6 +221,7 @@ class BusinessMetadataStartupIntegrationTest {
         }
     }
 
+    @Suppress("LongMethod") // one linear seed: every parent of the pending rows, in foreign-key order
     private fun seedPendingBusinessState(runtime: JdbcTemplate): Triple<UUID, UUID, UUID> {
         val receiptId = UUID.randomUUID()
         val principalId = UUID.randomUUID()
@@ -221,6 +247,41 @@ class BusinessMetadataStartupIntegrationTest {
             """.trimIndent(),
             providerId,
         )
+        val identityId = UUID.randomUUID()
+        val bindingId = UUID.randomUUID()
+        runtime.update(
+            """
+            INSERT INTO public.auth_provider_namespaces (
+                provider_id, provider_revision, namespace_kind, namespace_value, subject_rule_id, evidence_revision, state
+            ) VALUES (?, 1, 'oidc_issuer', 'https://idp.example', 'oidc:sub:v1', 'oidc:oidc:sub:v1:rev:1', 'VERIFIED')
+            """.trimIndent(),
+            providerId,
+        )
+        runtime.update(
+            """
+            INSERT INTO public.auth_identities (
+                id, normalized_email, side, local_account_id, state, ever_active, generation, revision
+            ) VALUES (?, 'biz-startup@example.test', 'business', ?, 'PENDING', FALSE, nextval('public.auth_directory_generation_seq'), 1)
+            """.trimIndent(),
+            identityId,
+            principalId,
+        )
+        runtime.update(
+            """
+            INSERT INTO public.auth_identity_bindings (
+                id, identity_id, side, local_account_id, provider_id, provider_revision,
+                namespace_kind, namespace_value, subject, state, ever_active, generation, revision
+            ) VALUES (
+                ?, ?, 'business', ?, ?, 1,
+                'oidc_issuer', 'https://idp.example', 'sub-1', 'PENDING', FALSE,
+                nextval('public.auth_directory_generation_seq'), 1
+            )
+            """.trimIndent(),
+            bindingId,
+            identityId,
+            principalId,
+            providerId,
+        )
         runtime.update("INSERT INTO business_auth.principals (id, kind, status) VALUES (?, 'human', 'ACTIVE')", principalId)
         runtime.update(
             "INSERT INTO business_auth.clients (id, code, display_name, kind, enabled, state, pkce_method, token_endpoint_auth_method) " +
@@ -228,11 +289,13 @@ class BusinessMetadataStartupIntegrationTest {
             clientId,
         )
         runtime.update(
-            "INSERT INTO business_auth.identity_links (id, principal_id, provider_id, issuer, subject, status) " +
-                "VALUES (?, ?, ?, 'https://idp.example', 'sub-1', 'PENDING')",
+            "INSERT INTO business_auth.identity_links " +
+                "(id, principal_id, provider_id, issuer, subject, status, auth_binding_id, auth_binding_side, namespace_kind) " +
+                "VALUES (?, ?, ?, 'https://idp.example', 'sub-1', 'PENDING', ?, 'business', 'oidc_issuer')",
             linkId,
             principalId,
             providerId,
+            bindingId,
         )
         runtime.update(
             "INSERT INTO business_auth.sessions (sid, client_id, subject_principal_id, restore_epoch, state, expires_at) " +

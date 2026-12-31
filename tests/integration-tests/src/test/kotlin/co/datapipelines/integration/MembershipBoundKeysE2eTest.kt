@@ -169,11 +169,14 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
                 // A prior run whose hand-back did not run (the plant goes red here) leaves
                 // the marker behind; start clean so this guard is itself re-runnable.
                 statement.execute("DELETE FROM users WHERE email = '$MARKER_EMAIL'")
+                statement.execute("DELETE FROM auth_identities WHERE normalized_email = '$MARKER_EMAIL'")
                 statement.execute(
-                    "INSERT INTO users (email, display_name, provider, provider_subject, is_active, " +
-                        "is_admin, password_hash, password_changed_at, must_change_password) " +
-                        "VALUES ('$MARKER_EMAIL', 'Keybound Marker', 'local', 'kbound-marker', TRUE, FALSE, " +
-                        "'${E2eAuth.argon2Hash("kbound-marker-password")}', NOW(), FALSE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (email, display_name, provider, provider_subject, is_active, " +
+                            "is_admin, password_hash, password_changed_at, must_change_password) " +
+                            "VALUES ('$MARKER_EMAIL', 'Keybound Marker', 'local', 'kbound-marker', TRUE, FALSE, " +
+                            "'${E2eAuth.argon2Hash("kbound-marker-password")}', NOW(), FALSE)",
+                    ),
                 )
             }
         }
@@ -772,10 +775,10 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
         private var cleaned = false
 
         /**
-         * This suite creates its world through the APP, so it cannot `E2eClean.beforeSeeding`
-         * (that would truncate the demo content the admin's first login needs). It deletes its
-         * OWN namespaced rows so a re-run on the shared container cannot collide with the last
-         * run's, and hands the bootstrap admin its seed credential BACK (a real Argon2id hash
+         * This suite creates its world through the APP, which needs the shared-login directory
+         * READY: `E2eClean.beforeSeeding` removes earlier suites' people that would hold it
+         * (#1337). It then deletes its OWN namespaced rows so a re-run on the shared container
+         * cannot collide with the last run's, and hands the bootstrap admin its seed credential BACK (a real Argon2id hash
          * of this run's seed password, from the same helper every suite's key fixture uses).
          *
          * The slate runs ONCE per JVM — the application caches workspaces by name (§11.4's
@@ -789,6 +792,7 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
         private fun ensureCleanSlate() {
             if (cleaned) return
             cleaned = true
+            E2eClean.beforeSeeding()
             runCleanSlate()
         }
 
@@ -850,6 +854,7 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
                     statement.execute("DELETE FROM workspaces WHERE name LIKE 'kbound%'")
                     deleteKboundMfaRows(statement)
                     statement.execute("DELETE FROM users WHERE email LIKE 'kbound-%@datapipelines.test'")
+                    statement.execute("DELETE FROM auth_identities WHERE normalized_email LIKE 'kbound-%@datapipelines.test'")
                     seedAdmin(statement)
                 }
             }
@@ -907,10 +912,12 @@ class MembershipBoundKeysE2eTest : SharedLocalAuthE2eBase() {
         private fun seedAdmin(statement: java.sql.Statement) {
             val adminHash = E2eAuth.argon2Hash(ADMIN_PASSWORD)
             statement.execute(
-                "INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, " +
-                    "password_hash, password_changed_at, must_change_password) " +
-                    "VALUES ('$ADMIN_EMAIL', 'Keybound Admin', 'local', 'kbound-admin', TRUE, TRUE, " +
-                    "'$adminHash', NOW(), FALSE)",
+                SharedE2e.withHumanDirectory(
+                    "INSERT INTO users (email, display_name, provider, provider_subject, is_active, is_admin, " +
+                        "password_hash, password_changed_at, must_change_password) " +
+                        "VALUES ('$ADMIN_EMAIL', 'Keybound Admin', 'local', 'kbound-admin', TRUE, TRUE, " +
+                        "'$adminHash', NOW(), FALSE)",
+                ),
             )
         }
 

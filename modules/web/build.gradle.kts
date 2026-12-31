@@ -1479,6 +1479,10 @@ fun registerEditorJsSuite(
     val allowRelayUpToDate = providers.gradleProperty("dp.relay.allowUpToDate").orNull == "true"
     val bundle = collectSuiteProbes(node, includesRelay, rootProject.projectDir)
 
+    if (includesOrdinary) {
+        inputs.dir(rootProject.file("modules/application/src/test/resources/configuration/commands"))
+        inputs.file(layout.projectDirectory.file("src/main/resources/templates/admin/configuration.html"))
+    }
     testFiles.from(suiteFiles)
     wireEditorJsExtraInputs(includesRelay, includesOrdinary)
     if (relayProducer != null) relayResultDirectory.set(relayProducer.flatMap { it.tapDirectory })

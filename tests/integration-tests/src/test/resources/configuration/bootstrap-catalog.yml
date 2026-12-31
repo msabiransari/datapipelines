@@ -1,0 +1,19 @@
+settings:
+  - key: datapipelines.fixture.window-days
+    version: 1
+    policy: BOTH
+    category: Bootstrap fixture
+    label: Fixture window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited ten days ago drops out.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [DP_TEST_WINDOW]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request

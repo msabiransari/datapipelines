@@ -1,0 +1,155 @@
+# Managed settings for the pure configuration engine tests.
+settings:
+  - key: spring.datasource.url
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Fixture deployment
+    label: Fixture metadata target
+    description: Where the metadata lives.
+    example: jdbc:postgresql://db.example.com:5432/fixture
+    example_help: Names a database that does not exist.
+    default: {kind: required}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_DATASOURCE_URL]
+    type: string
+    constraints: {min_length: 1}
+    scope: installation
+    owner: deployment
+    change_via: fixed
+    apply_mode: fixed
+    instructions: It never changes.
+
+  - key: datapipelines.fixture.window-days
+    version: 1
+    policy: BOTH
+    value: 6
+    category: Fixture editing
+    label: Fixture window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 14}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_WINDOW_DAYS]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: datapipelines.fixture.ceiling
+    version: 1
+    policy: BOTH
+    category: Fixture editing
+    label: Fixture window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: literal, value: 36500}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_CEILING]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: datapipelines.fixture.suspended
+    version: 1
+    policy: BOTH
+    category: Fixture editing
+    label: Fixture window
+    description: Counts drafts edited within this many days.
+    example: 7
+    example_help: A draft edited 10 days ago drops out.
+    default: {kind: absent}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_SUSPENDED]
+    type: integer
+    unit: days
+    constraints: {min: 1, max: 36500}
+    scope: installation
+    owner: database
+    change_via: deployment
+    apply_mode: restart
+    instructions: This setting is suspended.
+
+  - key: datapipelines.fixture.switch
+    version: 1
+    policy: BOTH
+    category: Fixture deployment
+    label: Fixture switch
+    description: Turns the fixture on. Shown as `on|off` in a table cell.
+    example: true
+    example_help: The fixture is on.
+    default: {kind: literal, value: false}
+    minimum_reader_version: 1
+    aliases: [FIXTURE_ENABLED, FIXTURE_ON]
+    type: boolean
+    constraints: {}
+    scope: workspace
+    owner: database
+    change_via: deployment
+    apply_mode: redeploy
+    instructions: Set it and deploy again.
+
+  - key: datapipelines.fixture.zero
+    version: 1
+    policy: BOTH
+    category: Fixture deployment
+    label: Fixture wait
+    description: Zero means no wait.
+    example: 5
+    example_help: Waits 5 seconds.
+    default: {kind: literal, value: 0}
+    minimum_reader_version: 1
+    aliases: []
+    type: duration
+    unit: seconds
+    constraints: {min: 0, max: 60}
+    scope: instance
+    owner: database
+    change_via: deployment
+    apply_mode: restart
+    instructions: Set it and restart.
+
+  - key: datapipelines.fixture.empty
+    version: 1
+    policy: BOTH
+    category: Fixture deployment
+    label: Fixture note
+    description: May be empty.
+    example: hello
+    example_help: Shows a greeting.
+    default: {kind: literal, value: ""}
+    minimum_reader_version: 1
+    aliases: []
+    type: string
+    constraints: {min_length: 0, max_length: 100}
+    scope: installation
+    owner: database
+    change_via: configuration
+    apply_mode: next_request
+
+  - key: datapipelines.fixture.limits.<name>
+    version: 1
+    policy: BOTH
+    category: Fixture deployment
+    label: Fixture limits
+    description: One limit for each name.
+    example: {small: 1}
+    example_help: Small gets 1.
+    default: {kind: literal, value: {small: 2, large: 8}}
+    minimum_reader_version: 1
+    aliases: []
+    type: map_pattern
+    constraints: {}
+    scope: installation
+    owner: database
+    change_via: deployment
+    apply_mode: restart
+    instructions: Edit the map and restart.

@@ -14,13 +14,17 @@ import org.springframework.transaction.PlatformTransactionManager
  *
  * Production (`web`/`app`) wires a real AES-256-GCM [SecretSealer] and a Redis-backed
  * [AuthAdmissionLimiter]. Both optional providers fail closed if absent so an incomplete test
- * context can never store unencrypted seeds or skip rate limiting silently.
+ * context can never store unencrypted seeds or skip rate limiting silently. A context without a [ManagementMfaMode] bean
+ * requires MFA (#1417).
  */
 @Configuration
 @Import(MfaFactorResetHooksConfiguration::class)
 class MfaConfiguration {
     @Bean
-    fun mfaRepository(jdbc: NamedParameterJdbcTemplate): MfaRepository = MfaRepository(jdbc)
+    fun mfaRepository(
+        jdbc: NamedParameterJdbcTemplate,
+        mode: ObjectProvider<ManagementMfaMode>,
+    ): MfaRepository = MfaRepository(jdbc, mode.getIfAvailable() ?: ManagementMfaMode.REQUIRED)
 
     @Bean
     fun mfaSealer(secretSealer: ObjectProvider<SecretSealer>): MfaSealer = MfaSealer(secretSealer.getIfAvailable() ?: FAIL_CLOSED_SEALER)
@@ -37,11 +41,15 @@ class MfaConfiguration {
         mfaRepository: MfaRepository,
         workspaceService: WorkspaceService,
         userService: UserService,
+        userRepository: UserRepository,
         jwtService: JwtService,
         auditLogger: AuditLogger,
         mailNotices: MailNotices,
         @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
         providerRepository: ObjectProvider<AuthProviderRepository>,
+        sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+        invitationRepository: WorkspaceInvitationRepository,
+        authCache: AuthCache,
     ): MfaLoginCompletion =
         MfaLoginCompletion(
             repository = mfaRepository,
@@ -52,6 +60,9 @@ class MfaConfiguration {
             mailNotices = mailNotices,
             transactionManager = transactionManager,
             signInGate = providerRepository.getIfAvailable()?.let { ProviderSignInGate(it, transactionManager) },
+            sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
+            userRepository = userRepository,
+            invitations = LoginInvitationConsumer(invitationRepository, authCache, auditLogger),
         )
 
     @Suppress("LongParameterList") // wiring bean: every parameter is a declared @Bean reference

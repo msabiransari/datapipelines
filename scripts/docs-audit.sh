@@ -293,6 +293,14 @@ catalog |= {c for c in re.findall(CODE_RE, texts.get("docs/datasources.md", ""))
 # table line whose first cell is the backticked code) defines one. Every backticked `execution.*` citation is
 # still checked: `execution` is a permission family, so the permission scan below demands it be defined.
 catalog |= set(re.findall(r"^\| `(execution\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)` \|", texts["docs/pipeline-contract.md"], re.M))
+# `configuration` codes join in #1365 (pipeline-contract §13.28, `configuration.*`) — like `execution` above, and for the
+# same reason NOT the CODE_RE alternation: `configuration.manage` makes `configuration` a permission family, so the permission
+# scan below demands every backticked `configuration.*` citation be defined. One is defined ONLY by a catalog row of §13.28
+# itself, never by a look-alike row anywhere else in the contract (an illustrative table in §14, say): the section is found by
+# its number and searched alone, and a missing section yields no code, so a renamed heading turns every configuration citation
+# red instead of widening the search (the `sec15` fallback below widens; this one must not).
+sec1328 = re.search(r"^### 13\.28 .*?(?=^#{2,3} )", texts["docs/pipeline-contract.md"], re.M | re.S)
+catalog |= set(re.findall(r"^\| `(configuration\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)` \|", sec1328.group(0) if sec1328 else "", re.M))
 # audit events (enums §15) are events, not error codes — extract only from §15.
 # `pipeline` and `template` joined the event extraction in 101: the version-lifecycle
 # audit events (`pipeline.version.discarded`, `template.purged`, …) live in §15's

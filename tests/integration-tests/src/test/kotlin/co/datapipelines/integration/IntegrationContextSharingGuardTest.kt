@@ -414,6 +414,8 @@ class IntegrationContextSharingGuardTest {
                     "boot-time LocalAdminSeeder credentials",
                 "co.datapipelines.integration.AuditLogRetentionE2eTest" to
                     "boot-time LocalAdminSeeder credentials",
+                "co.datapipelines.integration.CsvDownloadRevocationE2eTest" to
+                    "@Import(CsvDownloadRevocationE2eTest.HoldConfiguration::class) and two-row result pages",
                 "co.datapipelines.integration.DashboardEndUserE2eTest" to
                     "6x @MockitoSpyBean overrides",
                 "co.datapipelines.integration.DashboardEndUserHistoryE2eTest" to

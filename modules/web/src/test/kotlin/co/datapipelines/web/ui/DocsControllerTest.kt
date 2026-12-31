@@ -23,7 +23,7 @@ import org.springframework.ui.Model
  */
 class DocsControllerTest {
     private val docs = mockk<DocsCatalog>()
-    private val controller = DocsController(docs)
+    private val controller = DocsController { docs }
 
     @Test
     fun `the index carries the catalog's groups`() {

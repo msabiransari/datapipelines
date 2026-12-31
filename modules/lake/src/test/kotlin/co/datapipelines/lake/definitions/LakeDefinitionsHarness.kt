@@ -105,12 +105,13 @@ internal class LakeDefinitionsHarness(
         LakeTestDb.ownerJdbc.execute(
             "TRUNCATE lake_column_semantics, lake_table_definition_versions, lake_tables_managed, lake_namespaces, lake_tables CASCADE",
         )
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (?, ?, 'Lane 798', 'google', ?) " +
-                "ON CONFLICT (id) DO NOTHING",
-            actor,
-            "lane798@example.com",
-            "sub-798",
+        LakeTestDb.insertHumanUser(
+            jdbc = jdbc,
+            email = "lane798@example.com",
+            displayName = "Lane 798",
+            provider = "google",
+            providerSubject = "sub-798",
+            id = actor,
         )
         jdbc.update("DELETE FROM datasources WHERE name = ?", properties.name)
     }

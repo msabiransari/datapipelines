@@ -118,9 +118,10 @@ internal class BusinessScenario(
     ) {
         val rows =
             bed.migrator.query(
-                "SELECT action, outcome, reason_code FROM business_auth.audit_events WHERE correlation_id = ?",
+                "SELECT action, outcome, reason_code FROM business_auth.audit_events WHERE correlation_id = ? AND action = ?",
                 { rs, _ -> Triple(rs.getString(1), rs.getString(2), rs.getString(3)) },
                 correlationId,
+                command.commandKind,
             )
         withClue("audit rows of $command answered $outcome") {
             rows.size shouldBe 1
@@ -150,10 +151,41 @@ internal class BusinessScenario(
 
     fun bootstrapAdmin(principalId: UUID = UUID.randomUUID()): UUID {
         val issued = bed.operators.issueBootstrapProof(BusinessSetupIssueRequest(principalId, "op-1", null, "ticket-1", "initial"))
-        bed.operators.confirmProof(
-            BusinessSetupConfirmRequest(issued.proofToken, principalId, "https://idp.example", "sub-$principalId", "op-1"),
-        )
+        bed.operators.confirmProof(BusinessSetupConfirmRequest(issued.proofToken, principalId, operatorId = "op-1"))
         return principalId
+    }
+
+    /**
+     * Stages and verifies a real Business identity-link enrollment attempt via [BusinessTestBed.enrollment] (#1337)
+     * so subsequent [BusinessAdminCommand.ActivateIdentityLink] activates a verified binding rather than a raw intent.
+     */
+    fun stageVerifiedPendingLink(
+        principalId: UUID,
+        email: String = "biz-$principalId@example.test",
+        subject: String = "sub-$principalId",
+        providerId: UUID = UUID.fromString("00000000-0000-4000-8000-00000000a001"),
+        sourceRevision: Long = 1L,
+        linkId: UUID = UUID.randomUUID(),
+    ): UUID {
+        val attemptId = UUID.randomUUID()
+        val receiptId = "receipt-$linkId"
+        val reserved =
+            bed.enrollment.reservePending(
+                co.datapipelines.auth.business.VerifiedBusinessEnrollmentAttempt(
+                    attemptId = attemptId,
+                    linkId = linkId,
+                    principalId = principalId,
+                    providerId = providerId,
+                    providerRevision = 1L,
+                    issuer = "https://idp.example",
+                    subject = subject,
+                    verifiedEmail = email,
+                    sourceRevision = sourceRevision,
+                ),
+            )
+        bed.domainReceiptVerifier.allowReceipt(attemptId, receiptId)
+        bed.enrollment.confirmPending(reserved.attemptId, reserved.generation, receiptId)
+        return linkId
     }
 
     fun human(admin: UUID): UUID =

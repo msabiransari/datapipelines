@@ -292,6 +292,8 @@ object AuthErrorCodes {
             "dependencies." to "1326-dependency-trees",
             // #1043 — runtime capture's refusals (§13.27), anchored with the family (the 194b lesson).
             "execution.capture." to "1327-runtime-capture",
+            // #1365 — the managed settings' administration (§13.28), anchored with the family (the 194b lesson).
+            "configuration." to "1328-configuration-administration",
         )
 }
 

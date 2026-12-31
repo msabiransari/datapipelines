@@ -291,20 +291,25 @@ class PublishedEndpointRegistryIntegrationTest {
     private fun cleanTables() {
         SharedPostgres.ownerJdbc.execute("TRUNCATE endpoint_key_bindings, published_endpoints, pipelines CASCADE")
         jdbc.jdbcTemplate.update("DELETE FROM users WHERE id = '$USER_ID'")
+        SharedPostgres.ownerJdbc.update("DELETE FROM auth_identities WHERE local_account_id = '$USER_ID'")
     }
 
     /** The FK targets an endpoint row needs: a user and a pipeline (the workspace is V4-seeded). */
     private fun seedFkTargets() {
+        SharedPostgres.insertHumanUser(
+            jdbc = SharedPostgres.ownerJdbc,
+            id = USER_ID,
+            email = "endpoints-registry@datapipelines.test",
+            displayName = "Endpoints",
+            provider = "test",
+            providerSubject = "endpoints-sub",
+            isActive = true,
+            isAdmin = true,
+        )
         DriverManager
             .getConnection(SharedPostgres.postgres.jdbcUrl, SharedPostgres.postgres.username, SharedPostgres.postgres.password)
             .use { connection ->
                 connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                        INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin)
-                        VALUES ('$USER_ID', 'endpoints-registry@datapipelines.test', 'Endpoints', 'test', 'endpoints-sub', TRUE, TRUE)
-                        """.trimIndent(),
-                    )
                     statement.execute(
                         """
                         INSERT INTO pipelines (id, workspace_id, name, display_name, description, owner_id, current_version)

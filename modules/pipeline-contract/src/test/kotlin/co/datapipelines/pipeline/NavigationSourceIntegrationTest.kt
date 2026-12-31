@@ -16,9 +16,13 @@ class NavigationSourceIntegrationTest {
     private val actor = UUID.randomUUID()
 
     private fun seedContext() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Tree test', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@tree.test"),
+        SharedPostgres.insertHumanUser(
+            jdbc = jdbc.jdbcTemplate,
+            email = "$actor@tree.test",
+            displayName = "Tree test",
+            provider = "google",
+            providerSubject = "$actor@tree.test",
+            id = actor,
         )
         jdbc.update(
             "INSERT INTO workspaces (id, name, display_name) VALUES (:id, :name, 'Tree test')",

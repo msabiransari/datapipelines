@@ -191,7 +191,6 @@ class StaticCacheHeadersE2eTest : SharedOneProviderOidcE2eBase() {
             listOf(
                 Row("GET /site/css/site.css", "/site/css/site.css", emptyList(), 200, null, Expect.Exactly("max-age=3600, public")),
                 Row("GET /", "/", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
-                Row("GET /docs", "/docs", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
                 Row("GET /login", "/login", emptyList(), 200, null, Expect.Contains("no-store")),
                 Row(
                     "GET /dashboard (text/html)",
@@ -211,7 +210,7 @@ class StaticCacheHeadersE2eTest : SharedOneProviderOidcE2eBase() {
                 ),
                 Row("GET /favicon.ico", "/favicon.ico", emptyList(), FAVICON_STATUS, null, Expect.Exactly(FAVICON_CACHE_CONTROL)),
                 Row("GET /robots.txt", "/robots.txt", emptyList(), ROBOTS_STATUS, null, Expect.Exactly(ROBOTS_CACHE_CONTROL)),
-            )
+            ) + documentationRows()
         assertSoftly {
             for (row in rows) {
                 val response = get(row.path, *row.headers.toTypedArray())
@@ -237,6 +236,27 @@ class StaticCacheHeadersE2eTest : SharedOneProviderOidcE2eBase() {
             }
         }
     }
+
+    private fun documentationRows(): List<Row> =
+        listOf(
+            Row("GET /docs", "/docs", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
+            Row("GET /docs/auth", "/docs/auth", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
+            Row("GET /docs/auth.md", "/docs/auth.md", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
+            Row("GET /docs/configuration", "/docs/configuration", emptyList(), 200, null, Expect.Exactly("no-store")),
+            Row("GET /docs/configuration.md", "/docs/configuration.md", emptyList(), 200, null, Expect.Exactly("no-store")),
+            Row(
+                "GET /docs/Configuration negotiated as Markdown",
+                "/docs/Configuration",
+                listOf("Accept" to "text/markdown"),
+                200,
+                null,
+                Expect.Exactly("no-store"),
+            ),
+            Row("GET /llms.txt", "/llms.txt", emptyList(), 200, null, Expect.Exactly(PUBLIC_PAGE_WINDOW)),
+            Row("GET /llms-full.txt", "/llms-full.txt", emptyList(), 200, null, Expect.Exactly("no-store")),
+            Row("GET /skill.md", "/skill.md", emptyList(), 200, null, Expect.Exactly("max-age=900, public")),
+            Row("GET /skill/core-configuration.md", "/skill/core-configuration.md", emptyList(), 200, null, Expect.Exactly("no-store")),
+        )
 
     /**
      * The security chain leaves its cache headers off a request the font handler answers, and only there (round 2).
@@ -502,8 +522,10 @@ class StaticCacheHeadersE2eTest : SharedOneProviderOidcE2eBase() {
         val key = E2eAuth.generateKey("scache-mcp-1023")
         sql("INSERT INTO workspaces (id, name, display_name) VALUES ('$workspace', 'scache-${workspace.take(8)}', 'Static cache E2E')")
         sql(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
-                "('$admin', 'scache-$admin@e2e.test', 'SC Admin', 'test', 'scache-$admin', TRUE, FALSE)",
+            SharedE2e.withHumanDirectory(
+                "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) VALUES " +
+                    "('$admin', 'scache-$admin@e2e.test', 'SC Admin', 'test', 'scache-$admin', TRUE, FALSE)",
+            ),
         )
         sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('$workspace', '$admin', 'workspace_admin')")
         sql(

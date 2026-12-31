@@ -37,9 +37,13 @@ class PromotionStoredReleasesStatementCountTest {
 
     @BeforeEach
     fun seedContext() {
-        jdbc.update(
-            "INSERT INTO users (id, email, display_name, provider, provider_subject) VALUES (:id, :email, 'Counts', 'google', :email)",
-            mapOf("id" to actor, "email" to "$actor@counts.test"),
+        SharedPostgres.insertHumanUser(
+            jdbc,
+            id = actor,
+            email = "$actor@counts.test",
+            displayName = "Counts",
+            provider = "google",
+            providerSubject = "$actor@counts.test",
         )
         listOf(small, large).forEach { id ->
             jdbc.update(

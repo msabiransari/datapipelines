@@ -257,8 +257,10 @@ class ScreenshotUploadTransportTest : SharedOneProviderOidcE2eBase() {
                 )
                 insertSeed(
                     connection,
-                    "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
-                        "VALUES (?, ?, ?, ?, ?, TRUE, FALSE)",
+                    SharedE2e.withHumanDirectory(
+                        "INSERT INTO users (id, email, display_name, provider, provider_subject, is_active, is_admin) " +
+                            "VALUES (?, ?, ?, ?, ?, TRUE, FALSE)",
+                    ),
                     negativePerson,
                     "drain561@transport.test",
                     "Drain author",
