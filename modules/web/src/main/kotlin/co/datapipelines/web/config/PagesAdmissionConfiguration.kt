@@ -10,6 +10,7 @@ import co.datapipelines.application.pages.DesignCompilation
 import co.datapipelines.application.pages.DesignPinLookup
 import co.datapipelines.application.pages.DesignWriter
 import co.datapipelines.application.pages.EditorShapeMappingService
+import co.datapipelines.application.pages.EditorialFormReader
 import co.datapipelines.application.pages.EditorialRecheckObserver
 import co.datapipelines.application.pages.EditorialRecordService
 import co.datapipelines.application.pages.EditorialSessionAuthority
@@ -213,6 +214,9 @@ class PagesAdmissionConfiguration {
     @Bean
     @ConditionalOnMissingBean(PagesTextProvider::class)
     fun pagesTextProvider(): PagesTextProvider = PagesTextProvider.ENGLISH
+
+    @Bean
+    fun editorialFormReader(jdbc: NamedParameterJdbcTemplate): EditorialFormReader = EditorialFormReader(jdbc)
 
     @Bean
     @ConditionalOnMissingBean(WorkingEditorMappingLookup::class)

@@ -1,6 +1,7 @@
 package co.datapipelines.web.ui.pages
 
 import co.datapipelines.application.pages.DesignCompatibility
+import co.datapipelines.application.pages.EditorialFormReader
 import co.datapipelines.application.pages.EditorialRecordService
 import co.datapipelines.application.pages.EditorialSessionAuthority
 import co.datapipelines.auth.Permission
@@ -20,7 +21,6 @@ import co.datapipelines.web.ui.ShellPage
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.beans.factory.ObjectProvider
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
@@ -53,7 +53,7 @@ class PagesUiRecordController(
     private val editorialRecords: ObjectProvider<EditorialRecordService>,
     private val sessionAuthority: EditorialSessionAuthority,
     private val compatibility: DesignCompatibility,
-    private val jdbc: NamedParameterJdbcTemplate,
+    private val formReader: EditorialFormReader,
     private val text: PagesTextProvider,
 ) : ShellPage {
     @GetMapping
@@ -132,7 +132,7 @@ class PagesUiRecordController(
             sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
             val continuity = compatibility.continuity
             val pin = continuity?.pin(workspaceId)
-            requireSite(workspaceId, site)
+            formReader.requireSite(workspaceId, site)
             val activeShape = loadActiveShape(workspaceId, site, type)
             sessionAuthority.authorize(principal, workspaceId, site, type, EditorialCapability.EDIT)
             if (pin != null) continuity.revalidate(pin)
@@ -500,49 +500,23 @@ class PagesUiRecordController(
         val required: Boolean,
     )
 
-    /** The create form answers a site of another workspace as the record routes do: not found (`1354-r2.3`). */
-    private fun requireSite(
-        workspaceId: UUID,
-        siteId: UUID,
-    ) {
-        val held =
-            jdbc.query(
-                "SELECT 1 FROM sites WHERE workspace_id = :ws AND id = :site",
-                mapOf("ws" to workspaceId, "site" to siteId),
-            ) { _, _ ->
-                true
-            }
-        if (held.isEmpty()) throw DatapipelinesException(PagesErrorCodes.CONTENT_NOT_FOUND, "Site not found")
-    }
-
     private fun loadActiveShape(
         workspaceId: UUID,
         siteId: UUID,
         recordType: String,
     ): ActiveShapeMeta? {
-        val sql =
-            """
-            SELECT s.name AS shape_name, e.shape_version, v.body_json::text AS body_text
-              FROM site_editor_shapes e
-              JOIN shapes s ON s.workspace_id = e.workspace_id AND s.id = e.shape_id
-              JOIN shape_versions v ON v.workspace_id = e.workspace_id AND v.object_id = e.shape_id AND v.version = e.shape_version
-             WHERE e.workspace_id = :ws AND e.site_id = :site AND e.editor_type = :type
-            """.trimIndent()
-        return jdbc
-            .query(sql, mapOf("ws" to workspaceId, "site" to siteId, "type" to recordType)) { rs, _ ->
-                val ref = "${rs.getString("shape_name")}@${rs.getInt("shape_version")}"
-                val node = PagesSystemJsonSupport.requestMapper.readTree(rs.getString("body_text"))
-                val fields =
-                    node
-                        .get("fields")
-                        ?.mapNotNull { f ->
-                            val fid = f.get("id")?.asText() ?: return@mapNotNull null
-                            val ftype = f.get("type")?.asText() ?: "STRING"
-                            val req = f.get("nullable")?.asBoolean() == false
-                            ShapeFieldMeta(fid, f.get("label")?.asText() ?: fid, ftype, req)
-                        }.orEmpty()
-                ActiveShapeMeta(ref, fields)
-            }.firstOrNull()
+        val shape = formReader.loadActiveShape(workspaceId, siteId, recordType) ?: return null
+        val node = PagesSystemJsonSupport.requestMapper.readTree(shape.body)
+        val fields =
+            node
+                .get("fields")
+                ?.mapNotNull { f ->
+                    val fid = f.get("id")?.asText() ?: return@mapNotNull null
+                    val ftype = f.get("type")?.asText() ?: "STRING"
+                    val req = f.get("nullable")?.asBoolean() == false
+                    ShapeFieldMeta(fid, f.get("label")?.asText() ?: fid, ftype, req)
+                }.orEmpty()
+        return ActiveShapeMeta(shape.shapeRef, fields)
     }
 
     private fun buildFormFields(
