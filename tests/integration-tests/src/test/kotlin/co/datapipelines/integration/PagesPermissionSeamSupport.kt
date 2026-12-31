@@ -199,6 +199,7 @@ internal object PagesPermissionSeamSupport {
                     ingressFile,
                     handoffPwFile,
                     recoveryFile,
+                    listOf(SeamEnrolledConfig::class.java, PermissionSeamE2eTest.SeamConfiguration::class.java),
                 )
             runIsolatedChecks(app, fleetBytes, postgres, redis, dbName, dbUrl, schema, wsId, siteId, bindingId, setWorkspacePermissions)
         } finally {
@@ -780,7 +781,7 @@ internal object PagesPermissionSeamSupport {
         ingressFile: Path,
         handoffPwFile: Path,
         recoveryFile: Path,
-        configurations: List<Class<*>> = listOf(SeamEnrolledConfig::class.java, PermissionSeamE2eTest.SeamConfiguration::class.java),
+        configurations: List<Class<*>>,
         settings: Map<String, String> = emptyMap(),
     ): ServletWebServerApplicationContext {
         val props =

@@ -438,6 +438,26 @@ class PagesAuthoringServicePostgresTest {
     }
 
     @Test
+    fun `a preview without a site resolves the site of its page and a foreign page resolves exactly as an absent one`() {
+        val svc = authoringService()
+        val site = createSite("community")
+        val page = svc.createDesign(workspaceId, DesignKind.PAGE, actorId, pageBody("SitePg", "/site-pg").toByteArray()) {}
+        val otherWorkspace = UUID.randomUUID()
+        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Other')", otherWorkspace, "ot-$otherWorkspace")
+        val author = PreviewTargetAccess(canReadDrafts = true)
+        val unresolved = UUID(0L, 0L)
+
+        svc.resolvePreviewSiteId(workspaceId, page.id, null, author) shouldBe site
+        svc.resolvePreviewSiteId(workspaceId, page.id, page.version, author) shouldBe site
+        for (version in listOf(null, page.version)) {
+            svc.resolvePreviewSiteId(otherWorkspace, page.id, version, author) shouldBe unresolved
+            svc.resolvePreviewSiteId(workspaceId, UUID.randomUUID(), version, author) shouldBe unresolved
+        }
+        // The draft is no candidate for a caller who may not read drafts.
+        svc.resolvePreviewSiteId(workspaceId, page.id, null, PreviewTargetAccess(canReadDrafts = false)) shouldBe unresolved
+    }
+
+    @Test
     fun `protected selection refusals map conflict, unavailable, and unresolved requirement on exposed switch`() {
         createSite("community")
         val approved = authoringService(policyApproved = true)

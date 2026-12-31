@@ -378,6 +378,21 @@ class SiteManagementAndStatusPostgresTest {
     }
 
     @Test
+    fun `the first activation choices of a site name its own unexposed released pages and never those of another workspace`() {
+        val (_, reader) = siteServices()
+        val first = seedReleasedPage("ChoiceA", "/choice-a")
+        val second = seedReleasedPage("ChoiceB", "/choice-b")
+        val otherWorkspace = UUID.randomUUID()
+        jdbc.update("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Other')", otherWorkspace, "ot-$otherWorkspace")
+
+        reader.listUnexposedReleasedPages(workspaceId, "status-site", emptySet()) shouldBe
+            listOf(UnexposedPageOption(first, "ChoiceA", 1), UnexposedPageOption(second, "ChoiceB", 1))
+        reader.listUnexposedReleasedPages(workspaceId, "status-site", setOf(first)).map { it.pageId } shouldBe listOf(second)
+        reader.listUnexposedReleasedPages(workspaceId, "other-site", emptySet()) shouldBe emptyList()
+        reader.listUnexposedReleasedPages(otherWorkspace, "status-site", emptySet()) shouldBe emptyList()
+    }
+
+    @Test
     @Suppress("LongMethod")
     fun `activation guards, array-format grants, missing site, and confined foreign reconcile refusals hold`() {
         val dsRegistry = mockk<DatasourceRegistry>()
