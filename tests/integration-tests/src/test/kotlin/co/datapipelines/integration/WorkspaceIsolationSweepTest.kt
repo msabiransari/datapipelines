@@ -256,7 +256,7 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
 
             assertSiteRevisionUnchanged(pg, foreignSiteId, 1L)
         } finally {
-            cleanupForeignPagesSeed(pg, foreignSiteId, foreignShapeId, dualUserId, superUserId)
+            cleanupForeignPagesSeed(pg, foreignSiteId, foreignShapeId)
         }
     }
 
@@ -341,8 +341,6 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
         pg: org.testcontainers.postgresql.PostgreSQLContainer,
         foreignSiteId: UUID,
         foreignShapeId: UUID,
-        dualUserId: UUID,
-        superUserId: UUID,
     ) {
         DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
             conn.createStatement().use { st ->
@@ -351,9 +349,6 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                 st.execute("UPDATE shapes SET current_version = NULL WHERE id = '$foreignShapeId'")
                 st.execute("DELETE FROM shape_versions WHERE object_id = '$foreignShapeId'")
                 st.execute("DELETE FROM shapes WHERE id = '$foreignShapeId'")
-                st.execute("DELETE FROM workspace_members WHERE user_id IN ('$dualUserId', '$superUserId')")
-                st.execute("DELETE FROM member_authenticators WHERE member_id IN ('$dualUserId', '$superUserId')")
-                st.execute("DELETE FROM users WHERE id IN ('$dualUserId', '$superUserId')")
             }
         }
     }
