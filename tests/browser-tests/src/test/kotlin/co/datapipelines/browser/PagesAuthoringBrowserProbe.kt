@@ -424,12 +424,14 @@ internal class PagesAuthoringBrowserProbe(
     }
 
     private fun loadContentStoreInstallSql(): String {
-        val prop = System.getProperty("dp.pages.contentStoreInstallSql")
-        if (!prop.isNullOrBlank()) return Files.readString(File(prop).toPath())
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null && !File(dir, "settings.gradle.kts").exists()) dir = dir.parentFile
-        val root = checkNotNull(dir) { "Could not locate repository root" }.toPath()
-        return Files.readString(root.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql"))
+        val path =
+            File(
+                requireNotNull(System.getProperty("dp.pages.contentStoreInstallSql")) {
+                    "Missing dp.pages.contentStoreInstallSql"
+                },
+            ).toPath()
+        check(Files.exists(path)) { "content-store install.sql not found at $path" }
+        return Files.readString(path)
     }
 
     companion object {
