@@ -268,17 +268,21 @@ class ReconcileAuthorityBoundPostgresTest {
         override fun decide(workspaceId: UUID): ReconcileAuthority.Decision {
             entered.incrementAndGet()
             try {
-                while (true) {
-                    try {
-                        released.await()
-                        return answer
-                    } catch (stopped: InterruptedException) {
-                        interrupts.incrementAndGet()
-                        if (!ignoresInterrupts) throw stopped
-                    }
-                }
+                awaitRelease()
+                return answer
             } finally {
                 left.incrementAndGet()
+            }
+        }
+
+        private fun awaitRelease() {
+            while (true) {
+                try {
+                    return released.await()
+                } catch (stopped: InterruptedException) {
+                    interrupts.incrementAndGet()
+                    if (!ignoresInterrupts) throw stopped
+                }
             }
         }
 
