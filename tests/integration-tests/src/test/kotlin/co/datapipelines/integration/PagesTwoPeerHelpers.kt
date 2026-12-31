@@ -161,6 +161,7 @@ internal object PagesTwoPeerHelpers {
         baseProps.putAll(
             mapOf(
                 "datapipelines.pages.preview-origin" to "https://$previewHost",
+                "DATAPIPELINES_PAGES_PREVIEW_ORIGIN" to "https://$previewHost",
                 "datapipelines.pages.ingress-listeners" to
                     "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|127.0.0.1/32",
                 "DP_PAGES_INGRESS_FILE" to ingressFile.toAbsolutePath().toString(),

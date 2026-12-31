@@ -940,6 +940,7 @@ internal object PagesTwoSitePreviewSupport {
         props.putAll(
             mapOf(
                 "datapipelines.pages.preview-origin" to "https://$PREVIEW_HOST",
+                "DATAPIPELINES_PAGES_PREVIEW_ORIGIN" to "https://$PREVIEW_HOST",
                 "datapipelines.pages.ingress-listeners" to
                     "probe|probe|127.0.0.1|8080|127.0.0.1/32;external|external|0.0.0.0|8080|127.0.0.1/32",
                 "DATAPIPELINES_PAGES_INSTALLATION_ID" to installationId.toString(),
