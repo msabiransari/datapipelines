@@ -18,7 +18,7 @@ data class SelectionCommand(
     val preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
     val beforeTransitionCommit: (() -> Unit)? = null,
     val onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
-    val beforeWrite: () -> Unit = {},
+    val beforeWrite: () -> Unit = DesignCommands.NOOP_BEFORE_WRITE,
 )
 
 /** The private deployment has no site tenant. A later operational assembly must own both pointers. */

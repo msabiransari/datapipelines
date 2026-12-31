@@ -230,6 +230,9 @@ GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesConten
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteContentStoreServicePostgresTest"  # #1350: reads deploy/postgres, modules/app/src/main/resources/db/migration and content-store/v1/install.sql
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.WitnessCustodyExtensionPostgresTest"  # #1350: reads deploy/postgres, witness/v1/bootstrap.sql and witness/custody-v1 SQL
 GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SectionEReconciliationPostgresTest"  # #1350: reads deploy/postgres, witness/v1/bootstrap.sql and witness/custody-v1 SQL
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.PagesAuthoringServicePostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SessionLivePreviewAuthorizationPortTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:application"]+=" co.datapipelines.application.pages.SiteManagementAndStatusPostgresTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChartLibraryRemnantGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:app"]+=" co.datapipelines.config.ChildJvmTempDirectoryGuardTest"  # walks the tree (git ls-files)
 GUARDS[":modules:auth"]+=" co.datapipelines.auth.AuthErrorSpecDriftTest"  # inventory 995: reads docs/pipeline-contract.md
@@ -353,6 +356,7 @@ GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.SiteRouteRootsPostgresT
 GUARDS[":modules:web"]+=" co.datapipelines.web.datasources.DatasourceGrantsEnrolledHttpPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pipelines.PromotionContinuityPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PlatformWriterGuardPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
+GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PagesReconcileConfinementWebTest"  # #1354: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pages.PagesRecoverySchedulerPostgresTest"  # #1349: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pages.FirstUsePagesRecoverySchedulerPostgresTest"  # #1431: reads deploy/postgres and modules/app/src/main/resources/db/migration
 GUARDS[":modules:web"]+=" co.datapipelines.web.pages.FirstUsePlatformWriterGuardPostgresTest"  # #1431: reads deploy/postgres and modules/app/src/main/resources/db/migration
@@ -369,6 +373,7 @@ GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.OrderedTestAn
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.ScratchDatabaseOnceGuardTest"  # inventory 995: reads modules modules/pipeline-contract
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PublishedMethodDowngradeBarrierIntegrationTest"  # #1037: reads docs/metadata-db.md modules/app/src/main/resources/db/migration modules/app/src/main/resources/db/downgrade-barrier
 GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.LocalWriteCompatibilityPackagedIntegrationTest"  # 1036 r2: reads modules/app/build/libs/datapipelines-app.jar modules/app/src/main/resources/db/migration scripts/local-write-compatibility-report.sh
+GUARDS[":tests:integration-tests"]+=" co.datapipelines.integration.PagesAuthoringIntegrationTest"  # #1354: reads docs/rest-api.md
 # buildSrc (#1004, owner ruling 2026-11-15): each buildSrc test class that reads the repository
 # beyond buildSrc and starts no nested build runs in EVERY lane check. Found by reading each class
 # (lane 1004's evidence, A.1) and by PregateGuardInventoryTest, which scans buildSrc's tests too.

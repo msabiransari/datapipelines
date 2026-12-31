@@ -260,12 +260,12 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
     }
 
     private fun findInstallSqlPath(): Path {
-        var dir = Path.of(System.getProperty("user.dir")).toAbsolutePath()
-        while (dir.parent != null && !Files.exists(dir.resolve("settings.gradle.kts"))) {
-            dir = dir.parent
-        }
-        val path = dir.resolve("modules/pages-store/src/main/resources/content-store/v1/install.sql")
-        check(Files.exists(path)) { "install.sql not found at $path" }
+        val raw =
+            requireNotNull(System.getProperty("dp.pages.contentStoreInstallSql")) {
+                "Missing dp.pages.contentStoreInstallSql"
+            }
+        val path = Path.of(raw)
+        check(Files.exists(path)) { "content-store install.sql not found at $path" }
         return path
     }
 

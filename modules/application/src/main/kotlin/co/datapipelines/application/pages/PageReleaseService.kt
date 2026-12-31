@@ -22,7 +22,7 @@ class PageReleaseService(
         preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
         beforeTransitionCommit: (() -> Unit)? = null,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
-        beforeWrite: () -> Unit = {},
+        beforeWrite: () -> Unit = DesignCommands.NOOP_BEFORE_WRITE,
     ): DesignHead =
         commands.release(
             address = DesignAddress(workspaceId, DesignKind.PAGE, pageId),
@@ -48,7 +48,7 @@ class PageReleaseService(
         preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
         beforeTransitionCommit: (() -> Unit)? = null,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
-        beforeWrite: () -> Unit = {},
+        beforeWrite: () -> Unit = DesignCommands.NOOP_BEFORE_WRITE,
         sitePlan: (co.datapipelines.pages.CompileResult.Compiled) -> CoupledSiteTransitionPlan,
     ): CoupledPageTransition =
         commands.releasePageCoupled(

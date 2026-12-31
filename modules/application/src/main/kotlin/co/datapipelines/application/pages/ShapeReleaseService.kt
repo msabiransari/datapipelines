@@ -16,6 +16,6 @@ class ShapeReleaseService(
         shapeId: UUID,
         expected: ExpectedDesign,
         actor: UUID,
-        beforeWrite: () -> Unit = {},
+        beforeWrite: () -> Unit = DesignCommands.NOOP_BEFORE_WRITE,
     ): DesignHead = commands.release(DesignAddress(workspaceId, DesignKind.SHAPE, shapeId), expected, actor, beforeWrite = beforeWrite)
 }

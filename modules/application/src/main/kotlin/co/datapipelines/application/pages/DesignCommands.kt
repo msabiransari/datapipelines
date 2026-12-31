@@ -123,7 +123,7 @@ class DesignCommands(
         preAcquiredAdmission: PagesExecutionAdmissionHandle? = null,
         beforeTransitionCommit: (() -> Unit)? = null,
         onSliceDispatched: ((bindingId: String, offset: Long, admissionId: String, deadlineNanos: Long) -> Unit)? = null,
-        beforeWrite: () -> Unit = {},
+        beforeWrite: () -> Unit = NOOP_BEFORE_WRITE,
     ): DesignHead =
         if (address.kind == DesignKind.PAGE) {
             releasePage(
@@ -506,6 +506,10 @@ class DesignCommands(
     private fun conflict(kind: DesignKind): Nothing {
         val code = if (kind == DesignKind.PAGE) PagesErrorCodes.PAGE_CONFLICT else PagesErrorCodes.SHAPE_CONFLICT
         throw DatapipelinesException(code, "The design has changed")
+    }
+
+    companion object {
+        internal val NOOP_BEFORE_WRITE: () -> Unit = {}
     }
 }
 
