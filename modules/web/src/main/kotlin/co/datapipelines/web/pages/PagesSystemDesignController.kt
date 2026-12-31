@@ -7,6 +7,7 @@ import co.datapipelines.application.pages.LivePreviewMintRequest
 import co.datapipelines.application.pages.PagesAuthoringService
 import co.datapipelines.application.pages.PreviewSessionBinding
 import co.datapipelines.auth.AuthProperties
+import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.JwtService
 import co.datapipelines.auth.OidcSuccessHandler
 import co.datapipelines.auth.Permission

@@ -706,6 +706,39 @@ class PagesUiDesignController(
 
     private fun parseOptionalInputs(raw: String?): Map<String, String>? = PagesUiDesignFormSupport.parseOptionalInputs(raw)
 
+    @Suppress("LongParameterList")
+    private fun previewFormValidationError(
+        model: Model,
+        response: HttpServletResponse,
+        ex: DatapipelinesException,
+        workspaceId: UUID,
+        id: UUID,
+        version: Int?,
+        expectedHash: String,
+        records: String,
+        inputsJson: String,
+    ): String {
+        PagesUiSupport.applyError(model, response, ex, text)
+        populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
+        return "pages/preview-form"
+    }
+
+    private fun bindUiPreviewSession(
+        request: HttpServletRequest,
+        principal: co.datapipelines.auth.AuthenticatedPrincipal,
+        workspaceId: UUID,
+    ): String? {
+        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
+        return PreviewSessionBinding.bindFromSessionCookie(
+            rawJwt = rawSessionJwt,
+            principal = principal,
+            workspaceId = workspaceId,
+            channel = PagesChannel.UI,
+            jwtService = jwtService,
+            authProperties = authProperties,
+        )
+    }
+
     private fun resolveSiteId(
         workspaceId: UUID,
         pageId: UUID,
@@ -820,39 +853,6 @@ private object PagesUiDesignFormSupport {
         model.addAttribute("expectedHash", expectedHash)
         model.addAttribute("records", records)
         model.addAttribute("inputsJson", inputsJson)
-    }
-
-    @Suppress("LongParameterList")
-    private fun previewFormValidationError(
-        model: Model,
-        response: HttpServletResponse,
-        ex: DatapipelinesException,
-        workspaceId: UUID,
-        id: UUID,
-        version: Int?,
-        expectedHash: String,
-        records: String,
-        inputsJson: String,
-    ): String {
-        PagesUiSupport.applyError(model, response, ex, text)
-        populatePreviewForm(model, workspaceId, id, id.toString(), version, expectedHash, records, inputsJson)
-        return "pages/preview-form"
-    }
-
-    private fun bindUiPreviewSession(
-        request: HttpServletRequest,
-        principal: AuthenticatedPrincipal,
-        workspaceId: UUID,
-    ): String? {
-        val rawSessionJwt = request.cookies?.firstOrNull { it.name == OidcSuccessHandler.SESSION_COOKIE }?.value
-        return PreviewSessionBinding.bindFromSessionCookie(
-            rawJwt = rawSessionJwt,
-            principal = principal,
-            workspaceId = workspaceId,
-            channel = PagesChannel.UI,
-            jwtService = jwtService,
-            authProperties = authProperties,
-        )
     }
 
     fun parseOptionalInputs(raw: String?): Map<String, String>? {
