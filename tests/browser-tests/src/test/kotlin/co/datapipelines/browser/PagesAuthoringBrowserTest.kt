@@ -47,11 +47,15 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
             page.locator("#design-demo").getAttribute("aria-describedby") shouldBe "pages-demo-readers-notice"
 
             // 3. Wire 8 real production boundaries (0 manual increments), prove disconnecting one fails calibration,
-            //    positively calibrate all 8 > 0 via real callers, reset to 0, then save & traverse!
+            //    positively calibrate all 8 > 0 via real callers, reset to 0, save & traverse, then prove the
+            //    observers were still connected when the zeros were read!
             PagesAuthoringBrowserProbe(server).use { probe ->
                 probe.install()
-                probe.calibrateWithFalsificationAndReset(workspaceId, sources)
+                val callers = PagesCalibrationCallers(page, baseUrl, workspaceId, sources)
+                probe.calibrateWithFalsificationAndReset(callers)
+                page.navigate("$baseUrl/pages-admin/$workspaceId/pages/new")
                 verifyBoundSampleAuthoringAndRace(workspaceId, sources, probe)
+                probe.assertStillObserving(callers)
             }
         }
     }
@@ -65,7 +69,7 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
         val frame = "#app-main iframe"
 
         // 1. Save PageA with BOTH pipeline binding AND record binding + non-empty synthetic demo inputs & rows!
-        page.fill("#design-body", boundPageBody("BrowserDirectoryA", "/browser-dir-a", "Directory A", sources))
+        page.fill("#design-body", sources.boundPageBody("BrowserDirectoryA", "/browser-dir-a", "Directory A"))
         page.fill(
             "#design-demo",
             """{"inputs":{"q":"alpha"},"rows":{"pipe_rows":[{"label":"SYNTH_A_PIPE"}],"rec_rows":[{"label":"SYNTH_A_REC"}]}}""",
@@ -81,7 +85,7 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
 
         // 2. Save PageB v1 + release v1 + edit v2 with distinct pipeline & record demo markers (so we can switch versions!).
         page.navigate("$baseUrl/pages-admin/$workspaceId/pages/new")
-        page.fill("#design-body", boundPageBody("BrowserDirectoryB", "/browser-dir-b", "Directory B", sources))
+        page.fill("#design-body", sources.boundPageBody("BrowserDirectoryB", "/browser-dir-b", "Directory B"))
         page.fill(
             "#design-demo",
             """{"inputs":{"q":"beta-v1"},"rows":{"pipe_rows":[{"label":"SYNTH_B_V1_PIPE"}],"rec_rows":[{"label":"SYNTH_B_V1_REC"}]}}""",
@@ -98,7 +102,7 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
         markVersionReleased(workspaceId, UUID.fromString(pageBId), 1)
 
         page.navigate("$baseUrl/pages-admin/$workspaceId/pages/$pageBId/edit")
-        page.fill("#design-body", boundPageBody("BrowserDirectoryB", "/browser-dir-b", "Directory B V2", sources))
+        page.fill("#design-body", sources.boundPageBody("BrowserDirectoryB", "/browser-dir-b", "Directory B V2"))
         page.fill(
             "#design-demo",
             """{"inputs":{"q":"beta-v2"},"rows":{"pipe_rows":[{"label":"SYNTH_B_V2_PIPE"}],"rec_rows":[{"label":"SYNTH_B_V2_REC"}]}}""",
@@ -112,7 +116,7 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
 
         // 3. Save PageC with bindings and EMPTY demo rows (clear-sample / bound-without-sample renders no-sample notice!).
         page.navigate("$baseUrl/pages-admin/$workspaceId/pages/new")
-        page.fill("#design-body", boundPageBody("BrowserDirectoryC", "/browser-dir-c", "Directory C Empty", sources))
+        page.fill("#design-body", sources.boundPageBody("BrowserDirectoryC", "/browser-dir-c", "Directory C Empty"))
         page.fill("#design-demo", "")
         page.click("[data-pages-design-form] button[type='submit']:not([formaction])")
         page.waitForURL("**/pages-admin/$workspaceId/pages/*?version=*")
@@ -212,26 +216,6 @@ class PagesAuthoringBrowserTest : BrowserSuite() {
 
         probe.assertAllEightZero()
     }
-
-    private fun boundPageBody(
-        name: String,
-        route: String,
-        title: String,
-        sources: PagesAuthoringBrowserProbe.SeededCalibrationSources,
-    ): String =
-        """{"name":"$name","site":"community","route":"$route","title":"$title",""" +
-            """"metadata":{"description":"Synthetic $title","index":true},"layout":"single-column@1",""" +
-            """"theme":{"preset":"light"},"access_policy":"public-directory",""" +
-            """"slots":{"main":[""" +
-            """{"id":"t1","component":"table@1","binding":"pipe_rows",""" +
-            """"props":{"caption":"Pipe","columns":[{"field":"label","label":"Label"}]}},""" +
-            """{"id":"t2","component":"table@1","binding":"rec_rows",""" +
-            """"props":{"caption":"Rec","columns":[{"field":"label","label":"Label"}]}}]},""" +
-            """"parameters":{"q":{"from":"query","type":"STRING","label":"Query","nullable":true}},"bindings":{""" +
-            """"pipe_rows":{"pipeline":"${sources.pagedPipelineName}@1","shape":"${sources.shapeName}@1/public",""" +
-            """"cardinality":"many","required":true,"inputs":{"q":{"parameter":"q"}},"fields":{"label":"label"},""" +
-            """"paging":{"size":10,"offset_input":"start_row","limit_input":"fetch_rows","order":["id"]}},""" +
-            """"rec_rows":{"type":"faq","records":"${sources.shapeName}@1/public","cardinality":"many","required":true}}}"""
 
     private fun extractPageId(url: String): String = url.substringAfterLast("/").substringBefore("?")
 

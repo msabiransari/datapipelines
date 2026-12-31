@@ -2,7 +2,6 @@ package co.datapipelines.browser
 
 import co.datapipelines.web.config.PagesEditorialBoundaryProbe
 import io.kotest.assertions.throwables.shouldThrow
-import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import org.springframework.context.ApplicationContext
 import java.io.File
@@ -14,34 +13,33 @@ import java.security.MessageDigest
 import java.sql.DriverManager
 import java.util.HexFormat
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Wires and calibrates all 8 distinct live-execution production boundaries in the booted browser
- * server with zero manual counter increments in test code (#1354-r2.9):
+ * Observes the 8 live-execution boundaries of the booted browser server on the objects its production paths call, and
+ * calibrates them only through production callers (#1354-r2.9):
  * 1. root unrecorded pipeline execution (`PagesSourceReader.onExecutionStarted`)
- * 2. nested sub-pipeline execution (`UnrecordedSubPipelineRunner` proxy)
- * 3. release/selection probe execution (`SourceReader.read` with `ReadPurpose.PROBE`)
+ * 2. nested sub-pipeline execution (the `UnrecordedSubPipelineRunner` the source reader and its executors hold)
+ * 3. release or selection probe (`ReadPurpose.PROBE` reads on the reader the `pagesReadCoordinator` bean holds)
  * 4. working record read (`RecordService.counters.workingReads`)
  * 5. published record read (`RecordService.counters.publishedReads`)
  * 6. record write (`RecordService.counters.writes`)
- * 7. result cache (`ResultStore` proxy)
- * 8. outbound JDBC/datasource query execution (`DatasourceRegistry.acquireCertifiedConnection`/`poolFor` proxy)
+ * 7. result cache (the `resultStore` bean in every object that holds it, [ResultStoreObserver])
+ * 8. outbound datasource access (the `DatasourceRegistry` the unrecorded executors hold)
+ *
+ * Boundaries 1, 2, 3, 7 and 8 are raised by [PagesCalibrationCallers] over HTTP, 4 to 6 by the `recordService` bean on
+ * a real content store. The execution admission this server lacks is stood in for while a release runs
+ * ([withAdmittedProbes]); it is not one of the eight.
  */
 internal class PagesAuthoringBrowserProbe(
     private val context: ApplicationContext,
 ) : AutoCloseable {
     data class SeededCalibrationSources(
         val datasourceName: String,
-        val datasourceIncarnation: UUID,
-        val childPipelineName: String,
-        val childPipelineDigest: String,
+        val childPipelineId: UUID,
         val parentPipelineName: String,
-        val parentPipelineDigest: String,
         val pagedPipelineName: String,
         val shapeName: String,
-        val shapeDigest: String,
         val customerDbName: String,
         val customerRoRole: String,
     ) : AutoCloseable {
@@ -61,7 +59,7 @@ internal class PagesAuthoringBrowserProbe(
     private val resultCache = AtomicLong(0)
     private val outboundAdapter = AtomicLong(0)
 
-    private val compiler = context.getBean("designCompilation")
+    private val coordinator = context.getBean("pagesReadCoordinator")
     private val sourceReader = context.getBean("pagesSourceReader")
     private val executorFactory = context.getBean("pagesUnrecordedExecutorFactory")
     private val recordService = context.getBean("recordService")
@@ -74,26 +72,24 @@ internal class PagesAuthoringBrowserProbe(
     private val publishedRecordReads =
         recordCountersObj.javaClass.getMethod("getPublishedReads").invoke(recordCountersObj) as AtomicLong
 
-    private val compilerReaderField: Field = findField(compiler.javaClass, "reader")
+    private val coordReaderField: Field = findField(coordinator.javaClass, "reader")
     private val srOnExecField: Field = findField(sourceReader.javaClass, "onExecutionStarted")
     private val srSubRunnerField: Field = findField(sourceReader.javaClass, "subPipelineRunner")
-    private val srAdmissionField: Field = findField(sourceReader.javaClass, "admission")
+    private val coordAdmissionField: Field = findField(coordinator.javaClass, "admission")
     private val efSubRunnerField: Field = findField(executorFactory.javaClass, "subPipelineRunner")
-    private val efResultStoreField: Field = findField(executorFactory.javaClass, "resultStore")
     private val efDsRegistryField: Field = findField(executorFactory.javaClass, "datasourceRegistry")
 
-    private val origCompilerReader = compilerReaderField.get(compiler)
+    private val origCoordReader = coordReaderField.get(coordinator)
     private val origOnExec = srOnExecField.get(sourceReader)
     private val origSrSubRunner = srSubRunnerField.get(sourceReader)
-    private val origSrAdmission = srAdmissionField.get(sourceReader)
+    private val origCoordAdmission = coordAdmissionField.get(coordinator)
     private val origEfSubRunner = efSubRunnerField.get(executorFactory)
-    private val origResultStore = efResultStoreField.get(executorFactory)
     private val origDsRegistry = efDsRegistryField.get(executorFactory)
 
+    private val resultStoreObserver = ResultStoreObserver(context, resultCache)
     private var editorialProbe: PagesEditorialBoundaryProbe? = null
     private var readerProxy: Any? = null
     private var subRunnerProxy: Any? = null
-    private var resultStoreProxy: Any? = null
     private var dsRegistryProxy: Any? = null
 
     fun install() {
@@ -113,7 +109,7 @@ internal class PagesAuthoringBrowserProbe(
         efSubRunnerField.set(executorFactory, subRunnerProxy)
         srSubRunnerField.set(sourceReader, subRunnerProxy)
 
-        val readerType = compilerReaderField.type
+        val readerType = coordReaderField.type
         readerProxy =
             Proxy.newProxyInstance(readerType.classLoader, arrayOf(readerType)) { _, method, args ->
                 if (method.name == "read" && args != null && args.isNotEmpty()) {
@@ -125,17 +121,11 @@ internal class PagesAuthoringBrowserProbe(
                             .toString()
                     if (purpose == "PROBE") probePipeline.incrementAndGet()
                 }
-                invokeUnwrapping(method, origCompilerReader, args)
+                invokeUnwrapping(method, origCoordReader, args)
             }
-        compilerReaderField.set(compiler, readerProxy)
+        coordReaderField.set(coordinator, readerProxy)
 
-        val rsType = efResultStoreField.type
-        resultStoreProxy =
-            Proxy.newProxyInstance(rsType.classLoader, arrayOf(rsType)) { _, method, args ->
-                if (method.name in RESULT_STORE_OPS) resultCache.incrementAndGet()
-                invokeUnwrapping(method, origResultStore, args)
-            }
-        efResultStoreField.set(executorFactory, resultStoreProxy)
+        resultStoreObserver.connect()
 
         val dsType = efDsRegistryField.type
         dsRegistryProxy =
@@ -147,45 +137,73 @@ internal class PagesAuthoringBrowserProbe(
     }
 
     /**
-     * Proves calibration fails when one boundary probe (`nestedPipeline`) is disconnected, then reconnects
-     * it, drives every boundary through a real successful production caller, asserts all 8 > 0, and resets to 0.
+     * Disconnects one observer at a time: the production callers still succeed, exactly that counter stays silent and
+     * the calibration fails. Then calibrates all 8 with every observer connected, and resets them to 0.
      */
-    fun calibrateWithFalsificationAndReset(
-        workspaceId: UUID,
-        sources: SeededCalibrationSources,
-    ) {
-        // 1. Negative falsification control: disconnect nestedPipeline probe alone -> calibration MUST fail!
-        srSubRunnerField.set(sourceReader, origSrSubRunner)
-        efSubRunnerField.set(executorFactory, origEfSubRunner)
-        try {
-            resetAll()
-            driveAllRealProductionCallers(workspaceId, sources)
-            nestedPipeline.get() shouldBe 0L
-            shouldThrow<AssertionError> { assertAllEightPositive() }
-        } finally {
-            srSubRunnerField.set(sourceReader, subRunnerProxy)
-            efSubRunnerField.set(executorFactory, subRunnerProxy)
+    fun calibrateWithFalsificationAndReset(callers: PagesCalibrationCallers) {
+        val nested = { runner: Any?, factoryRunner: Any? ->
+            srSubRunnerField.set(sourceReader, runner)
+            efSubRunnerField.set(executorFactory, factoryRunner)
         }
+        requireSilentWithout("nested pipeline", callers, { nested(origSrSubRunner, origEfSubRunner) }) {
+            nested(subRunnerProxy, subRunnerProxy)
+        }
+        requireSilentWithout("release probe", callers, { coordReaderField.set(coordinator, origCoordReader) }) {
+            coordReaderField.set(coordinator, readerProxy)
+        }
+        requireSilentWithout("result cache", callers, resultStoreObserver::disconnect, resultStoreObserver::connect)
 
-        // 2. Positive calibration with all 8 probes connected -> every counter > 0 from real production callers!
         resetAll()
-        driveAllRealProductionCallers(workspaceId, sources)
+        driveAllRealProductionCallers(callers)
         assertAllEightPositive()
 
-        // 3. Reset all 8 counters to 0 before the browser authoring journey begins.
         resetAll()
         assertAllEightZero()
     }
 
+    private fun requireSilentWithout(
+        boundary: String,
+        callers: PagesCalibrationCallers,
+        disconnect: () -> Unit,
+        reconnect: () -> Unit,
+    ) {
+        disconnect()
+        try {
+            resetAll()
+            driveAllRealProductionCallers(callers)
+            silentBoundaries() shouldBe setOf(boundary)
+            shouldThrow<AssertionError> { assertAllEightPositive() }
+        } finally {
+            reconnect()
+        }
+    }
+
+    /** The zeros of the journey were read on connected observers: one release and one execution raise them again. */
+    fun assertStillObserving(callers: PagesCalibrationCallers) {
+        assertAllEightZero()
+        resultStoreObserver.requireEveryHolderObserved()
+        withAdmittedProbes(callers::releaseThroughConfirmation)
+        silentBoundaries() shouldBe RECORD_BOUNDARIES + "result cache"
+        callers.executeAndReadResult()
+        silentBoundaries() shouldBe RECORD_BOUNDARIES
+    }
+
+    private fun counts(): Map<String, Long> =
+        linkedMapOf(
+            "root pipeline" to rootPipeline.get(),
+            "nested pipeline" to nestedPipeline.get(),
+            "release probe" to probePipeline.get(),
+            "working record read" to workingRecordReads.get(),
+            "published record read" to publishedRecordReads.get(),
+            "record write" to recordWrites.get(),
+            "result cache" to resultCache.get(),
+            "outbound datasource" to outboundAdapter.get(),
+        )
+
+    private fun silentBoundaries(): Set<String> = counts().also { it.size shouldBe BOUNDARIES }.filterValues { it <= 0L }.keys
+
     fun assertAllEightPositive() {
-        rootPipeline.get() shouldBeGreaterThan 0L
-        nestedPipeline.get() shouldBeGreaterThan 0L
-        probePipeline.get() shouldBeGreaterThan 0L
-        workingRecordReads.get() shouldBeGreaterThan 0L
-        publishedRecordReads.get() shouldBeGreaterThan 0L
-        recordWrites.get() shouldBeGreaterThan 0L
-        resultCache.get() shouldBeGreaterThan 0L
-        outboundAdapter.get() shouldBeGreaterThan 0L
+        silentBoundaries() shouldBe emptySet()
     }
 
     fun resetAll() {
@@ -198,35 +216,25 @@ internal class PagesAuthoringBrowserProbe(
     }
 
     fun assertAllEightZero() {
-        rootPipeline.get() shouldBe 0L
-        nestedPipeline.get() shouldBe 0L
-        probePipeline.get() shouldBe 0L
-        workingRecordReads.get() shouldBe 0L
-        publishedRecordReads.get() shouldBe 0L
-        recordWrites.get() shouldBe 0L
-        resultCache.get() shouldBe 0L
-        outboundAdapter.get() shouldBe 0L
+        counts().filterValues { it != 0L } shouldBe emptyMap()
     }
 
     override fun close() {
-        compilerReaderField.set(compiler, origCompilerReader)
+        coordReaderField.set(coordinator, origCoordReader)
         srOnExecField.set(sourceReader, origOnExec)
         srSubRunnerField.set(sourceReader, origSrSubRunner)
-        srAdmissionField.set(sourceReader, origSrAdmission)
+        coordAdmissionField.set(coordinator, origCoordAdmission)
         efSubRunnerField.set(executorFactory, origEfSubRunner)
-        efResultStoreField.set(executorFactory, origResultStore)
+        resultStoreObserver.disconnect()
         efDsRegistryField.set(executorFactory, origDsRegistry)
         runCatching { editorialProbe?.close() }
         editorialProbe = null
     }
 
-    private fun driveAllRealProductionCallers(
-        workspaceId: UUID,
-        sources: SeededCalibrationSources,
-    ) {
+    private fun driveAllRealProductionCallers(callers: PagesCalibrationCallers) {
         // Boundaries 1 (root), 2 (nested), 3 (probe), 8 (outbound JDBC):
-        // Run real SourceReader.read(purpose=PROBE) on parent pipeline -> child DQL pipeline -> certified PG datasource!
-        driveRealNestedPipelineProbe(workspaceId, sources)
+        // the release form's POST probes a page bound to the nested pipeline on the certified PG datasource.
+        withAdmittedProbes(callers::releaseThroughConfirmation)
 
         // Boundaries 4 (working record read), 5 (published record read), 6 (record write):
         // Run real PostgreSQL content-store RecordService.execute + readWorkingPreview + readPublished!
@@ -254,12 +262,8 @@ internal class PagesAuthoringBrowserProbe(
         // so assertAllEightPositive() observes live > 0 on all 8 simultaneously!
         driveEditorialLivePass(probe)
 
-        // Boundary 7 (result cache): invoke real ResultStore.describe(ResultReference.ExecutionSpecific(...)) on proxied bean!
-        val rsProxy = checkNotNull(resultStoreProxy)
-        val execRefClass = Class.forName("co.datapipelines.executor.ResultReference\$ExecutionSpecific")
-        val ref = execRefClass.getConstructor(UUID::class.java).newInstance(UUID.randomUUID())
-        val refInterface = Class.forName("co.datapipelines.executor.ResultReference")
-        rsProxy.javaClass.getMethod("describe", refInterface, Int::class.javaObjectType).invoke(rsProxy, ref, 10)
+        // Boundary 7 (result cache): a recorded execution stores its rows and the result route reads them back.
+        callers.executeAndReadResult()
     }
 
     private fun driveEditorialLivePass(probe: PagesEditorialBoundaryProbe) {
@@ -315,11 +319,11 @@ internal class PagesAuthoringBrowserProbe(
         execMethod.invoke(companion, recordService, probe, wsId, bindingId, probeSiteId, probeShape, pres)
     }
 
-    @Suppress("LongMethod")
-    private fun driveRealNestedPipelineProbe(
-        workspaceId: UUID,
-        sources: SeededCalibrationSources,
-    ) {
+    /**
+     * This server has no execution-admission store, so its release probes are refused before any read. The stand-in
+     * only admits them for the length of [release]; it is not one of the eight boundaries and counts nothing.
+     */
+    private fun withAdmittedProbes(release: () -> Unit) {
         val admissionInterface = Class.forName("co.datapipelines.application.pages.PagesExecutionAdmission")
         val handleInterface = Class.forName("co.datapipelines.application.pages.PagesExecutionAdmissionHandle")
         val admittedClass = Class.forName("co.datapipelines.application.pages.PagesAdmissionAcquireResult\$Admitted")
@@ -343,57 +347,11 @@ internal class PagesAuthoringBrowserProbe(
                     null
                 }
             }
-        srAdmissionField.set(sourceReader, allowingAdmission)
+        coordAdmissionField.set(coordinator, allowingAdmission)
         try {
-            val proxy = checkNotNull(readerProxy)
-            val readMethod = proxy.javaClass.methods.single { it.name == "read" }
-            val reqClass = readMethod.parameterTypes.single()
-            val ctor = reqClass.constructors.single()
-            val purposeClass = ctor.parameterTypes[1]
-            val probePurpose = purposeClass.enumConstants.single { it.toString() == "PROBE" }
-            val pinClass = Class.forName("co.datapipelines.pages.DesignPin")
-            val pin =
-                pinClass
-                    .getConstructor(
-                        String::class.java,
-                        String::class.java,
-                        Int::class.javaPrimitiveType,
-                        Boolean::class.javaPrimitiveType,
-                        String::class.java,
-                    ).newInstance("pipeline", sources.parentPipelineName, 1, true, sources.parentPipelineDigest)
-            val cancelInterface = ctor.parameterTypes[10]
-            val cancel = Proxy.newProxyInstance(cancelInterface.classLoader, arrayOf(cancelInterface)) { _, _, _ -> false }
-            val req =
-                ctor.newInstance(
-                    workspaceId.toString(),
-                    probePurpose,
-                    listOf(pin),
-                    listOf("${sources.datasourceName}=${sources.datasourceIncarnation}"),
-                    emptyMap<String, Any>(),
-                    mapOf("label" to "label"),
-                    listOf("id"),
-                    0L,
-                    10,
-                    System.nanoTime() + TimeUnit.SECONDS.toNanos(15),
-                    cancel,
-                    1_048_576L,
-                    1_048_576L,
-                )
-            val outcome = readMethod.invoke(proxy, req)
-            check(outcome.javaClass.simpleName == "Rows") {
-                "Expected Rows from real nested pipeline probe, got $outcome " +
-                    "(lastSubError=$lastSubError cause=${lastSubError?.cause})"
-            }
-            val rowsInterface = Class.forName("co.datapipelines.pages.ProjectedRows")
-            val rowsObj = outcome.javaClass.getMethod("getRows").invoke(outcome)
-            try {
-                val firstRow = rowsInterface.getMethod("next").invoke(rowsObj)
-                check(firstRow != null) { "Expected >= 1 row from real nested pipeline probe" }
-            } finally {
-                rowsInterface.getMethod("close").invoke(rowsObj)
-            }
+            release()
         } finally {
-            srAdmissionField.set(sourceReader, origSrAdmission)
+            coordAdmissionField.set(coordinator, origCoordAdmission)
         }
     }
 
@@ -435,17 +393,12 @@ internal class PagesAuthoringBrowserProbe(
     }
 
     companion object {
-        private val RESULT_STORE_OPS =
-            setOf(
-                "materialize",
-                "materializeRows",
-                "materializeFill",
-                "materializeFillRows",
-                "describe",
-                "page",
-                "verifyComplete",
-                "discard",
-            )
+        /** The seeded site the release probes belong to; the journey's own pages name another one. */
+        const val CALIBRATION_SITE = "calibration"
+
+        private const val BOUNDARIES = 8
+        private val RECORD_BOUNDARIES = setOf("working record read", "published record read", "record write")
+
         private val OUTBOUND_DS_OPS = setOf("acquireCertifiedConnection", "poolFor", "resolveCertifiedPool")
 
         /**
@@ -534,14 +487,11 @@ internal class PagesAuthoringBrowserProbe(
             saveDs.invoke(dsRegistry, dsObj, ownerId)
 
             // 2. Certify datasource in V85 pages_source_certifications as DB owner + seed template, child/parent pipelines, & shape.
-            var incarnationId: UUID
-            var childDigest: String
-            var parentDigest: String
-            var shapeDigest: String
+            val childId = UUID.randomUUID()
             DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { db ->
                 db.autoCommit = false
                 var dsGen = 1L
-                incarnationId =
+                val incarnationId =
                     db.prepareStatement("SELECT incarnation_id, generation FROM datasources WHERE name = ?").use { st ->
                         st.setString(1, dsName)
                         st.executeQuery().use { rs ->
@@ -605,17 +555,7 @@ internal class PagesAuthoringBrowserProbe(
                     """{"schema_version":1,"name":"$childPipeName","display_name":"Child","description":"Calib child","settings":{},""" +
                         """"parameters":{},"nodes":[{"id":"q","type":"DQL","description":"Read","source":"$dsName",""" +
                         """"template":{"id":"$tplName","version":1},"depends_on":[],"output":{"target":"caller"}}]}"""
-                val childId = UUID.randomUUID()
-                childDigest = insertReleasedPipeline(db, workspaceId, childId, childPipeName, childBody, ownerId)
-
-                // Released parent PIPELINE calling child@1
-                val parentBody =
-                    """{"schema_version":1,"name":"$parentPipeName","display_name":"Parent","description":"Calib parent","settings":{},""" +
-                        """"parameters":{},"nodes":[{"id":"call","type":"PIPELINE","description":"Call child",""" +
-                        """"pipeline":{"name":"$childPipeName","version":1},"parameters":{},""" +
-                        """"depends_on":[],"output":{"target":"caller"}}]}"""
-                val parentId = UUID.randomUUID()
-                parentDigest = insertReleasedPipeline(db, workspaceId, parentId, parentPipeName, parentBody, ownerId)
+                insertReleasedPipeline(db, workspaceId, childId, childPipeName, childBody, ownerId)
 
                 // Released paged SQL template & DQL pipeline for bound page designs (paging offset_input/limit_input + query input q).
                 val pagedSql = "SELECT 1 AS id, CAST(COALESCE(:q, 'LivePgMarker') AS text) AS label OFFSET :start_row LIMIT :fetch_rows"
@@ -653,11 +593,22 @@ internal class PagesAuthoringBrowserProbe(
                         """"template":{"id":"$pagedTplName","version":1},"depends_on":[],"output":{"target":"caller"}}]}"""
                 insertReleasedPipeline(db, workspaceId, UUID.randomUUID(), pagedPipeName, pagedBody, ownerId)
 
+                // Released parent PIPELINE handing its own paging inputs to the paged child: the nested release probe.
+                val parentBody =
+                    """{"schema_version":1,"name":"$parentPipeName","display_name":"Parent","description":"Calib parent","settings":{},""" +
+                        """"parameters":{"q":{"type":"STRING","required":false},"start_row":{"type":"INTEGER","required":true},""" +
+                        """"fetch_rows":{"type":"INTEGER","required":true}},""" +
+                        """"nodes":[{"id":"call","type":"PIPELINE","description":"Call paged",""" +
+                        """"pipeline":{"name":"$pagedPipeName","version":1},"parameters":{"q":"${'$'}{q}",""" +
+                        """"start_row":"${'$'}{start_row}","fetch_rows":"${'$'}{fetch_rows}"},""" +
+                        """"depends_on":[],"output":{"target":"caller"}}]}"""
+                insertReleasedPipeline(db, workspaceId, UUID.randomUUID(), parentPipeName, parentBody, ownerId)
+
                 // Released shape StaffRow
                 val shapeBody =
                     """{"fields":[{"id":"label","label":"Label","nullable":false,"type":"STRING"}],""" +
                         """"name":"$shapeName","projections":{"editor":["label"],"public":["label"]}}"""
-                shapeDigest = sha256Hex(shapeBody.toByteArray())
+                val shapeDigest = sha256Hex(shapeBody.toByteArray())
                 val shapeId = UUID.randomUUID()
                 db
                     .prepareStatement(
@@ -687,22 +638,53 @@ internal class PagesAuthoringBrowserProbe(
                     st.setObject(2, shapeId)
                     st.executeUpdate()
                 }
+                insertApprovingSite(db, workspaceId, shapeId, parentPipeName, """[{"name":"$dsName","incarnation_id":"$incarnationId"}]""")
                 db.commit()
             }
 
             return SeededCalibrationSources(
                 datasourceName = dsName,
-                datasourceIncarnation = incarnationId,
-                childPipelineName = childPipeName,
-                childPipelineDigest = childDigest,
+                childPipelineId = childId,
                 parentPipelineName = parentPipeName,
-                parentPipelineDigest = parentDigest,
                 pagedPipelineName = pagedPipeName,
                 shapeName = shapeName,
-                shapeDigest = shapeDigest,
                 customerDbName = custDbName,
                 customerRoRole = custRoRole,
             )
+        }
+
+        /** The disabled site whose pipeline grant approves the certified source, so a release probe may read it. */
+        private fun insertApprovingSite(
+            db: java.sql.Connection,
+            workspaceId: UUID,
+            shapeId: UUID,
+            pipeline: String,
+            sourcesJson: String,
+        ) {
+            val siteId = UUID.randomUUID()
+            db
+                .prepareStatement(
+                    "INSERT INTO sites (id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                        "VALUES (?, ?, '$CALIBRATION_SITE', false, 1, '{}'::jsonb, '{}'::jsonb)",
+                ).use { st ->
+                    st.setObject(1, siteId)
+                    st.setObject(2, workspaceId)
+                    st.executeUpdate()
+                }
+            db
+                .prepareStatement(
+                    "INSERT INTO site_exposure_grants (workspace_id, site_id, grant_id, sources_json, shape_id, shape_version, " +
+                        "fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) VALUES " +
+                        "(?, ?, ?, ?::jsonb, ?, 1, '[\"label\"]'::jsonb, ?::jsonb, '{}'::jsonb, 'public', true, 1)",
+                ).use { st ->
+                    st.setObject(1, workspaceId)
+                    st.setObject(2, siteId)
+                    st.setObject(3, UUID.randomUUID())
+                    st.setString(4, sourcesJson)
+                    st.setObject(5, shapeId)
+                    st.setString(6, """{"family":"pipeline","name":"$pipeline","version":1}""")
+                    st.executeUpdate()
+                }
         }
 
         private fun insertReleasedPipeline(
@@ -712,7 +694,7 @@ internal class PagesAuthoringBrowserProbe(
             name: String,
             bodyJson: String,
             ownerId: UUID,
-        ): String {
+        ) {
             db
                 .prepareStatement(
                     "INSERT INTO pipelines(id, name, display_name, description, owner_id, workspace_id, current_version) " +
@@ -725,22 +707,19 @@ internal class PagesAuthoringBrowserProbe(
                     st.setObject(5, workspaceId)
                     st.executeUpdate()
                 }
-            return db
+            db
                 .prepareStatement(
                     "INSERT INTO pipeline_versions(pipeline_id, version, body_json, body_hash, status, " +
                         "created_by, released_by, released_at) " +
                         "VALUES (?, 1, CAST(? AS jsonb), encode(sha256(convert_to(CAST(? AS jsonb)::text, 'UTF8')), 'hex'), " +
-                        "'RELEASED', ?, ?, NOW()) RETURNING body_hash",
+                        "'RELEASED', ?, ?, NOW())",
                 ).use { st ->
                     st.setObject(1, pipelineId)
                     st.setString(2, bodyJson)
                     st.setString(3, bodyJson)
                     st.setObject(4, ownerId)
                     st.setObject(5, ownerId)
-                    st.executeQuery().use { rs ->
-                        check(rs.next())
-                        rs.getString(1)
-                    }
+                    st.executeUpdate()
                 }
         }
 
