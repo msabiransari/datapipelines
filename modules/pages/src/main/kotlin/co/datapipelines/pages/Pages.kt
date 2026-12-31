@@ -1,6 +1,8 @@
 package co.datapipelines.pages
 
 import co.datapipelines.components.BundledLogo
+import co.datapipelines.components.ComponentTemplate
+import co.datapipelines.components.LayoutTemplate
 import co.datapipelines.pages.internal.LivePageRenderer
 import co.datapipelines.pages.internal.PagesDesignCompiler
 import co.datapipelines.pages.internal.PagesSampleRenderer
@@ -26,4 +28,12 @@ object Pages {
 
     /** Returns a defensive copy of the bundled default logo PNG when [sha256Hex] matches, or null otherwise. */
     fun bundledLogoPng(sha256Hex: String): ByteArray? = BundledLogo.png.takeIf { it.sha256Hex == sha256Hex }?.bytes
+
+    /** Shipped layout metadata for `GET /pages/catalog` (B 231, 291). */
+    fun catalogLayouts(): List<Map<String, Any?>> =
+        LayoutTemplate.entries.map { layout -> mapOf("id" to layout.wire, "slots" to layout.slots) }
+
+    /** Shipped component metadata for `GET /pages/catalog` (B 231, 291). */
+    fun catalogComponents(): List<Map<String, Any?>> =
+        ComponentTemplate.entries.map { component -> mapOf("id" to component.wire, "bound" to component.bound) }
 }

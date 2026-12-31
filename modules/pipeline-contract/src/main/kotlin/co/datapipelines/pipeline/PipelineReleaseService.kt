@@ -430,13 +430,14 @@ open class PipelineReleaseService(
         workspaceId: UUID,
         pipelineId: UUID,
         expectedHash: String,
+        siteGrantsVisible: Boolean = false,
     ): Purged {
         // §5.5: purging authored content is authoring — a receiver's sole writer is promotion.
         authoring.requirePipelineAuthoring()
 
         val draft = requirePurgeDraft(workspaceId, pipelineId, expectedHash)
         val record = pipelines.findByIdAnyStatus(workspaceId, pipelineId) ?: throw notDraft(pipelineId)
-        pinGuard.refuseIfDraftPinned(workspaceId, record, draft.version)
+        pinGuard.refuseIfDraftPinned(workspaceId, record, draft.version, siteGrantsVisible)
 
         return when (
             val outcome =
