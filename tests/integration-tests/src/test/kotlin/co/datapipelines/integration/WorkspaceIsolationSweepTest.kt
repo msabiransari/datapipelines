@@ -352,7 +352,7 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                 st.execute("DELETE FROM shape_versions WHERE object_id = '$foreignShapeId'")
                 st.execute("DELETE FROM shapes WHERE id = '$foreignShapeId'")
                 st.execute("DELETE FROM workspace_members WHERE user_id IN ('$dualUserId', '$superUserId')")
-                st.execute("DELETE FROM user_authenticators WHERE user_id IN ('$dualUserId', '$superUserId')")
+                st.execute("DELETE FROM member_authenticators WHERE member_id IN ('$dualUserId', '$superUserId')")
                 st.execute("DELETE FROM users WHERE id IN ('$dualUserId', '$superUserId')")
             }
         }
