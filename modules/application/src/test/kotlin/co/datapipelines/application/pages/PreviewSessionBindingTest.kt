@@ -223,16 +223,7 @@ class PreviewSessionBindingTest {
         val authority = EditorialSessionAuthority(userRepo, wsRepo, mfaRepo, null, provRepo, fixedClock)
         val goodOidc = sessionPrincipal(LoginMethod.OIDC, ProviderPin(providerId, 7L), (nowSec + 300L) * 1_000L)
         authority.hasVerifiedSiteManage(goodOidc, workspaceId) shouldBe true
-        val unverified = goodOidc.copy(mfaEpoch = null, revocationEpoch = 1)
-        every { mfaRepo.mode } returns ManagementMfaMode.NOT_REQUIRED
-        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, null, 1) } returns live
-        every { mfaRepo.readLiveSessionAuthorityForShare(actorId, signIn, null, 1) } returns live
-        LiveSessionAssurance.check(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
-        authority.hasVerifiedSiteManage(unverified, workspaceId) shouldBe false
-        LiveSessionAssurance.checkForShare(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
-        shouldThrow<DatapipelinesException> {
-            authority.authorizeSiteManage(unverified, workspaceId, insideTransaction = true)
-        }.code shouldBe AuthErrorCodes.MFA_REQUIRED
+        verifyRevocationOnlyRefusal(authority, mfaRepo, live, goodOidc)
         authority.hasVerifiedSiteManage(null, workspaceId) shouldBe false
         // A session that names no sign-in, or one that is not this member's live one, manages nothing (#1239).
         authority.hasVerifiedSiteManage(goodOidc.copy(ceremonyId = null), workspaceId) shouldBe false
@@ -249,6 +240,24 @@ class PreviewSessionBindingTest {
         shouldThrow<DatapipelinesException> { authority.authorizeSiteManage(goodOidc, workspaceId) }.code shouldBe
             AuthErrorCodes.SESSION_INVALID
         authority.hasVerifiedSiteManage(goodOidc, workspaceId) shouldBe false
+    }
+
+    private fun verifyRevocationOnlyRefusal(
+        authority: EditorialSessionAuthority,
+        mfaRepo: MfaRepository,
+        live: LiveSessionAuthority,
+        goodOidc: AuthenticatedPrincipal,
+    ) {
+        val unverified = goodOidc.copy(mfaEpoch = null, revocationEpoch = 1)
+        every { mfaRepo.mode } returns ManagementMfaMode.NOT_REQUIRED
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, null, 1) } returns live
+        every { mfaRepo.readLiveSessionAuthorityForShare(actorId, signIn, null, 1) } returns live
+        LiveSessionAssurance.check(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        authority.hasVerifiedSiteManage(unverified, workspaceId) shouldBe false
+        LiveSessionAssurance.checkForShare(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        shouldThrow<DatapipelinesException> {
+            authority.authorizeSiteManage(unverified, workspaceId, insideTransaction = true)
+        }.code shouldBe AuthErrorCodes.MFA_REQUIRED
     }
 
     private fun sessionPrincipal(
