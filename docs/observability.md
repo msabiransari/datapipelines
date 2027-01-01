@@ -1,6 +1,6 @@
 # Observability Specification
 
-**Status:** v1.114 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
+**Status:** v1.115 draft (to be elaborated before production hardening — the rules marked **normative** below are already binding)
 **Owner:** datapipelines.co core
 **Depends on:** all other specs
 **Last updated:** 2026-12-27
@@ -661,7 +661,20 @@ Every change of the shared login directory writes its `auth_directory_audit` row
 Entry approvals and entries (#1338) add no log line. Each approval or withdrawal writes its `auth_registry_audit` row (`entry.approve`, `entry.withdraw`) naming the owning provider and, in `approval_id`, the approval it changed; a refusal that names an approval of another provider, or one that does not exist, records no `approval_id`. Each bind or end writes its `business_auth.audit_events` row (`client_entry.bind`, `client_entry.end`) with the client as target. The System row carries no details; the Business row's details hold only `target_id` and `approval_id`. Neither carries an origin, a return address, a credential or a login identifier.
 
 The upgrade steps write audit rows, not log lines: `provider.namespace_backfill` in `auth_registry_audit`, and `directory.reconciliation` (its details carry the expected, present and observed counts, `conflicts`, `missing_sources`, `missing_bindings` and `business_inventory_lost`, never an address or a subject) and `directory.repair` in `auth_directory_audit` ([Metadata DB §7.17](metadata-db.md#717-rolling-back-v78-publicauth_-shared-login-directory-and-business-v3-1337)).
-#### 3.4AE Boot maintenance deferred by a Pages hold (#1349)
+#### 3.4AE The OAuth closure events (#1239)
+
+A logout, a factor change or a revocation leaves a durable receipt; its row is the record, these lines are the operational one. Only a receipt id (derived from server-side ids), counts and exception class names are logged; never a token, code, key, member or client.
+
+| Level | `event=` | When | Fields |
+|---|---|---|---|
+| WARN | `auth.sign_out_unavailable` | `POST /logout` could not commit on the primary: the answer is 503, the cookie is kept and the person is still signed in. The same logout can be sent again | `cause` |
+| WARN | `auth.sign_out_closure_deferred` | A logout committed, but completing what derived from it failed at once; the hourly step completes it. Nothing it covers can be used meanwhile | `receipt_id`, `cause` |
+| WARN | `auth.oauth_closure_deferred` | A receipt could not be closed or settled in this turn and is due again. **Alert on repetition for one receipt:** it says work admitted before the close has not ended | `receipt_id`, `reason` |
+| WARN | `auth.issuer_key_preparation_failed` | A replacement signing key could not be generated or sealed. A rotation waits for the next tick; a revocation takes effect at once and the side signs nothing until the replacement exists. **Alert on any** | `side`, `cause` |
+| WARN | `auth.issuer_key_command_deferred` | An accepted key command failed in this tick and is tried again in the next | `cause` |
+| INFO | `auth.oauth_purged` | The hourly evidence step deleted at least one expired row ([Metadata DB §8.8](metadata-db.md#88-oauth-closure-receipts-and-expired-evidence-1239)) | one count per table step |
+
+#### 3.4AF Boot maintenance deferred by a Pages hold (#1349)
 
 On an installation enrolled for Pages, a boot or scheduled datasource write that touches a workspace under a recovery hold, or one whose continuity is pending or unverifiable, is deferred instead of failing the boot ([Deployment](deployment.md#boot-maintenance-deferred-by-a-pages-hold)). Each deferral logs one line per pass. The lines carry datasource names, workspace counts and the refusal codes (`page.recovery_hold`, `page.unavailable`), never a credential or a workspace's content.
 
@@ -672,7 +685,7 @@ On an installation enrolled for Pages, a boot or scheduled datasource write that
 | WARN | `lake.managed_sync_deferred` | The managed lake's definition write was deferred, with its registry backfill and the bulk grant repair. A restart reruns the sync | `datasource`, `code` |
 | WARN | `lake.managed_grant_deferred` | Pages members whose missing managed grant was deferred; the next freshness tick retries them | `datasource`, `workspaces`, `codes` |
 
-#### 3.4AF Pages delivery events (#1353)
+#### 3.4AG Pages delivery events (#1353)
 
 Structured diagnostic events emitted by the DP Pages delivery, preview exchange, continuity recovery, and canonical static-size refresh paths. No credential, Redis password, handoff token, preview cookie, SQL statement, or visitor payload ever appears in any field.
 
@@ -686,19 +699,6 @@ Structured diagnostic events emitted by the DP Pages delivery, preview exchange,
 | WARN | `pages.recovery.deferred` | One workspace could not be settled during the recovery sweep and is deferred to a later tick | `workspace_id`, `cause` |
 | WARN | `pages.recovery.tick_failed` | The Pages recovery sweep tick failed with an unexpected database or runtime exception; the next tick retries | `cause`, `sql_state` |
 | INFO | `pages.static_sizes.tick` | The bounded canonical static-size refresh pass attempted measurements or reclaimed obsolete keys after verified drain | `attempted`, `published`, `deferred`, `reclaimed` |
-
-#### 3.4AE The OAuth closure events (#1239)
-
-A logout, a factor change or a revocation leaves a durable receipt; its row is the record, these lines are the operational one. Only a receipt id (derived from server-side ids), counts and exception class names are logged; never a token, code, key, member or client.
-
-| Level | `event=` | When | Fields |
-|---|---|---|---|
-| WARN | `auth.sign_out_unavailable` | `POST /logout` could not commit on the primary: the answer is 503, the cookie is kept and the person is still signed in. The same logout can be sent again | `cause` |
-| WARN | `auth.sign_out_closure_deferred` | A logout committed, but completing what derived from it failed at once; the hourly step completes it. Nothing it covers can be used meanwhile | `receipt_id`, `cause` |
-| WARN | `auth.oauth_closure_deferred` | A receipt could not be closed or settled in this turn and is due again. **Alert on repetition for one receipt:** it says work admitted before the close has not ended | `receipt_id`, `reason` |
-| WARN | `auth.issuer_key_preparation_failed` | A replacement signing key could not be generated or sealed. A rotation waits for the next tick; a revocation takes effect at once and the side signs nothing until the replacement exists. **Alert on any** | `side`, `cause` |
-| WARN | `auth.issuer_key_command_deferred` | An accepted key command failed in this tick and is tried again in the next | `cause` |
-| INFO | `auth.oauth_purged` | The hourly evidence step deleted at least one expired row ([Metadata DB §8.8](metadata-db.md#88-oauth-closure-receipts-and-expired-evidence-1239)) | one count per table step |
 
 ### 3.5 Log destination
 

@@ -410,7 +410,7 @@ To return to V83, keep ingress fenced from the first step to the last:
    - There is no design draft if the target's effective `datapipelines.deployment.authoring-enabled` is `false`. That is
      also the default under `DATAPIPELINES_POSTURE=hardened`.
 3. Stop every V84 instance. Take a backup and run the guarded block of
-   [Metadata DB §4.108](metadata-db.md#4108-pages-deployment-state-1349-v83) as `dp_migrator`.
+   [Metadata DB §4.109](metadata-db.md#4109-pages-deployment-state-1349-v83) as `dp_migrator`.
 4. Start the V83 replicas behind the fence. Reopen ingress only after every one of them has passed its own startup admission.
 
 If a V83 replica refuses to start, keep the fence and start V84 again. Its migration restores the two columns, and the
@@ -1585,7 +1585,7 @@ The export renders `/`-rooted links (`/site/...`, `/vendor/design-system/...`), 
 
 #### Certified-source cutover and restore (#1352)
 
-Apply this procedure for any deployment serving DP Pages certified persistent sources, **regardless of whether result sharing is enabled** (cross-link [§7.2 Restoring PostgreSQL or Redis while results are shared](#restoring-postgresql-or-redis-while-results-are-shared), [Metadata DB §4.109](metadata-db.md#4109-pages_source_certifications-1352-v85), and [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)). Neither `write_restore_holds` nor `result_restore_state`, nor a matching site sequence observed by two application replicas reading one primary, can prove that an out-of-band certification withdrawal reached a backup or promotion copy.
+Apply this procedure for any deployment serving DP Pages certified persistent sources, **regardless of whether result sharing is enabled** (cross-link [§7.2 Restoring PostgreSQL or Redis while results are shared](#restoring-postgresql-or-redis-while-results-are-shared), [Metadata DB §4.110](metadata-db.md#4110-pages_source_certifications-1352-v85), and [Metadata DB §7.9](metadata-db.md#79-the-privilege-split-v70-1236)). Neither `write_restore_holds` nor `result_restore_state`, nor a matching site sequence observed by two application replicas reading one primary, can prove that an out-of-band certification withdrawal reached a backup or promotion copy.
 
 1. **Manual target pinning and failover control.** For certified-source serving, the deployment operator pins the runtime metadata endpoint to a manually selected target and disables automatic promotion or routing that could expose an unreconciled target, including client-side failover. Verify the actual backend and failover configuration on every lease taker. Where the operator cannot demonstrate this control, the datasource custodian issues no certifications.
 2. **Returning to automatic promotion or retargeting.** Before enabling automatic promotion or retargeting on an unqualified deployment, the custodian withdraws every existing certification pair and the operator verifies an empty `public.pages_source_certifications` register on the active target and every eligible successor. Keep any unverified target (including a newly added or restored copy) excluded from runtime routing. If exclusion or an empty register cannot be verified for every reachable target, stop all lease takers and suppress restart until it can. With shared request admission active, an empty register refuses persistent reads at the final lease check.

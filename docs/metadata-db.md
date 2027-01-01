@@ -1,6 +1,6 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.113 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.115 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
 **Last updated:** 2026-12-27
@@ -3920,7 +3920,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `system_config_audit` | `pk_system_config_audit` | via PK | Event ID |
 | `system_config_instances` | `pk_system_config_instances` | via PK | Generation and boot ID |
 | `system_config_instances` | `idx_system_config_instances_prune` | btree | Generation and prune time |
-| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.109](#4109-pages_source_certifications-1352-v85)) |
+| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.110](#4110-pages_source_certifications-1352-v85)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -5606,7 +5606,7 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-27 | v1.115 | #1431 — renumbered at merge after v1.113 | V84 adds `first_use_fence`, `first_use_operation_id` and `chk_site_continuity_first_use` to `site_continuity` (§4.108), with the guarded rollback to V83. |
+| 2026-12-27 | v1.115 | #1431 — renumbered at merge after v1.113 | V84 adds `first_use_fence`, `first_use_operation_id` and `chk_site_continuity_first_use` to `site_continuity` (§4.109), with the guarded rollback to V83. |
 | 2026-12-25 | v1.114 | #1348 — renumbered at merge after v1.113 | V82 adds private page and shape designs and version history (§4.105–§4.108, §5, §5A). |
 | 2026-12-27 | v1.113 | V81 (#1239 round 3, edited in place) | **§4.104:** a sign-in record and every row pinned to it hold exactly one account of the sign-in: `factor_epoch`, or the new `revocation_epoch` column of `oauth_system_ceremonies`, `oauth_attempts`, `oauth_families`, `oauth_codes` and `oauth_grants` for a sign-in that verified no authenticator code (#1417). New `chk_oauth_system_ceremonies_account` and `chk_oauth_codes_account`; the member checks of attempts, families and grants admit either account. No index changes. |
 | 2026-12-26 | v1.112 | V81 / Business V7 (#1239, OAuth grants) | **§4.104, §4B, §5, §5A, §5A.1 and §7.22** add the eighteen System and seventeen Business tables of the OAuth authorization server, the protocol columns of `business_auth.sessions`, the restrictive client reference of [§4.97](#497-auth_system_entries-1338-v79), `uq_users_id_kind`, the stored-only `oauth_internal` transition proof kind and the tested rollback blocks. **§8.7** adds `member_mfa_challenges.ceremony_id`, the recorded sign-in a step-up belongs to. No existing row changes. |
