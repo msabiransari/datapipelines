@@ -119,7 +119,7 @@ internal object PagesPermissionSeamSupport {
                 .toString()
                 .replace("-", "")
                 .take(6)
-        val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("sm$tag")).toRealPath()
+        val tempDir = Files.createDirectories(Path.of(System.getProperty("java.io.tmpdir")).resolve("s${tag.take(4)}")).toRealPath()
         val dbName = "dp_sm_$tag"
         val dbUrl = "jdbc:postgresql://${postgres.host}:${postgres.firstMappedPort}/$dbName"
         val schema = "cs_sm_$tag"

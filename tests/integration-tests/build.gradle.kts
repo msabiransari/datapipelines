@@ -394,6 +394,11 @@ tasks.register<Test>("securityAssuranceTest") {
     if (project.providers.gradleProperty("junit.jupiter.testclass.order.default").orNull == null) {
         systemProperty("junit.jupiter.testclass.order.default", "co.datapipelines.integration.SharedContextClassOrderer")
     }
+    inputs.files(pagesStoreDist, pagesPrepareMixedDist)
+    doFirst {
+        systemProperty("dp.pagesStore.distDir", pagesStoreDist.singleFile.absolutePath)
+        systemProperty("dp.prepareMixed.dist", pagesPrepareMixedDist.singleFile.absolutePath)
+    }
 }
 
 // #1308: sharded integration runs write atomic incremental JUnit XML checkpoints outside
