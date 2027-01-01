@@ -5354,6 +5354,9 @@ COMMIT;
 ```
 <!-- v81-rollback:end -->
 
+On an installation with a later migration applied, the V81 block refuses and names each one: roll those back first, each by its
+own documented rollback, or restore the checkpoint taken before V81.
+
 The restored checks are V73's (`V73__write_recovery.sql`) and Business V1's (`V1__business_metadata.sql`).
 `OauthGrantsDowngradeBarrierIntegrationTest` runs these exact fenced blocks against PostgreSQL 16: a V80 binary is refused on V81
 metadata, the blocks refuse while an OAuth fact or a later migration exists, the catalog afterwards equals the one before the

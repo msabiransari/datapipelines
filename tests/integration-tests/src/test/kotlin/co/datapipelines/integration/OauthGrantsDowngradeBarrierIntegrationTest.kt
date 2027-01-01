@@ -2,6 +2,7 @@ package co.datapipelines.integration
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -24,6 +25,9 @@ import java.sql.SQLException
  * The downgrade barrier of V81 and the two documented rollback blocks (#1239, metadata-db §7.22): a V80 binary refuses
  * the upgraded schema, the blocks refuse while an OAuth fact exists, and what they leave is the catalog of V80 and
  * Business V6.
+ *
+ * Cases 1 to 5 run on the files the two binaries shipped, whatever this repository has added since. Case 6 then takes
+ * the same database to the head of the repository.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
@@ -34,6 +38,8 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     private lateinit var shipped: List<File>
     private lateinit var previousBusiness: File
     private lateinit var shippedBusiness: File
+    private lateinit var headPublic: List<File>
+    private lateinit var headBusiness: File
     private lateinit var before: List<String?>
 
     @BeforeAll
@@ -42,14 +48,22 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     ) {
         MetadataLogins.provision(db.jdbcUrl, db.username, db.password)
         val resources = "modules/app/src/main/resources/db"
+        headPublic = listOf(repoFile("$resources/migration"), repoFile("$resources/downgrade-barrier"))
+        headBusiness = repoFile("$resources/business-auth")
+        val (migrations, barriers) = headPublic
         previous =
             listOf(
-                stage(work, "previous", repoFile("$resources/migration")) { it != "V81__oauth_grants.sql" },
-                stage(work, "previous-barriers", repoFile("$resources/downgrade-barrier")) { it != BARRIER_FILE },
+                stage(work, "previous", migrations, ceiling = 80),
+                stage(work, "previous-barriers", barriers, repeatables = V80_BARRIERS),
             )
-        shipped = listOf(repoFile("$resources/migration"), repoFile("$resources/downgrade-barrier"))
-        previousBusiness = stage(work, "previous-business", repoFile("$resources/business-auth")) { it != "V7__oauth_grants.sql" }
-        shippedBusiness = repoFile("$resources/business-auth")
+        shipped =
+            listOf(
+                stage(work, "shipped", migrations, ceiling = 81),
+                stage(work, "shipped-barriers", barriers, repeatables = V80_BARRIERS + BARRIER_FILE),
+            )
+        previousBusiness = stage(work, "previous-business", headBusiness, ceiling = 6, repeatables = V80_BUSINESS_BARRIERS)
+        shippedBusiness = stage(work, "shipped-business", headBusiness, ceiling = 7, repeatables = V80_BUSINESS_BARRIERS)
+        stagedAsShipped()
         invoke(flyway(previous, business = false), "migrate")
         invoke(flyway(listOf(previousBusiness), business = true), "migrate")
         before = catalog()
@@ -130,6 +144,28 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
         businessHistory() shouldContain "7"
     }
 
+    @Test
+    @Order(6)
+    fun `the head of the repository migrates that history, and the public block names every later migration first`() {
+        val later = versions(headPublic.first()).filter { it > 81 }
+        later.shouldNotBeEmpty()
+
+        invoke(flyway(headPublic, business = false), "migrate")
+        invoke(flyway(listOf(headBusiness), business = true), "migrate")
+
+        publicVersions().dropWhile { it != 81 } shouldBe listOf(81) + later
+        validate(headPublic) shouldBe null
+        validate(listOf(headBusiness), business = true) shouldBe null
+        requireNotNull(validate(previous)) shouldContain "Detected applied migration not resolved locally: oauth grants downgrade barrier"
+
+        // All three reasons to refuse hold at once: later migrations, Business V7 and a recorded fact.
+        businessHistory() shouldContain "7"
+        execute(closure("system", "system"))
+        query("SELECT scope FROM public.write_transitions WHERE proof_kind = 'oauth_internal'") shouldBe listOf("system")
+        refusesWithoutChange("v81", "V81 rollback refused: later migrations (${later.joinToString(", ")}) are applied")
+        execute("DELETE FROM public.write_transitions WHERE proof_kind = 'oauth_internal'")
+    }
+
     private fun refusesWithoutChange(
         block: String,
         reason: String,
@@ -145,19 +181,55 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
     /** Every column, constraint, index and runtime grant of both schemas, Flyway's own tables apart. */
     private fun catalog(): List<String?> = query(CATALOG_SQL)
 
+    /** Copies the versioned scripts up to [ceiling] and the [repeatables], each by its name. */
     private fun stage(
         work: Path,
         name: String,
         source: File,
-        keep: (String) -> Boolean,
+        ceiling: Int = 0,
+        repeatables: List<String> = emptyList(),
     ): File {
         val dir = work.resolve(name).toFile().also(File::mkdirs)
-        val scripts = source.listFiles { file -> file.isFile && file.name.endsWith(".sql") }.orEmpty()
-        val kept = scripts.filter { keep(it.name) }
-        kept.size shouldBe scripts.size - 1
-        kept.forEach { Files.copy(it.toPath(), dir.toPath().resolve(it.name)) }
+        val versioned = scripts(source).filter { file -> versionOf(file)?.let { it <= ceiling } == true }
+        (versioned + repeatables.map(source::resolve)).forEach { Files.copy(it.toPath(), dir.toPath().resolve(it.name)) }
         return dir
     }
+
+    /**
+     * The staged sets are what the two binaries shipped, judged by file name before anything is migrated. The V80 sets are
+     * compared with fixed members and sizes, because a file missing from both sides still leaves the pair one file apart.
+     */
+    private fun stagedAsShipped() {
+        val (previousMigrations, previousBarriers) = previous
+        val (shippedMigrations, shippedBarriers) = shipped
+        versions(previousMigrations) shouldBe (1..80) - 35
+        repeatables(previousMigrations) shouldBe emptyList()
+        names(previousMigrations).size shouldBe 79
+        names(previousBarriers) shouldBe V80_BARRIERS
+        names(previousBarriers).size shouldBe 4
+        versions(previousBusiness) shouldBe (1..6).toList()
+        repeatables(previousBusiness) shouldBe V80_BUSINESS_BARRIERS
+        names(previousBusiness).size shouldBe 8
+
+        names(shippedMigrations) shouldBe (names(previousMigrations) + "V81__oauth_grants.sql").sorted()
+        names(shippedBarriers) shouldBe (names(previousBarriers) + BARRIER_FILE).sorted()
+        names(shippedBusiness) shouldBe (names(previousBusiness) + "V7__oauth_grants.sql").sorted()
+    }
+
+    private fun scripts(dir: File): List<File> = dir.listFiles { file -> file.isFile && file.name.endsWith(".sql") }.orEmpty().toList()
+
+    private fun names(dir: File): List<String> = scripts(dir).map { it.name }.sorted()
+
+    private fun versions(dir: File): List<Int> = scripts(dir).mapNotNull(::versionOf).sorted()
+
+    private fun repeatables(dir: File): List<String> = scripts(dir).filter { versionOf(it) == null }.map { it.name }.sorted()
+
+    private fun versionOf(script: File): Int? =
+        script.name
+            .takeIf { it.startsWith("V") }
+            ?.removePrefix("V")
+            ?.substringBefore("__")
+            ?.toInt()
 
     private fun rollback(name: String): String {
         val doc = repoFile("docs/metadata-db.md").readText()
@@ -169,6 +241,10 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
 
     private fun history(): List<String?> =
         query("SELECT COALESCE(version, 'R') || '|' || description FROM public.flyway_schema_history ORDER BY installed_rank")
+
+    private fun publicVersions(): List<Int> =
+        query("SELECT version FROM public.flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank")
+            .map { requireNotNull(it).toInt() }
 
     private fun businessHistory(): List<String?> =
         query("SELECT version FROM business_auth.flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank")
@@ -186,8 +262,10 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
             }
         }
 
-    private fun validate(locations: List<File>): String? =
-        runCatching { invoke(flyway(locations, business = false), "validate") }.exceptionOrNull()?.message
+    private fun validate(
+        locations: List<File>,
+        business: Boolean = false,
+    ): String? = runCatching { invoke(flyway(locations, business), "validate") }.exceptionOrNull()?.message
 
     private fun flyway(
         locations: List<File>,
@@ -232,6 +310,20 @@ class OauthGrantsDowngradeBarrierIntegrationTest {
 
     private companion object {
         const val BARRIER_FILE = "R__oauth_grants_downgrade_barrier.sql"
+
+        /** The public barriers a V80 binary shipped. */
+        val V80_BARRIERS =
+            listOf(
+                "R__browser_entry_approval_downgrade_barrier.sql",
+                "R__execution_commit_outcome_downgrade_barrier.sql",
+                "R__published_endpoint_method_downgrade_barrier.sql",
+                "R__shared_login_directory_downgrade_barrier.sql",
+            )
+
+        /** The Business repeatables a V80 binary shipped. */
+        val V80_BUSINESS_BARRIERS =
+            listOf("R__assignment_restore_downgrade_barrier.sql", "R__tenant_role_cardinality_downgrade_barrier.sql")
+
         const val CATALOG_SQL =
             """
             SELECT entry FROM (
