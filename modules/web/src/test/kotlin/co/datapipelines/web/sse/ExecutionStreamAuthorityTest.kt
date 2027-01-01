@@ -54,6 +54,7 @@ class ExecutionStreamAuthorityTest {
     private val mfaRepository = mockk<MfaRepository>()
 
     private val userId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
     private val ws =
         Workspace(UUID.randomUUID(), "acme", "acme", isPersonal = false, createdBy = null, isDeleted = false, createdAt = Instant.now())
@@ -73,6 +74,7 @@ class ExecutionStreamAuthorityTest {
         workspace = WorkspaceContext(ws.id, "acme", WorkspaceRole.AUTHOR),
         superAdmin = superAdmin,
         mfaEpoch = mfaEpoch,
+        ceremonyId = signIn,
     )
 
     private val directory = StreamBindingDirectory(userId)
@@ -95,7 +97,7 @@ class ExecutionStreamAuthorityTest {
     ) {
         every { users.isActive(userId) } returns true
         every { users.snapshot(userId) } returns userRow(isAdmin)
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -104,6 +106,7 @@ class ExecutionStreamAuthorityTest {
                 factorStatus = factorStatus,
                 factorEpoch = factorEpoch,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
     }
 
@@ -381,7 +384,9 @@ class ExecutionStreamAuthorityTest {
         liveUser(factorStatus = MfaFactorStatus.ACTIVE, factorEpoch = 1)
         authority().verdict(subscriberAtOpen(mfaEpoch = null), executionId) shouldBe StreamVerdict.REVOKED
 
-        every { mfaRepository.readLiveSessionAuthority(userId) } throws DataAccessResourceFailureException("primary down")
+        every {
+            mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any())
+        } throws DataAccessResourceFailureException("primary down")
         authority().verdict(subscriberAtOpen(mfaEpoch = 1), executionId) shouldBe StreamVerdict.REVOKED
     }
 

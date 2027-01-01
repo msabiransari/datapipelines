@@ -111,6 +111,7 @@ class PipelineLifecycleConfiguration {
         // #786 B.4 — the live API versions and schedules that pin a draft refuse its purge (record §14, A39).
         endpointVersions: co.datapipelines.pipeline.EndpointVersionConsumers,
         schedules: co.datapipelines.pipeline.ScheduleConsumers,
+        pages: co.datapipelines.pipeline.PipelinePageReferences,
         resultPolicyGate: co.datapipelines.pipeline.ResultPolicyGate,
     ): PipelineReleaseService =
         PipelineReleaseService(
@@ -122,6 +123,7 @@ class PipelineLifecycleConfiguration {
             dashboards = dashboards,
             endpointVersions = endpointVersions,
             schedules = schedules,
+            pages = pages,
             resultPolicyGate = resultPolicyGate,
         )
 
@@ -236,6 +238,7 @@ class PipelineLifecycleConfiguration {
         // #786 B.4 — the live API versions and schedules that pin a version refuse its discard or purge (record §14, A39).
         endpointVersions: co.datapipelines.pipeline.EndpointVersionConsumers,
         schedules: co.datapipelines.pipeline.ScheduleConsumers,
+        pages: co.datapipelines.pipeline.PipelinePageReferences,
         // #517 — every release through the one coordinator; every pin-affecting verb under the workspace writer guard.
         coordination: PipelineReleaseCoordination,
         guard: ReleaseMutationGuard,
@@ -259,6 +262,7 @@ class PipelineLifecycleConfiguration {
             dashboards,
             endpointVersions = endpointVersions,
             schedules = schedules,
+            pages = pages,
             coordination = coordination,
             guard = guard,
             templateStatuses = templateStatuses,

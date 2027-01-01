@@ -19,7 +19,18 @@ import java.io.File
 class PromotionBaseParityTest {
     @Test
     fun `all six families behave as the base commit's recorded run`() {
-        val observed = ParityScene().use { ParityScenario(it).run() }
+        val observed =
+            ParityScene(legacy = true).use { scene ->
+                val capture = ParityScenario(scene).run()
+                scene.target.inventories.isNotEmpty() shouldBe true
+                for (answer in scene.target.inventories) {
+                    answer.path("families").has("page") shouldBe false
+                    answer.path("families").has("shape") shouldBe false
+                }
+                scene.target.steps.isNotEmpty() shouldBe true
+                scene.target.steps.any { it.has("exposure_stamp") } shouldBe false
+                capture
+            }
         ParityFiles.write("observed.json", observed)
         val base = javaClass.getResource("/promotion-parity/base.json").shouldNotBeNull()
         val expected = ParityTarget.EXACT.readTree(base.readBytes())

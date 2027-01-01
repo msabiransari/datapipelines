@@ -316,6 +316,7 @@ object ApiErrorCatalog {
         when (code) {
             PipelineErrorCodes.Navigation.VIEW_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
             PipelineErrorCodes.Dashboard.LOOKUP_SATURATED -> 1
+            PipelineErrorCodes.Page.BUSY -> 1
             PipelineErrorCodes.Dependencies.METADATA_UNAVAILABLE -> RETRY_AFTER_VIEW_UNAVAILABLE_SECONDS
             in RELEASE_METADATA_UNAVAILABLE -> RETRY_AFTER_RELEASE_METADATA_SECONDS
             else -> null
@@ -579,6 +580,7 @@ object ApiErrorCatalog {
                 "A workspace with that name already exists. Pick a different name.",
             PipelineErrorCodes.Workspace.INVITATION_NOT_FOUND to
                 "There is no pending invitation for that email in this workspace.",
+            PipelineErrorCodes.Workspace.WRITE_BUSY to WRITER_BUSY_USER_MESSAGE,
             PipelineErrorCodes.Workspace.IN_USE to
                 "This workspace still has content in it, so it can't be deleted yet.",
             PipelineErrorCodes.Result.EXPIRED to
@@ -634,6 +636,21 @@ object ApiErrorCatalog {
                 "That kind of job can't be scheduled on this server.",
             PipelineErrorCodes.Versioning.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
             PipelineErrorCodes.Template.AUTHORING_DISABLED to RECEIVER_USER_MESSAGE,
+            // #1354 (DP Pages P8): five newly registered operator and editorial content diagnostics (§13.29, §13.31).
+            PipelineErrorCodes.Page.ENROLLMENT_REQUIRED to
+                "This deployment is not enrolled for Pages sites yet. Ask an operator to complete enrollment first.",
+            PipelineErrorCodes.Page.LIMIT_EXCEEDED to
+                "This request or page exceeds a configured Pages limit. Reduce the size or complexity and try again.",
+            PipelineErrorCodes.Page.BUSY to
+                "Pages capacity is busy right now. Wait a moment and try again.",
+            PipelineErrorCodes.Content.INVALID_RECORD to
+                "This content record isn't valid yet. Check the highlighted fields and try again.",
+            PipelineErrorCodes.Content.NOT_FOUND to
+                "We couldn't find that content record.",
+            PipelineErrorCodes.Content.CONFLICT to
+                "This content record or its shape mapping changed while you were working. Reload and try again.",
+            PipelineErrorCodes.Content.QUOTA to
+                "This site has reached its content record limit. Remove or archive unused records and try again.",
         )
 
     /**
@@ -861,6 +878,35 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         // §13.13 (#523, promotion-tree-walk) — nine codes of the stepped promotion, each its own row (025 A2): eight
         // 409 refusals like the family default, and step_malformed a 400 — a step that cannot be read is a bad
         // request, and no state of the target would make it valid.
+        PipelineErrorCodes.Page.INVALID_DESIGN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Page.RESERVED_SELECTOR to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Page.INVALID_REQUEST to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Page.UNSAFE_HTML to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Page.INVALID_ASSET to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Page.AUTHORING_DISABLED to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Page.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Page.LIMIT_EXCEEDED to HttpStatus.CONTENT_TOO_LARGE,
+        PipelineErrorCodes.Page.CONFLICT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.REQUIREMENT_MISSING to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.ENROLLMENT_REQUIRED to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.INCOMPATIBLE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.RECOVERY_HOLD to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.BUSY to HttpStatus.TOO_MANY_REQUESTS,
+        PipelineErrorCodes.Page.BINDING_INVALID to HttpStatus.INTERNAL_SERVER_ERROR,
+        PipelineErrorCodes.Page.UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Page.RELEASE_BUSY to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Page.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Shape.INVALID_DESIGN to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Shape.AUTHORING_DISABLED to HttpStatus.FORBIDDEN,
+        PipelineErrorCodes.Shape.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Shape.CONFLICT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Shape.RELEASE_BUSY to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Shape.RELEASE_METADATA_UNAVAILABLE to HttpStatus.SERVICE_UNAVAILABLE,
+        PipelineErrorCodes.Content.INVALID_RECORD to HttpStatus.BAD_REQUEST,
+        PipelineErrorCodes.Content.NOT_FOUND to HttpStatus.NOT_FOUND,
+        PipelineErrorCodes.Content.CONFLICT to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Content.QUOTA to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Versioning.PROMOTION_ACTIVATION_CONFLICT to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_STEPS_UNSUPPORTED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_SENDER_OUTDATED to HttpStatus.CONFLICT,
         PipelineErrorCodes.Versioning.PROMOTION_RECEIPT_CONFLICT to HttpStatus.CONFLICT,
@@ -1013,6 +1059,7 @@ private val EXCEPTION_STATUSES: Map<String, HttpStatus> =
         PipelineErrorCodes.Workspace.NAME_INVALID to HttpStatus.BAD_REQUEST,
         PipelineErrorCodes.Workspace.DUPLICATE_NAME to HttpStatus.CONFLICT,
         PipelineErrorCodes.Workspace.IN_USE to HttpStatus.CONFLICT,
+        PipelineErrorCodes.Workspace.WRITE_BUSY to HttpStatus.CONFLICT,
         // §13.9 — the T23 mapping: the workspace UNIQUE(name) violation is a 409.
         PipelineErrorCodes.Template.DUPLICATE_NAME to HttpStatus.CONFLICT,
         // 074 §13.14 / rest-api §19.6 — the published-endpoint status table. Only the

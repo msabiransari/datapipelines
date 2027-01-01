@@ -137,6 +137,10 @@ class DatasourceRepository(
     fun findByName(name: String): DatasourceRow? =
         jdbc.query("$SELECT_COLUMNS WHERE d.name = :name AND d.is_deleted = FALSE", mapOf("name" to name), mapper()).singleOrNull()
 
+    /** #1352 (P6 A3) — certification-register lookups bound to this repository's JDBC template and mapper. */
+    internal val certificationQueries: DatasourceCertificationQueries
+        get() = DatasourceCertificationQueries(jdbc, mapper(), COLUMNS)
+
     /**
      * The live (non-deleted) `is_readonly` flag under [name], or **null when no live row exists**
      * (020 F7). The executor's readonly backstop asks this question once per write-shaped node

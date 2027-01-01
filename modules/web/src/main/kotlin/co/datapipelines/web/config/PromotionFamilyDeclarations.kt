@@ -16,6 +16,12 @@ import org.springframework.context.annotation.Configuration
 @Configuration
 class PromotionFamilyDeclarations {
     @Bean
+    fun shapeFamilyDeclaration(): PromotableFamilyDescriptor = BuiltInPromotableFamilies.SHAPE
+
+    @Bean
+    fun pageFamilyDeclaration(): PromotableFamilyDescriptor = BuiltInPromotableFamilies.PAGE
+
+    @Bean
     fun templateFamilyDeclaration(): PromotableFamilyDescriptor = BuiltInPromotableFamilies.TEMPLATE
 
     @Bean

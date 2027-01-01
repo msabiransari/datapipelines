@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-preview-exchange>
+    <h1 th:text="${t.previewFormTitle}">Live preview</h1>
+    <p th:text="${t.previewStarting}">Starting live preview...</p>
+    <form method="post" hx-boost="false"
+          data-preview-exchange-form
+          th:attr="action=${exchangeUrl},data-preview-mode=${previewMode},data-preview-frame='pages-live-preview-frame'">
+      <input type="hidden" name="handoff" th:value="${handoff}" />
+      <p th:if="${previewMode != 'iframe'}" th:text="${t.previewFallbackNotice}">If the embedded preview does not open automatically, continue below.</p>
+      <button type="submit" data-preview-top-level-submit th:text="${t.actionOpenPreviewTopLevel}">Open live preview in this window</button>
+    </form>
+    <div th:if="${previewMode == 'iframe'}" data-preview-fallback-controls>
+      <p th:text="${t.previewFallbackNotice}">If the embedded preview does not open automatically, continue below.</p>
+      <a th:href="${reviewUrl}" data-preview-fallback-link th:text="${t.actionOpenPreviewTopLevel}">Open live preview in this window</a>
+    </div>
+    <iframe th:if="${previewMode == 'iframe'}"
+            name="pages-live-preview-frame"
+            referrerpolicy="no-referrer"
+            th:title="${frameTitle}"></iframe>
+    <script src="/js/pages-preview-exchange.js" defer="defer"></script>
+  </section>
+</th:block>
+</html>

@@ -112,6 +112,7 @@ class ConfigValidatorCheckCountTest {
                 // #1236 — the metadata database's two logins, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/MetadataDatabaseRules.kt",
                 // #1292 — optional Business feature switch (§3.37).
+                "modules/app/src/main/kotlin/co/datapipelines/config/PagesAdmissionRules.kt",
                 "modules/app/src/main/kotlin/co/datapipelines/config/BusinessRules.kt",
                 // #1237 — OAuth toggle origin and shared MFA rate-limit bounds, split out for the same size reason.
                 "modules/app/src/main/kotlin/co/datapipelines/config/AuthOAuthRules.kt",

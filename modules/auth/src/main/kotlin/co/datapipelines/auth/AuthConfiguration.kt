@@ -1,5 +1,9 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SignInClosureNudge
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInClosing
+import co.datapipelines.auth.oauth.SystemSignOut
 import co.datapipelines.persistence.BatchingWriter
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.micrometer.core.instrument.MeterRegistry
@@ -148,6 +152,8 @@ class AuthConfiguration {
         demoWorkspaceSeeder: ObjectProvider<DemoWorkspaceSeeder>,
         userService: UserService,
         managedDatasourceGrants: ObjectProvider<ManagedDatasourceGrants>,
+        deletionGuard: ObjectProvider<WorkspaceDeletionGuard>,
+        lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
     ): WorkspaceService =
         WorkspaceService(
             workspaceRepository,
@@ -169,6 +175,8 @@ class AuthConfiguration {
             // #823 — the managed lake's grant in the creation transaction. An ObjectProvider for the same reason as the
             // seeder above: an auth-only slice has no datasource layer, and creates exactly what it always did.
             managedDatasourceGrants.getIfAvailable() ?: ManagedDatasourceGrants.NONE,
+            deletionGuard.getIfAvailable() ?: WorkspaceDeletionGuard.AUTH_ONLY,
+            lifecycleFence.getIfAvailable() ?: WorkspaceLifecycleFence.NONE,
         )
 
     /**
@@ -183,12 +191,14 @@ class AuthConfiguration {
         userService: UserService,
         contentSeeder: ObjectProvider<WorkspaceContentSeeder>,
         instanceDatasourceGrants: ObjectProvider<InstanceDatasourceGrants>,
+        lifecycleFence: ObjectProvider<WorkspaceLifecycleFence>,
     ): DemoWorkspaceSeeder =
         DemoWorkspaceSeeder(
             workspaceRepository,
             auditLogger,
             userService,
             contentSeeder.getIfAvailable(),
+            lifecycleFence.getIfAvailable() ?: WorkspaceLifecycleFence.NONE,
             instanceDatasourceGrants.getIfAvailable() ?: InstanceDatasourceGrants.NONE,
         )
 
@@ -255,6 +265,19 @@ class AuthConfiguration {
         clientAddressResolver: ClientAddressResolver,
     ): AuditLogoutHandler = AuditLogoutHandler(auditLogger, clientAddressResolver)
 
+    /** #1239 — the sign-out transaction; the closure worker, when the application has one, is told to run at once. */
+    @Bean
+    fun systemSignOut(
+        jdbc: NamedParameterJdbcTemplate,
+        systemSignInClosing: SystemSignInClosing,
+        auditLogger: AuditLogger,
+        @Qualifier("metadataTransactionManager") transactionManager: PlatformTransactionManager,
+        nudge: ObjectProvider<SignInClosureNudge>,
+    ): SystemSignOut =
+        SystemSignOut(SystemCeremonyRepository(jdbc), systemSignInClosing, auditLogger, transactionManager) {
+            nudge.getIfAvailable { SignInClosureNudge.NONE }
+        }
+
     @Bean
     fun authProviderRepository(
         jdbcTemplate: JdbcTemplate,
@@ -264,6 +287,10 @@ class AuthConfiguration {
     /** The public entry-approval store (#1338), wired in both deployment modes; it never reads the Business schema. */
     @Bean
     fun authEntryRepository(jdbcTemplate: JdbcTemplate): AuthEntryRepository = AuthEntryRepository(jdbcTemplate)
+
+    /** The System OAuth client registrations (#1239), readable in both deployment modes and with the issuer off. */
+    @Bean
+    fun oauthSystemClientRepository(jdbcTemplate: JdbcTemplate): OauthSystemClientRepository = OauthSystemClientRepository(jdbcTemplate)
 
     @Bean
     fun sharedLoginDirectoryRepository(
@@ -397,6 +424,8 @@ class AuthConfiguration {
         providerRepository: ObjectProvider<AuthProviderRepository>,
         businessRequestAuthorizer: ObjectProvider<BusinessRequestAuthorizer>,
         sharedLoginDirectory: ObjectProvider<SharedLoginDirectoryPort>,
+        systemSignOut: SystemSignOut,
+        authEntryPoint: AuthEntryPoint,
     ): AuthFilters =
         AuthFilters(
             apiKey = ApiKeyFilter(apiKeyService, apiKeyRepository, auditLogger, clientAddressResolver, authErrorWriter),
@@ -418,6 +447,7 @@ class AuthConfiguration {
                     authProperties = authProperties,
                     sharedLoginDirectory = sharedLoginDirectory.getIfAvailable(),
                 ),
+            signOut = SystemSignOutFilter(systemSignOut, clientAddressResolver, authEntryPoint),
             loginRateLimit =
                 LoginRateLimitFilter(
                     clientAddressResolver,

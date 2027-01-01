@@ -137,6 +137,8 @@ class PipelineExecutor(
     private val resultBindings: ResultBindings = ResultBindings.EXECUTION_OWNED,
     /** #1288 — the server-owned reuse policy and its index; [ResultSharing.NONE], the application's, grants nothing. */
     private val resultSharing: ResultSharing = ResultSharing.NONE,
+    /** #1352 — separate unrecorded composition runner for Pages executions; never shares recorded state. */
+    private val unrecordedSubPipelineRunner: UnrecordedSubPipelineRunner? = null,
 ) {
     private val reusePlanner = ResultReusePlanner(resultSharing)
 
@@ -146,6 +148,176 @@ class PipelineExecutor(
         }
         check(resultSharing.provider === ResultSharingProvider.NONE || resultSharing.fills != null) {
             "result sharing needs the coordinator of shared fills"
+        }
+    }
+
+    /**
+     * Runs one unrecorded Pages execution end to end (#1352, P6 A3).
+     *
+     * Streams the caller node directly into [UnrecordedExecuteRequest.directSink], uses no execution slot,
+     * emits no events or progress, writes no execution history or result-store entries, never touches
+     * Redis cancellation flags, and refuses writeback and managed lake append effects.
+     */
+    suspend fun executeUnrecorded(request: UnrecordedExecuteRequest): UnrecordedExecutionResult {
+        val startedNanos = request.nanoClock()
+        val startedAt = Instant.now()
+        val ephemeralId = UUID.randomUUID()
+        val localRegistry = InMemoryCancellationRegistry()
+        val handle = localRegistry.register(ephemeralId)
+        val unrecordedCtx =
+            UnrecordedNodeContext(
+                site = request.site,
+                purpose = request.purpose,
+                approvedSources = request.approvedSources,
+                deadlineNanos = request.deadlineNanos,
+                admitted = request.admitted,
+                cancelled = request.cancelled,
+                subPipelineRunner = request.unrecordedSubPipelineRunner ?: unrecordedSubPipelineRunner,
+                onCapacityExhausted = request.onCapacityExhausted,
+                maxSourceBytes = request.maxSourceBytes,
+                nanoClock = request.nanoClock,
+            )
+        unrecordedCtx.requireActive()
+        val plan = ExecutablePipeline.from(request.pipeline)
+        val context =
+            RunContext.create(config.orgContext, request.pipeline, request.parameters, ephemeralId, startedAt, calculatorKinds)
+        var staging: Staging? = null
+        return try {
+            val openedStaging =
+                withContext(dispatcher.context) {
+                    stagingFactory
+                        .create(ephemeralId, request.pipeline.settings.tempdb.engine)
+                        .also { staging = it }
+                }
+            val nodeCtx = buildUnrecordedNodeContext(request, ephemeralId, openedStaging, handle, context, unrecordedCtx)
+            val results = runUnrecordedNodes(plan.dag, nodeCtx, handle, unrecordedCtx)
+            val rowsDelivered = plan.callerNodeId?.let { results[it]?.rowsOut } ?: 0L
+            val elapsedMs = ((request.nanoClock() - startedNanos) / UNRECORDED_NANOS_PER_MS).coerceAtLeast(0L)
+            UnrecordedExecutionResult(durationMs = elapsedMs, rowsDelivered = rowsDelivered)
+        } catch (e: UnrecordedExecutionException) {
+            handle.cancelStatements()
+            throw e
+        } catch (e: CancellationException) {
+            handle.cancelStatements()
+            throw unrecordedCancellationOutcome(unrecordedCtx, e)
+        } finally {
+            localRegistry.deregister(ephemeralId)
+            staging?.let { opened -> withContext(dispatcher.context + NonCancellable) { opened.close() } }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildUnrecordedNodeContext(
+        request: UnrecordedExecuteRequest,
+        ephemeralId: UUID,
+        openedStaging: Staging,
+        handle: CancellationHandle,
+        context: RunContext,
+        unrecordedCtx: UnrecordedNodeContext,
+    ): NodeExecutionContext {
+        val budgetMb =
+            request.pipeline.settings.tempdb.maxMemoryMb
+                ?.toLong()
+                ?.coerceAtMost(config.stagingMaxMemoryMb)
+                ?: config.stagingMaxMemoryMb
+        return NodeExecutionContext(
+            executionId = ephemeralId,
+            staging = openedStaging,
+            handle = handle,
+            values = context,
+            warnings = WarningSink(),
+            resultTtlSeconds = 0L,
+            renderBudgetChars = config.renderOutputBudgetChars(budgetMb),
+            stagingMaxMemoryMb = budgetMb,
+            tempdbDialect = request.pipeline.settings.tempdb.engine.dialect,
+            pipelineQueryTimeoutSeconds = request.pipeline.settings.queryTimeoutSeconds,
+            userId = UNRECORDED_NIL_USER,
+            rootExecutionId = ephemeralId,
+            compositionDepth = request.compositionDepth,
+            directSink = request.directSink,
+            correlationId = request.correlationId,
+            workspaceId = request.workspaceId,
+            readOnly = true,
+            pipelineAdmission = request.pipelineAdmission,
+            boundedDiagnostics = true,
+            privateNodeValues = true,
+            templatePins = request.templatePins,
+            requirePinnedBodyHash = request.requirePinnedBodyHash,
+            unrecorded = unrecordedCtx,
+        )
+    }
+
+    private suspend fun runUnrecordedNodes(
+        dag: Dag<ExecutableNode>,
+        ctx: NodeExecutionContext,
+        handle: CancellationHandle,
+        unrecorded: UnrecordedNodeContext,
+    ): Map<String, NodeResult> =
+        coroutineScope {
+            val execJob = coroutineContext.job
+            handle.bind(execJob)
+            val watchdog =
+                launch(dispatcher.context) {
+                    watchUnrecordedDeadline(unrecorded, handle, execJob)
+                }
+            try {
+                val permits = Semaphore(config.maxParallelNodes)
+                val scheduled = LinkedHashMap<String, Deferred<NodeResult>>()
+                dag.topologicalOrder().forEach { nodeId ->
+                    val node = dag.node(nodeId)
+                    val dependencies = node.dependsOn.map { scheduled.getValue(it) }
+                    scheduled[nodeId] =
+                        async(dispatcher.context) {
+                            dependencies.awaitAll()
+                            permits.withPermit {
+                                checkUnrecordedPreconditions(unrecorded)
+                                nodeRunner.run(node, ctx, Instant.now())
+                            }
+                        }
+                }
+                scheduled.mapValues { (_, deferred) -> deferred.await() }
+            } finally {
+                watchdog.cancel()
+            }
+        }
+
+    private suspend fun watchUnrecordedDeadline(
+        unrecorded: UnrecordedNodeContext,
+        handle: CancellationHandle,
+        execJob: kotlinx.coroutines.Job,
+    ) {
+        while (execJob.isActive) {
+            val remainingNanos = unrecorded.remainingNanos()
+            val stopReason =
+                when {
+                    unrecorded.cancelled() -> UnrecordedExecutionException.Cancelled()
+                    remainingNanos <= 0L -> UnrecordedExecutionException.DeadlineExpired()
+                    !unrecorded.admitted() -> UnrecordedExecutionException.AdmissionRefused()
+                    else -> null
+                }
+            if (stopReason != null) {
+                handle.cancelStatements()
+                execJob.cancel(CancellationException(stopReason.message, stopReason))
+                return
+            }
+            val sleepMs = (remainingNanos / UNRECORDED_NANOS_PER_MS).coerceIn(1L, UNRECORDED_WATCHDOG_SLICE_MS)
+            delay(sleepMs)
+        }
+    }
+
+    private fun checkUnrecordedPreconditions(unrecorded: UnrecordedNodeContext) = unrecorded.requireActive()
+
+    private fun unrecordedCancellationOutcome(
+        unrecorded: UnrecordedNodeContext,
+        e: CancellationException,
+    ): Throwable {
+        val typed = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<UnrecordedExecutionException>().firstOrNull()
+        if (typed != null) return typed
+        return when {
+            unrecorded.cancelled() -> UnrecordedExecutionException.Cancelled()
+            unrecorded.isExpired() -> UnrecordedExecutionException.DeadlineExpired()
+            !unrecorded.admitted() -> UnrecordedExecutionException.AdmissionRefused()
+            else -> e
         }
     }
 
@@ -2274,6 +2446,9 @@ class PipelineExecutor(
          * samples, which `progress-sample-interval-seconds` and the first-entry rule bound.
          */
         const val PROGRESS_PUMP_TICK_MS = 250L
+        const val UNRECORDED_NANOS_PER_MS = 1_000_000L
+        const val UNRECORDED_WATCHDOG_SLICE_MS = 25L
+        val UNRECORDED_NIL_USER: UUID = UUID(0L, 0L)
     }
 }
 
@@ -2585,6 +2760,7 @@ fun pipelineExecutor(
     resultBudgetTracker: ResultBudgetTracker = ResultBudgetTracker.NONE,
     resultBindings: ResultBindings = ResultBindings.EXECUTION_OWNED,
     resultSharing: ResultSharing = ResultSharing.NONE,
+    unrecordedSubPipelineRunner: UnrecordedSubPipelineRunner? = null,
 ): PipelineExecutor =
     PipelineExecutor(
         nodeRunner =
@@ -2599,6 +2775,7 @@ fun pipelineExecutor(
                 subPipelineRunner,
                 calculatorKinds,
                 scripts,
+                unrecordedSubPipelineRunner,
             ),
         stagingFactory = stagingFactory,
         resultStore = resultStore,
@@ -2618,4 +2795,5 @@ fun pipelineExecutor(
         resultBudgetTracker = resultBudgetTracker,
         resultBindings = resultBindings,
         resultSharing = resultSharing,
+        unrecordedSubPipelineRunner = unrecordedSubPipelineRunner,
     )

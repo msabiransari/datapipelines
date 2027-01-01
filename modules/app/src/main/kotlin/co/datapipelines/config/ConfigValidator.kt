@@ -2,6 +2,8 @@ package co.datapipelines.config
 
 import co.datapipelines.web.config.DeploymentEnv
 import co.datapipelines.web.config.ManagementMfaDecision
+import co.datapipelines.web.config.PagesProperties
+import co.datapipelines.web.config.PagesStartup
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.bind.Bindable
@@ -32,10 +34,11 @@ class ConfigValidator(
     private val activityManaged: Boolean = false,
 ) {
     private val log = LoggerFactory.getLogger(ConfigValidator::class.java)
+    internal val pagesStartup = PagesStartup(environment)
 
     @PostConstruct
     fun validateOnStartup() {
-        val report = validate(snapshotFrom(environment, activityManaged, containerMemoryLimit))
+        val report = validate(startupSnapshot(environment, activityManaged, containerMemoryLimit, pagesStartup))
         report.warnings.forEach { log.warn(it) }
         report.notices.forEach { log.info(it) }
         if (report.violations.isNotEmpty()) {
@@ -96,12 +99,16 @@ class ConfigValidator(
          * 58 since #1287 added `ResultRetentionRules.checkResultRetention` (§3.5 / §7).
          * 59 since #1292 added `BusinessRules.checkBusinessEnabled` (§3.37 / §7).
          * 60 since #1293 round 5 added `BusinessRules.checkBusinessTrustedOrigins` (§3.37 / §7, R5-D5).
-         * 64 since #1363 added `ConfigurationTimerRules.checkConfigurationReconcileSeconds`,
+         * 62 since #1348 added Pages enrollment pin and independent limit validation (§7).
+         * 66 since #1363 added `ConfigurationTimerRules.checkConfigurationReconcileSeconds`,
          * `checkConfigurationExpirySeconds`, `checkConfigurationPollSeconds` and `checkConfigurationRetentionSeconds`
          * (§3.38 / §7). The §3.10 activity window is judged only while the deployment owns it.
-         * 65 since #1417 added `ManagementMfaRules.checkManagementMfaRequired` (§3.4 / §7 — MFA off only on a local app).
+         * 67 since #1239 added `AuthOAuthRules.checkOAuthProtocolBounds` (§3.4 / §7 — the attempt and code lifetimes
+         * and the two protocol budgets, judged whether or not OAuth is enabled).
+         * 68 since #1417 added `ManagementMfaRules.checkManagementMfaRequired` (§3.4 / §7 — MFA off only on a local app); the
+         * #1239 and #1417 lanes each counted 65 from 64, before the two #1348 checks above were merged in.
          */
-        internal const val CHECK_COUNT = 65
+        internal const val CHECK_COUNT = 68
 
         /**
          * `users.provider` values the system writes itself (`UserService.BOOTSTRAP_PROVIDER`,
@@ -172,6 +179,7 @@ class ConfigValidator(
             checkLocalAuth(snapshot, violations)
             AuthOAuthRules.checkOAuthMfaLimit(snapshot, violations)
             AuthOAuthRules.checkOAuthOrigin(snapshot, violations)
+            AuthOAuthRules.checkOAuthProtocolBounds(snapshot, violations)
             ManagementMfaRules.checkManagementMfaRequired(snapshot, violations, warnings)
             checkExecutorConcurrencyAlias(snapshot, violations, warnings)
             checkStagingBudgetPressure(snapshot, warnings)
@@ -200,7 +208,17 @@ class ConfigValidator(
             SchedulerNotificationRules.checkSchedulerNotifications(snapshot, violations)
             // §3.36 (#785/#804/#957/#819) & §3.37 (#1292) — lake, scheduler maintenance, memory admission, and Business switch.
             validateLakeAndBusiness(snapshot, violations, notices)
+            snapshot.pagesAdmission.checkPagesAdmission(violations)
+            snapshot.pagesCapabilitiesViolation?.let { violations += it }
+            checkPagesLimits(snapshot, violations)
             return ValidationReport(violations, warnings, notices)
+        }
+
+        private fun checkPagesLimits(
+            snapshot: ConfigSnapshot,
+            violations: MutableList<String>,
+        ) {
+            violations += snapshot.pagesLimitViolations
         }
 
         private fun validateLakeAndBusiness(
@@ -812,6 +830,14 @@ class ConfigValidator(
             environment: Environment,
             activityManaged: Boolean = false,
             containerMemoryLimit: ContainerMemoryLimitSource = CgroupMemoryLimitSource(),
+        ): ConfigSnapshot = startupSnapshot(environment, activityManaged, containerMemoryLimit, PagesStartup(environment))
+
+        @Suppress("LongMethod")
+        private fun startupSnapshot(
+            environment: Environment,
+            activityManaged: Boolean,
+            containerMemoryLimit: ContainerMemoryLimitSource,
+            pagesStartup: PagesStartup,
         ): ConfigSnapshot =
             ConfigSnapshot(
                 datasourceUrl = environment.getProperty("spring.datasource.url"),
@@ -882,6 +908,7 @@ class ConfigValidator(
                 authBaseUrl = environment.getProperty("datapipelines.auth.base-url"),
                 oauthEnabled = environment.getProperty("datapipelines.auth.oauth.enabled", Boolean::class.java) ?: false,
                 oauthMfaPerAccount = environment.getProperty("datapipelines.auth.oauth.mfa-per-account"),
+                oauthProtocolBounds = AuthOAuthRules.readProtocolBounds(environment::getProperty),
                 authMfaRequired = environment.getProperty(ManagementMfaDecision.KEY),
                 providerReadTimeoutSeconds = environment.getProperty("datapipelines.auth.oidc.provider-read-timeout-seconds"),
                 // 050/R2 §7 — the executor concurrency alias pair (raw values; presence is the signal).
@@ -982,6 +1009,9 @@ class ConfigValidator(
                 authoringEnabled = PostureRules.authoringEnabledOf(environment), // §3.19 (#786 §E.4)
                 mail = MailRules.snapshot(environment),
                 resultRetention = ResultRetentionRules.snapshot(environment),
+                pagesAdmission = PagesAdmissionRules.read(environment),
+                pagesCapabilitiesViolation = pagesStartup.violation(),
+                pagesLimitViolations = PagesProperties.violations(environment),
                 businessEnabledRaw = environment.getProperty(BusinessRules.ENABLED_KEY),
                 businessTrustedOrigins = businessTrustedOriginsOf(environment),
             ).withMetadataDatabase(environment)
@@ -1099,6 +1129,9 @@ class ConfigValidator(
 
 /** Everything §7 checks, lifted out of the `Environment` so the rules are testable as data. */
 internal data class ConfigSnapshot(
+    val pagesAdmission: PagesAdmissionRules = PagesAdmissionRules(),
+    val pagesCapabilitiesViolation: String? = null,
+    val pagesLimitViolations: List<String> = emptyList(),
     val datasourceUrl: String?,
     val datasourceUsername: String?,
     val datasourcePassword: String?,
@@ -1177,6 +1210,8 @@ internal data class ConfigSnapshot(
     val oauthEnabled: Boolean = false,
     /** §3.4 (#1237) — raw so malformed MFA per-account budgets produce a named startup violation. */
     val oauthMfaPerAccount: String? = null,
+    /** §3.4 (#1239) — the raw protocol lifetimes and budgets by key suffix, so a malformed one is a named violation. */
+    val oauthProtocolBounds: Map<String, String> = emptyMap(),
     /** §3.4 (#1417) — raw `datapipelines.auth.mfa.required`; empty = derived, anything but `true`/`false` is a violation. */
     val authMfaRequired: String? = null,
     /** §3.4 — raw so malformed provider timeouts produce a named startup violation. */
@@ -1327,6 +1362,7 @@ internal data class ConfigSnapshot(
             "authBaseUrl=$authBaseUrl, " +
             "oauthEnabled=$oauthEnabled, " +
             "oauthMfaPerAccount=$oauthMfaPerAccount, " +
+            "oauthProtocolBounds=$oauthProtocolBounds, " +
             "authMfaRequired=$authMfaRequired, " +
             "executorMaxConcurrentGlobal=$executorMaxConcurrentGlobal, " +
             "executorMaxConcurrentPerInstance=$executorMaxConcurrentPerInstance, " +

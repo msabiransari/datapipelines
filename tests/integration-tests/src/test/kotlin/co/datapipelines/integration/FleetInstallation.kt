@@ -99,17 +99,32 @@ internal class FleetInstallation(
     /** The stored rows of the servers, by boot. */
     fun reports(): Map<String, JsonNode> = database.reports().map(::parsedJson).associateBy { it["boot_id"].textValue() }
 
+    /** Records the sign-in that [FleetServer.session] names, once this database has the tables of V81 (#1239). */
+    fun recordSession() {
+        val installed = "SELECT to_regclass('public.oauth_system_ceremonies') IS NOT NULL"
+        if (migrator.queryForObject(installed, Boolean::class.java) != true) return
+        migrator.update(
+            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://e2e.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours') ON CONFLICT (id) DO NOTHING",
+            SIGN_IN,
+            FleetControls.ADMIN,
+        )
+    }
+
     companion object {
         const val WORKSPACE = "fleet"
         const val EMAIL = "fleet-admin@e2e.test"
         val AGES = listOf(2, 10, 20)
+
+        /** The one sign-in of [FleetServer.session]. Every copy of a database carries it. */
+        val SIGN_IN: UUID = UUID.fromString("00000000-0000-4000-8000-0000000013c0")
         private val COPIES = Any()
         private val HOME = UUID.fromString("00000000-0000-4000-8000-0000000013a0")
         private val FOREIGN = UUID.fromString("00000000-0000-4000-8000-0000000013b0")
 
         /** The migrated schema and the drafts, before any server has started on it. */
         val pristine: FleetInstallation by lazy {
-            val database = ConfigurationBootDatabase("fleet_pristine").also { it.migrateThrough("80") }
+            val database = ConfigurationBootDatabase("fleet_pristine").also { it.migrateThrough("81") }
             FleetInstallation(database).also { seed(it, loginDirectory = true) }
         }
 
@@ -167,6 +182,7 @@ internal class FleetInstallation(
                 HOME,
                 FleetControls.ADMIN,
             )
+            installation.recordSession()
             E2eSession.seedAuthenticator(target.jdbcUrl, target.username, target.password, FleetControls.ADMIN.toString())
             FleetFamily.entries.forEach { family ->
                 AGES.forEach { family.seedDraft(jdbc, HOME, it) }

@@ -236,7 +236,7 @@ class PromotionSixFamilyParityTest {
                 ),
                 apiFamily,
             ) + BuiltInPromotableFamilies.localOnlyProviders()
-        val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.ALL, allBuiltIns, emptyList())
+        val registry = PromotableFamilyRegistry.assemble(BuiltInPromotableFamilies.BEFORE_PAGES, allBuiltIns, emptyList())
         registry.portableKeys shouldContainExactly
             listOf(
                 FamilyKey.TEMPLATE,
@@ -254,7 +254,7 @@ class PromotionSixFamilyParityTest {
         val localOnly = BuiltInPromotableFamilies.localOnlyProviders()
         val registry =
             PromotableFamilyRegistry.assemble(
-                BuiltInPromotableFamilies.ALL.filter { it.key in setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE) },
+                BuiltInPromotableFamilies.LOCAL_ONLY.filter { it.key in setOf(FamilyKey.SCHEDULE, FamilyKey.DATASOURCE) },
                 localOnly,
                 emptyList(),
                 requireBuiltIns = false,

@@ -14,6 +14,7 @@ enum class NavigationFamily(
     DASHBOARDS("dashboards", "dashboard_id", "dashboards"),
     VISUALIZATIONS("visualizations", "visualization_id", "visualizations"),
     PARAMETER_SETS("parameter_sets", "parameter_set_id", "parameter-sets"),
+    PAGES("pages", "object_id", "pages"),
 }
 
 /** Body-free row. Folder and artifact keys remain distinct even when their paths collide. */

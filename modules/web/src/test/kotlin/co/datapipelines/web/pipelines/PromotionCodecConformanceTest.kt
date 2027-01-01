@@ -41,9 +41,9 @@ import java.util.ServiceLoader
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PromotionCodecConformanceTest {
-    private val scene = ParityScene().also { ParityScenario(it).press(ParityScenario.EVERYTHING) }
+    private val scene = ParityScene(legacy = true).also { ParityScenario(it).press(ParityScenario.EVERYTHING) }
     private val registry = scene.source.bean<PromotableFamilyRegistry>()
-    private val payloads: List<Payload> = pushed(scene.target.steps) + recorded() + extensions()
+    private val payloads: List<Payload> = pushed(scene.target.steps) + recorded() + extensions() + designs()
 
     /** One valid payload of [family] and the hash it was stored under. */
     private class Payload(
@@ -159,7 +159,8 @@ class PromotionCodecConformanceTest {
     fun `an unsupported format is refused to encode, to decode and to digest`() {
         eachPayload { payload ->
             val definition = payload.decode()
-            for (format in listOf(0, 2)) {
+            val unsupported = if (payload.key.wire == "page") 3 else 2
+            for (format in listOf(0, unsupported)) {
                 shouldThrow<IllegalArgumentException> { payload.family.encode(definition, format) }
                 shouldThrow<IllegalArgumentException> { payload.family.decode(payload.text.encodeToByteArray(), format) }
                 shouldThrow<IllegalArgumentException> { payload.family.digest(definition, format) }
@@ -247,7 +248,9 @@ class PromotionCodecConformanceTest {
     }
 
     private fun stored(server: ParityDeployment): List<Int> =
-        ARMS.values.map { table -> checkNotNull(server.jdbc.jdbcTemplate.queryForObject("SELECT count(*) FROM $table", Int::class.java)) }
+        (ARMS.values + listOf("shape_versions", "page_versions")).map { table ->
+            checkNotNull(server.jdbc.jdbcTemplate.queryForObject("SELECT count(*) FROM $table", Int::class.java))
+        }
 
     @Suppress("UNCHECKED_CAST")
     private fun pushed(steps: List<JsonNode>): List<Payload> =
@@ -289,6 +292,40 @@ class PromotionCodecConformanceTest {
             }
         }
 
+    private val shape get() =
+        """
+        {"name":"FaqEntry","fields":[
+        {"id":"question","label":"Question","type":"STRING","nullable":false},
+        {"id":"answer","label":"Answer","type":"STRING","nullable":false}],
+        "projections":{"public":["question","answer"],"editor":["question","answer"]}}
+        """.trimIndent()
+
+    private val page get() =
+        """
+        {"name":"About","site":"community","route":"/safe","title":"About us",
+        "metadata":{"description":"Who we are","index":true},"layout":"single-column@1",
+        "theme":{"preset":"light"},"access_policy":"public-directory",
+        "slots":{"main":[{"id":"intro","component":"heading@1","props":{"text":"Welcome"}}]},
+        "parameters":{},"bindings":{}}
+        """.trimIndent()
+
+    private fun designs(): List<Payload> =
+        listOf(
+            design("shape", shape, "a30b53e21431373d59245322cf11918a23f7b680bfe823e68ddf529842233258"),
+            design("page", page, "64b203fc700cae85d5384bd1aa0422815c114c3ca431182838e3291e4ec210c0"),
+        )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun design(
+        wire: String,
+        definition: String,
+        hash: String,
+    ): Payload {
+        val family = registry.portable.single { it.descriptor.key.wire == wire }
+        val body = """{"version":1,"definition":$definition,"pins":[]}"""
+        return Payload(family as PromotableFamily<Any>, PromotionPayloadJson.read(body.toByteArray()), hash)
+    }
+
     private fun spis(): List<PromotableExtensionTestSpi> = ServiceLoader.load(PromotableExtensionTestSpi::class.java).toList()
 
     private companion object {
@@ -317,6 +354,8 @@ class PromotionCodecConformanceTest {
 
         val NESTED =
             listOf(
+                FamilyKey("shape") to "/definition",
+                FamilyKey("page") to "/definition",
                 FamilyKey.TEMPLATE to "/imports/0",
                 FamilyKey.TEMPLATE to "/contract",
                 FamilyKey.TEMPLATE to "/tests/0",

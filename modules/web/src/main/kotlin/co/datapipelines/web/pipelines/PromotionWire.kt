@@ -167,6 +167,9 @@ object PromotionWire {
         val stageRequired: Boolean = false,
         @field:JsonProperty("payload_sha256") @get:JsonProperty("payload_sha256") @param:JsonProperty("payload_sha256")
         val payloadSha256: String,
+        @field:JsonProperty("exposure_stamp") @get:JsonProperty("exposure_stamp") @param:JsonProperty("exposure_stamp")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        val exposureStamp: String? = null,
     )
 
     /** One release entry inside [PushStep.entries]. */

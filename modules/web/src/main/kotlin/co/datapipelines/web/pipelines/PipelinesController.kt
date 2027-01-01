@@ -80,6 +80,8 @@ class PipelinesController(
     private val lens: PromoterLens,
     /** #517 — the configured release bounds (configuration §3.35); the plan body is read within `max-wire-bytes`. */
     private val releaseBounds: ReleaseBounds = ReleaseBounds(),
+    /** #1354 A2 — verified `site.manage` + live MFA disclosure check for pipeline pin refusals. */
+    private val siteManageAuthority: co.datapipelines.application.pages.EditorialSessionAuthority? = null,
 ) {
     /**
      * §5.1 — create; the server assigns id, version 1 (**DRAFT**, D55), owner and timestamps.
@@ -317,7 +319,8 @@ class PipelinesController(
     ) {
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
-        val purged = pipelines.purge(workspaceId, id, IfMatchHeader.required(ifMatch))
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val purged = pipelines.purge(workspaceId, id, IfMatchHeader.required(ifMatch), showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_VERSION_PURGED,
@@ -343,7 +346,8 @@ class PipelinesController(
     ): ApiResponse<JsonNode> {
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
-        val result = pipelines.discardVersion(workspaceId, id, version, principal.userId)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val result = pipelines.discardVersion(workspaceId, id, version, principal.userId, showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_VERSION_DISCARDED,
@@ -397,7 +401,8 @@ class PipelinesController(
     ) {
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
-        val purged = pipelines.purgeVersion(workspaceId, id, version)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val purged = pipelines.purgeVersion(workspaceId, id, version, showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_VERSION_PURGED,
@@ -427,7 +432,8 @@ class PipelinesController(
     ): ApiResponse<Map<String, Any?>> {
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
-        val result = pipelines.purgeEntity(workspaceId, id, includeExclusiveDraftTemplates)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val result = pipelines.purgeEntity(workspaceId, id, includeExclusiveDraftTemplates, showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_ENTITY_PURGED,

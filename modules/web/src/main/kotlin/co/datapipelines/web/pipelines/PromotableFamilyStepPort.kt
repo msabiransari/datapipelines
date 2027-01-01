@@ -2,17 +2,21 @@ package co.datapipelines.web.pipelines
 
 import co.datapipelines.application.lake.LakePromotionCheck
 import co.datapipelines.application.lake.ScannedVersion
+import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.LocalRequirement
 import co.datapipelines.dependencies.LogicalObjectKey
 import co.datapipelines.dependencies.OwnerScope
 import co.datapipelines.dependencies.PromotableFamily
+import co.datapipelines.dependencies.PromotableFamilyRegistry
 import co.datapipelines.dependencies.SaveContext
 import co.datapipelines.dependencies.SaveOutcome
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.dependencies.WirePin
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pipeline.PipelineJson
+import co.datapipelines.pipeline.PipelineResolver
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.StepObject
 import co.datapipelines.web.api.ApiException
@@ -138,6 +142,19 @@ class PromotableFamilyStepPort<T : Any>(
         val context = SaveContext(OwnerScope.Workspace(workspaceId), actor, item.prepared)
         val outcome = storage.saveRelease(context, item.definition(), item.bodyHash)
         if (outcome is SaveOutcome.Conflict) throw ApiException(outcome.code, outcome.message, outcome.details)
+    }
+
+    override fun validateForStaging(
+        workspaceId: UUID,
+        item: StepItem,
+        stagedPipelines: PipelineResolver?,
+        stagingValidation: PromotionStagingValidation?,
+        registry: PromotableFamilyRegistry?,
+    ) {
+        if (promotable is DesignPromotableFamily) {
+            val overlay = requireNotNull(stagingValidation).designPins(workspaceId)
+            promotable.validateTransfer(workspaceId, item.read as PortableDesign, overlay)
+        }
     }
 
     override fun conflict(

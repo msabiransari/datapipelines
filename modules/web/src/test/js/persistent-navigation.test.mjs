@@ -158,3 +158,66 @@ test("a preparation redirected to another page of the app behaves exactly as an 
   assert.deepEqual(assigned, []);
   assert.deepEqual(log, [["start", undefined], ["issue", "leaf"], ["end", undefined]]);
 });
+
+test("a held Pages read cannot mount or swap after another selection, and a failed final GET clears the pane", async () => {
+  const workspace = "123e4567-e89b-12d3-a456-426614174000";
+  const destination = "/pages-admin/" + workspace + "/pages/323e4567-e89b-12d3-a456-426614174000";
+  document.documentElement.dataset.dpWorkspaceId = workspace;
+  document.documentElement.dataset.pagesFailure = "This page could not be opened.";
+  location.pathname = destination;
+  const original = main.querySelector;
+  const clear = [];
+  let source = null;
+  const frame = {
+    isConnected: true, dataset: { savedSample: destination + "/sample?version=2&hash=" + "a".repeat(64) },
+    removeAttribute() { delete this.dataset.savedSample; },
+    set src(value) { assert.equal(source, null); source = value; },
+  };
+  const attributes = new Map();
+  main.hasAttribute = name => attributes.has(name);
+  main.setAttribute = (name, value) => attributes.set(name, value);
+  main.removeAttribute = name => attributes.delete(name);
+  main.querySelector = selector => selector.includes("iframe") && frame.dataset.savedSample ? frame : null;
+  main.replaceChildren = () => clear.push("pane");
+  body.addEventListener("dp:pages-clear", () => clear.push("mark"));
+  function send(name, detail) {
+    const event = new CustomEvent("htmx:" + name, { detail, cancelable: true });
+    body.dispatchEvent(event);
+    return event;
+  }
+  async function start(version) {
+    const link = anchor("version-" + version);
+    assert.ok(confirm(link, destination + "?version=" + version).defaultPrevented);
+    replies.at(-1).resolve(html(workspace));
+    await flush();
+    assert.deepEqual(log.at(-2), ["issue", link.id]);
+    const xhr = { status: 200, abort() { this.aborted = true; } };
+    send("beforeRequest", { boosted: true, elt: link, xhr });
+    return { boosted: true, xhr, serverResponse: workspace, shouldSwap: true };
+  }
+  main.querySelector = selector => selector === "[data-saved-pages]" ? {} : null;
+  const held = await start(1);
+  assert.equal(attributes.get("hx-history"), "false");
+  main.querySelector = selector => selector.includes("iframe") && frame.dataset.savedSample ? frame : null;
+  assert.deepEqual(clear, ["pane", "mark"]);
+  const current = await start(2);
+  assert.equal(held.xhr.aborted, true);
+  assert.equal(send("beforeSwap", held).defaultPrevented, true);
+  send("afterSwap", held);
+  assert.equal(source, null);
+  assert.equal(send("beforeSwap", current).defaultPrevented, false);
+  assert.equal(source, null);
+  send("afterSwap", current);
+  assert.equal(attributes.has("hx-history"), false);
+  send("afterSwap", current);
+  assert.equal(source, location.origin + destination + "/sample?version=2&hash=" + "a".repeat(64));
+  const failure = await start(3);
+  failure.isError = true;
+  failure.xhr.status = 503;
+  assert.equal(send("beforeSwap", failure).defaultPrevented, true);
+  assert.equal(failure.shouldSwap, false);
+  assert.equal(elements.get("dp-navigation-notice")?.textContent, document.documentElement.dataset.pagesFailure);
+  assert.equal(location.pathname, destination);
+  main.querySelector = original;
+  document.documentElement.dataset.dpWorkspaceId = "ws-1";
+});

@@ -6,13 +6,20 @@ import co.datapipelines.application.configurationstore.BoundedConfigurationStore
 import co.datapipelines.application.configurationstore.ConfigurationProcess
 import co.datapipelines.application.configurationstore.ConfigurationTimings
 import co.datapipelines.application.configurationstore.MetadataConfigurationObservations
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.auth.AuditProperties
 import co.datapipelines.auth.PinnedOidcMetadata
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.ManagedLakeCatalog
 import co.datapipelines.executor.ExecutorConfig
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesCapabilities
+import co.datapipelines.pages.WorkspaceContinuity
+import co.datapipelines.pages.witness.WorkspaceAuthority
+import co.datapipelines.pages.witness.WorkspacePrefix
 import co.datapipelines.parameters.ParametersConfig
+import co.datapipelines.pipeline.release.ReleaseBounds
 import co.datapipelines.visualization.DashboardRuntimeConfig
 import co.datapipelines.web.configuration.ConfigurationReconciliationJob
 import co.datapipelines.web.configuration.ServedSettings
@@ -402,6 +409,40 @@ class ScheduledJobsStatementBoundsTest {
         recording.networkTimeoutCalls() shouldBe listOf(REFRESH_SWEEP_SOCKET, RETENTION_SOCKET)
     }
 
+    @Test
+    fun `the pages recovery sweep carries the five second statement and ten second socket bounds - shared and stock do not (#1432)`() {
+        val capabilities =
+            PagesCapabilities.decode(
+                requireNotNull(Pages::class.java.getResourceAsStream(PagesCapabilities.RESOURCE)).use { it.readBytes() },
+            )
+        val idle =
+            mockk<WorkspacePrefix> {
+                every { state } returns WorkspacePrefix.State.READY
+                every { pending } returns null
+            }
+        val continuity = WorkspaceContinuity(UUID.randomUUID(), { idle }, { error("unused") })
+        val enrolled = DesignCompatibility(capabilities, continuity, mockk<WorkspaceAuthority>(relaxed = true))
+        val txManager = DataSourceTransactionManager(recording)
+
+        PagesRecoverySchedulingConfiguration()
+            .pagesRecoveryScheduler(enrolled, txManager, jdbc, ReleaseBounds())
+            .sweep()
+        scheduledJobsRegistrar(jdbc).register()
+
+        recording.timeoutOf("SELECT workspace_id FROM site_continuity") shouldBe PAGES_RECOVERY_BOUND
+        recording.socketTimeoutOf("SELECT workspace_id FROM site_continuity") shouldBe PAGES_RECOVERY_SOCKET
+        recording.timeoutOf(GRANT_INSERT) shouldBe UNBOUNDED
+        recording.socketTimeoutOf(GRANT_INSERT) shouldBe NO_SOCKET
+        recording.everyTimeout() shouldBe setOf(PAGES_RECOVERY_BOUND, UNBOUNDED)
+        recording.everySocketTimeout() shouldBe setOf(PAGES_RECOVERY_SOCKET, NO_SOCKET)
+
+        recording.clear()
+        PagesRecoverySchedulingConfiguration()
+            .pagesRecoveryScheduler(DesignCompatibility(capabilities), txManager, jdbc, ReleaseBounds())
+            .sweep()
+        recording.statementCount() shouldBe 0
+    }
+
     /**
      * #1363 — the configuration tick over the production store and reports: each statement of its transactions, the lock of the
      * singleton included, runs with the 10 s socket bound and is preceded by a `lock_timeout` and a `statement_timeout` from
@@ -515,6 +556,10 @@ class ScheduledJobsStatementBoundsTest {
         /** #858: the lake settlement tick's statement bound, and that plus five seconds in milliseconds — literals. */
         const val SETTLEMENT_BOUND = 5
         const val SETTLEMENT_SOCKET = 10_000
+
+        /** #1432: the pages recovery sweep's statement bound and its +5 s socket bound — literals. */
+        const val PAGES_RECOVERY_BOUND = 5
+        const val PAGES_RECOVERY_SOCKET = 10_000
 
         /** #1363: one budget for all the waits of a configuration transaction, and that plus five seconds — literals. */
         const val CONFIGURATION_BUDGET_MILLIS = 5_000L

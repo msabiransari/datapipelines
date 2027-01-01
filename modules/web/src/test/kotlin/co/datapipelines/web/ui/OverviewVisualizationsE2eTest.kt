@@ -106,6 +106,7 @@ class OverviewVisualizationsE2eTest {
                 DashboardRepository(jdbc),
                 repository,
                 ParameterSetRepository(jdbc),
+                io.mockk.mockk<co.datapipelines.application.pages.DesignBrowser>(relaxed = true),
             )
         header.forWorkspace(workspace).visualizations shouldBe 3
         println("event=581.parity header=3 objects=4 discarded=1")

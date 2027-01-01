@@ -3,6 +3,7 @@ package co.datapipelines.web.pipelines
 import co.datapipelines.application.dependencies.ReleasePlanningWalk
 import co.datapipelines.application.dependencies.StatementBoundReached
 import co.datapipelines.application.dependencies.StatementCeiling
+import co.datapipelines.application.promotion.DesignPromotableFamily
 import co.datapipelines.application.promotion.PromotionPayloadJson
 import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.application.promotion.RegistryPromotionPinView
@@ -30,6 +31,7 @@ import co.datapipelines.dependencies.ResolvedIdentity
 import co.datapipelines.dependencies.ScopedObjectKey
 import co.datapipelines.dependencies.Selector
 import co.datapipelines.dependencies.VersionInfo
+import co.datapipelines.pages.PortableDesign
 import co.datapipelines.pipeline.release.ReadProgress
 import co.datapipelines.pipeline.release.ReleaseFamily
 import co.datapipelines.pipeline.release.ReleaseNodeIdentity
@@ -49,13 +51,14 @@ class PromotionSourceReads(
     private val transactions: TransactionOperations = TransactionOperations.withoutTransaction(),
     private val statementLimit: Duration? = null,
 ) {
-    /** Bounded source projection for every registered portable family in rank order. */
+    /** Bounded source projection for every registered portable family in rank order; [unread] ones stay empty. */
     fun projection(
         workspaceId: UUID,
         deadline: Deadline,
         progress: ReadProgress = ReadProgress.NONE,
+        unread: Set<FamilyKey> = emptySet(),
     ): PromotionStoredReleases.Projection =
-        storedReleases.projection(workspaceId, progress) { family, read -> bounded(family, deadline, read) }
+        storedReleases.projection(workspaceId, progress, unread) { family, read -> bounded(family, deadline, read) }
 
     /** The source of ONE press in [workspaceId], walked as [actor]. */
     fun forPress(
@@ -397,6 +400,10 @@ class PromotionStepPayloads(
         val scope = OwnerScope.Workspace(workspaceId)
         val key = PromotionIdentities.logicalKeyOf(family.descriptor.key, release.id)
         val stored = readTypedDefinition(family, workspaceId, key, release.version) ?: return null
+        if (family is DesignPromotableFamily) {
+            val overlay = stagedVersions?.let { StagedDesignPins(workspaceId, it) }
+            family.validateTransfer(workspaceId, stored as PortableDesign, overlay)
+        }
         val canonicalKey = family.identity(scope, stored).key
         val payloadBytes = family.encode(stored, formatVersion)
         val bodyHash = release.bodyHash.ifBlank { family.digest(stored, formatVersion) }

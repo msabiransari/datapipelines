@@ -172,9 +172,75 @@ echo "== trivy $TRIVY_VERSION — config scan (Dockerfile, deploy/) =="
 # the comment claimed it could). The second scan only runs while the
 # first is clean (trivy_verdict exits on any non-zero), preserving the
 # pre-013 set -e semantics.
+PAGES_STORE_IGNORE_ARGS=()
+if [ -f "$ROOT/.trivyignore.pages-store" ]; then
+  PAGES_STORE_IGNORE_ARGS=(--ignorefile "$ROOT/.trivyignore.pages-store")
+fi
+
+if [ "${1:-}" = "--pages-store-image" ]; then
+  TARGET_IMAGE="${2:?--pages-store-image requires an image reference}"
+  echo "== trivy $TRIVY_VERSION — config scan (modules/pages-store/Dockerfile, .trivyignore.pages-store) =="
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$ROOT/modules/pages-store/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (modules/pages-store/Dockerfile)" "$scan_rc"
+  if ! docker info > /dev/null 2>&1; then
+    echo "container-scan: Docker daemon unavailable for --pages-store-image" >&2
+    exit 2
+  fi
+  echo "== trivy $TRIVY_VERSION — image scan ($TARGET_IMAGE, .trivyignore.pages-store) =="
+  scan_rc=0
+  "$BIN" image --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$TARGET_IMAGE" || scan_rc=$?
+  trivy_verdict "image scan ($TARGET_IMAGE)" "$scan_rc"
+  exit 0
+fi
+
+CADDY_IGNORE_ARGS=()
+if [ -f "$ROOT/deploy/pages/caddy/.trivyignore" ]; then
+  CADDY_IGNORE_ARGS=(--ignorefile "$ROOT/deploy/pages/caddy/.trivyignore")
+fi
+
+if [ "${1:-}" = "--caddy-image" ]; then
+  CADDY_BASE_IMAGE=$(awk '/^FROM[[:space:]]+/ {print $2; exit}' "$ROOT/deploy/pages/caddy/Dockerfile")
+  case "$CADDY_BASE_IMAGE" in
+    *@sha256:*) ;;
+    *) echo "container-scan: the Caddy fixture base image '$CADDY_BASE_IMAGE' is not pinned by digest." >&2; exit 1 ;;
+  esac
+  echo "== trivy $TRIVY_VERSION — config scan (deploy/pages/caddy/Dockerfile) =="
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${CADDY_IGNORE_ARGS[@]+"${CADDY_IGNORE_ARGS[@]}"} "$ROOT/deploy/pages/caddy/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (deploy/pages/caddy/Dockerfile)" "$scan_rc"
+  if ! docker info > /dev/null 2>&1; then
+    echo "container-scan: Docker daemon unavailable for --caddy-image" >&2
+    exit 2
+  fi
+  TARGET_IMAGE="${2:-}"
+  if [ -z "$TARGET_IMAGE" ]; then
+    echo "== building Caddy TLS fixture image (deploy/pages/caddy/Dockerfile) =="
+    docker build -q -t datapipelines-pages-caddy:trivy-scan "$ROOT/deploy/pages/caddy" > /dev/null
+    TARGET_IMAGE=$(docker image inspect datapipelines-pages-caddy:trivy-scan --format '{{.Id}}')
+  fi
+  echo "== trivy $TRIVY_VERSION — image scan (Caddy fixture $TARGET_IMAGE) =="
+  scan_rc=0
+  "$BIN" image --exit-code 1 ${CADDY_IGNORE_ARGS[@]+"${CADDY_IGNORE_ARGS[@]}"} "$TARGET_IMAGE" || scan_rc=$?
+  trivy_verdict "image scan (Caddy fixture $TARGET_IMAGE)" "$scan_rc"
+  exit 0
+fi
+
 scan_rc=0
 "$BIN" config --exit-code 1 ${IGNORE_ARGS[@]+"${IGNORE_ARGS[@]}"} "$ROOT/Dockerfile" || scan_rc=$?
 trivy_verdict "config scan (Dockerfile)" "$scan_rc"
+
+if [ -f "$ROOT/modules/pages-store/Dockerfile" ]; then
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${PAGES_STORE_IGNORE_ARGS[@]+"${PAGES_STORE_IGNORE_ARGS[@]}"} "$ROOT/modules/pages-store/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (modules/pages-store/Dockerfile)" "$scan_rc"
+fi
+
+if [ -f "$ROOT/deploy/pages/caddy/Dockerfile" ]; then
+  scan_rc=0
+  "$BIN" config --exit-code 1 ${CADDY_IGNORE_ARGS[@]+"${CADDY_IGNORE_ARGS[@]}"} "$ROOT/deploy/pages/caddy/Dockerfile" || scan_rc=$?
+  trivy_verdict "config scan (deploy/pages/caddy/Dockerfile)" "$scan_rc"
+fi
 
 scan_rc=0
 "$BIN" config --exit-code 1 ${IGNORE_ARGS[@]+"${IGNORE_ARGS[@]}"} "$ROOT/deploy" || scan_rc=$?
@@ -215,3 +281,19 @@ echo "== trivy $TRIVY_VERSION — image scan ($EGRESS_PROXY_IMAGE) =="
 scan_rc=0
 "$BIN" image --exit-code 1 ${PROXY_IGNORE_ARGS[@]+"${PROXY_IGNORE_ARGS[@]}"} "$EGRESS_PROXY_IMAGE" || scan_rc=$?
 trivy_verdict "image scan (egress proxy)" "$scan_rc"
+
+# #1353 — DP Pages Host-allowlisting Caddy TLS fixture: verify digest pin, build, resolve exact image ID, and scan.
+if [ -f "$ROOT/deploy/pages/caddy/Dockerfile" ]; then
+  CADDY_BASE_IMAGE=$(awk '/^FROM[[:space:]]+/ {print $2; exit}' "$ROOT/deploy/pages/caddy/Dockerfile")
+  case "$CADDY_BASE_IMAGE" in
+    *@sha256:*) ;;
+    *) echo "container-scan: the Caddy fixture base image '$CADDY_BASE_IMAGE' is not pinned by digest." >&2; exit 1 ;;
+  esac
+  echo "== building Caddy TLS fixture image (deploy/pages/caddy/Dockerfile) =="
+  docker build -q -t datapipelines-pages-caddy:trivy-scan "$ROOT/deploy/pages/caddy" > /dev/null
+  CADDY_BUILT_DIGEST=$(docker image inspect datapipelines-pages-caddy:trivy-scan --format '{{.Id}}')
+  echo "== trivy $TRIVY_VERSION — image scan (Caddy fixture $CADDY_BUILT_DIGEST) =="
+  scan_rc=0
+  "$BIN" image --exit-code 1 ${CADDY_IGNORE_ARGS[@]+"${CADDY_IGNORE_ARGS[@]}"} "$CADDY_BUILT_DIGEST" || scan_rc=$?
+  trivy_verdict "image scan (Caddy fixture $CADDY_BUILT_DIGEST)" "$scan_rc"
+fi

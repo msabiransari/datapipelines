@@ -388,6 +388,73 @@ class MutatingHandlerScopeFloorTest {
                 "MfaUiController#submitReplace" to
                     "NO-JS, SHELL (#1237): voluntary authenticator replacement increments mfa_epoch, invalidates older " +
                     "sessions, and re-mints dp_session in one full-page POST",
+                // #1354: Private Pages authoring, site management, and editorial record plain-form POSTs (ui-screens §2.1).
+                "PagesUiDesignController#create" to
+                    "NO-JS (#1354): plain-form page design create returning 303 to authorized readback",
+                "PagesUiDesignController#save" to
+                    "NO-JS (#1354): plain-form page design save returning 303 to authorized readback",
+                "PagesUiDesignController#validate" to
+                    "NO-JS (#1354): plain-form read-only page design validation",
+                "PagesUiDesignController#releaseSubmit" to
+                    "NO-JS (#1354): plain-form human page release returning 303 to authorized readback",
+                "PagesUiDesignController#switchSubmit" to
+                    "NO-JS (#1354): plain-form human page switch returning 303 to authorized readback",
+                "PagesUiDesignController#discardSubmit" to
+                    "NO-JS (#1354): plain-form human page discard returning 303 to authorized readback",
+                "PagesUiDesignController#restoreSubmit" to
+                    "NO-JS (#1354): plain-form human page restore returning 303 to authorized readback",
+                "PagesUiDesignController#purgeSubmit" to
+                    "NO-JS (#1354): plain-form human page purge returning 303 to authorized readback",
+                "PagesUiDesignController#previewSubmit" to
+                    "NO-JS, SHELL (#1354): live preview mint returning private no-store 200 exchange shell for preview origin",
+                "PagesUiShapeController#create" to
+                    "NO-JS (#1354): plain-form shape design create returning 303 to authorized readback",
+                "PagesUiShapeController#save" to
+                    "NO-JS (#1354): plain-form shape design save returning 303 to authorized readback",
+                "PagesUiShapeController#validate" to
+                    "NO-JS (#1354): plain-form read-only shape design validation",
+                "PagesUiShapeController#releaseSubmit" to
+                    "NO-JS (#1354): plain-form human shape release returning 303 to authorized readback",
+                "PagesUiShapeController#switchSubmit" to
+                    "NO-JS (#1354): plain-form human shape switch returning 303 to authorized readback",
+                "PagesUiShapeController#discardSubmit" to
+                    "NO-JS (#1354): plain-form human shape discard returning 303 to authorized readback",
+                "PagesUiShapeController#restoreSubmit" to
+                    "NO-JS (#1354): plain-form human shape restore returning 303 to authorized readback",
+                "PagesUiShapeController#purgeSubmit" to
+                    "NO-JS (#1354): plain-form human shape purge returning 303 to authorized readback",
+                "PagesUiSiteController#create" to
+                    "NO-JS (#1354): plain-form site create returning 303 to authorized readback",
+                "PagesUiSiteController#originSave" to
+                    "NO-JS (#1354): plain-form site origin update returning 303 to authorized readback",
+                "PagesUiSiteController#enabledSave" to
+                    "NO-JS (#1354): plain-form site enabled toggle returning 303 to authorized readback",
+                "PagesUiSiteController#brandingSave" to
+                    "NO-JS (#1354): plain-form site branding update returning 303 to authorized readback",
+                "PagesUiSiteController#storeSave" to
+                    "NO-JS (#1354): plain-form site content store update returning 303 to authorized readback",
+                "PagesUiSiteController#grantSave" to
+                    "NO-JS (#1354): plain-form site exposure grant update returning 303 to authorized readback",
+                "PagesUiSiteController#policySave" to
+                    "NO-JS (#1354): plain-form site access policy update returning 303 to authorized readback",
+                "PagesUiSiteController#editorShapeSave" to
+                    "NO-JS (#1354): plain-form site editor shape mapping update returning 303 to authorized readback",
+                "PagesUiSiteController#activateSubmit" to
+                    "NO-JS (#1354): plain-form site page activation returning 303 to authorized readback",
+                "PagesUiSiteController#deactivateSubmit" to
+                    "NO-JS (#1354): plain-form site page deactivation returning 303 to authorized readback",
+                "PagesUiSiteController#reconcileSubmit" to
+                    "NO-JS (#1354): plain-form held-workspace reconciliation returning 303 to authorized readback",
+                "PagesUiRecordController#create" to
+                    "NO-JS (#1354): plain-form editorial record create returning 303 to authorized readback",
+                "PagesUiRecordController#save" to
+                    "NO-JS (#1354): plain-form editorial record save returning 303 to authorized readback",
+                "PagesUiRecordController#publishSubmit" to
+                    "NO-JS (#1354): plain-form editorial record publish returning 303 to authorized readback",
+                "PagesUiRecordController#withdrawSubmit" to
+                    "NO-JS (#1354): plain-form editorial record withdraw returning 303 to authorized readback",
+                "PagesUiRecordController#archiveSubmit" to
+                    "NO-JS (#1354): plain-form editorial record archive returning 303 to authorized readback",
             )
     }
 

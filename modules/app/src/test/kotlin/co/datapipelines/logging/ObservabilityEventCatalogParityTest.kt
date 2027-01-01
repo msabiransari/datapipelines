@@ -102,6 +102,47 @@ class ObservabilityEventCatalogParityTest {
     }
 
     @Test
+    fun `pages heading matches emitted level and event pairs`() {
+        val docText = File(repoRoot(), "docs/observability.md").readText()
+        val heading =
+            PAGES_HEADING.find(docText)?.value
+                ?: error("observability.md §3.4AG Pages delivery events heading not found")
+        val documentedPairs =
+            heading
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("|") }
+                .map { it.trim('|').split('|') }
+                .filter { it.size >= 2 }
+                .mapNotNull { cells ->
+                    val level = cells[0].trim().removeSurrounding("**").uppercase()
+                    val event = BACKTICKED_NAME.find(cells[1])?.groupValues?.get(1)
+                    if (level in LOG_LEVELS && event != null && event.startsWith("pages.")) {
+                        level to event
+                    } else {
+                        null
+                    }
+                }.toSet()
+        val emittedPairs =
+            sourceFiles()
+                .flatMap { file ->
+                    PAGES_LOG_CALL.findAll(file.readText()).map { match ->
+                        match.groupValues[1].uppercase() to match.groupValues[2]
+                    }
+                }.toSet()
+        val codeOnly = (emittedPairs - documentedPairs).sortedBy { "${it.second}:${it.first}" }
+        val docOnly = (documentedPairs - emittedPairs).sortedBy { "${it.second}:${it.first}" }
+        withClue(
+            "§3.4AG (level, event) pairs must exactly match emitted log.<level>(\"event=pages.*\") calls: " +
+                "code-only=$codeOnly, doc-only=$docOnly",
+        ) {
+            codeOnly.shouldBeEmpty()
+            docOnly.shouldBeEmpty()
+        }
+        emittedPairs.size shouldBeGreaterThanOrEqual ENFORCED.getValue("pages")
+    }
+
+    @Test
     fun `event fields do not include audit_event or other field suffixes`() {
         val text = "event=audit.write audit_event={} previous_event={}"
         computedEventOffenders(AUDIT_LOGGER_PATH, text).shouldBeEmpty()
@@ -253,9 +294,13 @@ class ObservabilityEventCatalogParityTest {
                 "shutdown" to 8,
                 "retention" to 1,
                 "result" to 15,
+                "pages" to 8,
             )
 
         val SECTION_34 = Regex("(?ms)^#### 3\\.4A\\b.*?(?=^### )")
+        val PAGES_HEADING = Regex("(?ms)^#### 3\\.4AG\\b.*?(?=^### )")
+        val LOG_LEVELS = setOf("TRACE", "DEBUG", "INFO", "WARN", "ERROR")
+        val PAGES_LOG_CALL = Regex("""\blog\.(trace|debug|info|warn|error)\s*\(\s*"event=(pages\.[a-z0-9_]+(?:\.[a-z0-9_]+)*)""")
         val BACKTICKED_NAME = Regex("`([a-z0-9_]+(?:\\.[a-z0-9_]+)+)`")
         val MAIN_KOTLIN_SEGMENT = "${File.separator}src${File.separator}main${File.separator}kotlin${File.separator}"
     }

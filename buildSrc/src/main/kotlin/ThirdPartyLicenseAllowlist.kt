@@ -68,4 +68,23 @@ object ThirdPartyLicenseAllowlist {
                 put("Oracle Free Use Terms and Conditions (FUTC)", "LicenseRef-Oracle-FUTC")
             }
         }
+
+    /** Reviewed POM spellings active in `:modules:pages-store`'s operator runtimeClasspath (#1350). */
+    fun pagesStoreMappings(): Map<String, String> =
+        buildMap {
+            listOf(
+                "Apache License, Version 2.0",
+                "The Apache License, Version 2.0",
+                "The Apache Software License, Version 2.0",
+                "Apache-2.0",
+            ).forEach { put(it, "Apache-2.0") }
+            put("BSD-2-Clause", "BSD-2-Clause")
+            put("EPL 2.0", "EPL-2.0")
+            put("EPL-2.0", "EPL-2.0")
+            put("GPL2 w/ CPE", "GPL-2.0-only WITH Classpath-exception-2.0")
+            put("LGPL-2.1-only", "LGPL-2.1-only")
+            put("MIT", "MIT")
+            put("The MIT License", "MIT")
+            put("MIT-0", "MIT-0")
+        }
 }

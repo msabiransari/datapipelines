@@ -134,7 +134,7 @@ class LocalProviderSignInIntegrationTest {
     @Test
     fun `where MFA is required the issuer refuses a sign-in without a verified factor epoch`() {
         val member = required.localMember()
-        required.mfa.primaryOnlyLogin(member, LoginMethod.PWD, "local").shouldBeNull()
+        required.mfa.primaryOnlyLogin(member, LoginMethod.PWD, "local", attemptLocator = null).shouldBeNull()
         val challenge = required.challenge(required.mfa.beginPrimaryLogin(member, LoginMethod.PWD, "local").rawToken)
         val before = required.completionFields(member.id)
 

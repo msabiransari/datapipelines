@@ -58,6 +58,7 @@ datapipelines/
 │   ├── components/                      # the DP Pages packaged component catalog and renderer, layer 2, #1347 (§5.29)
 │   ├── pipeline-contract/               # [Pipeline Contract spec]
 │   ├── pages/                           # DP Pages: designs, compiler, shared ports, route reservations, layer 3, #1347 (§5.30)
+│   ├── pages-store/                     # Pages operator process and protected profile (#1349)
 │   ├── templates/                       # [Templates spec]
 │   ├── datasources/                     # [Datasources spec]
 │   ├── staging/                         # [Staging spec]
@@ -94,6 +95,7 @@ datapipelines/
 | `styles` | the DP Pages records (this spec, §5.28) | The DP Pages stylesheets (#1347): the status sheet and one sheet per theme preset and accent, generated from typed theme tokens, each with its SHA-256 and CSP hash source. No internal and no external dependency. | — (no persistence) |
 | `components` | the DP Pages records (this spec, §5.29) | The DP Pages component catalog (#1347): the closed set of FreeMarker component, layout and part templates on its own classpath-only engine, passive-HTML and PNG checks on jsoup and the JDK, the bounded UTF-8 writer, and the document, fragment and status renderer that takes its locale and direction from an isolated `SitePresentation`. | — (no persistence) |
 | `pages` | the DP Pages records (this spec, §5.30) | DP Pages domain (#1347): page and shape designs, the one compiler behind validate, save, receive and release, the source-reader and authority ports with their stock refusing implementations, the production route reservations and their matcher, the live and saved-sample renderers and the Pages error codes. Spring-free. | — (no persistence in P1) |
+| `pages-store` | Pages deployment custody | Standalone operator. Only the SQL settlement package crosses from Application. |
 | `pipeline-contract` | [pipeline-contract.md](pipeline-contract.md) | Pipeline JSON model, validation, ExecutionContext type. | `PipelineRepository` → `pipelines`, `pipeline_versions` |
 | `templates` | [templates.md](templates.md) | Freemarker integration, library macros, template registry, versioning. | `TemplateRepository` → `templates`, `template_versions` |
 | `datasources` | [datasources.md](datasources.md) | Connection registry, HikariCP pools, dialect adapters, credential encryption. | `DatasourceRepository` → `datasources` |
@@ -110,6 +112,19 @@ datapipelines/
 | `app` | (this spec) | Spring Boot `main()`, assembles all modules, configuration, runnable JAR, **Flyway dependency + migration scripts**. | Owns schema *creation* (Flyway), not data access |
 | `tests/integration-tests` | (this spec) | Cross-module integration tests (Testcontainers for real databases). | — |
 | `tests/browser-tests` | (this spec §5.12) | Mechanical browser E2E of the UI golden paths (Playwright for Java, chromium-only). Runs in `build`/`check` like every module's `test`; `./gradlew browserTest` invokes it ALONE. Only `siteShots` (a demo deployment needed) is outside `build`/`check`. | — |
+
+The P4 storage boundary lives in `modules/pages-store`. Under exclusive deployment control, P4 uses
+`BindingCustody.reserve` with the exact authoritative pin, independently verified physical tuple and
+protected target name. The serving repository calls `RegistryReader.verified` with its peer pin
+before looking up the full tuple. Detach retains the selection. Only custody reads the operator profile.
+
+For base capture, `BackupExclusion.withReady` owns the participant fence through establishment of
+recoverable points. Bind `ArchiveMembership` to the complete enrollment and witness head. P4 implements
+`ParticipantArchive` for physical capture, predecessor verification, extension and held recovery
+evidence. `HeldArchive.inspect` checks the workspace, installation, exact participant set, generation,
+pin and scope before a verification result can leave the operator process. P4 verifies the signed material.
+The evidence ID confers no release authority. The default runtime refuses unbound physical work.
+
 
 #### Persistence ownership rule (normative)
 
@@ -136,7 +151,7 @@ layer 0 — no internal deps
 └───────────────┘    tests/integration-tests (contracts and System inventory)
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
-└───────────────┘               lake, web, app, tests/integration-tests — never a runtime edge (§5.23)
+└───────────────┘               lake, application, web, app, tests/integration-tests — never a runtime edge (§5.23)
 ┌──────────┐
 │  styles  │  the DP Pages stylesheets ← components (no edge), pages (the theme sheets, §5.28)
 └──────────┘
@@ -189,7 +204,7 @@ layer 6
 ┌──────────────┐
 │ application  │  ← typesystem, scripting, pipeline-contract, templates,
 │ (use cases)  │    datasources, dag, auth, parameters, visualization,
-│              │    dependency-contract, scheduler, js-rendered, authorization
+│              │    dependency-contract, scheduler, js-rendered, authorization, pages
 └──────────────┘
 
 layer 7
@@ -208,14 +223,20 @@ layer 8
 
 layer 9
 ┌──────────────┐
-│     app      │  ← web, datasources, typesystem
+│     app      │  ← web, datasources, typesystem, components (archive digest only), pages (archive digest only)
+└──────────────┘
+
+layer 9 — deployment operator, outside the server
+┌──────────────┐
+│ pages-store  │  ← pages, application (write-settlement resources only; test-only: classes)
 └──────────────┘
 
 layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
 │ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
 │                         │ │                     │         dependency-contract, log-capture, authorization,
-│                         │ │                     │         application, promotion-test-family, pages, locale;
+│                         │ │                     │         application, promotion-test-family, pages, locale,
+│                         │ │                     │         pages-store [distribution input only];
 │                         │ │                     │         browser-tests: + js-rendered, promotion-test-family)
 └─────────────────────────┘ └─────────────────────┘
 ```
@@ -252,11 +273,12 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `parameters` | `typesystem`, `graph`, `pipeline-contract`, `templates`, `datasources`, `log-capture` |
 | `visualization` | `typesystem`, `pipeline-contract`, `templates`, `parameters` |
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
-| `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization` |
+| `application` | `pages`, `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization`, `log-capture` (test) |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
 | `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `pages`, `log-capture`, `promotion-test-family` |
-| `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale` |
+| `app` | `web`, `datasources`, `typesystem`, `components`, `pages`, `log-capture` |
+| `pages-store` | `pages`, `application` |
+| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale`, `pages-store` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |
 
 Notes on the shape (explanatory, not additional rules):
@@ -278,7 +300,7 @@ Notes on the shape (explanatory, not additional rules):
 - `promotion-test-family` (#1290, #1291) is a second **test-only** module (`verifyModuleDependencies` `testOnlyModules`): it depends only on `dependency-contract` and supplies a synthetic rank-7 composite-key `PromotableFamily` fixture discovered on test classpaths via `ServiceLoader` (`PromotableExtensionTestSpi`). Only `web`, `tests/integration-tests` and `tests/browser-tests` declare it, strictly via `testImplementation`, and `PromotionFamilyExtensionIntegrationTest` proves it is absent from `bootJar`.
 - `js-rendered` (#985) has no internal dependencies: the chart engine is JavaScript resources and one Kotlin object that lists them, and it must sit below every module that draws a chart. It is NOT test-only (unlike `log-capture`). `application` declares it from main sources since #986 (F2): `JsRenderedChartEngine`, the `ChartEngine` port's implementation, loads the engine files as the scripting module's trusted-code program (§5.15). Its tests add one `testImplementation` edge to the consumable `jsRenderedTestData` configuration (Node's emitted results and the invariant checker) for the chart guards (§5.24). `web` declares it from main sources since #987 (F3): `ui/JsRenderedAssetConfig` serves the engine's files to the page from this module's resources, in the order `JsRenderedEngineFiles` gives, so the page and the server run the same files. Since #1064 `ui/ClientLibraryConfig` also serves the datapipelines-dashboard client an embedding page loads: `/js/datapipelines.js`, the engine's files in the order `JsRenderedEngineFiles` gives followed by the runtime's five files, and `/css/datapipelines.css`, the product's six stylesheets, joined from the same classpath sources once per process — no generated file and no new edge.
 - `locale` (#1247) lists `typesystem` alone: the supported locale tags (`SupportedPresentationLocales`) and the logical types live there. It is the producer of presentation text, so every surface that shows some sits above it, and it knows none of them. Web, MCP, auth and Spring stay off its row; a consumer adds its own edge to `locale` when it ships.
-- DP Pages (#1347) adds three modules. `styles` is a leaf: CSS resources and the typed tokens they are generated from. `components` lists `typesystem` (`LogicalType`, which decides how a formatted cell is isolated) and `locale` (`SitePresentation`, an `api` edge because its renderer takes one). `pages` lists `components` and `styles` (the catalog and the theme sheets it renders with), `typesystem` (the strict structured-body decoder and `LogicalType`), `locale` (presentation, kept out of its public signatures), `dependency-contract` (`DeclaredPin` and `FamilyKey`, which every compiled shape and pipeline pin is built through) and `pipeline-contract` (`OrgContext`, `ContextKeys` and `PipelineNameGrammar`, the reserved selectors and the pipeline reference grammar). `web` lists `pages` for `ui/PagesHtmxRuntime`, the Pages `HtmxRuntimeProvider` over its packaged htmx, and `config/PagesAuthorityConfiguration`, the two stock refusing authority beans. `tests/integration-tests` lists `pages` and `locale` for the reservation parity, the compiler contexts and the production-authority boot. `application`, `mcp-server`, `app` and a store module join in later phases, each with its own edge.
+- DP Pages (#1347) adds three modules. `styles` is a leaf: CSS resources and the typed tokens they are generated from. `components` lists `typesystem` (`LogicalType`, which decides how a formatted cell is isolated) and `locale` (`SitePresentation`, an `api` edge because its renderer takes one). `pages` lists `components` and `styles` (the catalog and the theme sheets it renders with), `typesystem` (the strict structured-body decoder and `LogicalType`), `locale` (presentation, kept out of its public signatures), `dependency-contract` (`DeclaredPin` and `FamilyKey`, which every compiled shape and pipeline pin is built through) and `pipeline-contract` (`OrgContext`, `ContextKeys` and `PipelineNameGrammar`, the reserved selectors and the pipeline reference grammar). `web` lists `pages` for `ui/PagesHtmxRuntime`, the Pages `HtmxRuntimeProvider` over its packaged htmx, and `config/PagesAuthorityConfiguration`, the two stock refusing authority beans. `tests/integration-tests` lists `pages` and `locale` for the reservation parity, the compiler contexts and the production-authority boot. In #1348, `application` adds `pages` for design commands, exact release pins and the promotion adapters. The design repositories live in `pages`.
 - A module may use `api(project(...))` instead of `implementation(...)` only where its own public API exposes the other module's types (e.g. `pipeline-contract` exposes `ColumnSchema` from `typesystem`). The allowed-set is the same either way.
 
 **Enforcement:** a Gradle verification task compares each subproject's declared project dependencies against this table and fails the build on any extra entry. Adding an edge means editing this table first — that is the review gate.
@@ -506,6 +528,7 @@ No repository: tempdb lives and dies with one execution and is never persisted (
 - `de.mkammerer:argon2-jvm`
 - `com.nimbusds:nimbus-jose-jwt` — the internal session JWT (HS256 issue/validate)
 - `org.springframework.boot:spring-boot-starter-security-oauth2-client` (Spring Security web/config + OAuth2 client + Jose, per [Auth §12.2](auth.md#122-dependencies) — which correctly lists no BouncyCastle; see the §5.4 removal note)
+- `org.springframework.security:spring-security-oauth2-authorization-server` (#1239, version from the Security BOM) — the endpoint filters, request converters and client-assertion decoder of the OAuth issuer. Boot's authorization-server starter is not used: it would auto-configure in-memory clients, a generated key and a default endpoint set
 - `org.springframework.boot:spring-boot-starter-jdbc` — for the user / key / audit repositories
 - `org.springframework.boot:spring-boot-starter-mail` plus `org.eclipse.angus:jakarta.mail` (BOM-managed) — the outbound notices ([Auth §5A.8](auth.md)); Boot 4's starter keeps the Angus implementation runtime-only, and `MailSender` classifies the relay's SMTP replies by its exception types
 
@@ -1591,6 +1614,8 @@ Before considering the module structure "ready":
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-26 | v1.NEXT | #1348 | §§4.1–4.2 add the application dependency on pages. |
+| 2026-12-26 | v1.NEXT | #1239 | **§5.7 `auth`:** gains `spring-security-oauth2-authorization-server`, versionless under the Security BOM, for the OAuth issuer's endpoint filters and converters. Boot's authorization-server starter stays absent. No module edge. |
 | 2026-12-24 | v1.NEXT | #834 | **§§5.7, 5.9, 5.10, 5.11, 6 and 11.1.** Spring Boot 4.1 dependency names. §5.7 `auth`: internal session JWTs now use `com.nimbusds:nimbus-jose-jwt` (HS256); the OAuth2 client starter is `spring-boot-starter-security-oauth2-client`; `spring-boot-starter-mail` with the BOM-managed `org.eclipse.angus:jakarta.mail` for the outbound notices. §5.9 `web`: `spring-boot-starter-webmvc`, plus `spring-boot-jackson2` to keep Boot's Jackson 2 `ObjectMapper`. §5.10 `app`: `spring-boot-starter-webmvc`, and `spring-boot-starter-flyway` beside the Flyway artifacts. §5.11 `tests/integration-tests`: the Testcontainers 2 module names. §6: the `spring-boot-starter-webmvc` catalog entry is BOM-managed, and the BOM-pin rule names its one exception, the qualified JDBC drivers held with `strictly`. §11.1: the frozen decision moves from Spring Boot 3.x to Spring Boot 4.x as the application framework. No module edge. |
 | 2026-12-16 | v1.NEXT | #1290 | **§§3, 3.1, 4.1, 4.2 and 5.27.** Add the test-only `promotion-test-family` module (`dependency-contract` only, `testOnlyModules`) consumed by `testImplementation` in `web` and `tests/integration-tests` for the rank-7 promotion extension proof. §§4.1, 4.2 and 5.11: `tests/integration-tests` also declares `web`, `auth`, `pipeline-contract` and `dependency-contract`, test-only. |
 | 2026-12-15 | v1.NEXT | #1286 | **§5.13:** `application/transition` — the transition service, final revalidation and bounded write recovery worker; `web` wires only the `WriteRecoveryRuntime` façade. No module edge. |

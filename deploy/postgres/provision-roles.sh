@@ -22,6 +22,18 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 die() { echo "provision-roles: $*" >&2; exit 1; }
 need() { eval "value=\${$1:-}"; [ -n "$value" ] || die "$1 is not set — docs/deployment.md §4.1.1 lists what this step needs"; }
 
+# Run on the custodian host, where the protected record survives participant restores.
+if [ "${1:-}" = pages-enrollment-reader ]; then
+  [ "$#" -eq 1 ] || die "unexpected enrollment reader arguments"
+  export DP_PAGES_ENROLLMENT_READER_USER=${DP_PAGES_ENROLLMENT_READER_USER-dp_pages_enrollment_reader}
+  exec bash -c '
+    set -eu
+    source "$1/../pages/custody.sh"
+    exec java -cp "${DP_PAGES_STORE_HOME:?set the installed operator distribution}/lib/*" \
+      co.datapipelines.pages.store.EnrollmentReaderAdmin
+  ' pages-enrollment-reader "$here"
+fi
+
 for key in PGHOST PGUSER PGPASSWORD PGDATABASE; do need "$key"; done
 
 # -X: no ~/.psqlrc. Quiet: a NOTICE is not news, and nothing here may print what it was given.

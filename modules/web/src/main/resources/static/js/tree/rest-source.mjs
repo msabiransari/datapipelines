@@ -1,4 +1,5 @@
-const FAMILIES = new Set(["pipelines", "templates", "dashboards", "visualizations", "parameter-sets"]);
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const FAMILIES = new Set(["pipelines", "templates", "dashboards", "visualizations", "parameter-sets", "pages"]);
 
 /** A first-party REST adapter; source validation and safe destinations stay outside the widget. */
 export function restTreeSource(family, fetchPage = fetch) {
@@ -9,7 +10,10 @@ export function restTreeSource(family, fetchPage = fetch) {
     const parameters = new URLSearchParams({ root });
     if (query !== null) parameters.set("q", query); else parameters.set("parent", path);
     if (cursor !== null) parameters.set("cursor", cursor);
-    const response = await fetchPage(`/api/v1/${family}/tree${query === null ? "" : "/search"}?${parameters}`, {
+    const workspace = options.context?.workspace;
+    if (family === "pages" && !UUID.test(workspace)) throw new Error("Missing Pages workspace");
+    const endpoint = family === "pages" ? `/api/system/v1/workspaces/${workspace}/pages` : `/api/v1/${family}`;
+    const response = await fetchPage(`${endpoint}/tree${query === null ? "" : "/search"}?${parameters}`, {
       signal, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" },
     });
     if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
@@ -37,7 +41,12 @@ export function restTreeSource(family, fetchPage = fetch) {
       const error = new Error("Navigation context changed. Retry to reload."); error.resetTree = true; throw error;
     }
     const nodes = data.nodes.map(node => {
-      if (node.href !== null && node.href !== undefined && !safeHref(node.href, family)) throw new Error("Invalid navigation destination");
+      if (family === "pages") {
+        if (node.kind === "artifact" ? !safeHref(node.href, family, workspace, node.resource_id) : node.kind !== "folder" || node.href != null) {
+          throw new Error("Invalid Page destination");
+        }
+      }
+      if (family !== "pages" && node.href !== null && node.href !== undefined && !safeHref(node.href, family, workspace, node.resource_id)) throw new Error("Invalid navigation destination");
       return { key: node.key, parentKey: node.parent_key, kind: node.kind, name: node.name, path: node.path,
         hasChildren: node.has_children, match: node.match, resourceId: node.resource_id, href: node.href,
         version: node.version, draftVersion: node.draft_version, needsReview: node.needs_review };
@@ -52,7 +61,10 @@ export function restTreeSource(family, fetchPage = fetch) {
 }
 
 /** Only canonical relative family destinations; no scheme, authority, fragment or control characters. */
-export function safeHref(href, family) {
+export function safeHref(href, family, workspace, resourceId) {
+  if (family === "pages") {
+    return UUID.test(workspace) && UUID.test(resourceId) && href === `/pages-admin/${workspace}/pages/${resourceId}`;
+  }
   if (typeof href !== "string" || !href.startsWith(`/${family}/`) || /[\\\s#?]/.test(href)) return false;
   try {
     return href.split("/").every(part => {

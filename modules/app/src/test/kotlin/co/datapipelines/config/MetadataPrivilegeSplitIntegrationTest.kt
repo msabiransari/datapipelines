@@ -565,22 +565,45 @@ class MetadataPrivilegeSplitIntegrationTest {
         /** V77/V78/V79 (#1293, #1337, #1338): least-privilege runtime grants on registry and shared login directory tables. */
         val READ_ONLY =
             setOf(
+                "public.pages_source_certifications",
                 "public.auth_directory_readiness",
                 "public.auth_directory_inventory",
                 "public.auth_directory_legacy_registrations",
             )
         val APPEND_ONLY =
-            setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit") +
+            setOf(
+                "public.auth_provider_versions",
+                "public.auth_registry_audit",
+                "public.auth_directory_audit",
+                "public.site_operations",
+                // V81 (#1239): which writes one OAuth grant decided.
+                "public.oauth_write_provenance",
+            ) +
                 CONFIGURATION_HISTORY.keys
         val NO_DELETE =
             setOf(
                 "public.auth_registry_state",
                 "public.auth_providers",
                 "public.auth_registry_commands",
+                "public.shapes",
+                "public.pages",
+                "public.sites",
+                "public.site_content_stores",
+                "public.site_continuity",
                 "public.auth_provider_namespaces",
                 // V79 (#1338): an approval is withdrawn and an entry ended in place, never deleted.
                 "public.auth_entry_approvals",
                 "public.auth_system_entries",
+                // V81 (#1239): registrations, keys and closure receipts end in place, never deleted.
+                "public.oauth_system_clients",
+                "public.oauth_system_services",
+                "public.oauth_system_service_keys",
+                "public.oauth_system_delegation_keys",
+                "public.oauth_system_admissions",
+                "public.oauth_signing_keys",
+                "public.oauth_revocations",
+                "public.oauth_revocation_targets",
+                "public.oauth_issuer_key_commands",
             )
     }
 }

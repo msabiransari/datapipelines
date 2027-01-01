@@ -3,6 +3,7 @@ package co.datapipelines.application.registry
 import co.datapipelines.auth.AuthEntryRepository
 import co.datapipelines.auth.AuthProviderRepository
 import co.datapipelines.auth.BusinessRequestAuthorizer
+import co.datapipelines.auth.OauthSystemClientRepository
 import co.datapipelines.auth.business.BusinessEntryRepository
 import co.datapipelines.auth.business.BusinessGrantRepository
 import co.datapipelines.auth.business.BusinessIdentityRepository
@@ -28,8 +29,8 @@ class ProviderRegistryRuntime private constructor(
 
 /**
  * Façade over the [EntryRegistry] (#1338) so `modules/web` wires it without a module edge to `modules/authorization`.
- * The public approval reader is always installed; the Business entry reader only in Business mode. Without it a Business
- * request is denied, and without #1239's System client reader a System request is unavailable.
+ * The public approval reader and the System client reader (#1239) are always installed; the Business entry reader only in
+ * Business mode. Without it a Business request is denied, and with no registered System client a System request is too.
  */
 class EntryRegistryRuntime private constructor(
     val entryRegistry: EntryRegistry,
@@ -38,7 +39,9 @@ class EntryRegistryRuntime private constructor(
         fun create(
             approvals: AuthEntryRepository,
             businessEntries: BusinessEntryRepository?,
-        ): EntryRegistryRuntime = EntryRegistryRuntime(JdbcEntryRegistry(approvals, businessEntries))
+            systemClients: OauthSystemClientRepository,
+        ): EntryRegistryRuntime =
+            EntryRegistryRuntime(JdbcEntryRegistry(approvals, businessEntries, OauthSystemEntryClientReader(systemClients)))
     }
 }
 

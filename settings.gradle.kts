@@ -38,6 +38,7 @@ include(
     ":modules:scripting",
     ":modules:pipeline-contract",
     ":modules:pages",
+    ":modules:pages-store",
     ":modules:templates",
     ":modules:datasources",
     ":modules:staging",

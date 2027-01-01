@@ -2,7 +2,7 @@
 # helm-check.sh — render the reference Helm chart (deploy/helm/datapipelines)
 # with a PINNED helm binary: `helm lint --strict` plus the `helm template`
 # cases below — each case prints its own PASS/FAIL `verdict` line, labels
-# `(a)`–`(j-r)`; a full green run printed 141 PASS lines at this commit
+# `(a)`–`(j-r)`; a full green run printed 163 PASS lines when #1350 added (pages) custodian image digest
 # (#863 review F1; the count moves with the cases, so re-measure it after adding one) —
 # whose assertions pin the chart's render-TIME behaviour, and validate every
 # successful render against the Kubernetes API schema with a PINNED
@@ -399,6 +399,21 @@ KUBECONFORM="$WORK/kubeconform/kubeconform"
 [ -x "$KUBECONFORM" ] || { echo "helm-check: FAIL — $KC_ASSET did not contain kubeconform at its root (packaging layout changed?)" >&2; exit 2; }
 KC_CACHE="$WORK/kubeconform-cache"
 
+# Opt in to the packaged deployment probe only after verifying the chart toolchain.
+if [[ ${1:-} == --pages-mode-guard ]]; then
+  if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set-string pages.admissionMode=unknown \
+    >"$WORK/mode.out" 2>"$WORK/mode.err"; then
+    echo "Chart accepted unknown admission mode" >&2
+    exit 1
+  fi
+  grep -F 'admissionMode' "$WORK/mode.err"
+  exit 0
+fi
+if [[ ${1:-} == --pages-stock-boot ]]; then
+  bash scripts/compose-env-audit.sh --pages-stock-boot "$HELM" "$CHART_DIR"
+  exit 0
+fi
+
 fails=0
 verdict() {  # verdict <case-label> <ok:0|1> <the assertion that decided it>
   if [ "$2" -eq 0 ]; then
@@ -676,6 +691,401 @@ else
   fi
 fi
 if [ "$rc" -eq 0 ]; then kc_validate "(a) defaults" "$WORK/a.out"; fi
+
+# Pages inherits the packaged settings without injecting a launcher policy into the default release.
+if grep -Eq '(DP_PAGES_|DATAPIPELINES_PAGES_)' "$WORK/a.out"; then
+  verdict "(pages) stock omissions" 1 "launcher or budget override appeared in the default pod"
+else
+  verdict "(pages) stock omissions" 0 "packaged defaults, no launcher pair"
+fi
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+  --set pages.maxComponents=11 --set replicaCount=3 --set pages.admissionMode=stock \
+  --set pages.fleetConfigMap=checked-pages --set pages.fleetCapabilitiesFile=/protected/inventory.json \
+  --set-string pages.fleetCapabilitiesSha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  >"$WORK/pages.out"
+if grep -Fq 'replicas: 3' "$WORK/pages.out" &&
+   grep -A1 'name: DATAPIPELINES_PAGES_MAX_COMPONENTS$' "$WORK/pages.out" | grep -Fq 'value: "11"' &&
+   grep -A1 'name: DP_PAGES_ADMISSION_MODE$' "$WORK/pages.out" | grep -Fq 'value: "stock"' &&
+   grep -A1 'name: DP_PAGES_FLEET_CAPABILITIES_FILE$' "$WORK/pages.out" | grep -Fq 'value: "/protected/inventory.json"' &&
+   grep -A1 'name: DP_PAGES_FLEET_CAPABILITIES_SHA256$' "$WORK/pages.out" | grep -Fq 'value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' &&
+   grep -A3 'name: pages-fleet$' "$WORK/pages.out" | grep -Fq 'readOnly: true'; then
+  verdict "(pages) explicit budgets and fleet" 0 "independent chart override, checked pair and read-only file"
+else
+  verdict "(pages) explicit budgets and fleet" 1 "deployment differs from private Pages inputs"
+fi
+kc_validate "(pages) override" "$WORK/pages.out"
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.maxComponents=0 >"$WORK/pages-invalid.out" 2>"$WORK/pages-invalid.err" ||
+   ! grep -Fq 'maxComponents' "$WORK/pages-invalid.err" || ! grep -qi 'schema' "$WORK/pages-invalid.err" || [ -s "$WORK/pages-invalid.out" ]; then
+  verdict "(pages) schema" 1 "zero components must fail schema validation before rendering"
+else
+  verdict "(pages) schema" 0 "component minimum rejected by values.schema.json"
+fi
+
+# (pages-store #1350) connectionLimit schema, enrolled pagesWalCustodian render + RBAC + kubeconform, and JVM tmpdir refusal.
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.connectionLimit=25 >"$WORK/pages-conn-invalid.out" 2>"$WORK/pages-conn-invalid.err" ||
+   ! grep -Fq 'connectionLimit' "$WORK/pages-conn-invalid.err" || [ -s "$WORK/pages-conn-invalid.out" ]; then
+  verdict "(pages) connectionLimit schema" 1 "connectionLimit=25 must fail schema validation"
+else
+  verdict "(pages) connectionLimit schema" 0 "connectionLimit > 24 rejected by values.schema.json"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pagesWalCustodian.uploadCycleSeconds=0 >"$WORK/pages-cycle-invalid.out" 2>"$WORK/pages-cycle-invalid.err" ||
+   ! grep -Fq 'uploadCycleSeconds' "$WORK/pages-cycle-invalid.err" || [ -s "$WORK/pages-cycle-invalid.out" ]; then
+  verdict "(pages) uploadCycleSeconds schema" 1 "uploadCycleSeconds=0 must fail schema validation"
+else
+  verdict "(pages) uploadCycleSeconds schema" 0 "uploadCycleSeconds=0 rejected by values.schema.json"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set-string extraEnv.DP_PAGES_STORE_JVM_TMPDIR=/tmp/x >"$WORK/pages-tmpdir.out" 2>"$WORK/pages-tmpdir.err" ||
+   [ -s "$WORK/pages-tmpdir.out" ]; then
+  verdict "(pages) DP_PAGES_STORE_JVM_TMPDIR refusal" 1 "extraEnv.DP_PAGES_STORE_JVM_TMPDIR must fail render"
+else
+  verdict "(pages) DP_PAGES_STORE_JVM_TMPDIR refusal" 0 "extraEnv.DP_PAGES_STORE_JVM_TMPDIR refused at render"
+fi
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.admissionMode=enrolled >"$WORK/pages-enrolled-missing.out" 2>"$WORK/pages-enrolled-missing.err" ||
+   [ -s "$WORK/pages-enrolled-missing.out" ]; then
+  verdict "(pages) enrolled custodian required inputs" 1 "enrolled launch without pagesWalCustodian inputs must fail render"
+else
+  verdict "(pages) enrolled custodian required inputs" 0 "enrolled launch fails closed when pagesWalCustodian inputs are omitted"
+fi
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+  --set pages.admissionMode=enrolled --set pages.connectionLimit=12 --set replicaCount=2 \
+  --set pagesWalCustodian.uploadCycleSeconds=60 \
+  --set-string pagesWalCustodian.profileSecret=pages-profile \
+  --set-string pagesWalCustodian.replicationSecret=pages-repl \
+  --set-string pagesWalCustodian.archiveSecret=pages-archive \
+  --set-string pagesWalCustodian.permitControlSecret=pages-permit \
+  --set-string pagesWalCustodian.permitS3Endpoint=https://s3.example.invalid \
+  --set-string pagesWalCustodian.permitS3Bucket=pages-control \
+  >"$WORK/pages-enrolled.out"
+if grep -Fq 'kind: StatefulSet' "$WORK/pages-enrolled.out" &&
+   grep -Fq 'kind: Role' "$WORK/pages-enrolled.out" &&
+   grep -A1 'name: DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS$' "$WORK/pages-enrolled.out" | grep -Fq 'value: "60"' &&
+   grep -A1 'name: DATAPIPELINES_PAGES_CONNECTION_LIMIT$' "$WORK/pages-enrolled.out" | grep -Fq 'value: "12"' &&
+   grep -Fq 'verbs: ["get"]' "$WORK/pages-enrolled.out" &&
+   ! grep -Fq 'DP_PAGES_STORE_JVM_TMPDIR' "$WORK/pages-enrolled.out"; then
+  verdict "(pages) enrolled custodian render" 0 "StatefulSet, own-Pod GET Role, quoted uploadCycleSeconds, and connectionLimit=12 rendered"
+else
+  verdict "(pages) enrolled custodian render" 1 "enrolled custodian render missing expected objects or env"
+fi
+kc_validate "(pages) enrolled custodian" "$WORK/pages-enrolled.out"
+
+# (pages) drain probe and spool (#1350): the helper alone gets the probe login, by Secret reference; a half-filled
+# probe fails the render; an unset one renders nothing; the spool is a claim, never an emptyDir.
+pages_drain_probe() {  # <out> [helm args]
+  local out=$1; shift
+  "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.admissionMode=enrolled \
+    --set pagesWalCustodian.uploadCycleSeconds=60 \
+    --set-string pagesWalCustodian.profileSecret=pages-profile \
+    --set-string pagesWalCustodian.replicationSecret=pages-repl \
+    --set-string pagesWalCustodian.archiveSecret=pages-archive \
+    --set-string pagesWalCustodian.permitControlSecret=pages-permit \
+    --set-string pagesWalCustodian.permitS3Endpoint=https://s3.example.invalid \
+    --set-string pagesWalCustodian.permitS3Bucket=pages-control "$@" >"$out" 2>"$out.err" || return 2
+  python3 - "$out" <<'PY'
+import sys
+import yaml
+sts, = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "StatefulSet"]
+spec = sts["spec"]["template"]["spec"]
+probe = {c["name"]: {e["name"].removeprefix("DP_PAGES_DRAIN_PROBE_"): e.get("value") or "secret:%(name)s/%(key)s" % e["valueFrom"]["secretKeyRef"]
+                     for e in c["env"] if e["name"].startswith("DP_PAGES_DRAIN_PROBE_")} for c in spec["containers"]}
+if probe["pages-wal-custodian"]:
+    sys.exit("the receiver container carries the probe login")
+claims = [c["metadata"]["name"] for c in sts["spec"]["volumeClaimTemplates"]]
+if claims != ["wal-spool"] or "wal-spool" in [v["name"] for v in spec["volumes"]]:
+    sys.exit("the WAL spool is not a persistent claim")
+print(" ".join("%s=%s" % item for item in sorted(probe["dp-pages-permit-helper"].items())))
+PY
+}
+probe_args=(--set-string pagesWalCustodian.drainProbe.host=pg-meta --set-string pagesWalCustodian.drainProbe.database=app
+  --set-string pagesWalCustodian.drainProbe.secret=pages-mon
+  --set-json 'pagesWalCustodian.drainProbe.sources={"7000000000000000001":{"host":"pg-content","port":5433,"database":"content","secret":"content-mon"}}')
+wanted="7000000000000000001_DB=content 7000000000000000001_HOST=pg-content 7000000000000000001_PASSWORD=secret:content-mon/password"
+wanted+=" 7000000000000000001_PORT=5433 7000000000000000001_USER=secret:content-mon/username"
+wanted+=" DB=app HOST=pg-meta PASSWORD=secret:pages-mon/password PORT=5432 USER=secret:pages-mon/username"
+probed=$(pages_drain_probe "$WORK/pages-drain.out" "${probe_args[@]}") || probed="exit $?"
+unset_probe=$(pages_drain_probe "$WORK/pages-drain-unset.out") || unset_probe="exit $?"
+half=0; pages_drain_probe "$WORK/pages-drain-half.out" --set-string pagesWalCustodian.drainProbe.host=pg-meta || half=$?
+short=0; pages_drain_probe "$WORK/pages-drain-short.out" --set-json 'pagesWalCustodian.drainProbe.sources={"7000000000000000001":{"host":"x"}}' || short=$?
+if [[ $probed == "$wanted" && -z $unset_probe && $half -eq 2 && $short -eq 2 ]] &&
+   grep -Fq 'drainProbe needs host, database and secret together' "$WORK/pages-drain-half.out.err" &&
+   grep -Fq 'drainProbe' "$WORK/pages-drain-short.out.err"; then
+  verdict "(pages) custodian drain probe" 0 "probe login reaches the helper alone by Secret reference; half-filled probes fail; the spool is a claim"
+else
+  verdict "(pages) custodian drain probe" 1 "configured: '$probed'; unset: '$unset_probe'; half exit=$half; incomplete source exit=$short"
+fi
+kc_validate "(pages) custodian drain probe" "$WORK/pages-drain.out"
+
+# (pages) operator file and private trust (#1350): the custodian refuses a symbolic link, which every file of a
+# mounted Secret DIRECTORY is, so the profile is mounted as one file; a trust store reaches both containers or none.
+pages_trust() {  # <manifest>
+  python3 - "$1" <<'PY'
+import sys
+import yaml
+sts, = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "StatefulSet"]
+containers = {c["name"]: c for c in sts["spec"]["template"]["spec"]["containers"]}
+profile, = [m for m in containers["pages-wal-custodian"]["volumeMounts"] if m["name"] == "pages-profile"]
+if profile != {"name": "pages-profile", "mountPath": "/run/dp-pages/operator/profile.json", "subPath": "profile.json", "readOnly": True}:
+    sys.exit("the profile is not mounted as a single read-only file")
+trusted = {name: (any(m["name"] == "trust-store" and m.get("readOnly") for m in c["volumeMounts"]),
+                  any(e["name"] == "JDK_JAVA_OPTIONS" and "/run/dp-pages/trust/truststore.p12" in e["value"] for e in c["env"]))
+           for name, c in containers.items()}
+if len(set(trusted.values())) != 1 or len(set(next(iter(trusted.values())))) != 1:
+    sys.exit("trust store differs between containers: %s" % trusted)
+print("private" if next(iter(trusted.values()))[0] else "image")
+PY
+}
+pages_drain_probe "$WORK/pages-trust.out" --set-string pagesWalCustodian.trustStoreConfigMap=pages-trust >/dev/null || true
+private_trust=$(pages_trust "$WORK/pages-trust.out") || private_trust="exit $?"
+image_trust=$(pages_trust "$WORK/pages-drain.out") || image_trust="exit $?"
+if [[ $private_trust == private && $image_trust == image ]]; then
+  verdict "(pages) custodian profile file and trust store" 0 "the profile is one mounted file; a trust store reaches both containers or neither"
+else
+  verdict "(pages) custodian profile file and trust store" 1 "with a trust store: '$private_trust'; without: '$image_trust'"
+fi
+kc_validate "(pages) custodian trust store" "$WORK/pages-trust.out"
+
+# (pages) custodian selector isolation (#1350): every selector of an app object must miss the custodian
+# Pod, and the custodian's own selectors must hit it and miss the app Pod. The app Service would otherwise
+# route page traffic to a WAL receiver. Asserted on the RENDERED labels with two app replicas and every
+# selector-bearing app object enabled; a chart copy whose custodian reuses the app's label set must fail.
+pages_custodian_isolation() {  # <chart-dir> <out> [helm args] — prints the report, exit 1 on an overlap
+  local chart=$1 out=$2
+  shift 2
+  "$HELM" template dp "$chart" --set "existingSecret=$PLACEHOLDER" \
+    --set pages.admissionMode=enrolled --set replicaCount=2 \
+    --set management.expose=true --set management.serviceMonitor.enabled=true \
+    --set management.networkPolicy.enabled=true --set management.networkPolicy.appIngress.allowAll=true \
+    --set-json 'management.networkPolicy.scraperPodSelector={"matchLabels":{"app":"prometheus"}}' \
+    --set pagesWalCustodian.uploadCycleSeconds=60 \
+    --set-string pagesWalCustodian.profileSecret=pages-profile \
+    --set-string pagesWalCustodian.replicationSecret=pages-repl \
+    --set-string pagesWalCustodian.archiveSecret=pages-archive \
+    --set-string pagesWalCustodian.permitControlSecret=pages-permit \
+    --set-string pagesWalCustodian.permitS3Endpoint=https://s3.example.invalid \
+    --set-string pagesWalCustodian.permitS3Bucket=pages-control "$@" >"$out" || return 2
+  python3 - "$out" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+custodian, = [d for d in docs if d["kind"] == "StatefulSet"]
+app, = [d for d in docs if d["kind"] == "Deployment" and
+        any(c["name"] == "datapipelines" for c in d["spec"]["template"]["spec"]["containers"])]
+pods = {"custodian": custodian["spec"]["template"]["metadata"]["labels"],
+        "app": app["spec"]["template"]["metadata"]["labels"]}
+
+def selector(doc):
+    kind, spec = doc["kind"], doc.get("spec", {})
+    if kind == "Service":
+        return spec.get("selector")
+    if kind == "NetworkPolicy":
+        return spec["podSelector"].get("matchLabels", {})
+    if kind in ("Deployment", "StatefulSet", "PodDisruptionBudget", "ServiceMonitor"):
+        return spec["selector"].get("matchLabels", {})
+    return None
+
+hits = {"custodian": set(), "app": set()}
+problems = []
+for doc in docs:
+    chosen = selector(doc)
+    if chosen is None:
+        continue
+    name = "%s/%s" % (doc["kind"], doc["metadata"]["name"])
+    matched = [pod for pod, labels in pods.items() if chosen.items() <= labels.items()]
+    if len(matched) > 1:
+        problems.append("%s selects both the app and the custodian Pod" % name)
+    for pod in matched:
+        hits[pod].add(doc["kind"])
+        if (pod == "custodian") != ("custodian" in name):
+            problems.append("%s selects the %s Pod" % (name, pod))
+expected = {"custodian": {"Service", "StatefulSet"},
+            "app": {"Service", "Deployment", "PodDisruptionBudget", "NetworkPolicy", "ServiceMonitor"}}
+for pod, kinds in expected.items():
+    if not kinds <= hits[pod]:
+        problems.append("no %s selector reaches the %s Pod" % (sorted(kinds - hits[pod]), pod))
+if app["metadata"]["name"] != "dp-datapipelines":
+    problems.append("unexpected app Deployment %s" % app["metadata"]["name"])
+images = {c["image"] for c in custodian["spec"]["template"]["spec"]["containers"]}
+print("; ".join(problems) if problems else "images=" + ",".join(sorted(images)))
+sys.exit(1 if problems else 0)
+PY
+}
+rc=0
+isolation=$(pages_custodian_isolation "$CHART_DIR" "$WORK/pages-isolation.out") || rc=$?
+cp -R "$CHART_DIR" "$WORK/shared-label-chart"
+sed -i 's|datapipelines.pagesWalCustodian.selectorLabels"|datapipelines.selectorLabels"|' \
+  "$WORK/shared-label-chart/templates/pages-wal-custodian.yaml"
+shared_rc=0
+shared=$(pages_custodian_isolation "$WORK/shared-label-chart" "$WORK/pages-isolation-shared.out") || shared_rc=$?
+if [[ $rc -eq 0 && $shared_rc -eq 1 && $shared == *"Service/dp-datapipelines selects"* ]]; then
+  verdict "(pages) custodian selector isolation" 0 "no app selector matches the custodian Pod; a chart sharing the app's labels is identified"
+else
+  verdict "(pages) custodian selector isolation" 1 "untouched exit=$rc: $isolation; shared-label exit=$shared_rc: $shared"
+fi
+kc_validate "(pages) custodian selector isolation" "$WORK/pages-isolation.out"
+
+# (pages) custodian image digest (#1350): optional pin, both containers; a malformed digest fails the render.
+pin=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+pinned=$(pages_custodian_isolation "$CHART_DIR" "$WORK/pages-custodian-pin.out" \
+  --set-string pagesWalCustodian.image.repository=registry.example.invalid/dp/pages-store \
+  --set-string pagesWalCustodian.image.tag=r4 --set-string "pagesWalCustodian.image.digest=$pin") || pinned=
+rc=0
+pages_custodian_isolation "$CHART_DIR" "$WORK/pages-custodian-badpin.out" \
+  --set-string pagesWalCustodian.image.digest=sha256:ABC >/dev/null 2>"$WORK/pages-custodian-badpin.err" || rc=$?
+if [[ $pinned == "images=registry.example.invalid/dp/pages-store:r4@$pin" && $rc -eq 2 ]] &&
+   grep -q 'pagesWalCustodian.image.digest' "$WORK/pages-custodian-badpin.err"; then
+  verdict "(pages) custodian image digest" 0 "both containers render repository:tag@digest; a malformed digest fails"
+else
+  verdict "(pages) custodian image digest" 1 "pinned: '$pinned'; malformed digest exit=$rc"
+fi
+
+# (pages #1353) delivery budgets schema, mixed-routing refusals, and enrolled mixed-ingress render + kubeconform.
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" --set pages.siteConcurrency=9 >"$WORK/pages-sc-invalid.out" 2>"$WORK/pages-sc-invalid.err" ||
+   ! grep -Fq 'siteConcurrency' "$WORK/pages-sc-invalid.err" || [ -s "$WORK/pages-sc-invalid.out" ]; then
+  verdict "(pages) delivery budgets schema" 1 "siteConcurrency=9 must fail schema validation"
+else
+  verdict "(pages) delivery budgets schema" 0 "siteConcurrency > 8 rejected by values.schema.json"
+fi
+cat >"$WORK/pages-mixed-stock.values.yaml" <<'VALUES'
+pagesIngress:
+  mixedRouting: true
+  authorities:
+    - "platform.example.test"
+  configJson: '{"version":1}'
+VALUES
+if "$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" \
+    -f "$WORK/pages-mixed-stock.values.yaml" \
+    >"$WORK/pages-mixed-stock.out" 2>"$WORK/pages-mixed-stock.err" ||
+   ! grep -Fq 'pagesIngress.mixedRouting requires pages.admissionMode=enrolled' "$WORK/pages-mixed-stock.err" ||
+   [ -s "$WORK/pages-mixed-stock.out" ]; then
+  verdict "(pages) mixed ingress requires enrolled" 1 "mixedRouting without admissionMode=enrolled must fail render"
+else
+  verdict "(pages) mixed ingress requires enrolled" 0 "mixedRouting refused when admissionMode is not enrolled"
+fi
+cat >"$WORK/pages-mixed.values.yaml" <<'VALUES'
+pages:
+  admissionMode: enrolled
+  connectionLimit: 16
+  maxSourceBytes: 1048576
+  parallelBindings: 2
+  clientReadsPerMinute: 45
+  siteReadsPerMinute: 300
+  siteConcurrency: 6
+  installationConcurrency: 24
+  sitemapMaxUrls: 5000
+  sitemapMaxBytes: 524288
+  sitemapDeadlineMs: 2500
+  previewOrigin: "https://preview.example.test"
+  ingressListeners: 'probe|probe|$(DP_PAGES_POD_IP)|8080|10.244.0.0/16;external|external|0.0.0.0|8080|10.96.0.0/16'
+  previewHandoffSecret: "pages-preview-handoff"
+  previewRecoveryConfigMap: "pages-preview-recovery"
+pagesIngress:
+  mixedRouting: true
+  generation: 1
+  authorities:
+    - "platform.example.test"
+    - "preview.example.test"
+    - "site.example.test"
+  digest: "e46cc4f34574251e521d441d58f7622b26ab9b93d86a4ba366e6c407630baeb6"
+  configJson: '{"customer_origins":[{"origin":"https://site.example.test","site_id":"33333333-4444-4555-8666-777777777777","workspace_id":"22222222-3333-4444-8555-666666666666"}],"format":1,"generation":1,"installation_id":"11111111-2222-4333-8444-555555555555","listeners":[{"bind":"0.0.0.0","name":"external","port":8080,"role":"external","trusted_peers":["10.96.0.0/16"]},{"bind":"$(DP_PAGES_POD_IP)","name":"probe","port":8080,"role":"probe","trusted_peers":["10.244.0.0/16"]}],"platform_origin":"https://platform.example.test","preview_origin":"https://preview.example.test"}'
+pagesWalCustodian:
+  uploadCycleSeconds: 60
+  profileSecret: pages-profile
+  replicationSecret: pages-repl
+  archiveSecret: pages-archive
+  permitControlSecret: pages-permit
+  permitS3Endpoint: https://s3.example.invalid
+  permitS3Bucket: pages-control
+VALUES
+"$HELM" template dp "$CHART_DIR" --set "existingSecret=$PLACEHOLDER" -f "$WORK/pages-mixed.values.yaml" >"$WORK/pages-mixed.out"
+pages_mixed_report=$(python3 - "$WORK/pages-mixed.out" <<'PY'
+import json, sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+cm, = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "dp-datapipelines-pages-ingress"]
+if cm["metadata"]["annotations"].get("datapipelines.co/pages-mixed-routing") != "true":
+    sys.exit("missing mixed-routing annotation on ConfigMap")
+if "pages-ingress.json" not in cm.get("data", {}):
+    sys.exit("missing pages-ingress.json key in ConfigMap")
+ingress = json.loads(cm["data"]["pages-ingress.json"])
+if ingress.get("format") != 1:
+    sys.exit(f"unexpected pages-ingress.json format: {ingress.get('format')}")
+probe_listeners = [l for l in ingress.get("listeners", []) if l.get("role") == "probe"]
+if not probe_listeners or probe_listeners[0].get("bind") != "$(DP_PAGES_POD_IP)":
+    sys.exit(f"probe listener must reference $(DP_PAGES_POD_IP): {probe_listeners}")
+dep, = [d for d in docs if d["kind"] == "Deployment" and
+        any(c["name"] == "datapipelines" for c in d["spec"]["template"]["spec"]["containers"])]
+app, = [c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"] == "datapipelines"]
+env = {e["name"]: e for e in app["env"]}
+for k, v in [
+    ("DP_PAGES_INGRESS_FILE", "/run/pages-ingress/pages-ingress.json"),
+    ("DP_PAGES_HANDOFF_PASSWORD_FILE", "/run/secrets/dp-pages/preview-handoff/password"),
+    ("DP_PAGES_PREVIEW_RECOVERY_FILE", "/run/pages-preview-recovery/preview-recovery.json"),
+    ("DATAPIPELINES_PAGES_SITE_CONCURRENCY", "6"),
+    ("DATAPIPELINES_PAGES_PREVIEW_ORIGIN", "https://preview.example.test"),
+]:
+    if env.get(k, {}).get("value") != v:
+        sys.exit(f"env mismatch for {k}: {env.get(k)}")
+if "$(DP_PAGES_POD_IP)" not in env.get("DATAPIPELINES_PAGES_INGRESS_LISTENERS", {}).get("value", ""):
+    sys.exit("DATAPIPELINES_PAGES_INGRESS_LISTENERS must reference $(DP_PAGES_POD_IP)")
+if env.get("DP_PAGES_POD_IP", {}).get("valueFrom", {}).get("fieldRef", {}).get("fieldPath") != "status.podIP":
+    sys.exit("missing Downward API status.podIP for DP_PAGES_POD_IP")
+mounts = {m["name"]: m for m in app["volumeMounts"]}
+ingress_mount = mounts.get("pages-ingress")
+if not ingress_mount or ingress_mount.get("mountPath") != "/run/pages-ingress" or not ingress_mount.get("readOnly") or "subPath" in ingress_mount:
+    sys.exit(f"pages-ingress must be a readOnly directory mount without subPath: {ingress_mount}")
+print("ok")
+PY
+) || pages_mixed_report="FAIL"
+if [[ $pages_mixed_report == ok ]]; then
+  verdict "(pages) mixed ingress render" 0 "release ConfigMap, directory mount (no subPath), Downward status.podIP, handoff/recovery mounts, and delivery budgets rendered"
+else
+  verdict "(pages) mixed ingress render" 1 "mixed ingress render check failed: $pages_mixed_report"
+fi
+kc_validate "(pages) mixed ingress" "$WORK/pages-mixed.out"
+
+# (pages) reader image (#1349): the one-shot enrollment reader renders the Deployment's image, with an
+# overridden repository and tag. A chart copy whose reader template alone names another image is
+# identified as a mismatch; the untouched chart passes.
+pages_reader_images() {  # <chart-dir> <out> [helm args] — prints "<reader image> <app image>"
+  local chart=$1 out=$2
+  shift 2
+  "$HELM" template dp "$chart" --set "existingSecret=$PLACEHOLDER" "$@" \
+    --set-string image.repository=registry.example.invalid/dp/server --set-string image.tag=r4-check \
+    --set-string pages.installationId=11111111-2222-4333-8444-555555555555 \
+    --set pages.enrollmentReader.enabled=true --set-string pages.enrollmentReader.username=dp_pages_enrollment_reader \
+    --set-string pages.enrollmentReader.secretName=reader-login --set-string pages.enrollmentReader.credentialRef=scan \
+    --set-json 'pages.enrollmentReader.coordinates={"host":"metadata.example.invalid","port":5432,"database":"datapipelines","schema":"public","reader_credential_ref":"scan"}' \
+    -s templates/pages-enrollment-reader.yaml -s templates/deployment.yaml >"$out" || return 1
+  python3 - "$out" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+reader, = [d["spec"]["containers"][0]["image"] for d in docs if d["kind"] == "Pod"]
+app, = [c["image"] for d in docs if d["kind"] == "Deployment" for c in d["spec"]["template"]["spec"]["containers"]
+        if c["name"] == "datapipelines"]
+print(reader, app)
+PY
+}
+reader_images=$(pages_reader_images "$CHART_DIR" "$WORK/pages-reader.out") || reader_images=
+cp -R "$CHART_DIR" "$WORK/reader-chart"
+sed -i 's|^      image: {{ include "datapipelines.image" \$ }}$|      image: registry.example.invalid/dp/other-build:1|' \
+  "$WORK/reader-chart/templates/pages-enrollment-reader.yaml"
+doctored_images=$(pages_reader_images "$WORK/reader-chart" "$WORK/pages-reader-doctored.out") || doctored_images=
+expected="registry.example.invalid/dp/server:r4-check registry.example.invalid/dp/server:r4-check"
+if [[ $reader_images == "$expected" && $doctored_images == "registry.example.invalid/dp/other-build:1 ${expected#* }" ]]; then
+  verdict "(pages) reader image" 0 "reader renders the overridden Deployment image; a reader-only change is identified"
+else
+  verdict "(pages) reader image" 1 "reader image differs from the Deployment image (untouched: '$reader_images', doctored: '$doctored_images')"
+fi
+
+# (pages) digest-pinned image (#1349): enrollment refuses a tag-only reference, so image.digest renders
+# repository:tag@digest on the reader and the Deployment alike; a malformed digest fails the render.
+pin=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+pinned_images=$(pages_reader_images "$CHART_DIR" "$WORK/pages-pinned.out" --set-string "image.digest=$pin") || pinned_images=
+rc=0
+pages_reader_images "$CHART_DIR" "$WORK/pages-badpin.out" --set-string image.digest=sha256:ABC 2>"$WORK/pages-badpin.err" || rc=$?
+pinned="registry.example.invalid/dp/server:r4-check@$pin"
+if [[ $pinned_images == "$pinned $pinned" && $rc -ne 0 ]] && grep -q 'image.digest must be a lower-case sha256: digest' "$WORK/pages-badpin.err"; then
+  verdict "(pages) digest-pinned image" 0 "reader and Deployment render repository:tag@digest; a malformed digest fails"
+else
+  verdict "(pages) digest-pinned image" 1 "pinned: '$pinned_images'; malformed digest exit=$rc"
+fi
 
 # (a-off) the egress proxy off — the pre-#845 default contract: no env: block.
 rc=0
@@ -2231,6 +2641,94 @@ lake:
       enabled: true
       topologyKey: ""
 VALUES
+
+if [ -n "${HELM_CHECK_RENDERER_JAR:-}" ]; then
+  pages_helm_gradle="${HELM_CHECK_GRADLE:-./gradlew}"
+  pages_helm_xml_dir="${HELM_CHECK_PAGES_XML_DIR:-$ROOT/tests/integration-tests/build/test-results/pagesHelmTest}"
+  pages_helm_stamp="$WORK/pages-helm-test.stamp"
+  python3 - "$pages_helm_stamp" "$pages_helm_xml_dir" <<'PY'
+import os, pathlib, sys, time
+stamp = pathlib.Path(sys.argv[1])
+xml_path = pathlib.Path(sys.argv[2]) / "TEST-co.datapipelines.integration.PagesHelmDeliveryTest.xml"
+stamp.write_text("stamp\n", encoding="utf-8")
+now_ns = time.time_ns()
+if xml_path.is_file():
+    existing_ns = xml_path.stat().st_mtime_ns
+    target_ns = max(now_ns, existing_ns)
+    os.utime(stamp, ns=(target_ns, target_ns))
+    if time.time_ns() <= target_ns:
+        time.sleep(0.02)
+PY
+  pages_helm_start=$SECONDS
+  pages_helm_rc=0
+  "$pages_helm_gradle" :tests:integration-tests:pagesHelmTest --rerun "-Pdp.pages.helmRender=$WORK/pages-mixed.out" || pages_helm_rc=$?
+  pages_helm_elapsed=$((SECONDS - pages_helm_start))
+  pages_helm_check_rc=0
+  pages_helm_counts=$(python3 - "$pages_helm_xml_dir" "$pages_helm_stamp" <<'PY'
+import pathlib, sys, xml.etree.ElementTree as ET
+
+REQUIRED_CASES = [
+    "rendered Helm release projects mixed ingress ConfigMap, Downward podIP, handoff secret, and app-port probes()",
+    "packaged prepare-mixed --verify-fleet enforces all four replacement cases including P2 valid-pair history on rendered Helm(Path)",
+    "packaged prepare-mixed --verify checks rendered Helm ConfigMap against staged ingress and refuses drift(Path)",
+    "rendered Helm listener mapping with podIP enforces distinct non-loopback peers and edge-peer verify on live connector(Path)",
+]
+
+xml_dir = pathlib.Path(sys.argv[1])
+stamp = pathlib.Path(sys.argv[2])
+suite_xml = xml_dir / "TEST-co.datapipelines.integration.PagesHelmDeliveryTest.xml"
+
+if not suite_xml.is_file():
+    print(f"ERROR:missing:suite XML absent at {suite_xml}")
+    sys.exit(1)
+
+if suite_xml.stat().st_mtime_ns <= stamp.stat().st_mtime_ns:
+    print(f"ERROR:stale:suite XML mtime {suite_xml.stat().st_mtime_ns} <= stamp {stamp.stat().st_mtime_ns}")
+    sys.exit(1)
+
+try:
+    root = ET.parse(suite_xml).getroot()
+except Exception as exc:
+    print(f"ERROR:malformed:cannot parse suite XML: {exc}")
+    sys.exit(1)
+
+tests = int(root.attrib.get("tests", "0"))
+failures = int(root.attrib.get("failures", "0"))
+errors = int(root.attrib.get("errors", "0"))
+skipped = int(root.attrib.get("skipped", "0"))
+cases = root.findall("testcase")
+
+if tests <= 0 or len(cases) == 0 or tests != len(cases):
+    print(f"ERROR:empty:tests={tests} testcases={len(cases)} failures={failures} errors={errors} skipped={skipped}")
+    sys.exit(1)
+
+failed_cases = [c.attrib.get("name", "<unnamed>") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+skipped_cases = [c.attrib.get("name", "<unnamed>") for c in cases if c.find("skipped") is not None]
+
+if failures != 0 or errors != 0 or failed_cases:
+    print(f"ERROR:failed:tests={tests} failures={failures} errors={errors} failed_cases={failed_cases}")
+    sys.exit(1)
+
+if skipped != 0 or skipped_cases:
+    print(f"ERROR:skipped:tests={tests} skipped={skipped} skipped_cases={skipped_cases}")
+    sys.exit(1)
+
+executed = {c.attrib.get("name", "") for c in cases}
+missing = [name for name in REQUIRED_CASES if name not in executed]
+if missing:
+    print(f"ERROR:partial:tests={tests} missing={missing}")
+    sys.exit(1)
+
+print(f"files=1 tests={tests} failures=0 errors=0 skipped=0 required={len(REQUIRED_CASES)}")
+PY
+) || pages_helm_check_rc=$?
+  echo "helm-check: pagesHelmTest elapsed=${pages_helm_elapsed}s exit=${pages_helm_rc} xml_rc=${pages_helm_check_rc} (${pages_helm_counts})"
+  if [ "$pages_helm_rc" -eq 0 ] && [ "$pages_helm_check_rc" -eq 0 ]; then
+    verdict "(pages) pagesHelmTest packaged renderer leg" 0 "elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
+  else
+    verdict "(pages) pagesHelmTest packaged renderer leg" 1 "exit=${pages_helm_rc} xml_rc=${pages_helm_check_rc} elapsed=${pages_helm_elapsed}s ${pages_helm_counts}"
+  fi
+fi
 
 if [ "$fails" -eq 0 ]; then
   echo "helm-check: PASS — all cases green (helm ${HELM_VERSION}, chart ${CHART_DIR#"$ROOT"/})"

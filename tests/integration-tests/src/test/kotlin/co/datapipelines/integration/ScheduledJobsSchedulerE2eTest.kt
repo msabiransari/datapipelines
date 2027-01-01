@@ -628,6 +628,8 @@ class ScheduledJobsSchedulerE2eTest {
                 "co.datapipelines.web.config.ManagedLakeFreshnessScheduler.tick",
                 // #1286: internal write recovery on `dp-scheduled`; inactive (no statement) without a verified runtime.
                 "co.datapipelines.web.config.WriteRecoveryScheduler.sweep",
+                // #1349: Pages reservation recovery on `dp-scheduled`; reads nothing without enrolled continuity.
+                "co.datapipelines.web.config.PagesRecoveryScheduler.sweep",
                 // #1363: the managed settings are read again on `dp-scheduled`, each tick within its work budget.
                 "co.datapipelines.web.configuration.ConfigurationReconciliationJob.reconcile",
             )

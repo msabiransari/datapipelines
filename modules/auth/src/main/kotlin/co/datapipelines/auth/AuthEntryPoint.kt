@@ -42,16 +42,19 @@ import org.springframework.security.web.AuthenticationEntryPoint
 class AuthEntryPoint(
     private val errorWriter: AuthErrorWriter,
 ) : AuthenticationEntryPoint {
+    private fun unavailable(recorded: AuthException?): Boolean =
+        recorded is SecretVerificationUnavailableException ||
+            recorded is AuthorizationUnavailableException ||
+            (recorded is BusinessRequestAuthException && recorded.status >= HTTP_SERVER_ERROR)
+
     override fun commence(
         request: HttpServletRequest,
         response: HttpServletResponse,
         authException: AuthenticationException,
     ) {
         val recorded = request.getAttribute(AuthAttributes.AUTH_ERROR) as? AuthException
-        val serverFault =
-            recorded is SecretVerificationUnavailableException ||
-                recorded is AuthorizationUnavailableException ||
-                (recorded is BusinessRequestAuthException && recorded.status >= HTTP_SERVER_ERROR)
+        if (SecurityHeaders.refuseSample(request, response, recorded?.status ?: HTTP_UNAUTHORIZED)) return
+        val serverFault = unavailable(recorded)
         val explicitBusinessDenial = recorded is BusinessRequestAuthException && recorded.status != HTTP_UNAUTHORIZED
         if (!serverFault && !explicitBusinessDenial && redirectsToLogin(request)) {
             response.status = HttpServletResponse.SC_FOUND

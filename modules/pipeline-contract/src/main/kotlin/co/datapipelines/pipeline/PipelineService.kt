@@ -148,8 +148,9 @@ open class PipelineService(
     /** #1287 — local result retention policy check before restore or activation; [ResultPolicyGate.ALLOW_ALL] in tests. */
     private val resultPolicyGate: ResultPolicyGate = ResultPolicyGate.ALLOW_ALL,
     private val stagedReservation: StagedVersionReservation = StagedVersionReservation.NONE,
+    pages: PipelinePageReferences = PipelinePageReferences.NONE,
 ) {
-    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules)
+    private val pinGuard = PipelinePurgePinGuard(pipelines, dashboards, endpointVersions, schedules, pages)
     private val restorePins = PipelineRestorePins(pipelines, templateStatuses, templateIds, maxBlockers, deserializer, restoreGuard)
 
     /** The writer guard, acquired first inside every pin-affecting write's transaction. */
@@ -718,9 +719,10 @@ open class PipelineService(
         workspaceId: UUID,
         pipelineId: UUID,
         expectedHash: String,
+        siteGrantsVisible: Boolean = false,
     ): PipelineReleaseService.Purged {
         lockWorkspace(workspaceId)
-        return releases.purge(workspaceId, pipelineId, expectedHash)
+        return releases.purge(workspaceId, pipelineId, expectedHash, siteGrantsVisible)
     }
 
     /**
@@ -745,6 +747,7 @@ open class PipelineService(
         pipelineId: UUID,
         version: Int,
         actor: UUID,
+        siteGrantsVisible: Boolean = false,
     ): DiscardResult {
         authoring.requirePipelineAuthoring()
         lockWorkspace(workspaceId)
@@ -756,7 +759,7 @@ open class PipelineService(
                 ?: throw versionNotFound(pipelineId, version)
         if (detail.status == PipelineVersionStatus.DRAFT) throw notReleased(pipelineId, version, detail.status)
         if (detail.status == PipelineVersionStatus.DISCARDED) throw notReleased(pipelineId, version, detail.status)
-        refuseIfPinned(workspaceId, record, version)
+        refuseIfPinned(workspaceId, record, version, siteGrantsVisible = siteGrantsVisible)
 
         val flipped =
             pipelines.discardVersion(
@@ -766,7 +769,7 @@ open class PipelineService(
                 version = version,
                 actor = actor,
                 draftEligible = authoring.developmentPosture,
-            ) ?: throw pinnedOrConcurrent(workspaceId, record, version)
+            ) ?: throw pinnedOrConcurrent(workspaceId, record, version, siteGrantsVisible)
         return DiscardResult(recordBefore = record, recordAfter = flipped.first, version = flipped.second)
     }
 
@@ -827,6 +830,7 @@ open class PipelineService(
         workspaceId: UUID,
         pipelineId: UUID,
         version: Int,
+        siteGrantsVisible: Boolean = false,
     ): PipelineReleaseService.Purged {
         authoring.requirePipelineAuthoring()
         lockWorkspace(workspaceId)
@@ -837,7 +841,7 @@ open class PipelineService(
             pipelines.findVersionDetail(workspaceId, pipelineId, version)
                 ?: throw versionNotFound(pipelineId, version)
         if (detail.status != PipelineVersionStatus.DRAFT) throw lastRelease(pipelineId, version, detail.status)
-        pinGuard.refuseIfDraftPinned(workspaceId, record, version)
+        pinGuard.refuseIfDraftPinned(workspaceId, record, version, siteGrantsVisible)
         return when (
             val outcome =
                 pipelines.purgeDraft(
@@ -890,6 +894,7 @@ open class PipelineService(
         workspaceId: UUID,
         pipelineId: UUID,
         includeExclusiveDraftTemplates: Boolean = false,
+        siteGrantsVisible: Boolean = false,
     ): EntityPurgeResult {
         authoring.requirePipelineAuthoring()
         lockWorkspace(workspaceId)
@@ -906,7 +911,7 @@ open class PipelineService(
         // Graph rule 3: no inbound edges of any kind. A never-released pipeline cannot be
         // published (the pointer is NULL), but since #459 a draft parent or a draft dashboard
         // may pin it (D58), so this check is load-bearing: a live pin refuses here.
-        refuseIfPinned(workspaceId, record, versions[0].version, entityPurge = true)
+        refuseIfPinned(workspaceId, record, versions[0].version, entityPurge = true, siteGrantsVisible = siteGrantsVisible)
 
         val exclusive = exclusiveDraftTemplates(workspaceId, record)
         val kept = draftTemplates.keptIds(workspaceId, record.id)
@@ -977,7 +982,8 @@ open class PipelineService(
         record: PipelineRecord,
         version: Int,
         entityPurge: Boolean = false,
-    ) = pinGuard.refuseIfPinned(workspaceId, record, version, entityPurge)
+        siteGrantsVisible: Boolean = false,
+    ) = pinGuard.refuseIfPinned(workspaceId, record, version, entityPurge, siteGrantsVisible)
 
     /**
      * The discard statement returned zero rows after the service-side guard passed: a pin
@@ -987,8 +993,9 @@ open class PipelineService(
         workspaceId: UUID,
         record: PipelineRecord,
         version: Int,
+        siteGrantsVisible: Boolean = false,
     ): DatapipelinesException {
-        val pinners = pinGuard.pinnersOf(workspaceId, record, version)
+        val pinners = pinGuard.pinnersOf(workspaceId, record, version, siteGrantsVisible = siteGrantsVisible)
         if (!pinners.isEmpty) return pinGuard.pinned(record, version, pinners)
         val current = pipelines.findVersionDetail(workspaceId, record.id, version) ?: throw versionNotFound(record.id, version)
         return when (current.status) {

@@ -8,6 +8,7 @@ import org.springframework.http.server.PathContainer
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.method.HandlerMethod
 import org.springframework.web.servlet.HandlerInterceptor
+import org.springframework.web.servlet.HandlerMapping
 import org.springframework.web.util.pattern.PathPattern
 import org.springframework.web.util.pattern.PathPatternParser
 
@@ -133,7 +134,10 @@ class ScopeInterceptor(
             // role (#215 slice (b)); the path bindings (`EndpointAuthorizer`) and the promotion
             // filter stay as the second gate on the routes those keys reach.
             else -> {
-                when (val decision = ScopeMatrix.allowed(principal, permission, principal.workspace)) {
+                // Workspace confinement precedes role evaluation on every System/UI workspace-prefixed route;
+                // session-before-matrix applies only to literal tree GETs and the UI sample route (#1354 P-2).
+                val refusal = workspacePrefixedRefusal(request, principal, permission)
+                when (val decision = refusal ?: ScopeMatrix.allowed(principal, permission, principal.workspace)) {
                     is ScopeMatrix.Decision.Allowed -> {
                         auditSuperAdminAction(request, principal, permission)
                         true
@@ -145,6 +149,43 @@ class ScopeInterceptor(
                 }
             }
         }
+
+    private fun isWorkspacePrefixedRoute(request: HttpServletRequest): Boolean {
+        val mapping = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE)?.toString() ?: return false
+        return mapping.startsWith(SYSTEM_WORKSPACE_PREFIX) || mapping.startsWith(PAGES_ADMIN_WORKSPACE_PREFIX)
+    }
+
+    private fun isSessionRequiredDesignRead(
+        request: HttpServletRequest,
+        permission: Permission,
+    ): Boolean {
+        if (permission != Permission.PAGE_READ || request.method != "GET") return false
+        val mapping = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE)?.toString()
+        return mapping == DESIGN_TREE || mapping == "$DESIGN_TREE/search" || mapping == "$DESIGN_LIST/{id}/sample"
+    }
+
+    private fun workspacePrefixedRefusal(
+        request: HttpServletRequest,
+        principal: AuthenticatedPrincipal,
+        permission: Permission,
+    ): ScopeMatrix.Decision.Refused? {
+        if (!isWorkspacePrefixedRoute(request)) return null
+        val variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) as? Map<*, *>
+        val selected = principal.workspace
+        return when {
+            selected == null || selected.id.toString() != variables?.get("workspaceId") -> {
+                ScopeMatrix.Decision.Refused(WorkspaceErrorCodes.NOT_FOUND, "Workspace not found", "Workspace not found.")
+            }
+
+            isSessionRequiredDesignRead(request, permission) && principal.authMethod != AuthMethod.OIDC -> {
+                ScopeMatrix.Decision.Refused(AuthErrorCodes.SESSION_REQUIRED, "Session required", "Sign in to continue.")
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
 
     private fun handleBusinessCaller(
         request: HttpServletRequest,
@@ -357,7 +398,10 @@ class ScopeInterceptor(
         // reachable by auth.md §11A.1's `workspace.read` exception). A JSON envelope in a
         // browser tab explains nothing. Keys, partial swaps and the API keep the envelope —
         // htmx does not follow a redirect into a fragment, and a client wants the code.
-        if (isPageNavigationWithoutWorkspace(request, principal, decision)) {
+        if (!SecurityHeaders.isSample(request) &&
+            !request.appPath().startsWith(PAGES_ADMIN_PREFIX) &&
+            isPageNavigationWithoutWorkspace(request, principal, decision)
+        ) {
             response.sendRedirect(request.contextPath + NO_WORKSPACE_PAGE)
             return false
         }
@@ -453,6 +497,12 @@ class ScopeInterceptor(
     }
 
     companion object {
+        private const val SYSTEM_WORKSPACE_PREFIX = "/api/system/v1/workspaces/{workspaceId}/"
+        private const val PAGES_ADMIN_WORKSPACE_PREFIX = "/pages-admin/{workspaceId}/"
+        private const val PAGES_ADMIN_PREFIX = "/pages-admin/"
+        private const val DESIGN_LIST = "/pages-admin/{workspaceId}/pages"
+        private const val DESIGN_TREE = "/api/system/v1/workspaces/{workspaceId}/pages/tree"
+
         /**
          * The governed-prefix constants, shared with the build-time guards in `web`
          * (RequiredScopeCoverageTest, 025 C6): the runtime deny and the compile-time

@@ -2,6 +2,7 @@ package co.datapipelines.web.config
 
 import co.datapipelines.application.dashboards.DashboardKeyBindingRepository
 import co.datapipelines.application.endpoints.EndpointRegistry
+import co.datapipelines.application.pages.DesignCompatibility
 import co.datapipelines.application.promotion.JdbcStagedVersionReservation
 import co.datapipelines.application.promotion.PromotionReceiveRepository
 import co.datapipelines.application.promotion.PromotionSendRepository
@@ -9,8 +10,11 @@ import co.datapipelines.application.promotion.PromotionStagedVersionRepository
 import co.datapipelines.auth.ApiKeyService
 import co.datapipelines.auth.AuditLogger
 import co.datapipelines.auth.Permission
+import co.datapipelines.auth.PrincipalLiveness
 import co.datapipelines.auth.PromotionProperties
+import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceRepository
+import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
@@ -25,6 +29,8 @@ import co.datapipelines.web.pipelines.PromotionExposureClassifier
 import co.datapipelines.web.pipelines.PromotionExposureWalk
 import co.datapipelines.web.pipelines.PromotionInventoryService
 import co.datapipelines.web.pipelines.PromotionReceiveService
+import co.datapipelines.web.pipelines.PromotionSendAuthority
+import co.datapipelines.web.pipelines.PromotionSendFence
 import co.datapipelines.web.pipelines.PromotionService
 import co.datapipelines.web.pipelines.PromotionSourceReads
 import co.datapipelines.web.pipelines.PromotionStagingValidation
@@ -33,10 +39,14 @@ import co.datapipelines.web.pipelines.PromotionStoredReleases
 import co.datapipelines.web.pipelines.PromotionTargetClient
 import co.datapipelines.web.pipelines.PromotionWebFamilyAdapter
 import co.datapipelines.web.pipelines.PromotionWireLimits
+import co.datapipelines.web.pipelines.RetainedPageInventory
+import co.datapipelines.web.pipelines.SessionPromotionAuthority
 import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
+import org.springframework.context.annotation.Lazy
 import org.springframework.core.env.Environment
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
@@ -100,6 +110,9 @@ class PromotionConfiguration {
         datasources: DatasourceRegistry,
         storedReleases: PromotionStoredReleases,
         receiveRepository: PromotionReceiveRepository,
+        retained: RetainedPageInventory,
+        transactionManager: PlatformTransactionManager,
+        compatibility: ObjectProvider<DesignCompatibility>,
     ): PromotionInventoryService =
         PromotionInventoryService(
             workspaces = workspaces,
@@ -108,6 +121,13 @@ class PromotionConfiguration {
             authoringEnabled = authoringEnabled(environment),
             storedReleases = storedReleases,
             receiveRepository = receiveRepository,
+            continuity = compatibility.ifAvailable?.continuity,
+            retained = retained,
+            snapshot =
+                TransactionTemplate(transactionManager).apply {
+                    isReadOnly = true
+                    isolationLevel = TransactionTemplate.ISOLATION_REPEATABLE_READ
+                },
         )
 
     @Bean
@@ -133,6 +153,7 @@ class PromotionConfiguration {
         stagingValidation: PromotionStagingValidation,
         lakeScanner: co.datapipelines.application.lake.LakeReferenceScanService,
         requestLimits: RequestLimitsProperties,
+        designWriter: co.datapipelines.application.pages.DesignWriter,
     ): PromotionReceiveService =
         PromotionReceiveService(
             inventory = inventory,
@@ -152,6 +173,9 @@ class PromotionConfiguration {
             stagingValidation = stagingValidation,
             stagedLakeScan = OverlayStagedLakeScan(lakeScanner, stagingValidation),
             wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
+            designFence =
+                co.datapipelines.application.promotion
+                    .DesignReceiveFence(designWriter),
         )
 
     /**
@@ -304,7 +328,8 @@ class PromotionConfiguration {
         // L5 — the `dashboard` key's bindings: the walk's only read behind the lens.
         dashboardKeyBindings: co.datapipelines.application.dashboards.DashboardKeyBindingRepository,
         registry: PromotableFamilyRegistry,
-    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings, registry)
+        designs: co.datapipelines.application.pages.DesignBrowser,
+    ): PromotableViews = PromotableViews(storedReleases, client, dashboards, dashboardKeyBindings, registry, designs)
 
     /**
      * #523 (§B) — the planner's reads of this server for one press: names, RELEASED numbers, one release's raw tree. The
@@ -351,6 +376,8 @@ class PromotionConfiguration {
         sendRepository: PromotionSendRepository,
         exposureClassifier: PromotionExposureClassifier,
         requestLimits: RequestLimitsProperties,
+        compatibility: ObjectProvider<DesignCompatibility>,
+        sendAuthority: ObjectProvider<PromotionSendAuthority>,
     ): PromotionService =
         PromotionService(
             client = client,
@@ -365,7 +392,19 @@ class PromotionConfiguration {
             sendRepository = sendRepository,
             exposureClassifier = exposureClassifier,
             wireLimits = PromotionWireLimits(requestLimits.maxRequestBytes),
+            // On an enrolled deployment the authority is required: a missing bean fails the boot, never the check.
+            sendFence = compatibility.ifAvailable?.continuity?.let { PromotionSendFence(it, sendAuthority.getObject()) },
         )
+
+    /** #1349 A2: the sender's authority read before each page or shape step. Lazy, because only an enrolled deployment asks it. */
+    @Bean
+    @Lazy
+    fun promotionSendAuthority(
+        users: UserService,
+        workspaces: WorkspaceService,
+        workspaceRows: WorkspaceRepository,
+        liveness: PrincipalLiveness,
+    ): PromotionSendAuthority = SessionPromotionAuthority(users, workspaces, workspaceRows, liveness)
 
     /**
      * #791 §B — the sender's reader of its own lake reference index: the rows of the versions a batch carries, read

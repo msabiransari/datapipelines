@@ -107,7 +107,7 @@ internal class ContractControlledAuthority : BusinessControlledAuthority {
 }
 
 /** A writer that never saw the decisions it is asked about: the sweep settles each of them as cancelled, for good. */
-private object UntouchedWriter : WriterSettlement {
+internal object UntouchedWriter : WriterSettlement {
     override fun settle(
         decisionId: UUID,
         commandDigest: Digest32,

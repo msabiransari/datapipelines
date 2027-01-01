@@ -388,6 +388,84 @@ class DatasourceWriterGuardIntegrationTest {
         rows.jdbc.update("DELETE FROM workspaces WHERE id = ?", created)
     }
 
+    /**
+     * #1349 A3 datasource fixture "API soft-delete": the source is deleted through the guarded writer the API delete
+     * reaches; its name, row and incarnation are retained (generation +1), and creating the retained name again is
+     * refused with 409 datasource.validation.duplicate_name without touching the retained row.
+     */
+    @Test
+    fun `a soft-deleted source keeps its name and incarnation and its retained name is refused as a duplicate`() {
+        val owner = rows.workspace()
+        val name = rows.datasourceName("retained")
+        repository().create(definition(name, owner), null, rows.user).shouldNotBeNull()
+        val live = checkNotNull(repository().findIncarnation(name))
+        repository().softDelete(name) shouldBe true
+        val deleted = checkNotNull(repository().findIncarnation(name))
+        deleted.incarnationId shouldBe live.incarnationId
+        deleted.isDeleted shouldBe true
+        deleted.generation shouldBe live.generation + 1
+        val refusal = shouldThrow<DatapipelinesException> { repository().create(definition(name, owner), null, rows.user) }
+        refusal.code shouldBe DatasourceErrorCodes.DUPLICATE_NAME
+        val after = checkNotNull(repository().findIncarnation(name))
+        Triple(after.incarnationId, after.generation, after.isDeleted) shouldBe Triple(deleted.incarnationId, deleted.generation, true)
+    }
+
+    /**
+     * #1349 A3 datasource fixture "live grant change": on a separate live source a revoke narrows the scope and a
+     * re-grant restores it; each change advances the generation by one and the incarnation never changes.
+     */
+    @Test
+    fun `a revoke and re-grant on a live source change and restore its scope under the original incarnation`() {
+        val owner = rows.workspace()
+        val grantee = rows.workspace()
+        val name = rows.datasource("regranted", owner = owner)
+        val original = checkNotNull(repository().findIncarnation(name))
+        grants().grant(name, grantee, rows.user) shouldBe true
+        rows.grantees(name) shouldContain grantee
+        val granted = checkNotNull(repository().findIncarnation(name))
+        grants().revoke(name, grantee) shouldBe true
+        rows.grantees(name).contains(grantee) shouldBe false
+        val revoked = checkNotNull(repository().findIncarnation(name))
+        grants().grant(name, grantee, rows.user) shouldBe true
+        rows.grantees(name) shouldContain grantee
+        val restored = checkNotNull(repository().findIncarnation(name))
+        listOf(granted, revoked, restored).map { it.incarnationId }.distinct() shouldBe listOf(original.incarnationId)
+        listOf(granted, revoked, restored).map { it.generation } shouldBe
+            listOf(original.generation + 1, original.generation + 2, original.generation + 3)
+        restored.isDeleted shouldBe false
+    }
+
+    /**
+     * #1349 A3 datasource fixture "incarnation replacement", identity half: a fresh source at generation 1 reaches 2 with
+     * exactly one workspace grant; after the fixture-only SQL deletion (DatasourceIdentityIntegrationTest's), the same
+     * name and definition recreated through the guarded writer and the same grant through the guarded grant writer read
+     * back equal name, scope and generation 2 under a distinct incarnation. The Pages approval half (source_current and
+     * eligible exposure) has no P3 writer: P6 and P8 own approval and exposure.
+     */
+    @Test
+    fun `a replaced source reaches the same name, scope and generation under a distinct incarnation`() {
+        val owner = rows.workspace()
+        val grantee = rows.workspace()
+        val name = rows.datasourceName("replaced")
+
+        fun incarnate(): Triple<UUID, Long, Set<UUID>> {
+            repository().create(definition(name, owner), null, rows.user).shouldNotBeNull()
+            checkNotNull(repository().findIncarnation(name)).generation shouldBe 1L
+            grants().grant(name, grantee, rows.user) shouldBe true
+            val current = checkNotNull(repository().findIncarnation(name))
+            return Triple(current.incarnationId, current.generation, rows.grantees(name))
+        }
+        val first = incarnate()
+        rows.jdbc.update("DELETE FROM datasource_workspaces WHERE datasource_name = ?", name)
+        rows.jdbc.update("DELETE FROM datasources WHERE name = ?", name)
+        val second = incarnate()
+        first.second shouldBe 2L
+        second.second shouldBe 2L
+        second.third shouldBe first.third
+        second.third shouldContain grantee
+        (second.first == first.first) shouldBe false
+    }
+
     private fun awaitBlockedBy(writer: Future<*>) {
         val waiter = LockObserver.awaitWaiter(holder, writer)
         if (waiter == null && writer.isDone) {

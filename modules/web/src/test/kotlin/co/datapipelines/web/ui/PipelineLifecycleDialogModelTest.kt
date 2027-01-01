@@ -2,7 +2,10 @@ package co.datapipelines.web.ui
 
 import co.datapipelines.pipeline.AuthoringGuard
 import co.datapipelines.pipeline.ExclusiveDraftTemplates
+import co.datapipelines.pipeline.PageBlockers
+import co.datapipelines.pipeline.PageVersionPin
 import co.datapipelines.pipeline.PipelineErrorCodes
+import co.datapipelines.pipeline.PipelinePageReferences
 import co.datapipelines.pipeline.PipelineRecord
 import co.datapipelines.pipeline.PipelineRepository
 import co.datapipelines.pipeline.PipelineService
@@ -31,6 +34,7 @@ import java.util.UUID
  * switch dialog's eligibility follows the posture flag (D63's own reader).
  */
 class PipelineLifecycleDialogModelTest {
+    private var references = PageBlockers()
     private val repository = mockk<PipelineRepository>()
     private val templates = mockk<TemplateVersionStatuses>()
     private val exclusive = mockk<ExclusiveDraftTemplates>()
@@ -101,6 +105,7 @@ class PipelineLifecycleDialogModelTest {
             dashboards = dashboards,
             endpointVersions = endpointVersions,
             scheduleConsumers = scheduleConsumers,
+            pages = PipelinePageReferences { _, _, _ -> references },
         )
 
     @Test
@@ -418,6 +423,26 @@ class PipelineLifecycleDialogModelTest {
     }
 
     @Test
+    fun `the discard dialog refuses hidden page references and projects each visible address`() {
+        every { repository.findByIdAnyStatus(any(), any()) } returns recordOf(current = 2)
+        every { repository.findVersionDetail(any(), any(), any()) } returns detail(status = RELEASED)
+        every { repository.findLiveParentsPinningVersion(any(), any(), any()) } returns emptyList()
+        every { repository.listVersions(any(), any()) } returns emptyList()
+        every { schedules.listByTarget(any(), any(), any()) } returns emptyList()
+        val pin = PageVersionPin(UUID.randomUUID(), 3)
+        model.discard(WS, ID, 1, TargetViewer.EVERYONE).blocked shouldBe false
+        references = PageBlockers(listOf(pin))
+        val shown = model.discard(WS, ID, 1, TargetViewer.EVERYONE)
+        shown.blocked shouldBe true
+        shown.pageBlockers.visible shouldBe listOf(pin)
+        references = PageBlockers(concealed = true)
+        val hidden = model.discard(WS, ID, 1, TargetViewer.EVERYONE)
+        hidden.blocked shouldBe true
+        hidden.pageBlockers.visible shouldBe emptyList()
+        hidden.toString().contains(pin.pageId.toString()) shouldBe false
+    }
+
+    @Test
     fun `discard - with no pinner of any family the dialog is not blocked (786)`() {
         every { repository.findByIdAnyStatus(any(), any()) } returns recordOf(current = 2)
         every { repository.findVersionDetail(any(), any(), any()) } returns detail(status = RELEASED)
@@ -445,6 +470,15 @@ class PipelineLifecycleDialogModelTest {
         pinnedByApiVersions += onDraft
         pinnedByApiVersions += onRelease
 
+        val page = PageVersionPin(UUID.randomUUID(), 6)
+        references = PageBlockers(listOf(page))
+        model.purge(WS, ID, 2).pageBlockers.visible shouldBe listOf(page)
+        references = PageBlockers(concealed = true)
+        val hidden = model.purge(WS, ID, 2)
+        hidden.blocked shouldBe true
+        hidden.pageBlockers.visible shouldBe emptyList()
+        hidden.toString().contains(page.pageId.toString()) shouldBe false
+        references = PageBlockers()
         model.purge(WS, ID, 2).pinnerApiVersions shouldBe listOf(onDraft)
 
         every { repository.listVersions(WS, ID) } returns
@@ -464,6 +498,15 @@ class PipelineLifecycleDialogModelTest {
         every { repository.findLiveParentsPinningVersion(WS, "test/probe", 1) } returns emptyList()
         runBySchedules += co.datapipelines.pipeline.SchedulePin("reports/waiting", null)
 
+        val pin = PageVersionPin(UUID.randomUUID(), 1)
+        references = PageBlockers(listOf(pin))
+        model.purgeEntity(WS, ID).pageBlockers.visible shouldBe listOf(pin)
+        references = PageBlockers(concealed = true)
+        val hidden = model.purgeEntity(WS, ID)
+        hidden.blocked shouldBe true
+        hidden.pageBlockers.visible shouldBe emptyList()
+        hidden.toString().contains(pin.pageId.toString()) shouldBe false
+        references = PageBlockers()
         val dialog = model.purgeEntity(WS, ID)
 
         dialog.pinnerSchedules shouldBe listOf(co.datapipelines.pipeline.SchedulePin("reports/waiting", null))

@@ -106,6 +106,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 walked shouldBe listOf(treeRoots().path(family))
             }
         }
+        routes.count { it.method == "GET" && savedPage.path(it.pattern) != null } shouldBe 5
         val tallies = ROLES.associateWith { role -> walkRest(role, routes) }
         val counts = tallies.mapValues { (_, tally) -> tally.allowed to tally.refused }
 
@@ -215,7 +216,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
             // `*/*`: a route that PRODUCES only text/plain (`/partials/mcp-key/secret`) refuses an
             // `application/json` request during handler MAPPING — before any interceptor runs —
             // which would measure content negotiation, not the key's kind.
-            val answer = call(route, accept = "*/*") { spec -> spec.header(API_KEY_HEADER, key) }
+            val answer = call(route, accept = "*/*", presentedKey = key) { spec -> spec.header(API_KEY_HEADER, key) }
             val kindRefused = answer.status == HTTP_FORBIDDEN && answer.code == KEY_KIND_REFUSED && answer.reason == reason
             val onSurface =
                 when (name) {
@@ -267,6 +268,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
         routes.forEach { route ->
             val expectAllowed = permissionRows.getValue(route.permission).allows(role)
             val answer = call(route, authenticate = sessionFor(role))
+            assertSavedRead(role, route, answer)
             tally.record(answer.roleRefused)
             if (answer.roleRefused == expectAllowed) {
                 tally.mismatches +=
@@ -284,6 +286,16 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
             }
         }
         return tally
+    }
+
+    private fun assertSavedRead(
+        role: String,
+        route: Route,
+        answer: Answer,
+    ) {
+        if (route.method == "GET" && savedPage.path(route.pattern) != null && role != "promoter") {
+            withClue("$role ${route.pattern}") { answer.status shouldBe HTTP_OK }
+        }
     }
 
     /**
@@ -462,6 +474,10 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
         val roleRefused: Boolean get() = status == HTTP_FORBIDDEN && code == ROLE_REQUIRED
     }
 
+    private val savedPage by lazy {
+        SavedPageFixture(context).seed(WS_ID, USERS.getValue("viewer"))
+    }
+
     private fun walkableRoutes(): List<Route> =
         EntryDiscovery
             .handlerMethods(context)
@@ -471,7 +487,9 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 Route(
                     h.method,
                     h.pattern,
-                    DependencyTreeQueries.familyOf(h.pattern)?.let { treeRoots().path(it) } ?: EntryDiscovery.concretePath(h.pattern),
+                    (if (h.method == "GET") savedPage.path(h.pattern) else null)
+                        ?: DependencyTreeQueries.familyOf(h.pattern)?.let { treeRoots().path(it) }
+                        ?: EntryDiscovery.concretePath(h.pattern.replace("{workspaceId}", WS_ID)),
                     h.handler,
                     requireNotNull(h.permission) { "${h.handler} has no permission" },
                 )
@@ -481,6 +499,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
     private fun call(
         route: Route,
         accept: String = "application/json",
+        presentedKey: String? = null,
         authenticate: (RequestSpecification) -> RequestSpecification,
     ): Answer {
         val spec =
@@ -492,6 +511,7 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 .accept(accept)
                 .contentType(ContentType.JSON)
                 .body("{}")
+        val after = if (route.path == savedPage.sample) SampleDenial(context).snapshot() else null
         val request = spec.`when`()
         val response =
             when (route.method) {
@@ -502,6 +522,13 @@ class RoleWalkE2eTest : SharedTwoProviderHighRateLimitE2eBase() {
                 "DELETE" -> request.delete(route.path)
                 else -> request.get(route.path)
             }.then().extract()
+        if (route.path == savedPage.sample && response.statusCode() == HTTP_FORBIDDEN) {
+            val submitted = requireNotNull(presentedKey)
+            val keys = MCP_KEYS.values + listOf(API_CALLER_KEY, RECEIVER_KEY, DASHBOARD_KEY)
+            val key = keys.single { it.plaintext == submitted }
+            val cause = SampleDenial(context).reason(response.response(), requireNotNull(after), key.id, route.path.substringBefore('?'))
+            return Answer(response.statusCode(), KEY_KIND_REFUSED, cause)
+        }
         val body = response.asString()
         val code = CODE.find(body)?.groupValues?.get(1)
         return Answer(response.statusCode(), code, REASON.find(body)?.groupValues?.get(1))

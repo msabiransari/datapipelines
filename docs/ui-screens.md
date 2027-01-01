@@ -1,6 +1,6 @@
 # UI Screens Inventory
 
-**Status:** v1.265
+**Status:** v1.269
 **Owner:** datapipelines.co core
 **Depends on:** [Pipeline Editor](pipeline-editor.md), [Design System](pipeline-editor.md#34-design-system-acmedesign-tokens), [REST API](rest-api.md), [Auth & Security](auth.md), [Templates](templates.md), [Configuration Reference](configuration.md)
 **Last updated:** 2026-12-27
@@ -34,7 +34,7 @@ Three disjoint URL spaces, plus one shape that lives on the first of them. A giv
 | Space | Prefix | Returns | Called by |
 |---|---|---|---|
 | **UI pages** | root paths — `/`, `/pipelines`, `/pipelines/{id}`, `/executions/{id}`, `/settings/api-keys`, `/admin/users` | full HTML document (Thymeleaf layout + content) | browser navigation |
-| **Page-route mutation (PRG)** | a POST on a root path — `/workspaces/create`, `/workspaces/{name}/join\|members\|members/{id}/remove\|delete`, `/workspace/switch`, `/promotion/promote`, `/login` | a **redirect** back to the page it came from (Spring's `redirect:` view — 302), carrying `?ok=`/`?error=` | a plain `<form method="post">` |
+| **Page-route mutation (PRG)** | a POST on a root path — `/workspaces/create`, `/workspaces/{name}/join\|members\|members/{id}/remove\|delete`, `/workspace/switch`, `/promotion/promote`, `/login`, `/auth/mfa/*`, and `/pages-admin/{workspaceId}/...` | a **redirect** back to the page it came from (`302` carrying `?ok=`/`?error=`, or `303` to authorized readback on `/pages-admin/...`; live preview POST returns a private `no-store` `200` exchange shell) | a plain `<form method="post">` |
 | **htmx partials** | `/partials/**` | HTML **fragment** (no layout, no envelope) | htmx `hx-get`/`hx-post`/`hx-patch`/`hx-delete` |
 | **JSON API** | `/api/v1/**` | JSON [response envelope](rest-api.md#4-response-envelopes) | agents, MCP, programmatic clients, the pipeline editor's `fetch` calls |
 
@@ -160,6 +160,11 @@ so the frame binds only on wider windows and on non-family pages, where the brow
 - **Scripts re-arm per swap — or never re-execute at all.** Page scripts whose tags ride inside `#app-main` re-execute on arrival; anything document-level installs ONCE per session. **Since #494 every family page's scripts load through ONE page-script loader, `static/js/page-assets.mjs`** (imported by `persistent-navigation.mjs`): a page declares them in inert `<template data-page-assets>` catalogs inside `#app-main`; the loader admits only `/js` and `/vendor` paths (`assetPath`), executes each entry in order and once per document whichever page asks first (a source whose global already exists — a pre-booted Alpine — never executes again), and calls each `data-page-mount` entry's mount once per catalog node, after the bare tags a swap or restore re-created in `#app-main` have executed (a full load's order): on arrival, after a boosted swap and on every cached restore, where the snapshot itself replays nothing. A plain catalog (libraries, mount glue, the lifecycle dialogs) executes while a navigation prepares; an `on-mount` catalog (`data-page-assets="on-mount"`: the pipeline editor's `pe-runtime-scripts`, the parameter workspace's `ps-runtime-scripts`) is only fetched then and executes once its page is in place. Since #514 the template workspace's seven scripts share one ordered `on-mount` catalog, with `workspace.js` last as `TemplateWorkspaceMount` to wire each arrival and cached restore; the only bare tag still inside `#app-main` is the parser-blocking `splitter.js` — carried by the pipeline editor (`pipelines/editor.html`), the Schedules explorer (`schedules/index.html`) and, since #783, the dashboard board (`dashboards/board.html`) — which restores each pane's remembered size before first paint and deliberately re-executes per arrival; its document listeners install once per document (#783). The pipeline editor is the deep case since #358: its `.pe-root` is served — and cached — with `x-ignore`, and its catalog's last entry, `runtime.js`, is the mount whose single `mutateDom` activation (context read, then destroy-before-bind) is the ONE initializer the restored root can get. The editor tears down on host-replacing swaps — the execution stream is DETACHED, never cancelled (`dispose()`: the run continues server-side, visible on `/executions`), the Cytoscape instance is destroyed, timers and document listeners come off — and a run that outlives the navigation is re-attached on the restored page through the execution replay stream, its terminal event arriving exactly once. The shell's own pending/busy chrome comes off before every snapshot (`snapshotClean`) and is purged from restored pages (`htmx:historyRestore`), so a restored link never looks clicked or answers `aria-disabled`. `toast.js` and `template-explorer.js` follow the same idempotent-init contract; `editorJsTest` pins them. **Since #350 `template-explorer.js` is loaded ONCE by the layout's footer** (the resource browser's trees need it on every page) alongside the reusable REST tree host; an explorer page's own tag still rides inside `#app-main`, and its re-execution on a boosted visit is a guarded RE-INIT of the one module — never a second closure (the old per-closure `docWired` flag stacked a document `toggle`/`htmx:afterSwap` pair per visit; `template-explorer.test.mjs` re-requires the file to pin it, `PipelineSidebarTreeStateBrowserTest` counts the listeners per source file across boosted and history navigation).
 
 ### 3.4 The shell chrome (079, normative)
+
+Show **Pages** after Parameter Sets when a workspace is selected and the session has
+`page.read`. The link opens `/pages-admin/{workspaceId}/pages`. Keep the tree mounted as
+the reader changes selection. Accept a leaf link only when its workspace and design UUIDs
+match the selected workspace and the returned row.
 
 The 076 horizontal navbar became a left rail plus a top bar
 (`design-records/mocks/2026-09-05-app-shell-v2.html`, owner approved 2026-09-05). The boosted
@@ -1066,6 +1071,12 @@ same services 101 wired, never the REST controllers over HTTP and never a second
 | Restore | `…/lifecycle/restore?version=v` | whether restoring moves the pointer (v > current, or current is NULL); "Restoring makes v`<n>` a live release again." | DISCARDED rows |
 | Purge entity | `…/lifecycle/purge-entity` | only in the `{D}` shape (else the `last_release` branch, no button); **since #471, when the sole draft is pinned, exact parent pipeline names, versions and nodes and dashboard names, versions and statuses — and since #786 the API versions and schedules — appear when pinned, with no button** — the same ports the POST's `refuseIfPinned(entityPurge = true)` asks; else the exclusive draft templates the service offers, with a checkbox "also purge these `<k>` templates (they are pinned by nothing else)"; **since #335, beneath the offer, the draft templates the offer KEEPS** — a parameter set or a visualization also pins them (`ExclusiveDraftTemplates.keptIds`, the list the REST response reports as `kept_draft_templates`) — each with the sets and visualizations that hold it, under "`<k>` draft template(s) stay — something else pins them" (nothing kept renders nothing; unlensed, the verb is author-or-above); typed confirm is the entity's NAME | `{D}` |
 | Switch | `…/lifecycle/switch` | the live versions as radio rows (RELEASED always; DRAFT under development posture), the current one marked, discarded ones disabled with "restore first"; "endpoints published on this pipeline serve v`<n>` after this." Not authoring-gated (§3.1: the receiver's rollback lever) | ≥ 2 live eligible versions |
+
+The pipeline discard and purge dialogs show the page ID and version for each visible private page pin.
+A visible site grant that pins the pipeline is listed the same way, with its site ID and grant ID (#1349).
+A concealed page pin or site grant, or a staged pin, gives one protected-reference notice without identities or
+counts, whether one is concealed or several. Any of these removes the form from the dialog.
+When a new pin appears after the dialog opened, the command repeats the check under the workspace lock.
 
 **The Release form posts the hash the dialog read (#416).** Every family's Release dialog
 (pipelines, templates, dashboards, visualizations and, since #876, parameter sets) carries ONE hidden root-hash input in
@@ -2115,6 +2126,13 @@ Only a `completed` run ever shows "Promoted with warnings" or a success toast. G
 and lens), `PromotionRunFlashTest` (the take rules and the replacement race), `PromotionSetsRenderTest`
 (five tables, the two notes, a block per state, the toast table, the cut list), `PromotionErrorFlashRenderTest`
 (each toast key from a taken entry).
+
+**#1349 — a step withheld on an installation enrolled for Pages.** When the source workspace stops admitting its pages
+or shapes, or the actor can no longer promote, just before a page or shape step is sent, the press is a `refused` result
+whose toast is the variant `warning`, titled "Promotion paused", with the refusal's own message: it names the step that
+was not handed to the target and says that the steps saved before it stay and the operation can be resumed. It never
+says "Nothing was promoted". The operation stays in the list of incomplete operations. While the workspace is held or
+cannot be verified the listing itself shows its error block with that code. Guard: `PromotionPausedRefusalViewTest`.
 
 **178 — the listing IS the lens.** The plan this page renders is `PromotableView`, the same
 computation every other read a promoter makes narrows by ([Auth §11A.1](auth.md#11a1-the-404-rule),
@@ -3230,6 +3248,29 @@ served (inventory only) and its menu item still links the catalog.
 
 `admin-auth.js` registers its form, protocol and provider action listeners once per document. On each page swap that evaluates the script, it initializes the protocol fields of the current form. The script uses the shared session handler to return signed-out users to the sign-in page before processing an API response body.
 
+### 4.27 Pages — saved designs
+
+Select a page in the tree to see its saved sample in the right pane. The reader opens
+`/pages-admin/{workspaceId}/pages/{id}` at the visible current release, then the eligible draft
+if there is no visible current release. Otherwise it offers the visible versions for selection.
+Choosing a version adds `?version={number}` to the detail URL.
+
+Selecting a different page or version clears the previous frame and highlight. Only the latest successful request
+may mark the active link, update the address and load the titled frame. The frame uses an empty
+`sandbox` and `referrerpolicy="no-referrer"`. Its source is
+`/pages-admin/{workspaceId}/pages/{id}/sample?version={number}&hash={digest}` with the selected
+positive version and its 64-character lowercase hexadecimal hash. The server checks the session,
+workspace and version again before sending the document. A saved sample uses only the data in
+that version. A missing sample produces an explanatory document. Opening the page runs no pipeline.
+
+**On an installation enrolled for Pages (#1349)** the list, the detail and the sample need the workspace's Pages
+continuity before they read what they show and again before they answer. A workspace under a recovery hold answers 409
+(`page.recovery_hold`); one whose continuity is pending, cannot be verified or changed during the read answers 503
+(`page.unavailable`). The list and the detail then render the error page with that status. The sample, in its frame or
+opened on its own address, answers the same status with the explanatory document and no part of the saved page. A page
+or version that does not exist, or that the reader may not see, is 404 as on every installation and is judged first, so
+neither status reports anything about a hidden page.
+
 ## 5. htmx Usage Pattern
 
 Standard pattern for list/filter/pagination. The page (`GET /pipelines`) renders the shell **and** the initial fragment; every subsequent refresh hits the partial endpoint (`GET /partials/pipelines`) and swaps the fragment only.
@@ -3397,6 +3438,9 @@ reachability gap this round left open and the one-line fix it needs.
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.269 | #1349 — renumbered at merge after v1.266 | §4.3d lists visible site grants in the removal dialogs, §4.17 the paused promotion and §4.27 the enrolled refusals of the list, detail and sample. |
+| 2026-12-26 | v1.268 | #1348 — renumbered at merge after v1.266 | §§3 and 4 describe navigation and saved samples in Pages. |
+| 2026-12-25 | v1.267 | #1348 — renumbered at merge after v1.266 | The pipeline lifecycle dialogs distinguish protected and visible page pins. |
 | 2026-12-27 | v1.266 | Configuration (#1430) | Configuration administration adds the **Value** column and header filter from `GET /status` `data.running_values`, labels the answering server in `#fleet`, shows units and provenance (`Default`, `Explicit`, `Source unknown`) or accessible non-value states (`Masked`, `Set`, `Not set`, `Unknown`), and documents single-process deployment scope. |
 | 2026-12-27 | v1.265 | Configuration (#1429) | Configuration administration opens on a complete table with header filters (§3.7), one detail panel and a History tab. The rail and breadcrumb select Admin / Configuration. |
 | 2026-12-25 | v1.264 | configuration editor (#1366) | **Configuration administration (new section):** the page behind **Admin → Configuration**: its filters, the saved target beside the observed values, preview, save, reset and restore, the repeat of a save whose reply was lost, what Back and Forward do, and what the page does when the session or the right to configure ends. **§4.25:** the activity window is read from the saved configuration once per request. |

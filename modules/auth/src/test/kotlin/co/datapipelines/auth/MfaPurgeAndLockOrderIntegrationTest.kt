@@ -292,7 +292,7 @@ class MfaPurgeAndLockOrderIntegrationTest {
         val jwtKey = ByteArray(32).also(SecureRandom()::nextBytes)
         val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(jwtKey)), props)
         val userService = UserService(users, cache, props, audit)
-        val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, txManager)
+        val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, txManager, TestMfaSupport.signIns(jdbc))
         return MfaService(
             repository = repository,
             userRepository = users,
@@ -331,7 +331,7 @@ class MfaPurgeAndLockOrderIntegrationTest {
 
     private fun cleanupMember(memberId: UUID) {
         TransactionTemplate(txManager).executeWithoutResult {
-            listOf("member_mfa_challenges", "member_mfa_enrollment_authorizations", "member_authenticators").forEach {
+            TestMfaSupport.MEMBER_TABLES.forEach {
                 jdbc.jdbcTemplate.update("DELETE FROM public.$it WHERE member_id = ?", memberId)
             }
             jdbc.jdbcTemplate.update("DELETE FROM public.users WHERE id = ?", memberId)

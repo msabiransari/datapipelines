@@ -100,6 +100,7 @@ class UiConfig {
         dashboards: co.datapipelines.visualization.DashboardRepository,
         visualizations: co.datapipelines.visualization.VisualizationRepository,
         parameterSets: co.datapipelines.parameters.ParameterSetRepository,
+        designs: co.datapipelines.application.pages.DesignBrowser,
     ): NavCounts =
         NavCounts(
             mapOf(
@@ -108,6 +109,7 @@ class UiConfig {
                 co.datapipelines.pipeline.NavigationFamily.DASHBOARDS to { dashboards.countAll(it) },
                 co.datapipelines.pipeline.NavigationFamily.VISUALIZATIONS to { visualizations.countAll(it) },
                 co.datapipelines.pipeline.NavigationFamily.PARAMETER_SETS to { parameterSets.countAll(it) },
+                co.datapipelines.pipeline.NavigationFamily.PAGES to { designs.count(it) },
             ),
         )
 
@@ -341,6 +343,7 @@ class UiConfig {
         // #786 B.4 — the live API versions and schedules that pin a version: the guard's two new ports.
         endpointVersions: co.datapipelines.pipeline.EndpointVersionConsumers,
         scheduleConsumers: co.datapipelines.pipeline.ScheduleConsumers,
+        pages: co.datapipelines.pipeline.PipelinePageReferences,
     ): PipelineLifecycleDialogModel =
         PipelineLifecycleDialogModel(
             repository,
@@ -356,6 +359,7 @@ class UiConfig {
             dashboards,
             endpointVersions,
             scheduleConsumers,
+            pages,
         )
 
     /** #786 B.3: the API versions page and its dialogs, over the services the REST routes call. */

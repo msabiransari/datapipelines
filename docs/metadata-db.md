@@ -1,9 +1,9 @@
 # Metadata Database Schema Specification
 
-**Status:** v1.111 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
+**Status:** v1.115 (frozen — Flyway V1 migration source of truth; **sole DDL authority**, D4)
 **Owner:** datapipelines.co core
 **Depends on:** all specs (this is the physical schema for every logical model)
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 
 ---
 
@@ -3191,7 +3191,7 @@ One exact application entry a System super admin with management MFA approved fo
 
 ### 4.97 `auth_system_entries` (#1338, V79)
 
-A System entry binding: one System client registration (`client_id`, `client_revision`; #1239 adds its restrictive foreign key when its table exists), one System approval (`approval_id`, `approval_side = 'system'`, `approval_kind`, `approval_revision`, `provider_id`, `provider_revision`; `fk_auth_system_entries_approval` to the §4.96 tuple), one `audience`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`, `created_at`, `ended_at`. One live entry per `(client_id, approval_id, audience)` (`uq_auth_system_entries_live`). No row is created by V79; System sessions start using it with #1239. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
+A System entry binding: one System client registration (`client_id`, `client_revision`; `fk_auth_system_entries_client` refuses the deletion of a referenced registration since V81, #1239), one System approval (`approval_id`, `approval_side = 'system'`, `approval_kind`, `approval_revision`, `provider_id`, `provider_revision`; `fk_auth_system_entries_approval` to the §4.96 tuple), one `audience`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`, `created_at`, `ended_at`. One live entry per `(client_id, approval_id, audience)` (`uq_auth_system_entries_live`). No row is created by V79; System sessions start using it with #1239. Runtime holds `SELECT, INSERT, UPDATE` (no `DELETE`/`TRUNCATE`).
 
 ### 4.98 `system_config_state` (#1360, V80)
 
@@ -3300,6 +3300,206 @@ The metadata runtime login gets `SELECT, UPDATE` on state, `SELECT, INSERT` on s
 and `SELECT, INSERT, UPDATE, DELETE` on instances. The migration login owns the tables. The runtime login has no schema
 creation, truncation or history-rewrite grants on these objects.
 
+### 4.104 OAuth grants (`oauth_*`, #1239, V81)
+
+The System side of the OAuth authorization server. Every table is local to one deployment and is never promoted. No column
+holds a readable code, state, nonce, verifier, assertion, token or private key: those values are kept as SHA-256 digests, and a
+private signing key only as sealed bytes under the application's encryption key. V81 creates no client, key or grant. The stock
+production assembly writes two of these tables: every completed System sign-in records one `oauth_system_ceremonies` row, and
+every sign-out or factor change records its `oauth_revocations` receipt ([Authentication §6.5](auth.md#65-logout)). It writes
+none of the others until its activation.
+
+| Table | One row is | Rules the schema enforces |
+|---|---|---|
+| `oauth_system_clients` | One System client registration: `profile`, `kind`, `label`, `resource`, `origin`, `redirects_json`, owner and `owner_epoch` | `profile` and `kind` match (`chk_oauth_system_clients_profile`); a browser has one HTTPS origin and 1 to 16 returns, a native client 1 to 16 returns and no origin, a confidential or delegation client neither. The owner is a human (`fk_oauth_system_clients_owner` on `users (id, kind)`). `incarnation` is the security identity an entry is approved for; `revision` moves on every management change, a label included, and is never compared as the incarnation. |
+| `oauth_system_services` | The dedicated service identity of one confidential registration | One per client and one per user row, and the user is a service (`uq_oauth_system_services_user`, `fk_oauth_system_services_user`). |
+| `oauth_system_service_keys` | One pinned RSA public key of a confidential registration | One row per client and `kid`; a public key only. |
+| `oauth_system_delegation_keys` | One pinned RSA public key of a delegation registration | As the row above, for the delegation profile. |
+| `oauth_system_admissions` | What one person or service may reach through a client: one workspace under a role ceiling, or the System scope | One live admission per client, subject and scope. |
+| `oauth_system_ceremonies` | One completed System sign-in with the account it proved, by login method and time | Exactly one account (`chk_oauth_system_ceremonies_account`): `factor_epoch` (at least 1) when it verified an authenticator code, or `revocation_epoch` (at least 0, the member's `member_authenticators` revocation epoch) when MFA was not required and no code was verified. `LIVE` until logout, a factor replacement or reset, or its expiry closes it with the cause. Its `expires_at` is the session cookie's `exp` and is never extended. A logout has a receipt of its own (`uq_oauth_system_ceremonies_receipt`, only for the `logout` cause); one factor change names one receipt for every sign-in it ends. |
+| `oauth_system_origin_authorities` | One originating action authority: the member, client, scope and ceremony a grant came from | `LIVE` until a member withdrawal, a sign-in closure, a factor change or a pin change ends it. |
+| `oauth_signing_keys` | One issuer signing key of the System side (`kid` `system-<uuid>`) | At most one `SIGNING` key per token type. Only a `SIGNING` row holds sealed private bytes. |
+| `oauth_attempts` | One authorization attempt between its request and its code | Digests of locator and state only, the exact request pins, one bounded expiry. |
+| `oauth_families` | One revocable family: a code child, a consent or a service | `OPEN` or `CLOSED` with the cause; the identity behind the family's write fence. |
+| `oauth_codes` | One authorization code | Digest only; `uq_oauth_codes_minted_family` lets one code mint one family, once. |
+| `oauth_grants` | One issued access grant (`id` is the token's `jti`) | Fifteen minutes at most; `ACTIVE` or `REVOKED`. No token is stored. |
+| `oauth_grant_authorities` | One write authority a grant depends on, with the epoch it was issued under | One row per grant and authority. |
+| `oauth_assertion_ids` | One consumed client assertion `jti` until its expiry | A second use of the same assertion is a primary key conflict. |
+| `oauth_revocations` | One durable closure command: a token revocation, code replay, factor reset, key retirement, consent or action withdrawal, or sign-in closure | `PENDING`, `SETTLED` or `CONFLICT`; the receipt a retry reads. `sealed_at` marks that its last batch of targets is attached: an unsealed receipt never settles. |
+| `oauth_revocation_targets` | One authority that command closes, with the F02 transition that closes it | One row per command and target. |
+| `oauth_issuer_key_commands` | One issuer key lifecycle command and its progress | A command that closes authorities names its one closure (`uq_oauth_issuer_key_commands_revocation`). |
+| `oauth_write_provenance` | The immutable actor, subject, client and grant of one admitted write | Append-only: runtime holds `SELECT, INSERT`. |
+
+**The sign-in account (#1239 round 3).** A sign-in record, and every attempt, code, family and grant pinned to it, holds the
+same one account the session cookie carries: `factor_epoch`, or `revocation_epoch` when no authenticator code was verified. It
+is copied from the record when the row is written, never recomputed and never upgraded; each table's CHECK admits exactly one
+of the two on a member row and neither on a service row (`chk_oauth_attempts_member`, `chk_oauth_codes_account`,
+`chk_oauth_families_kind`, `chk_oauth_grants_type`). A factor reset or replacement at epoch e closes every live record of the
+member below e on either column, so a record without a verified code ends with the authenticator change that makes it stale.
+
+V81 also adds `uq_users_id_kind` on `users (id, kind)`, so a reference can name a person or a service and never the other, and
+`fk_auth_system_entries_client` from [§4.97](#497-auth_system_entries-1338-v79) to the registration, `ON DELETE RESTRICT`.
+
+**The stored-only proof kind.** `write_transitions.proof_kind` accepts `oauth_internal` for a closure the authorization server
+itself records: no proof is presented, so `proof_digest` and `proof_expires_at` are null for that kind and for no other
+(`chk_write_transitions_digest_len`, `chk_write_transitions_proof_expiry`). `chk_write_transitions_proof_kind` admits it only for
+the closure executor of one side, in that side's own namespace and scope, and only in one of the shapes below. `<uuid>` is the
+lower-case canonical form and the same value in both columns. No request can name this kind, and recovery refuses a row of a
+closure executor in any other shape.
+
+| Side | `action`, `authority_kind` | `target_ref` | `authority_id` |
+|---|---|---|---|
+| both | `grant.remove`, `grant` | `oauth:code_child:<uuid>` | `oauth-family:<uuid>` |
+| both | `grant.remove`, `grant` | `oauth:consent:<uuid>` | `oauth-consent:<uuid>` |
+| both | `grant.remove`, `grant` | `oauth:service:<uuid>` | `oauth-service:<uuid>` |
+| System | `grant.remove`, `grant` | `oauth:origin_authority:<uuid>` | `oauth-action:<uuid>` |
+| System | `authority.invalidate`, `binding` | `oauth:signing_key:system-<uuid>` | the binding of `issuer-signing-key`, `dp-system+jwt` and `system-<uuid>` |
+| Business | `authority.invalidate`, `binding` | `oauth:signing_key:business-<uuid>` | the binding of `issuer-signing-key`, `dp-business+jwt` and `business-<uuid>` |
+
+**Runtime grants.** `SELECT, INSERT, UPDATE` on registrations, services, keys, admissions, revocations, revocation targets and key
+commands, never `DELETE`. `SELECT, INSERT` on provenance. `SELECT, INSERT, UPDATE, DELETE` on ceremonies, originating
+authorities, attempts, families, codes, grants, grant authorities and assertion identities, whose expired rows retention removes.
+Never `TRUNCATE`.
+
+### 4.105 `shapes` (#1348, V82)
+
+Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
+`revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
+version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
+release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
+
+### 4.106 `shape_versions` (#1348, V82)
+
+`(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
+`shapes`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
+`schema_format` (1 for every shape), exact scoped dependencies in `pins_json` and local needs in `requirements_json`.
+The writer compares the draft digest under lock. Release freezes the body and pins. Record the author and creation
+instant and the update, release and discard actors and instants. A DRAFT has no release time. A RELEASED version
+keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
+includes delete for a checked draft purge.
+
+### 4.107 `pages` (#1348, V82)
+
+Permanent `id` UUID primary key. `workspace_id` references workspaces.id. A workspace reserves each nonblank `name` once.
+`revision` and `next_version` start at 1. Advance the revision once per actual design change and retain the next free
+version across purge. Nullable `current_version` references this identity’s version in the same workspace. A current
+release grants no public access. The runtime may select, insert and update identities. Only the migrator owns DDL.
+
+### 4.108 `page_versions` (#1348, V82)
+
+`(object_id, version)` identifies a positive version. The composite workspace and object foreign key binds it to
+`pages`. Store the whole design in `body_json` with the SHA-256 of its canonical bytes in `body_hash`,
+`schema_format` (2 for an object-valued `demo`, 1 when absent), exact scoped dependencies in `pins_json` and local needs in `requirements_json`.
+The writer compares the draft digest under lock. Release freezes the body and pins. Record the author and creation
+instant and the update, release and discard actors and instants. A DRAFT has no release time. A RELEASED version
+keeps its release time through discard and restore. Only DISCARDED versions have a discard time. Runtime DML
+includes delete for a checked draft purge.
+
+### 4.109 Pages deployment state (#1349, V83)
+
+Each `sites` row belongs to one workspace. Names are unique there. A site starts disabled.
+`site_origins` reserves a normalized authority across sites. `site_routes` pins an exact
+page version and reserves its active skeleton within the site. `site_editor_shapes` pins
+one shape version per editor type. Both version references include the workspace.
+
+`site_assets` holds verified immutable bytes. `site_release_assets` pins a hash for a
+specific release or branding revision. Remove pins before collection. `site_static_sizes`
+caches either an exact count or overflow for each route version and input digest. Remove
+obsolete measurements before changing the route version. Deleting the route clears its cache.
+`site_exposure_grants` stores the local authorization inputs for a pinned shape.
+
+`site_content_stores` reserves a database and schema for one workspace. Keep retired
+bindings. `site_continuity` identifies the installation and records the committed sequence,
+metadata epoch and optional binding and generation. Under its workspace lock, append a
+`site_operations` receipt for each consumed sequence. The runtime login can read and
+insert receipts. It cannot delete sites, bindings or continuity markers.
+
+A binding row's `epoch` carries the content epoch of its workspace's last settled marker. The settlement that appends
+the receipt updates it in the same transaction. A reconciliation refuses a workspace whose row and marker differ.
+
+**The record of a first use (#1431, V84).** A `site_continuity` row is one of two things. `first_use_fence BIGINT` and
+`first_use_operation_id UUID` tell them apart:
+
+| Row | The two columns | Meaning |
+|---|---|---|
+| Record | both set | A workspace's first Pages write began under this witness fence with this operation and has not finished. It is no proof of membership. |
+| Confirmed marker | both `NULL` | The committed sequence of a member. Every row written before V84 is one. |
+
+`chk_site_continuity_first_use` admits both columns or neither. It admits a pair only at `committed_sequence = 0` and
+`metadata_epoch = 0`, without a binding and with a fence of zero or more.
+
+A first use writes in this order. The record commits first, under the workspace lock. The witness membership follows, then
+the reservation of sequence 1 under the recorded operation. One transaction then writes the effect and its receipt and
+clears the pair. The witness settlement comes last. A writer that stops anywhere leaves a state the recovery sweep can
+finish under the recorded operation ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)). A record
+counts only while its workspace has no site, content store or receipt. Any other combination is a disagreement and holds.
+
+#### Rolling back V84 (the first-use record, #1431)
+
+**A binary built before V84 cannot tell a record from a confirmed marker,** and it refuses to start over a pending
+reservation. V83 and V84 binaries never serve together. Follow the cutover rules in
+[Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins) before this step. Take a backup, then run this block
+as the migration login `dp_migrator`, with every V84 instance stopped. It is the single source: the integration test
+extracts and executes this text. It raises and changes nothing while a later migration is applied, while the history row of
+V84 is not exactly the shipped script, or while a first use is still recorded. The checksum is the literal Flyway checksum
+of `V84__site_first_use.sql`. Never replace it with the value in the history table.
+
+<!-- v84-rollback:start -->
+```sql
+BEGIN;
+LOCK TABLE public.site_continuity IN ACCESS EXCLUSIVE MODE;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.flyway_schema_history WHERE version IS NOT NULL AND version::INTEGER > 84) THEN
+        RAISE EXCEPTION 'V84 rollback refused: later migrations are still applied; roll them back in reverse order first';
+    END IF;
+    IF (SELECT COUNT(*) FROM public.flyway_schema_history WHERE version = '84') <> 1
+       OR NOT EXISTS (SELECT 1 FROM public.flyway_schema_history
+                       WHERE version = '84' AND script = 'V84__site_first_use.sql' AND type = 'SQL' AND success
+                         AND checksum = 1970159919) THEN
+        RAISE EXCEPTION 'V84 rollback refused: the migration history does not record exactly the shipped V84';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.site_continuity
+                WHERE first_use_fence IS NOT NULL OR first_use_operation_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'V84 rollback refused: a first use is still recorded; let the V84 recovery sweep finish it first';
+    END IF;
+END $$;
+ALTER TABLE public.site_continuity
+    DROP CONSTRAINT chk_site_continuity_first_use,
+    DROP COLUMN first_use_operation_id,
+    DROP COLUMN first_use_fence;
+DELETE FROM public.flyway_schema_history
+ WHERE version = '84' AND script = 'V84__site_first_use.sql' AND type = 'SQL' AND success AND checksum = 1970159919;
+COMMIT;
+```
+<!-- v84-rollback:end -->
+
+The block cannot see the witness. A first use whose effect committed but whose witness is still pending has no recorded
+pair, so the block succeeds and the V83 startup then refuses. Migrating to V84 again restores the schema with nothing lost.
+The operation, its receipt and its effect are still there for V84 to settle.
+
+### 4.110 `pages_source_certifications` (#1352, V85)
+
+**Custodian-issued read-only source certification register for DP Pages persistent pipeline sources** (V85; #1352). Environment-local, in `public`, created empty, owned by the migration login, with runtime login privileges explicitly restricted to `SELECT` only (`REVOKE INSERT, UPDATE, DELETE` from `"${runtimeRole}"`, no `PUBLIC` access, no triggers).
+
+```sql
+CREATE TABLE public.pages_source_certifications (
+    incarnation_id UUID        NOT NULL,
+    generation     BIGINT      NOT NULL,
+    certified_by   TEXT        NOT NULL DEFAULT session_user,
+    certified_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    evidence_ref   TEXT        NULL,
+    PRIMARY KEY (incarnation_id, generation),
+    CONSTRAINT chk_pages_source_certifications_evidence_ref_bytes
+        CHECK (octet_length(convert_to(evidence_ref, 'UTF8')) <= 256)
+);
+```
+
+- **Columns and provenance.** `incarnation_id` and `generation` match the exact live `public.datasources` pair certified by the datasource custodian (V59). `certified_by` (`DEFAULT session_user`) records the PostgreSQL login that authenticated the issuing connection and `certified_at` (`DEFAULT clock_timestamp()`) records the database clock timestamp of insertion. `evidence_ref` is an optional opaque locator bounded to 256 UTF-8 bytes by `chk_pages_source_certifications_evidence_ref_bytes`. Ordinary custodian issuance supplies only `(incarnation_id, generation, evidence_ref)` via an explicit `INSERT` column list; the restricted custodian login holds column-level `INSERT` on those three columns only and cannot override `certified_by` or `certified_at`.
+- **Superseded pairs and cutover.** A generation bump leaves earlier rows unable to admit the new generation; the custodian deletes superseded pairs (`generation < live`) at the next reissuance for that incarnation, or deletes all pairs for a retired incarnation after confirming retirement, preserving any current winner's row and keeping attributable external action entries. See [§7.9](#79-the-privilege-split-v70-1236) for full custodian procedures, [§7.23](#723-rolling-back-v85-publicpages_source_certifications-1352) for rollback, and [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352) for cutover and restore controls.
+- **Lifecycle and cleanup.** Credential rotation, datasource definition edits (including display name, description, or timeout), soft deletion/recreation, and adding or removing a workspace grant in any workspace advance `datasources.generation` (or mint a new `incarnation_id`) and immediately invalidate any prior certification across all workspaces. Superseded certification rows remain inert and cannot admit the new generation; the custodian deletes exact pairs for that `incarnation_id` with `generation < <verified_live_generation>` at the next reissuance, or clears pairs on confirmed retirement, while preserving any current winner's row and provenance on retry.
+- **Cutover, restore, and rollback.** See [§7.9](#79-the-privilege-split-v70-1236) for custodian role provisioning, external change-record attribution, widening drain, and verification rules, and [Deployment §7.1 (Metadata DB — certified-source cutover and restore)](deployment.md#certified-source-cutover-and-restore-1352) for mandatory endpoint exclusion, backup restore, and promotion reconciliation procedures.
+
 ### 4B. Optional Business schema (`business_auth`, #1292)
 
 Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1__business_metadata.sql` ONLY when `datapipelines.business.enabled=true`, under a PostgreSQL session advisory lock on the migration login, with its own `business_auth.flyway_schema_history`. Zero triggers, all timestamps `TIMESTAMPTZ`, every JSONB column suffixed `_json`, all constraints and indexes named, and zero foreign keys to `public.users` or `public.workspace_members`:
@@ -3323,6 +3523,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 - **V1 built-in seed:** Default tenant (`00000000-0000-4000-8000-00000000b001`), singleton installation (`service_state = 'ENABLED'`, `multi_tenant_enabled = FALSE`, `setup_completed = FALSE`), reserved `business.admin` v1 (`00000000-0000-4000-8000-00000000b100`) with six administration permissions (`providers.configure`, `clients.manage`, `services.manage`, `principals.manage`, `tenants.manage`, `assignments.manage`), `(1, 1)` generation, and zero seeded principals or assignments. The role and its six permissions can not be retired, replaced or staged again. Each stored `content_digest` is the SHA-256 of the canonical form of its `content_json`.
 - **V3 shared login directory binding & enrollment staging (`V3__business_shared_login_directory.sql`, #1337):** Adds non-authenticating `business_auth.identity_link_intents` (for raw `CreatePendingIdentityLink` intents) and `business_auth.identity_link_attempts` (for #1254/#1300 verified enrollment staging, domain-receipt confirmation, and terminal abort; one attempt per link that is not `ABORTED`, by a partial unique index, so a fresh attempt can take an intent an abort returned). One link ID has one owner in both creation orders: an intent is refused `identity_link_already_claimed` while a link or a live attempt holds its ID, whatever it names, and an attempt is refused when it names another target than the intent, or `stale_source_revision` when it is older. A cancellation (`RevokeIdentityLink`) of an intent that has to wait for open work resumes on a retry with the same target, fence and receipt. The migration also extends `business_auth.identity_links` with non-defaulted `auth_binding_id`, `auth_binding_side = 'business'`, and `namespace_kind`, backfills legacy V1/V2 links idempotently into individually `QUARANTINED` email-less bindings in `public.auth_identity_bindings`, and enforces `fk_business_identity_links_binding`. Runtime holds `SELECT, INSERT, UPDATE` on the two V3 tables. **Ordered startup (#1337):** `MetadataLoginGuard` runs public migrations (leaving V78 `HELD`), then runs the one-time provider config import (populating `auth_provider_namespaces` in BOTH deployment modes), then backfills the namespace of every provider that has none, then runs optional Business V1 and V2, one committed privileged reconciliation pass that classifies both sides' credentials, and Business V3 (holding readiness throughout), and finally runs privileged `V78__shared_login_directory_reconcile.sql` on the migration login to verify bidirectional counts and release `HELD` -> `READY` (§7.17 lists the steps with their restart checkpoints).
 - **V4 applications and client entries (`V4__business_client_entries.sql`, #1338):** Adds `business_auth.applications` (`installation_id`, `app_key`, `founding_client_id`, `created_at`; `chk_business_applications_seed` keeps `app_key` equal to the founding client's UUID, so the key never changes and the founder stays recorded) and `business_auth.client_entries` (`entry_id`, `installation_id`, `app_key`, `client_id`, `client_kind`, `client_revision`, `provider_binding_id`, `provider_binding_revision`, `approval_id`, `approval_side = 'business'`, `approval_revision`, `provider_id`, `provider_revision`, `audience`, `fixed_tenant_id`, `status IN ('ACTIVE', 'ENDED')`, `entry_revision`). An application is a stable local grouping and grants nothing: no session, admission, allowance or role. An entry binds one registered browser or native client, under one Business-side approval of its own kind (`fk_business_client_entries_approval` to `public.auth_entry_approvals`, the one foreign key from `business_auth` into the V79 tables), to the exact provider binding of its provider, client and resource (`fk_business_client_entries_binding`, new key `uq_business_provider_bindings_id_tuple`) and an optional fixed tenant. One live entry per client, approval and resource with no tenant (`uq_business_client_entries_live_chooser`), one per fixed tenant (`uq_business_client_entries_live_fixed`). `uq_business_installation_id` makes the installation id referenceable. Ending an entry sets `ENDED` with `ended_at` and closes only that entry's side-local fence (`WriteFenceTargets.entryBinding`: an `OPERATION_BINDING` fence `(entry_binding, <entry_id>, entry)` in the `business` namespace) through the F02 transition. Runtime holds `SELECT, INSERT, UPDATE` on `client_entries`, `SELECT, INSERT` on `applications` plus `UPDATE (app_key)`: the entry writer locks the application row `FOR UPDATE`, which PostgreSQL allows only with an `UPDATE` privilege, and no value change can pass (the key must equal the founder column, which the runtime cannot set, and every entry references it `ON DELETE RESTRICT ON UPDATE RESTRICT`). **Lock order:** the installation row, then the approval and provider `FOR SHARE` (public), then the client, the live entries of the client, a sibling entry, and last the application `FOR UPDATE`. **Upgrade:** V2/V3 clients, redirects and provider bindings are kept and start with zero applications and zero entries; nothing is generated from them, and an interactive client admits nobody until a person binds an entry.
+- **V7 OAuth, sessions and page proofs (`V7__oauth_grants.sql`, #1239):** Adds seventeen environment-local tables. `business_auth.oauth_signing_keys`, `oauth_attempts`, `oauth_families`, `oauth_codes`, `oauth_grants`, `oauth_assertion_ids`, `oauth_revocations`, `oauth_revocation_targets`, `oauth_issuer_key_commands` and `oauth_write_provenance` have the meaning of their System namesakes ([§4.104](#4104-oauth-grants-oauth_-1239-v81)) and never share a row, key or issuer with them (`kid` `business-<uuid>`). `oauth_delegation_clients`, `oauth_delegation_keys` and `oauth_delegation_operations` register a confidential delegation client, its public keys and the exact operations it may ask for. `oauth_attempts` also records what an attempt is for (`purpose`): a `sign_in` leads to a code and carries the client's challenge; an `identity_link` names its intent, person, session and session revision instead and leads to no code (`chk_business_oauth_attempts_link`, `chk_business_oauth_attempts_challenge`). An intent starts one attempt and gives one proof (`uq_business_oauth_attempts_link_intent`, `uq_business_oauth_sign_in_proofs_intent`). What the provider's callback verified is sealed in the attempt until one proof takes it over. `oauth_sign_in_proofs` holds one single-use proof of a completed provider sign-in for one stated purpose; its sealed evidence is erased when the proof is used, closed or found expired (`chk_business_oauth_sign_in_proofs_evidence`). `opening_grants` holds one single-use hand-over from a code to a session, `session_bearers` the digest of one session's current bearer, and `page_proofs` one short proof of a page for one session and entry. `business_auth.sessions` gains the protocol columns (`protocol`, `origin`, `entry_id`, `identity_link_id`, `evidence_proof_id`, `pins_json`, `last_activity_at`, `ended_at`, `locator_digest`): a protocol session names its entry, its pins and one shape per state (`UNBOUND`, `NO_ACCESS`, `CHOOSING`, `ACTIVE`, `ACTING`, `PENDING_TRANSITION`, `ENDED`, `EXPIRED`, `REVOKED`; `chk_business_sessions_shape`) and lasts at most eight hours. An administrative session row keeps every earlier rule (`chk_business_sessions_protocol`). V7 creates no row and changes none.
 
 ## 5. Index Strategy Summary
 
@@ -3452,6 +3653,39 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `visualization_versions` | `uq_visualization_versions_one_draft` | explicit (partial, unique) | V42: the one-DRAFT rule of versioning §3.3 ([§4.29](#429-visualization_versions)) |
 | `dashboards` | `dashboards_pkey` | via PK | Lookup by id |
 | `dashboards` | `uq_dashboards_workspace_name` | via UNIQUE | V42: one name per workspace forever; the tree browse ([§4.30](#430-dashboards)) |
+| `shapes` | `pk_shapes` | via PK | permanent UUID |
+| `shapes` | `uq_shapes_workspace_name` | via UNIQUE | permanent workspace name |
+| `shapes` | `uq_shapes_workspace_id` | via UNIQUE | scoped version parent |
+| `shape_versions` | `pk_shape_versions` | via PK | object and version |
+| `shape_versions` | `uq_shape_versions_scope` | via UNIQUE | workspace, object and version for current pointer |
+| `shape_versions` | `uq_shape_versions_draft` | partial unique | one draft per workspace and object |
+| `pages` | `pk_pages` | via PK | permanent UUID |
+| `pages` | `uq_pages_workspace_name` | via UNIQUE | permanent workspace name |
+| `pages` | `uq_pages_workspace_id` | via UNIQUE | scoped version parent |
+| `page_versions` | `pk_page_versions` | via PK | object and version |
+| `page_versions` | `uq_page_versions_scope` | via UNIQUE | workspace, object and version for current pointer |
+| `page_versions` | `uq_page_versions_draft` | partial unique | one draft per workspace and object |
+| `site_assets` | `site_assets_pkey` | via PK | pkey |
+| `site_content_stores` | `site_content_stores_binding_id_key` | via UNIQUE | binding id |
+| `site_content_stores` | `site_content_stores_database_identity_schema_name_key` | via UNIQUE | database identity schema name |
+| `site_content_stores` | `site_content_stores_pkey` | via PK | pkey |
+| `site_content_stores` | `site_content_stores_workspace_id_binding_id_key` | via UNIQUE | workspace id binding id |
+| `site_continuity` | `site_continuity_pkey` | via PK | pkey |
+| `site_editor_shapes` | `site_editor_shapes_pkey` | via PK | pkey |
+| `site_exposure_grants` | `site_exposure_grants_pkey` | via PK | pkey |
+| `site_operations` | `site_operations_pkey` | via PK | pkey |
+| `site_operations` | `site_operations_workspace_id_reserved_sequence_key` | via UNIQUE | workspace id reserved sequence |
+| `site_origins` | `idx_site_origins_site` | explicit | idx site origins site |
+| `site_origins` | `site_origins_pkey` | via PK | pkey |
+| `site_release_assets` | `uq_site_release_assets_owner` | via UNIQUE | uq site release assets owner |
+| `site_routes` | `idx_site_routes_page` | explicit | idx site routes page |
+| `site_routes` | `site_routes_pkey` | via PK | pkey |
+| `site_routes` | `site_routes_site_id_page_id_exposed_version_key` | via UNIQUE | site id page id exposed version |
+| `site_routes` | `uq_site_routes_active` | partial unique | uq site routes active |
+| `site_static_sizes` | `site_static_sizes_pkey` | via PK | pkey |
+| `sites` | `sites_pkey` | via PK | pkey |
+| `sites` | `sites_workspace_id_id_key` | via UNIQUE | workspace id id |
+| `sites` | `sites_workspace_id_name_key` | via UNIQUE | workspace id name |
 | `dashboard_versions` | `dashboard_versions_pkey` | via PK | `(dashboard_id, version)` — every version read |
 | `dashboard_versions` | `uq_dashboard_versions_one_draft` | explicit (partial, unique) | V42: the one-DRAFT rule ([§4.31](#431-dashboard_versions)) |
 | `dashboard_versions` | `idx_dashboard_versions_pins` | explicit (GIN, expression) | V46 (#331): the pins path the containment probe reads — `body_json -> 'visualizations' @> :probe` — as a bitmap index scan (the visualization purge/discard/restore guards and `visualizations_get`'s `used_by`); the batched page answer reads the pins whole and does not use it |
@@ -3604,6 +3838,81 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `auth_system_entries` | `uq_auth_system_entries_live` | explicit (partial, unique) | V79 (#1338): one live entry per client, approval and audience |
 | `auth_system_entries` | `idx_auth_system_entries_client` | explicit | V79 (#1338): entries of one client |
 | `auth_system_entries` | `idx_auth_system_entries_approval` | explicit | V79 (#1338): entries that one withdrawal ends |
+| `oauth_assertion_ids` | `pk_oauth_assertion_ids` | via PK | V81 (#1239): `client_id, jti_digest` |
+| `oauth_assertion_ids` | `idx_oauth_assertion_ids_expiry` | explicit | V81 (#1239): `expires_at` |
+| `oauth_attempts` | `pk_oauth_attempts` | via PK | V81 (#1239): `id` |
+| `oauth_attempts` | `idx_oauth_attempts_challenge` | explicit (partial) | V81 (#1239): `challenge_id` |
+| `oauth_attempts` | `idx_oauth_attempts_client` | explicit | V81 (#1239): `client_id, state` |
+| `oauth_attempts` | `idx_oauth_attempts_expiry` | explicit | V81 (#1239): `expires_at, id` |
+| `oauth_attempts` | `idx_oauth_attempts_member` | explicit (partial) | V81 (#1239): `member_id, factor_epoch` |
+| `oauth_attempts` | `uq_oauth_attempts_locator` | via UNIQUE | V81 (#1239): `locator_digest` |
+| `oauth_codes` | `pk_oauth_codes` | via PK | V81 (#1239): `id` |
+| `oauth_codes` | `idx_oauth_codes_attempt` | explicit (partial) | V81 (#1239): `attempt_id` |
+| `oauth_codes` | `idx_oauth_codes_ceremony` | explicit | V81 (#1239): `ceremony_id, state` |
+| `oauth_codes` | `idx_oauth_codes_client` | explicit | V81 (#1239): `client_id, state` |
+| `oauth_codes` | `idx_oauth_codes_expiry` | explicit | V81 (#1239): `expires_at, id` |
+| `oauth_codes` | `idx_oauth_codes_family` | explicit (partial) | V81 (#1239): `family_id` |
+| `oauth_codes` | `idx_oauth_codes_member` | explicit | V81 (#1239): `member_id, factor_epoch, state` |
+| `oauth_codes` | `uq_oauth_codes_digest` | via UNIQUE | V81 (#1239): `code_digest` |
+| `oauth_codes` | `uq_oauth_codes_minted_family` | via UNIQUE | V81 (#1239): `minted_family_id` |
+| `oauth_families` | `pk_oauth_families` | via PK | V81 (#1239): `id` |
+| `oauth_families` | `idx_oauth_families_authority` | explicit (partial) | V81 (#1239): `authority_id, state` |
+| `oauth_families` | `idx_oauth_families_backend` | explicit (partial) | V81 (#1239): `backend_client_id, state` |
+| `oauth_families` | `idx_oauth_families_ceremony` | explicit (partial) | V81 (#1239): `ceremony_id, state` |
+| `oauth_families` | `idx_oauth_families_client` | explicit | V81 (#1239): `client_id, state` |
+| `oauth_families` | `idx_oauth_families_subject` | explicit | V81 (#1239): `subject_user_id, factor_epoch, state` |
+| `oauth_families` | `uq_oauth_families_authorization` | via UNIQUE | V81 (#1239): `authorization_id` |
+| `oauth_grant_authorities` | `pk_oauth_grant_authorities` | via PK | V81 (#1239): `grant_id, authority_id` |
+| `oauth_grant_authorities` | `idx_oauth_grant_authorities_authority` | explicit | V81 (#1239): `authority_id, grant_id` |
+| `oauth_grants` | `pk_oauth_grants` | via PK | V81 (#1239): `id` |
+| `oauth_grants` | `idx_oauth_grants_ceremony` | explicit (partial) | V81 (#1239): `ceremony_id, state` |
+| `oauth_grants` | `idx_oauth_grants_client` | explicit | V81 (#1239): `client_id, client_kid, state` |
+| `oauth_grants` | `idx_oauth_grants_expiry` | explicit | V81 (#1239): `expires_at, id` |
+| `oauth_grants` | `idx_oauth_grants_family` | explicit | V81 (#1239): `family_id, state` |
+| `oauth_grants` | `idx_oauth_grants_parent` | explicit (partial) | V81 (#1239): `parent_grant_id` |
+| `oauth_grants` | `idx_oauth_grants_signing_key` | explicit | V81 (#1239): `signing_key_id, state` |
+| `oauth_grants` | `idx_oauth_grants_subject` | explicit | V81 (#1239): `subject_user_id, factor_epoch, state` |
+| `oauth_grants` | `uq_oauth_grants_code` | via UNIQUE | V81 (#1239): `code_id` |
+| `oauth_issuer_key_commands` | `pk_oauth_issuer_key_commands` | via PK | V81 (#1239): `command_id` |
+| `oauth_issuer_key_commands` | `idx_oauth_issuer_key_commands_pending` | explicit (partial) | V81 (#1239): `accepted_at, command_id` |
+| `oauth_issuer_key_commands` | `uq_oauth_issuer_key_commands_revocation` | via UNIQUE | V81 (#1239): `revocation_id` |
+| `oauth_revocation_targets` | `pk_oauth_revocation_targets` | via PK | V81 (#1239): `revocation_id, target_kind, target_id` |
+| `oauth_revocation_targets` | `idx_oauth_revocation_targets_target` | explicit | V81 (#1239): `target_kind, target_id` |
+| `oauth_revocation_targets` | `uq_oauth_revocation_targets_transition` | via UNIQUE | V81 (#1239): `transition_id` |
+| `oauth_revocations` | `pk_oauth_revocations` | via PK | V81 (#1239): `id` |
+| `oauth_revocations` | `idx_oauth_revocations_ceremony` | explicit (partial) | V81 (#1239): `ceremony_id` |
+| `oauth_revocations` | `idx_oauth_revocations_due` | explicit (partial) | V81 (#1239): `next_attempt_at, id` |
+| `oauth_revocations` | `idx_oauth_revocations_subject` | explicit (partial) | V81 (#1239): `subject_user_id` |
+| `oauth_revocations` | `uq_oauth_revocations_command` | via UNIQUE | V81 (#1239): `command_key` |
+| `oauth_signing_keys` | `pk_oauth_signing_keys` | via PK | V81 (#1239): `id` |
+| `oauth_signing_keys` | `uq_oauth_signing_keys_kid` | via UNIQUE | V81 (#1239): `kid` |
+| `oauth_signing_keys` | `uq_oauth_signing_keys_one_signing` | explicit (partial, unique) | V81 (#1239): `jwt_type` |
+| `oauth_system_admissions` | `pk_oauth_system_admissions` | via PK | V81 (#1239): `id` |
+| `oauth_system_admissions` | `idx_oauth_system_admissions_subject` | explicit | V81 (#1239): `subject_user_id, state` |
+| `oauth_system_admissions` | `idx_oauth_system_admissions_workspace` | explicit (partial) | V81 (#1239): `workspace_id, state` |
+| `oauth_system_admissions` | `uq_oauth_system_admissions_live_system` | explicit (partial, unique) | V81 (#1239): `client_id, subject_user_id` |
+| `oauth_system_admissions` | `uq_oauth_system_admissions_live_workspace` | explicit (partial, unique) | V81 (#1239): `client_id, subject_user_id, workspace_id` |
+| `oauth_system_ceremonies` | `pk_oauth_system_ceremonies` | via PK | V81 (#1239): `id` |
+| `oauth_system_ceremonies` | `idx_oauth_system_ceremonies_expiry` | explicit | V81 (#1239): `expires_at` |
+| `oauth_system_ceremonies` | `idx_oauth_system_ceremonies_member` | explicit | V81 (#1239): `member_id, factor_epoch, state` |
+| `oauth_system_ceremonies` | `uq_oauth_system_ceremonies_receipt` | explicit (partial unique) | V81 (#1239): `receipt_id` where the cause is `logout` |
+| `oauth_system_clients` | `pk_oauth_system_clients` | via PK | V81 (#1239): `id` |
+| `oauth_system_clients` | `idx_oauth_system_clients_owner` | explicit | V81 (#1239): `owner_user_id, state` |
+| `oauth_system_clients` | `uq_oauth_system_clients_id_kind` | via UNIQUE | V81 (#1239): `id, kind` |
+| `oauth_system_delegation_keys` | `pk_oauth_system_delegation_keys` | via PK | V81 (#1239): `id` |
+| `oauth_system_delegation_keys` | `uq_oauth_system_delegation_keys_kid` | via UNIQUE | V81 (#1239): `client_id, kid` |
+| `oauth_system_origin_authorities` | `pk_oauth_system_origin_authorities` | via PK | V81 (#1239): `id` |
+| `oauth_system_origin_authorities` | `idx_oauth_system_origin_authorities_client` | explicit | V81 (#1239): `client_id, state` |
+| `oauth_system_origin_authorities` | `idx_oauth_system_origin_authorities_member` | explicit | V81 (#1239): `member_id, state` |
+| `oauth_system_origin_authorities` | `uq_oauth_system_origin_authorities_tuple` | via UNIQUE | V81 (#1239): `ceremony_id, client_id, entry_id, workspace_id, action, pins_digest` |
+| `oauth_system_service_keys` | `pk_oauth_system_service_keys` | via PK | V81 (#1239): `id` |
+| `oauth_system_service_keys` | `uq_oauth_system_service_keys_kid` | via UNIQUE | V81 (#1239): `client_id, kid` |
+| `oauth_system_services` | `pk_oauth_system_services` | via PK | V81 (#1239): `id` |
+| `oauth_system_services` | `uq_oauth_system_services_client` | via UNIQUE | V81 (#1239): `client_id` |
+| `oauth_system_services` | `uq_oauth_system_services_user` | via UNIQUE | V81 (#1239): `user_id` |
+| `oauth_write_provenance` | `pk_oauth_write_provenance` | via PK | V81 (#1239): `decision_id` |
+| `oauth_write_provenance` | `idx_oauth_write_provenance_grant` | explicit | V81 (#1239): `grant_id` |
+| `users` | `uq_users_id_kind` | via UNIQUE | V81 (#1239): `id, kind` |
 | `system_config_state` | `pk_system_config_state` | via PK | Singleton ID |
 | `system_config_settings` | `pk_system_config_settings` | via PK | Setting key and release step |
 | `system_config_revisions` | `pk_system_config_revisions` | via PK | Generation and revision |
@@ -3611,6 +3920,7 @@ Applied programmatically via `modules/app/src/main/resources/db/business-auth/V1
 | `system_config_audit` | `pk_system_config_audit` | via PK | Event ID |
 | `system_config_instances` | `pk_system_config_instances` | via PK | Generation and boot ID |
 | `system_config_instances` | `idx_system_config_instances_prune` | btree | Generation and prune time |
+| `pages_source_certifications` | `pages_source_certifications_pkey` | via PK | V85 (#1352): exact `(incarnation_id, generation)` custodian certification lookup ([§4.110](#4110-pages_source_certifications-1352-v85)) |
 
 **Deliberately absent:**
 - `uq_users_email` — this name never existed. The uniqueness rule is a `UNIQUE` *constraint* declared inline in §4, so Postgres names its index `users_email_key`. The old entry would have sent a migration author looking for a `CREATE UNIQUE INDEX` statement that was not there. (`uq_pipelines_name`/`pipelines_name_key` are gone too — V4 replaced the global rule with the explicitly named `uq_pipelines_workspace_name`.)
@@ -3689,6 +3999,22 @@ table and the test's expected-table list in the same commit.
 | `visualizations` | promotable | Visualization | `current_version` (sticky; versioning §3.4) | `id` (UUID, portable — an import keeps it; C29 refuses a taken one) | The index over the current body; promotion order templates → parameter sets → pipelines → visualizations → dashboards (D61) |
 | `visualization_versions` | promotable | Visualization | per-visualization `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an import validates against the TARGET's templates (spec §12) and lands RELEASED |
 | `dashboards` | promotable | Dashboard | `current_version` (sticky) | `id` (UUID, portable) | The index over the current body; promoted last (D61) |
+| `shapes` | promotable | Shape | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `ShapeReleaseService`. |
+| `shape_versions` | promotable | Shape | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `ShapeReleaseService`. |
+| `pages` | promotable | Page | scoped permanent name | `(workspace_id, name)` | The receiver owns current selection and revision. Release through `PageReleaseService`. |
+| `page_versions` | promotable | Page | exact released version | `(object_id, version)` | Transfer released bytes and pins only. Release through `PageReleaseService`. |
+| `site_content_stores` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `sites` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_origins` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_routes` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_editor_shapes` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_static_sizes` | derived | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_assets` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_release_assets` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_exposure_grants` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_continuity` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `site_operations` | environment-local | Site | — | — | Deployment-specific Pages state (V83). |
+| `pages_source_certifications` | environment-local | PagesSourceCertification | — | — | Per-deployment custodian certifications bound to local `datasources` `(incarnation_id, generation)` pairs (V85, #1352); never promoted. |
 | `dashboard_versions` | promotable | Dashboard | per-dashboard `version` — global identity, preserved on import (D5) | `(id, version)` | The artifacts; an export carries its pinned visualizations and REFERENCES its pipelines and set (spec §12) |
 | `visualization_test_runs` | environment-local | Visualization | — | — | Test evidence qualifies a release in the environment that ran it; the released version travels, its evidence does not |
 | `visualization_test_screenshots` | environment-local | Visualization | — | — | A run's image — the run's classification |
@@ -3742,6 +4068,24 @@ table and the test's expected-table list in the same commit.
 | `auth_entry_approvals` | environment-local | AuthProviderRegistry | — | — | System-approved exact browser origins and returns, and native returns, per provider trust revision (#1338); deployment-specific hosts, never promoted |
 | `auth_system_entries` | environment-local | AuthProviderRegistry | — | — | System client entry bindings to an approved entry and audience (#1338); never promoted |
 
+| `oauth_system_clients` | environment-local | OAuthClient | — | — | Local System client registrations with their exact origins and returns (#1239); never promoted |
+| `oauth_system_services` | environment-local | OAuthClient | — | — | Local service identity of one confidential registration (#1239); never promoted |
+| `oauth_system_service_keys` | environment-local | OAuthClient | — | — | Public keys pinned for this deployment's confidential clients (#1239); never promoted |
+| `oauth_system_delegation_keys` | environment-local | OAuthClient | — | — | Public keys pinned for this deployment's delegation clients (#1239); never promoted |
+| `oauth_system_admissions` | environment-local | OAuthClient | — | — | Local workspaces and role ceilings a client may reach (#1239); never promoted |
+| `oauth_system_ceremonies` | environment-local | OAuthGrant | — | — | Local sign-in ceremonies behind a grant (#1239); never promoted |
+| `oauth_system_origin_authorities` | environment-local | OAuthGrant | — | — | Local originating action authorities (#1239); never promoted |
+| `oauth_signing_keys` | environment-local | OAuthIssuer | — | — | This deployment's System issuer keys, private bytes sealed under its own key (#1239); never promoted |
+| `oauth_attempts` | environment-local | OAuthGrant | — | — | Short-lived authorization attempts (#1239); never promoted |
+| `oauth_families` | environment-local | OAuthGrant | — | — | Local revocable grant families (#1239); never promoted |
+| `oauth_codes` | environment-local | OAuthGrant | — | — | Digests of single-use codes (#1239); never promoted |
+| `oauth_grants` | environment-local | OAuthGrant | — | — | Grants issued by this deployment's own issuer (#1239); never promoted |
+| `oauth_grant_authorities` | environment-local | OAuthGrant | — | — | Local write fence epochs a grant was issued under (#1239); never promoted |
+| `oauth_assertion_ids` | environment-local | OAuthGrant | — | — | Consumed client assertion identities (#1239); never promoted |
+| `oauth_revocations` | environment-local | OAuthGrant | — | — | Local closure commands and receipts (#1239); never promoted |
+| `oauth_revocation_targets` | environment-local | OAuthGrant | — | — | Local transitions of one closure command (#1239); never promoted |
+| `oauth_issuer_key_commands` | environment-local | OAuthIssuer | — | — | Local issuer key lifecycle receipts (#1239); never promoted |
+| `oauth_write_provenance` | environment-local | OAuthGrant | — | — | Who acted in one locally admitted write (#1239); never promoted |
 | `system_config_state` | environment-local | ConfigurationEngine | — | — | Local first-run marker, generation and head |
 | `system_config_settings` | environment-local | ConfigurationEngine | — | — | Immutable history of locally installed settings definitions |
 | `system_config_revisions` | environment-local | ConfigurationEngine | — | — | Local generation, setting targets and reset baselines |
@@ -3751,7 +4095,7 @@ table and the test's expected-table list in the same commit.
 
 ### 5A.1 Business schema (`business_auth`, #1292)
 
-All 47 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
+All 64 optional `business_auth` product tables (plus Flyway's own `business_auth.flyway_schema_history`, which is unreadable by the runtime login and never promoted, mirroring `public.flyway_schema_history`). Three portable authored definition families are staged locally for **P02** cross-environment transport (`DEFERRED_PORTABLE` in `PromotionFamilyCompletenessTest`, released by `BusinessDefinitionService`); `business_auth.custom_role_versions` is explicitly `LOCAL_ONLY` and never leaves its deployment.
 
 | Table | Classification | Resource | Version series | Identity | Notes |
 |---|---|---|---|---|---|
@@ -3802,6 +4146,23 @@ All 47 optional `business_auth` product tables (plus Flyway's own `business_auth
 | `business_auth.identity_link_attempts` | environment-local | BusinessIdentityLink | — | — | Verified Business enrollment attempts, provider/binding pins, and committed domain-receipt confirmations (#1337); never promoted |
 | `business_auth.applications` | environment-local | BusinessClient | — | — | Local application groupings keyed by their founding client's UUID; grant nothing (#1338); never promoted |
 | `business_auth.client_entries` | environment-local | BusinessClient | — | — | Local Business client entry bindings to an approved entry, provider binding, resource and optional fixed tenant (#1338); never promoted |
+| `business_auth.oauth_delegation_clients` | environment-local | BusinessOAuth | — | — | Local delegation client registrations (#1239); never promoted |
+| `business_auth.oauth_delegation_keys` | environment-local | BusinessOAuth | — | — | Public keys pinned for local delegation clients (#1239); never promoted |
+| `business_auth.oauth_delegation_operations` | environment-local | BusinessOAuth | — | — | Exact operations a local delegation client may ask for (#1239); never promoted |
+| `business_auth.oauth_signing_keys` | environment-local | BusinessOAuth | — | — | This deployment's Business issuer keys, private bytes sealed under its own key (#1239); never promoted |
+| `business_auth.oauth_attempts` | environment-local | BusinessOAuth | — | — | Short-lived authorization attempts (#1239); never promoted |
+| `business_auth.oauth_sign_in_proofs` | environment-local | BusinessOAuth | — | — | Single-use proofs of a completed provider sign-in for one purpose (#1239); never promoted |
+| `business_auth.oauth_families` | environment-local | BusinessOAuth | — | — | Local revocable grant families (#1239); never promoted |
+| `business_auth.oauth_codes` | environment-local | BusinessOAuth | — | — | Digests of single-use codes (#1239); never promoted |
+| `business_auth.opening_grants` | environment-local | BusinessSession | — | — | Digests of single-use session hand-overs (#1239); never promoted |
+| `business_auth.session_bearers` | environment-local | BusinessSession | — | — | Digests of session bearers (#1239); never promoted |
+| `business_auth.page_proofs` | environment-local | BusinessSession | — | — | Digests of short page proofs (#1239); never promoted |
+| `business_auth.oauth_grants` | environment-local | BusinessOAuth | — | — | Grants issued by this deployment's Business issuer (#1239); never promoted |
+| `business_auth.oauth_assertion_ids` | environment-local | BusinessOAuth | — | — | Consumed client assertion identities (#1239); never promoted |
+| `business_auth.oauth_revocations` | environment-local | BusinessOAuth | — | — | Local closure commands and receipts (#1239); never promoted |
+| `business_auth.oauth_revocation_targets` | environment-local | BusinessOAuth | — | — | Local transitions of one closure command (#1239); never promoted |
+| `business_auth.oauth_issuer_key_commands` | environment-local | BusinessOAuth | — | — | Local issuer key lifecycle receipts (#1239); never promoted |
+| `business_auth.oauth_write_provenance` | environment-local | BusinessOAuth | — | — | Who acted in one locally admitted write (#1239); never promoted |
 
 ---
 
@@ -4106,7 +4467,9 @@ A pre-V69 binary does not ignore bindings whose key belongs to another workspace
 
 ### 7.9 The privilege split (V70, #1236)
 
-Two logins use this database. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
+The optional Pages enrollment reader has CONNECT, public schema USAGE and SELECT on exactly `pages`, `shapes`, `page_versions`, `shape_versions` and `promotion_staged_version`. The administrator verifies effective grants as the reader before rotating its password. Keep the PostgreSQL system identifier, target and role OID in the operator record across restore. Follow deployment §4.1.1 for initial provisioning and rotation.
+
+Two logins serve the application and its migrations. Anything that could run SQL as the first used to be able to drop a table, disable a trigger or rewrite the migration history; now it can read and write rows and nothing else.
 
 | Login | Key | Signs in | May |
 |---|---|---|---|
@@ -4125,6 +4488,24 @@ Creating the logins and handing the database over is a provisioning step that co
 Objects an extension created belong to the extension and are left alone. `TRUNCATE` is withheld because it fires no row trigger, so it would pass under the lake's revision log ([§4.43](#443-iceberg_tables)).
 
 **Writing a later migration.** Create the table; the grants come by themselves. If the application should **not** be able to write it, add an explicit `REVOKE` after the `CREATE`: that is the one thing the defaults cannot guess. Never name `dp_runtime`; the login is `"${runtimeRole}"`, filled in from `spring.datasource.username`.
+
+**Runtime `SELECT`-only exception: `public.pages_source_certifications` (V85, #1352).** Migration V85 explicitly revokes `INSERT`, `UPDATE`, and `DELETE` on `public.pages_source_certifications` from `"${runtimeRole}"` and `ALL` from `PUBLIC`, retaining `SELECT` for the runtime login and ownership by the migration login. Neither the runtime login nor the migration login is used for ordinary certification issuance or withdrawal; site permissions confer neither power.
+
+**Datasource custodian login and provisioning.** The installation designates the datasource custodian through its database access procedure, granting access to verify the authority used on each customer target and separately authorizing metadata certification ([Deployment §4.1.1](deployment.md#411-the-metadata-databases-logins)). The deployment role administrator creates or designates a separate, restricted custodian metadata login. After migration V85, an authorized provisioning session acting as the configured migration owner grants that login only:
+- database `CONNECT` and `USAGE` on schema `public`;
+- table-level `SELECT` and `DELETE` on `public.pages_source_certifications`;
+- column-level `INSERT (incarnation_id, generation, evidence_ref)` on `public.pages_source_certifications` (no table-wide `INSERT`, no `INSERT` on `certified_by` or `certified_at`, and no `UPDATE`);
+- column-level `SELECT (name, incarnation_id, generation, is_deleted)` on `public.datasources` (no access to `credential_encrypted` or other columns).
+
+Verify effective privileges on the custodian login including inherited grants. Keep the migration login for startup migrations and the runtime login `SELECT`-only on `public.pages_source_certifications`.
+
+**Custodian verification, issuance, attribution, and cleanup.**
+1. **Resolve and verify target access.** On the restricted custodian connection, resolve the approved logical datasource name in `public.datasources` (`is_deleted = false`) to its live `(incarnation_id, generation)`. Independently verify effective read-only access to the registered target for that pair: for a registered login, verify effective database privileges through the installation's customer database access procedure; for `credential_kind = 'none'`, identify the ambient principal or file access used by every lease-taking replica (for example, effective principal grants or an enforced read-only mount under the runtime identity). Absence of a secret, the datasource `readonly` flag, and mutable session settings do not establish read-only authority; leave the pair unissued whenever restriction cannot be established.
+2. **Issue on the same connection.** Insert using an explicit column list `(incarnation_id, generation, evidence_ref)` (omitting `evidence_ref` when absent so it stores `NULL`; UTF-8 length at most 256 bytes) selecting from `public.datasources` where `name`, `incarnation_id`, `generation`, and `is_deleted = false` still match. Require one inserted row. The composite primary key admits one winner among concurrent issuers; refuse a duplicate current pair as already certified and preserve its original `certified_by`, `certified_at`, and `evidence_ref`. On a duplicate or lost acknowledgment, read back the surviving row and reconcile its provenance with the external action record before attributing an issuance. A missing or changed datasource row requires fresh verification before certification. Confirm visibility from a second application replica.
+3. **External change-record attribution.** Maintain a restricted change record outside Datapipelines recording, for every issuance, withdrawal, and cleanup: the exact `(incarnation_id, generation)` pair, action, metadata login, database action timestamp, privilege verification basis (including target and effective authority), and individual custodian identity. Keep login secrets out of the record. When custodians share one metadata login, the external change system must authenticate the individual author of each entry (a typed name cannot establish authorship); where it cannot, assign individual metadata logins and record that login identity. Retain both issuance and withdrawal entries after withdrawal.
+4. **Invalidation and superseded-pair cleanup.** Credential rotation, definition edits (including display name, description, or timeout), soft deletion/recreation, a changed workspace grant in any workspace, and bootstrap credential resync writing a replacement credential all advance `datasources.generation` and invalidate prior certification across all workspaces. Checking a working stored credential or repeating an existing grant leaves `generation` unchanged. At reissuance delete only exact pairs for that `incarnation_id` with `generation` strictly below the verified live generation; at retirement confirm the incarnation is retired before deleting its pairs. Read back deletions, keep attributable external entries, and ensure retry cleanup never deletes a current winner's row.
+5. **Widening drain procedure.** Before widening a certified customer login's privileges (or changing a certified ambient identity / file access): commit withdrawal of the pair in `public.pages_source_certifications` and confirm absence on a second replica (new lease admissions are refused immediately on every replica, including after restart). Allow previously admitted work until its original deadline (at most 3000 ms) to finish or cancel. Drain or stop every lease-taking process with restart suppressed so pools close and pending acquisitions settle. With the customer database administrator, confirm across all affected database instances via administrative session inventory or verified disconnect evidence (or confirmed closed file handles for `credential_kind = 'none'`) that zero sessions or statements remain. Record the replicas, withdrawal and drain confirmations, and session/handle evidence in the restricted external change record before widening. Keep the login restricted while any replica, acquisition, or session is unaccounted for, and keep certification withdrawn while wider privileges exist.
+6. **Metadata promotion and restore.** Follow [Deployment §7.1 (Certified-source cutover and restore)](deployment.md#certified-source-cutover-and-restore-1352) for manual target pinning, automatic-promotion disabling, runtime exclusion, and external-record reconciliation across backup restores and metadata promotions.
 
 **What the application checks before any migration runs.** A wrong installation is refused with Flyway's history unchanged. First the settings (`ConfigValidator`, [Configuration §7](configuration.md#7-config-validation)): both logins and passwords present, two different logins, plain identifiers. Then the database itself, asked as the migration login (`MetadataLoginGuard`):
 
@@ -4735,9 +5116,6 @@ COMMIT;
 <!-- v79-rollback:end -->
 
 The constraint text is V73's (`V73__write_recovery.sql`). Dropping `approval_id` drops `idx_auth_registry_audit_approval` with it; the audit rows themselves stay. Business `command_receipts` of `client_entry.bind` and `client_entry.end` commands stay as history. `BrowserEntryApprovalDowngradeBarrierIntegrationTest` runs this exact fenced block against PostgreSQL 16: a V78 binary is refused on V79 metadata, validates after the rollback, the upgrade runs forward again, and the block refuses while a later migration or a recorded entry closure exists.
-
----
-
 ### 7.19 Business V5 tenant assignment holds and downgrade
 
 Drain and exclude old Business readers and writers before V5 backfills assignment kinds and installs the exclusions.
@@ -4790,6 +5168,208 @@ Retain the original V5 barrier and preserve the V6 history for databases that co
 The guarded application startup runs V80 and any optional Business migrations before importing the package's settings.
 The import, initial revision, audit and completion marker are one transaction. Restart reads the saved head. See
 [deployment.md §8.2](deployment.md#82-database-migrations) for the coordinated rollout and rollback procedure.
+
+### 7.22 Rolling back V81 (`public.oauth_*`) and Business V7 (#1239)
+
+V81 ships a repeatable downgrade barrier (`R__oauth_grants_downgrade_barrier.sql`, a comment on `public.oauth_revocations`), so a
+binary that does not resolve V81 refuses to start against the upgraded schema: *Detected applied migration not resolved
+locally*. The barrier matters because an earlier binary would accept a management session whose sign-in an OAuth closure ended.
+
+**Upgrade.** Stop every instance of an earlier version before the first V81 instance starts. Both migrations create empty tables,
+nullable columns and wider checks. They change no existing row, register no client and open no OAuth route.
+
+**Rollback refuses recorded OAuth authority.** A registration, issuer key, protocol session or OAuth closure is a fact an earlier
+binary cannot read. While one exists, the blocks below refuse and change nothing; restore the checkpoint taken before V81
+instead.
+
+**Rolling back Business V7 to V6** (first, when Business is installed, with every application instance stopped):
+
+<!-- v7-business-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+    recorded BIGINT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM business_auth.flyway_schema_history
+     WHERE version ~ '^[0-9]+$' AND version::INTEGER > 7;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'Business V7 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+    SELECT (SELECT count(*) FROM business_auth.oauth_delegation_clients)
+         + (SELECT count(*) FROM business_auth.oauth_signing_keys)
+         + (SELECT count(*) FROM business_auth.sessions WHERE protocol)
+         + (SELECT count(*) FROM business_auth.oauth_revocations)
+         + (SELECT count(*) FROM public.write_transitions WHERE proof_kind = 'oauth_internal' AND scope = 'business')
+      INTO recorded;
+    IF recorded > 0 THEN
+        RAISE EXCEPTION 'Business V7 rollback refused: % OAuth facts are recorded; restore the checkpoint taken before V81', recorded;
+    END IF;
+END
+$$;
+
+ALTER TABLE business_auth.sessions
+    DROP CONSTRAINT chk_business_sessions_shape,
+    DROP CONSTRAINT chk_business_sessions_protocol,
+    DROP CONSTRAINT chk_business_sessions_state,
+    DROP CONSTRAINT fk_business_sessions_evidence,
+    DROP CONSTRAINT fk_business_sessions_link,
+    DROP CONSTRAINT fk_business_sessions_entry,
+    DROP COLUMN protocol,
+    DROP COLUMN origin,
+    DROP COLUMN entry_id,
+    DROP COLUMN identity_link_id,
+    DROP COLUMN evidence_proof_id,
+    DROP COLUMN pins_json,
+    DROP COLUMN last_activity_at,
+    DROP COLUMN ended_at,
+    DROP COLUMN locator_digest,
+    ALTER COLUMN subject_principal_id SET NOT NULL;
+ALTER TABLE business_auth.sessions
+    ADD CONSTRAINT chk_business_sessions_state CHECK (state IN ('ACTIVE', 'PENDING_TRANSITION', 'REVOKED', 'EXPIRED'));
+
+DROP TABLE
+    business_auth.page_proofs,
+    business_auth.session_bearers,
+    business_auth.oauth_write_provenance,
+    business_auth.oauth_issuer_key_commands,
+    business_auth.oauth_revocation_targets,
+    business_auth.oauth_revocations,
+    business_auth.oauth_assertion_ids,
+    business_auth.oauth_grants,
+    business_auth.opening_grants,
+    business_auth.oauth_codes,
+    business_auth.oauth_families,
+    business_auth.oauth_sign_in_proofs,
+    business_auth.oauth_attempts,
+    business_auth.oauth_signing_keys,
+    business_auth.oauth_delegation_operations,
+    business_auth.oauth_delegation_keys,
+    business_auth.oauth_delegation_clients;
+
+DELETE FROM business_auth.flyway_schema_history WHERE version = '7';
+
+COMMIT;
+```
+<!-- v7-business-rollback:end -->
+
+**Rolling back V81 to V80** (after the block above, with every application instance stopped). Every completed sign-in after the
+upgrade records a row this block counts, so it refuses from the first sign-in on; from then the way back is the checkpoint taken
+before V81:
+
+<!-- v81-rollback:start -->
+```sql
+BEGIN;
+
+DO $$
+DECLARE
+    later_versions TEXT;
+    recorded BIGINT;
+BEGIN
+    SELECT string_agg(version, ', ' ORDER BY installed_rank)
+      INTO later_versions
+      FROM public.flyway_schema_history
+     WHERE version ~ '^[0-9]+$' AND version::INTEGER > 81;
+    IF later_versions IS NOT NULL THEN
+        RAISE EXCEPTION 'V81 rollback refused: later migrations (%) are applied', later_versions;
+    END IF;
+    IF pg_catalog.to_regclass('business_auth.oauth_grants') IS NOT NULL THEN
+        RAISE EXCEPTION 'V81 rollback refused: Business V7 is applied';
+    END IF;
+    SELECT (SELECT count(*) FROM public.oauth_system_clients)
+         + (SELECT count(*) FROM public.oauth_signing_keys)
+         + (SELECT count(*) FROM public.oauth_system_ceremonies)
+         + (SELECT count(*) FROM public.oauth_revocations)
+         + (SELECT count(*) FROM public.write_transitions WHERE proof_kind = 'oauth_internal')
+      INTO recorded;
+    IF recorded > 0 THEN
+        RAISE EXCEPTION 'V81 rollback refused: % OAuth facts are recorded; restore the checkpoint taken before V81', recorded;
+    END IF;
+END
+$$;
+
+ALTER TABLE public.write_transitions
+    DROP CONSTRAINT chk_write_transitions_digest_len,
+    DROP CONSTRAINT chk_write_transitions_proof_kind,
+    DROP CONSTRAINT chk_write_transitions_proof_expiry;
+ALTER TABLE public.write_transitions
+    ALTER COLUMN proof_digest SET NOT NULL,
+    ALTER COLUMN proof_expires_at SET NOT NULL,
+    ADD CONSTRAINT chk_write_transitions_digest_len
+        CHECK (
+            octet_length(command_id) = 32
+            AND octet_length(command_digest) = 32
+            AND octet_length(original_proof_digest) = 32
+            AND octet_length(proof_digest) = 32
+        ),
+    ADD CONSTRAINT chk_write_transitions_proof_kind
+        CHECK (
+            (proof_kind = 'browser'
+                AND action IN ('context.select', 'acting.start', 'acting.end', 'session.logout')
+                AND sid IS NOT NULL AND caller_kind IN ('human', 'delegated'))
+            OR (proof_kind = 'admin'
+                AND action IN ('grant.remove', 'authority.invalidate', 'access.reduce')
+                AND caller_kind = 'human')
+        ),
+    ADD CONSTRAINT chk_write_transitions_proof_expiry
+        CHECK (proof_expires_at > created_at AND proof_expires_at <= created_at + INTERVAL '5 minutes');
+
+ALTER TABLE public.auth_system_entries DROP CONSTRAINT fk_auth_system_entries_client;
+
+ALTER TABLE public.member_mfa_challenges
+    DROP CONSTRAINT chk_member_mfa_challenges_ceremony,
+    DROP COLUMN ceremony_id;
+
+DROP TABLE
+    public.oauth_assertion_ids,
+    public.oauth_attempts,
+    public.oauth_codes,
+    public.oauth_families,
+    public.oauth_grant_authorities,
+    public.oauth_grants,
+    public.oauth_issuer_key_commands,
+    public.oauth_revocation_targets,
+    public.oauth_revocations,
+    public.oauth_signing_keys,
+    public.oauth_system_admissions,
+    public.oauth_system_ceremonies,
+    public.oauth_system_clients,
+    public.oauth_system_delegation_keys,
+    public.oauth_system_origin_authorities,
+    public.oauth_system_service_keys,
+    public.oauth_system_services,
+    public.oauth_write_provenance;
+
+ALTER TABLE public.users DROP CONSTRAINT uq_users_id_kind;
+
+DELETE FROM public.flyway_schema_history
+ WHERE version = '81'
+    OR description = 'oauth grants downgrade barrier';
+
+COMMIT;
+```
+<!-- v81-rollback:end -->
+
+On an installation with a later migration applied, the V81 block refuses and names each one: roll those back first, each by its
+own documented rollback, or restore the checkpoint taken before V81.
+
+The restored checks are V73's (`V73__write_recovery.sql`) and Business V1's (`V1__business_metadata.sql`).
+`OauthGrantsDowngradeBarrierIntegrationTest` runs these exact fenced blocks against PostgreSQL 16: a V80 binary is refused on V81
+metadata, the blocks refuse while an OAuth fact or a later migration exists, the catalog afterwards equals the one before the
+upgrade, and the upgrade runs forward again.
+
+### 7.23 Rolling back V85 (`public.pages_source_certifications`, #1352)
+
+No destructive down migration is shipped for V85 (`V85__pages_source_certifications.sql`, provisional version before P9 dependency-ordered renumbering).
+
+- **Binary-only rollback.** Rolling back to a pre-P6 application binary leaves the additive `public.pages_source_certifications` table in place with Pages source lease-taking disabled; a pre-P6 image advertises no `source-certifications` capability and cannot take certified leases.
+- **Schema rollback.** To keep Flyway history consistent, stop all lease-taking processes (suppressing restart), restore the matched pre-upgrade PostgreSQL checkpoint together with its compatible pre-P6 binary, and verify pre-upgrade schema and `flyway_schema_history`. On a subsequent re-upgrade, V85 creates an empty `public.pages_source_certifications` table and every persistent source remains refused until the datasource custodian independently verifies target access and issues fresh certifications ([§7.9](#79-the-privilege-split-v70-1236), [Deployment §7.1](deployment.md#certified-source-cutover-and-restore-1352)).
+
+---
 
 ## 8. Operational Jobs
 
@@ -4948,9 +5528,55 @@ The hourly retention tick's `mfa` step (`MfaRetentionPurge`, #1237) reclaims exp
 
 **Credential pin (#1337, V78).** `member_mfa_challenges.auth_binding_id UUID NULL` and `auth_binding_revision BIGINT NULL` carry the directory binding of a provider sign-in; `chk_member_mfa_challenges_binding_pin` requires both null or both set with a revision of at least 1. Completion refuses unless that binding is still `ACTIVE` at that revision. There is no foreign key: a reset revokes the binding and the comparison ends the ceremony.
 
+**Sign-in binding (#1239, V81).** `member_mfa_challenges.ceremony_id UUID NULL` names the recorded sign-in (`oauth_system_ceremonies`, §4.104) of the session that asked for a step-up; `chk_member_mfa_challenges_ceremony` allows it on `STEP_UP` rows only. Another sign-in of the same member cannot answer that challenge, and completion refuses once the sign-in has ended. There is no foreign key: a challenge is purged on its own expiry.
+
 **Provider pin (#1293 round 5, V77, R5-D3).** `member_mfa_challenges.provider_id UUID NULL` and `provider_revision BIGINT NULL` carry the provider pin of a provider sign-in from the callback to MFA completion. `chk_member_mfa_challenges_provider_pin` requires both null (a local password challenge) or both set with a revision of at least 1. There is no foreign key and no index: completion reads the provider row by this id `FOR SHARE` and refuses unless it is usable for System at exactly this revision. A provider challenge without a pin is refused. The `provider` column stays, for audit text only.
 
 Challenges carry only the current ceremony's state; `REPLACE` rows also carry `authorized_factor_epoch` (`INTEGER NULL`, constrained `>= 1` on `REPLACE` and `NULL` otherwise by `chk_member_mfa_challenges_authorized_epoch`) so completion atomically checks the authorizing authenticator's `epoch`. The member's pending first-sign-in notice lives on `public.users` (§4.1) and survives expiry or deletion of a challenge.
+
+### 8.8 OAuth closure receipts and expired evidence (#1239)
+
+Two steps of the hourly retention tick, after `mfa`, both counted as `datapipelines.scheduled_jobs.tick_failed{job=oauth_retention}`.
+
+**`oauth_closures`** completes `public.oauth_revocations` rows in state `PENDING`: a logout, a factor change or the end of an originating action leaves one when credentials derived from it are still open. The step leases up to 50 due receipts for two minutes (`lease_id`, `lease_until`), so two instances never repeat one another's work and a lost instance is replaced when its lease ends. Each receipt closes its open families and live originating actions through the write fences, at most 50 targets a transaction and 20 transactions a turn. It is `SETTLED` only once every write admitted before the close has ended; until then it is due again after 5 s, doubling to at most 1 h. A row that an earlier receipt closed and still waits for is waited for by the later receipt too. Without an installed write-recovery runtime the step does nothing and receipts stay `PENDING`.
+
+**`oauth_evidence`** deletes expired rows in batches of 500, at most 20 per table and tick, children before parents, by the primary's clock:
+
+| Table | Kept after `expires_at` | Not deleted while |
+|---|---|---|
+| `oauth_assertion_ids` | 0 | — |
+| `oauth_grants` (its `oauth_grant_authorities` cascade) | 30 days | a child grant or an `oauth_write_provenance` row names it, or an unsettled receipt waits for its family |
+| `oauth_codes` | 30 days | a grant names it |
+| `oauth_attempts` | 1 day | a code names it |
+| `oauth_families` | 30 days | a grant or code names it, or an unsettled receipt waits for it |
+| `oauth_system_origin_authorities` | 30 days | a family or grant names it, or an unsettled receipt waits for it |
+| `oauth_system_ceremonies` | 30 days | an attempt, code, family, grant or originating action names it, or its receipt is `PENDING` |
+
+Where Business is installed, the same step runs once more over `business_auth`:
+
+| Table | Kept after its end | Not deleted while |
+|---|---|---|
+| `oauth_assertion_ids` | 0 | — |
+| `session_bearers`, `opening_grants` | 1 day | — |
+| `page_proofs` | 1 day after it closed, or after its session's `expires_at` | — |
+| `oauth_grants` | 30 days | a child grant, an open consent family's current generation or an `oauth_write_provenance` row names it, or an unsettled receipt waits for its family |
+| `oauth_codes` | 30 days | a grant or opening grant names it |
+| `oauth_sign_in_proofs` | 1 day | a code or session names it |
+| `oauth_attempts` | 1 day | a code or proof names it |
+| `oauth_families` | 30 days | a grant, code or opening grant names it, or an unsettled receipt waits for it |
+
+`business_auth.sessions` rows are kept, and with an onboarding session the sealed evidence it was opened with.
+
+A grant that admitted a write therefore keeps its whole lineage. Receipts, their targets, write provenance and signing keys are never deleted; the runtime login holds no `DELETE` on them. The horizons are code constants beside the job.
+
+### 8.9 Issuer signing keys (#1239)
+
+`public.oauth_signing_keys` holds the System token signing keys; `business_auth.oauth_signing_keys` holds the Business ones when Business is installed. The private key is sealed with the current metadata encryption key and bound to its side and `kid`.
+
+- **First key.** No key exists before the first authorized mint. That mint stores the key in its own transaction; two replicas racing leave one key. Reading the public key set never creates one.
+- **States.** `SIGNING` (at most one per side) signs and verifies. A rotation makes it `VERIFYING`: its private material is erased at once and it verifies until `last_issued_expires_at`, the expiry of the last token it signed. `RETIRED` does neither; `retire_cause` says whether the key was rotated or revoked. Rows are never deleted, so a `kid` is never reused. The hourly `oauth_evidence` step marks spent verifying keys `RETIRED`; they stop verifying when their last token expires, not when the step runs.
+- **Commands.** `oauth_issuer_key_commands` holds each accepted host request once per `command_id`, with the digest of the request, the operator and the operator's evidence window. The write-recovery runtime applies it: a rotation in one transaction; a revocation by retiring the key and opening its closure receipt in one transaction, then closing every credential the key signed through the write fences. A revocation is `APPLIED` only when that receipt is settled. A revoked key is refused from the first of those commits.
+- **Encryption key change.** Before a metadata encryption key version is removed ([Datasources §7.3](datasources.md#73-key-rotation)), a `SIGNING` key sealed with it is rotated by the host command.
 
 ---
 
@@ -4980,6 +5606,10 @@ Three pieces of execution state that a reader might reasonably expect to find he
 
 | Date | Version | Author | Change |
 |---|---|---|---|
+| 2026-12-27 | v1.115 | #1431 — renumbered at merge after v1.113 | V84 adds `first_use_fence`, `first_use_operation_id` and `chk_site_continuity_first_use` to `site_continuity` (§4.109), with the guarded rollback to V83. |
+| 2026-12-25 | v1.114 | #1348 — renumbered at merge after v1.113 | V82 adds private page and shape designs and version history (§4.105–§4.108, §5, §5A). |
+| 2026-12-27 | v1.113 | V81 (#1239 round 3, edited in place) | **§4.104:** a sign-in record and every row pinned to it hold exactly one account of the sign-in: `factor_epoch`, or the new `revocation_epoch` column of `oauth_system_ceremonies`, `oauth_attempts`, `oauth_families`, `oauth_codes` and `oauth_grants` for a sign-in that verified no authenticator code (#1417). New `chk_oauth_system_ceremonies_account` and `chk_oauth_codes_account`; the member checks of attempts, families and grants admit either account. No index changes. |
+| 2026-12-26 | v1.112 | V81 / Business V7 (#1239, OAuth grants) | **§4.104, §4B, §5, §5A, §5A.1 and §7.22** add the eighteen System and seventeen Business tables of the OAuth authorization server, the protocol columns of `business_auth.sessions`, the restrictive client reference of [§4.97](#497-auth_system_entries-1338-v79), `uq_users_id_kind`, the stored-only `oauth_internal` transition proof kind and the tested rollback blocks. **§8.7** adds `member_mfa_challenges.ceremony_id`, the recorded sign-in a step-up belongs to. No existing row changes. |
 | 2026-12-24 | v1.111 | Configuration API (#1365) — renumbered at merge after #1020's v1.93 | §4.102 permits preview failures in the unreleased V80 audit table. |
 | 2026-12-23 | v1.110 | configuration refresh (#1363) — renumbered at merge after #1020's v1.93 | **§4.103** states what each time of an instance row means and which write moves it. `chk_system_config_instance_times` compares `expires_at` with `sampled_at` instead of `observed_at`, so an instance can record a failed attempt after its last sample expired. A reading that disagrees with its target is such an attempt: `observations_json` keeps it under `attempt`, apart from the last successful sample. V80 is edited in place: it has not been released. |
 | 2026-12-23 | v1.109 | configuration commands (#1362, round 3) — renumbered at merge after #1020's v1.93 | **§4.101** says a replay compares each `set` value within its JSON number kind and reads the kind from the receipt's result revision, because JSONB respells `command_json`. **§4.102** states that a refused mutation attempts one failure row where storage permits: none on a database that never started and holds no history, one with NULL target columns on an initialized copy whose completion marker is missing or reset, and none for a read or a usage error. No DDL change. |

@@ -1,0 +1,251 @@
+{{- if eq .Values.pages.admissionMode "enrolled" }}
+{{- $cust := .Values.pagesWalCustodian }}
+{{- $cycle := required "pagesWalCustodian.uploadCycleSeconds is required on enrolled deployments" $cust.uploadCycleSeconds }}
+{{- $profileSecret := required "pagesWalCustodian.profileSecret is required on enrolled deployments" $cust.profileSecret }}
+{{- $replSecret := required "pagesWalCustodian.replicationSecret is required on enrolled deployments" $cust.replicationSecret }}
+{{- $archiveSecret := required "pagesWalCustodian.archiveSecret is required on enrolled deployments" $cust.archiveSecret }}
+{{- $permitSecret := required "pagesWalCustodian.permitControlSecret is required on enrolled deployments" $cust.permitControlSecret }}
+{{- $permitEndpoint := required "pagesWalCustodian.permitS3Endpoint is required on enrolled deployments" $cust.permitS3Endpoint }}
+{{- $permitBucket := required "pagesWalCustodian.permitS3Bucket is required on enrolled deployments" $cust.permitS3Bucket }}
+{{- $fullname := include "datapipelines.fullname" . }}
+{{- $stsName := printf "%s-pages-wal-custodian" $fullname | trunc 61 | trimSuffix "-" }}
+{{- $podName := printf "%s-0" $stsName }}
+{{- $saName := printf "%s-pages-permit-helper" $fullname | trunc 63 | trimSuffix "-" }}
+{{- $image := include "datapipelines.pagesWalCustodian.image" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  labels:
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $saName }}
+  labels:
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: [{{ $podName | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $saName }}
+  labels:
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $saName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $saName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $stsName }}
+  labels:
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $stsName }}
+  labels:
+    {{- include "datapipelines.pagesWalCustodian.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $stsName }}
+  replicas: 1
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "datapipelines.pagesWalCustodian.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $saName }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dp-pages-permit-helper
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $cust.image.pullPolicy }}
+          command:
+            - /opt/dp-pages-store/bin/dp-pages-permit-helper
+            - serve-receiver
+            - --socket
+            - /run/dp-pages/permit/helper.sock
+            - --allowed-user
+            - datapipelines
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DP_PAGES_RECEIVER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DP_PAGES_RECEIVER_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DP_PAGES_RECEIVER_CONTAINER_NAME
+              value: "pages-wal-custodian"
+            - name: DP_PAGES_PERMIT_S3_ENDPOINT
+              value: {{ $permitEndpoint | quote }}
+            - name: DP_PAGES_PERMIT_S3_BUCKET
+              value: {{ $permitBucket | quote }}
+            - name: DP_PAGES_PERMIT_S3_PREFIX
+              value: {{ $cust.permitS3Prefix | default "" | quote }}
+            - name: DP_PAGES_PERMIT_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $permitSecret | quote }}
+                  key: access_key
+            - name: DP_PAGES_PERMIT_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $permitSecret | quote }}
+                  key: secret_key
+            {{- if $cust.trustStoreConfigMap }}
+            - name: JDK_JAVA_OPTIONS
+              value: "-Djavax.net.ssl.trustStore=/run/dp-pages/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+            {{- end }}
+            {{- with include "datapipelines.pagesWalCustodian.drainProbe" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: permit-socket
+              mountPath: /run/dp-pages/permit
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- if $cust.trustStoreConfigMap }}
+            - name: trust-store
+              mountPath: /run/dp-pages/trust
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+        - name: pages-wal-custodian
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $cust.image.pullPolicy }}
+          command:
+            - java
+            - -Duser.timezone=UTC
+            - -cp
+            - /opt/dp-pages-store/lib/*
+            - co.datapipelines.pages.store.WalCustodianMain
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DP_PAGES_STORE_PROFILE
+              value: "/run/dp-pages/operator/profile.json"
+            - name: DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS
+              value: {{ $cycle | quote }}
+            - name: DP_PAGES_PERMIT_SOCKET
+              value: "/run/dp-pages/permit/helper.sock"
+            - name: DP_PAGES_WAL_SPOOL_DIR
+              value: "/var/lib/dp-pages/wal-spool"
+            {{- if $cust.trustStoreConfigMap }}
+            - name: JDK_JAVA_OPTIONS
+              value: "-Djavax.net.ssl.trustStore=/run/dp-pages/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+            {{- end }}
+          volumeMounts:
+            # A directory mount would make the file a symbolic link, which the custodian refuses.
+            - name: pages-profile
+              mountPath: /run/dp-pages/operator/profile.json
+              subPath: profile.json
+              readOnly: true
+            - name: replication-secret
+              mountPath: /run/secrets/dp-pages/replication
+              readOnly: true
+            - name: archive-secret
+              mountPath: /run/secrets/dp-pages/archive
+              readOnly: true
+            - name: permit-socket
+              mountPath: /run/dp-pages/permit
+              readOnly: true
+            - name: wal-spool
+              mountPath: /var/lib/dp-pages/wal-spool
+            {{- if $cust.trustStoreConfigMap }}
+            - name: trust-store
+              mountPath: /run/dp-pages/trust
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: permit-socket
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: kube-api-access
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3600
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        {{- if $cust.trustStoreConfigMap }}
+        - name: trust-store
+          configMap:
+            name: {{ $cust.trustStoreConfigMap | quote }}
+            items:
+              - key: truststore.p12
+                path: truststore.p12
+        {{- end }}
+        - name: pages-profile
+          secret:
+            secretName: {{ $profileSecret | quote }}
+            defaultMode: 0440
+        - name: replication-secret
+          secret:
+            secretName: {{ $replSecret | quote }}
+            defaultMode: 0440
+        - name: archive-secret
+          secret:
+            secretName: {{ $archiveSecret | quote }}
+            defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: wal-spool
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $cust.spoolStorageClass }}
+        storageClassName: {{ $cust.spoolStorageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $cust.spoolSize | quote }}
+{{- end }}

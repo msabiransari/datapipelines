@@ -114,6 +114,10 @@ class RequestBodyCapFilter(
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
+        if (PagesRequestBodyCap.isPagesMapping(request.appPath())) {
+            handlePagesRequest(request, response, filterChain)
+            return
+        }
         val screenshot = ScreenshotUploadRoute.matches(request)
         val cap = if (screenshot) ScreenshotUploadRoute.CAP_BYTES else limits.maxRequestBytes
         val declared = request.contentLengthLong
@@ -134,6 +138,54 @@ class RequestBodyCapFilter(
             // (REST) or the SDK (MCP) answered first, the writer's committed check makes this a no-op.
             if (screenshot) refuseScreenshot(request, response) else refuse(request, response, e.limitBytes)
         }
+    }
+
+    @Suppress("ReturnCount")
+    private fun handlePagesRequest(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+    ) {
+        if (!PagesRequestBodyCap.isPagesPlatformMutation(request)) {
+            filterChain.doFilter(request, response)
+            return
+        }
+        val cap = limits.maxRequestBytes
+        val declared = request.contentLengthLong
+        if (declared > cap) {
+            refusePagesLimit(request, response, cap)
+            drainRefused(request, response, declared, cap + ScreenshotUploadRoute.DRAIN_MARGIN_BYTES, DrainRoute.PLATFORM)
+            return
+        }
+        try {
+            val wrapped =
+                if (PagesRequestBodyCap.isPagesFormPost(request)) {
+                    PagesRequestBodyCap.readBoundedForm(request, cap)
+                } else {
+                    CountingRequestWrapper(request, cap, pagesRoute = true)
+                }
+            filterChain.doFilter(wrapped, response)
+        } catch (e: RequestBodyTooLargeException) {
+            refusePagesLimit(request, response, e.limitBytes)
+        }
+    }
+
+    /** The §4.2 envelope for platform Pages wire overflow (`413 page.limit_exceeded`). */
+    private fun refusePagesLimit(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        cap: Long,
+    ) {
+        val code = PipelineErrorCodes.Page.LIMIT_EXCEEDED
+        errorWriter.write(
+            request = request,
+            response = response,
+            status = ApiErrorCatalog.statusFor(code).value(),
+            code = code,
+            message = "Request body exceeded the $cap-byte cap; refused before any parser read it.",
+            userMessage = ApiErrorCatalog.userMessageFor(code),
+            details = mapOf("limit_bytes" to cap, "setting" to "datapipelines.web.max-request-bytes"),
+        )
     }
 
     /**
@@ -247,6 +299,7 @@ class RequestBodyCapFilter(
     /** Thrown by [CountingRequestWrapper] at the first byte past the cap — never after a response started. */
     class RequestBodyTooLargeException(
         val limitBytes: Long,
+        val pagesRoute: Boolean = false,
     ) : RuntimeException("request body exceeded the $limitBytes-byte cap")
 
     /**
@@ -256,6 +309,7 @@ class RequestBodyCapFilter(
     internal class CountingRequestWrapper(
         request: HttpServletRequest,
         private val cap: Long,
+        private val pagesRoute: Boolean = false,
     ) : HttpServletRequestWrapper(request) {
         /**
          * LAZY — opened on the first `getInputStream()`/`getReader()`, never in the constructor.
@@ -266,7 +320,9 @@ class RequestBodyCapFilter(
          * A handler that reads parameters never opens the stream, and Tomcat's own
          * `max-http-form-post-size` bounds that body.
          */
-        private val countingStream: CountingServletInputStream by lazy { CountingServletInputStream(super.getInputStream(), cap) }
+        private val countingStream: CountingServletInputStream by lazy {
+            CountingServletInputStream(super.getInputStream(), cap, pagesRoute)
+        }
 
         /** One reader per request (the servlet contract), over the counting stream, ISO-8859-1 when the request names no charset. */
         private val countingReader: BufferedReader by lazy {
@@ -284,9 +340,10 @@ class RequestBodyCapFilter(
     }
 
     /** The counting delegate — the whole memory story is the one [cap]-sized high-water mark. */
-    private class CountingServletInputStream(
+    internal class CountingServletInputStream(
         private val delegate: jakarta.servlet.ServletInputStream,
         private val cap: Long,
+        private val pagesRoute: Boolean = false,
     ) : ServletInputStream() {
         private var count = 0L
 
@@ -323,7 +380,7 @@ class RequestBodyCapFilter(
             if (delegate.isFinished) return -1
             val probe = delegate.read()
             if (probe < 0) return -1
-            throw RequestBodyTooLargeException(cap)
+            throw RequestBodyTooLargeException(cap, pagesRoute)
         }
 
         override fun available(): Int = delegate.available()
@@ -482,6 +539,7 @@ class RequestLimitsConfiguration {
          * mapping also matches its own path; the bare MCP path is listed for readers. The patterns
          * are not spelled in this comment: Kotlin block comments nest on the slash-star sequence.)
          */
-        val URL_PATTERNS: List<String> = listOf("/api/v1/*", "/mcp", "/mcp/*")
+        val URL_PATTERNS: List<String> =
+            listOf("/api/v1/*", "/mcp", "/mcp/*", "/api/system/v1/workspaces/*", "/pages-admin/*")
     }
 }

@@ -1,0 +1,29 @@
+# Isolated DP Pages Caddy Host-allowlisting TLS edge fixture (#1353).
+# Loopback-only publication for local verification and rehearsal.
+services:
+  pages-caddy:
+    build:
+      context: ./caddy
+      dockerfile: Dockerfile
+    image: ${DP_PAGES_CADDY_IMAGE:-datapipelines-pages-caddy:local}
+    ports:
+      - "127.0.0.1:${DP_PAGES_CADDY_HTTPS_PORT:-8443}:8443"
+      - "127.0.0.1:${DP_PAGES_CADDY_ADMIN_PORT:-2019}:2019"
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_INGRESS_DIR:?provide the prepared pages-ingress directory}
+        target: /run/pages-ingress
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp
+      - /config/caddy
+      - /data/caddy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      datapipelines:
+        condition: service_started
+    restart: "no"

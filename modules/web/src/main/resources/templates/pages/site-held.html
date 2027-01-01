@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-held>
+    <h1 th:text="${t.heldHeading}">Workspace recovery hold</h1>
+    <p th:text="${t.heldSummary}"></p>
+    <p data-held-revision th:text="${held.revision}"></p>
+    <p data-held-generation th:text="${held.holdGeneration}"></p>
+    <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + held.id + '/reconcile'}"
+       th:text="${t.actionReconcile}">Reconcile held workspace</a>
+  </section>
+</th:block>
+</html>

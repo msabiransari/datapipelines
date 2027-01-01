@@ -102,6 +102,7 @@ class JwtService(
         providerRevision: Long? = null,
         bindingId: UUID? = null,
         bindingRevision: Long? = null,
+        ceremonyId: UUID? = null,
         revocationEpoch: Int? = null,
     ): String {
         val now = clock.millis()
@@ -122,6 +123,7 @@ class JwtService(
                     if (providerRevision != null) claim(PROVIDER_REV_CLAIM, providerRevision)
                     if (bindingId != null) claim(BINDING_ID_CLAIM, bindingId.toString())
                     if (bindingRevision != null) claim(BINDING_REV_CLAIM, bindingRevision)
+                    if (ceremonyId != null) claim(SIGN_IN_CLAIM, ceremonyId.toString())
                 }
                 // RFC 8176 `amr`: which credential opened this session. The forced password
                 // change gate (§5A.4) reads it — a session Google opened owes no password change.
@@ -283,6 +285,16 @@ class JwtService(
 
         /** #1337: shared directory binding revision bound into an OIDC/OAuth2 management session. */
         const val BINDING_REV_CLAIM = "binding_rev"
+
+        /** #1239: the server-side sign-in this session belongs to; every reissue of the cookie keeps it. */
+        const val SIGN_IN_CLAIM = "sign_in"
+
+        /** The sign-in [claims] name, null for a session issued before sign-ins were recorded; a malformed id is refused. */
+        fun signInOf(claims: SessionClaims): UUID? {
+            val raw = claims[SIGN_IN_CLAIM] ?: return null
+            return (raw as? String)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                ?: throw SessionInvalidException("Session token names no valid sign-in")
+        }
     }
 }
 

@@ -148,6 +148,7 @@ internal object EntryDiscovery {
             "pipelineId" to ABSENT_UUID,
             "executionId" to ABSENT_UUID,
             "userId" to ABSENT_UUID,
+            "site" to ABSENT_UUID,
             "name" to "nobody_owns_this",
             "templateName" to "nobody_owns_this",
             "version" to "1",

@@ -203,18 +203,18 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
 
     /** D1: each System family of the live registry reads a stored release and saves it again in a workspace that has none. */
     @Test
-    fun `the six System families read, encode and save a release through the live registry`() {
+    fun `all eight System families read, encode and save a release through the live registry`() {
         val actor = newUser()
         val source = newWorkspace(actor).first
         val target = newWorkspace(actor).first
         listOf(source, target).forEach { grantParityDatasource(it, actor) }
-        val entries = sixFamilies()
+        val entries = builtInEntries()
         entries.map { it.first } shouldContainExactly registry.portableKeys
 
         val read =
             entries.map { (key, entry) ->
                 val family = typed(registry.requirePortable(key))
-                val definition = family.decode(mapper.writeValueAsBytes(entry), FORMAT)
+                val definition = decodeFixture(family, entry)
                 save(family, source, definition, entry["body_hash"].asText(), actor).shouldBeInstanceOf<SaveOutcome.Added>()
                 val identity = keyOf(family, source, definition)
                 family to checkNotNull(family.storage).readReleased(OwnerScope.Workspace(source), identity, FIRST).shouldNotBeNull()
@@ -302,12 +302,12 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
 
         /** The template and three releases of the pipeline, each through its System family's own save. */
         private fun releasePipelines() {
-            val template = sixFamilies().first().second
+            val template = builtInEntries().first().second
             val templates = typed(registry.requirePortable(FamilyKey.TEMPLATE))
             val body = templates.decode(mapper.writeValueAsBytes(template), FORMAT)
             save(templates, source, body, template["body_hash"].asText(), actor)
             val pipelines = typed(registry.requirePortable(FamilyKey.PIPELINE))
-            val document = sixFamilies().single { it.first == FamilyKey.PIPELINE }.second
+            val document = builtInEntries().single { it.first == FamilyKey.PIPELINE }.second
             for (version in 1..RELEASED_PIPELINES) {
                 document.put("id", pipeline.toString()).put("name", pipelineName)
                 document.put("version", version).put("description", "v$version")
@@ -361,10 +361,55 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
     @Suppress("UNCHECKED_CAST")
     private fun typed(family: PromotableFamily<*>) = family as PromotableFamily<Any>
 
-    /** One pushed entry per System family, in rank order, as a real sender built them. */
-    private fun sixFamilies(): List<Pair<FamilyKey, ObjectNode>> {
+    /** The six captured releases and two independently hashed design bodies, in the registry’s rank order. */
+    private fun builtInEntries(): List<Pair<FamilyKey, ObjectNode>> {
         val entries: JsonNode = mapper.readTree(checkNotNull(javaClass.getResource("/promotion-step/six-families.json")).readBytes())
-        return registry.portableKeys.map { it to entries[it.wire] as ObjectNode }
+        val originals = entries.properties().associate { (name, row) -> FamilyKey(name) to row as ObjectNode }
+        val byKey = originals + designEntries()
+        byKey.keys shouldBe registry.portableKeys.toSet()
+        return registry.portableKeys.map { it to byKey.getValue(it) }
+    }
+
+    private val shape
+        get() =
+            """
+            {"name":"FaqEntry","fields":[
+            {"id":"question","label":"Question","type":"STRING","nullable":false},
+            {"id":"answer","label":"Answer","type":"STRING","nullable":false}],
+            "projections":{"public":["question","answer"],"editor":["question","answer"]}}
+            """.trimIndent()
+
+    private val page
+        get() =
+            """
+            {"name":"About","site":"community","route":"/safe","title":"About us",
+            "metadata":{"description":"Who we are","index":true},"layout":"single-column@1",
+            "theme":{"preset":"light"},"access_policy":"public-directory",
+            "slots":{"main":[{"id":"intro","component":"heading@1","props":{"text":"Welcome"}}]},
+            "parameters":{},"bindings":{}}
+            """.trimIndent()
+
+    private fun decodeFixture(
+        family: PromotableFamily<Any>,
+        entry: ObjectNode,
+    ): Any {
+        val body = entry.deepCopy()
+        if (family.descriptor.key.wire in setOf("shape", "page")) body.remove("body_hash")
+        return family.decode(mapper.writeValueAsBytes(body), FORMAT)
+    }
+
+    private fun designEntries() =
+        mapOf(
+            FamilyKey("shape") to design(shape, "a30b53e21431373d59245322cf11918a23f7b680bfe823e68ddf529842233258"),
+            FamilyKey("page") to design(page, "64b203fc700cae85d5384bd1aa0422815c114c3ca431182838e3291e4ec210c0"),
+        )
+
+    private fun design(
+        body: String,
+        digest: String,
+    ): ObjectNode {
+        val item = mapper.readTree("""{"definition":$body,"version":1,"pins":[]}""") as ObjectNode
+        return item.put("body_hash", digest)
     }
 
     // ---- rows of the shared server ------------------------------------------------------------------------
@@ -536,6 +581,8 @@ class PromotionFamilyExtensionIntegrationTest : SharedOneProviderNoSchedulerE2eB
                 "visualization_versions" to ("visualizations" to "visualization_id"),
                 "dashboard_versions" to ("dashboards" to "dashboard_id"),
                 "published_endpoint_versions" to ("published_endpoints" to "endpoint_id"),
+                "shape_versions" to ("shapes" to "object_id"),
+                "page_versions" to ("pages" to "object_id"),
             )
     }
 }

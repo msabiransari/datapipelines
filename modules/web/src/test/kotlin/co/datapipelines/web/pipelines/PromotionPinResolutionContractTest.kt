@@ -334,7 +334,7 @@ class PromotionPinResolutionContractTest {
                 every { bodyHash } returns hashPipeA
             }
         return PromotableFamilyRegistry.assemble(
-            declarations = BuiltInPromotableFamilies.ALL + spi.declaration(),
+            declarations = BuiltInPromotableFamilies.BEFORE_PAGES + spi.declaration(),
             providers =
                 listOf(
                     TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),

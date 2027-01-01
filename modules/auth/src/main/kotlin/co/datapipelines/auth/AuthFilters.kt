@@ -32,4 +32,6 @@ data class AuthFilters(
     val promotionServerKey: PromotionServerKeyFilter,
     /** 090 §C — refuses a NEW OIDC ceremony to a session that already exists. */
     val oidcSignedInBounce: OidcSignedInBounceFilter,
+    /** #1239 — ends the server-side sign-in of a logout before the cookie is cleared. */
+    val signOut: SystemSignOutFilter,
 )

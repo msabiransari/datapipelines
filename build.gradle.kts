@@ -274,6 +274,8 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // (the import services, promotion) and are not declared in the module's build file until
     // something compiles against them.
     ":modules:application" to setOf(
+        ":modules:pages",
+        ":modules:log-capture",
         ":modules:typesystem",
         ":modules:scripting",
         ":modules:pipeline-contract",
@@ -348,14 +350,24 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     ),
     // #756 — test-only `log-capture` on both (module-structure §5.23). #1135 r4: `datasources` for the log boundary's
     // identity-statement filter. `typesystem` supplies the supported presentation locale registry at startup.
-    ":modules:app" to setOf(":modules:web", ":modules:datasources", ":modules:typesystem", ":modules:log-capture"),
+    // #1353 A2: `components` and `pages` are archive-only inputs for `generatePagesBuildDigest` (never compiled against).
+    ":modules:app" to setOf(
+        ":modules:web",
+        ":modules:datasources",
+        ":modules:typesystem",
+        ":modules:components",
+        ":modules:pages",
+        ":modules:log-capture",
+    ),
+    ":modules:pages-store" to setOf(":modules:pages", ":modules:application"),
     // #1290 — test-only `web`, `auth`, `pipeline-contract` and `dependency-contract` (module-structure §5.11): the extension
     // proof composes the booted application's own promotion planner and receiver, whose constructors name those modules' types.
     ":tests:integration-tests" to setOf(
         ":modules:app", ":modules:web", ":modules:auth", ":modules:pipeline-contract", ":modules:dependency-contract",
         ":modules:log-capture", ":modules:authorization", ":modules:application", ":modules:promotion-test-family",
         // #1347 — test-only `pages` and `locale`: the reservation parity, compiler contexts and production-authority boot.
-        ":modules:pages", ":modules:locale",
+        // #1350 — test-only `pages-store` distribution input (installDist artifact only, never compiled onto test classpath).
+        ":modules:pages", ":modules:locale", ":modules:pages-store",
     ),
     // #987 — test-only `js-rendered` (module-structure §5.12); #1291 Gate 2 — test-only `promotion-test-family`.
     ":tests:browser-tests" to setOf(":modules:app", ":modules:web", ":modules:js-rendered", ":modules:promotion-test-family"),
@@ -463,8 +475,20 @@ val verifyModuleDependencies = tasks.register("verifyModuleDependencies") {
         .sorted()
     val allowed = allowedInternalDependencies
 
+    // Check the resolved graph too. An otherwise approved direct edge may hide a serving-to-custody path.
+    val server = project(":modules:app")
+    val operatorPaths =
+        listOf("compileClasspath", "runtimeClasspath").associateWith { name ->
+            server.configurations.getByName(name).incoming.resolutionResult.allComponents
+                .mapNotNull { (it.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier)?.projectPath }
+                .filter { it == ":modules:pages-store" }
+        }
+
     doLast {
         val violations = mutableListOf<String>()
+        operatorPaths.forEach { (classpath, forbidden) ->
+            forbidden.forEach { violations += ":modules:app $classpath resolves forbidden operator dependency $it" }
+        }
         violations += nonTestEdgesIntoTestOnly
         declared.forEach { (modulePath, deps) ->
             val row = allowed[modulePath]
@@ -592,7 +616,7 @@ val composeEnvAudit = tasks.register<Exec>("composeEnvAudit") {
     val script = layout.projectDirectory.file("scripts/compose-env-audit.sh")
     inputs.file(script)
     inputs.file(layout.projectDirectory.file("modules/app/src/main/resources/application.yml"))
-    inputs.file(layout.projectDirectory.file("deploy/compose.yml"))
+    inputs.files(layout.projectDirectory.dir("deploy").asFileTree.matching { include("compose*.yml") })
     inputs.file(layout.projectDirectory.file("deploy/env/defaults.env"))
     inputs.file(layout.projectDirectory.file("deploy/secrets.env.example"))
     outputs.file(layout.buildDirectory.file("compose-env-audit.ok"))

@@ -9,6 +9,7 @@ plugins { id("datapipelines.common-conventions") }
 
 dependencies {
     implementation(project(":modules:typesystem"))
+    implementation(project(":modules:pages"))
     implementation(project(":modules:pipeline-contract"))
     implementation(project(":modules:dag"))
     implementation(project(":modules:auth"))
@@ -61,6 +62,7 @@ dependencies {
     // running application supplies spring-web via :modules:web (§5.9/§5.10).
     compileOnly(libs.spring.boot.starter.webmvc)
 
+    testImplementation(project(":modules:log-capture"))
     testImplementation(libs.spring.boot.starter.webmvc)
     testImplementation(libs.spring.boot.starter.test)
     // 074 — the endpoint services collaborate with concrete repositories and PipelineService;
@@ -80,6 +82,8 @@ dependencies {
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.postgresql)
+    // #1239: the issuer key tests read the tokens and public keys that :modules:auth produced.
+    testImplementation(libs.nimbus.jose.jwt)
 
     // #986 (js-rendered F2, brief D2/D10): charts/JsRenderedChartEngine, the ChartEngine port's implementation, loads
     // the engine's files (the module's main resources) as ONE program for the scripting module's trusted-code entry.
@@ -91,6 +95,23 @@ dependencies {
     // (modules/scripting's comment): without it JavaScript is unavailable and the guards fail, never skip.
     testImplementation(project(path = ":modules:js-rendered", configuration = "jsRenderedTestData"))
     testRuntimeOnly(libs.graalvm.js.isolate.community)
+}
+
+// The operator needs the exact v1 SQL, never the Application jar or its enrollment process.
+val settlementBundle = layout.buildDirectory.dir("pages-store-settlement")
+val stageSettlement by tasks.registering(Sync::class) {
+    from("src/main/resources") {
+        include("write-settlement/v1/install.sql", "write-settlement/v1/verify.sql", "write-settlement/v1/SHA256SUMS")
+    }
+    into(settlementBundle)
+}
+val settlementResources = configurations.create("settlementResources") {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+}
+artifacts.add(settlementResources.name, settlementBundle) {
+    type = "directory"
+    builtBy(stageSettlement)
 }
 
 // #1358: config/settings.yml is the release catalog of settings. It is packaged here, once, for the server, the command line

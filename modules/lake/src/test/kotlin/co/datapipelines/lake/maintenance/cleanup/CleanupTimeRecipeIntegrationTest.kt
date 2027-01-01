@@ -103,6 +103,7 @@ class CleanupTimeRecipeIntegrationTest {
         h.store.age = Duration.ofSeconds(JOB_TIMEOUT_S - SHORT_LIFETIME_S) // A = J − 2: each producer lives 2 s
         val pb = Producer(behind).start(Duration.ofSeconds(SHORT_LIFETIME_S))
         val pa = Producer(ahead).start(Duration.ofSeconds(SHORT_LIFETIME_S))
+        val written = h.listing(behind).single { it.key == pb.outputKey }.lastModified
         val deletes = CopyOnWriteArrayList<Pair<String, Instant>>()
         h.faults.onDelete = { _, request, _ ->
             request.delete().objects().forEach { o -> deletes += o.key() to h.m.dbNow() }
@@ -126,11 +127,14 @@ class CleanupTimeRecipeIntegrationTest {
         h.exists(pb.outputKey) shouldBe true
         h.exists(pa.outputKey) shouldBe true
 
-        // t = 110: E = 3693, the output measures 7193 < G and stays (a bound below the first deleting pass).
+        // t = 110: E = 3693, the output measures 7193 < G and stays (a bound below the first deleting pass). The pass reads
+        // its clock after its probe and its listing: held up for the seven seconds left, it is itself the first pass past the
+        // margin. So the output is there exactly when no delete was called, and the delete is judged below, by the clock.
         h.partClock.shift(Duration.ofHours(DUE_AGAIN_HOURS)) // the last cleanup finished: due again only after its interval
         awaitPastDeadline(pb, Duration.ofSeconds(BELOW_MARGIN_S))
         pass(pb, behindClock)
-        h.exists(pb.outputKey) shouldBe true
+        val keptBelowMargin = deletes.none { it.first == pb.outputKey }
+        h.exists(pb.outputKey) shouldBe keptBelowMargin
 
         // t ≥ 120 (E ≥ G − 3500 + 1 = 3701 from t = 118): the first pass that deletes it.
         h.partClock.shift(Duration.ofHours(DUE_AGAIN_HOURS * 2))
@@ -143,15 +147,19 @@ class CleanupTimeRecipeIntegrationTest {
         pb.resume()
         pa.resume()
         val margin = Duration.between(pb.deadline, deletedAt)
+        // What the store-behind remover measured at the delete call, at the least: MinIO's own age, plus A, plus the shift.
+        val measured = Duration.between(written, deletedAt) + h.store.age + Duration.ofSeconds(SHIFT_S)
         val outputs = setOf(pb.outputKey, pa.outputKey)
         val outputDeletions = deletes.count { it.first in outputs }
         println(
-            "(962 C9) store behind 3500 s: kept at t=2+S and t=110, deleted at delete_call−deadline=${margin.toMillis()} ms " +
-                "(> S = ${STATEMENT_TIMEOUT_S}s); store ahead 3500 s: kept=${h.exists(pa.outputKey)}; resumed acquires " +
+            "(962 C9) store behind 3500 s: kept at t=2+S, kept at t=110=$keptBelowMargin, deleted at " +
+                "delete_call−deadline=${margin.toMillis()} ms (> S = ${STATEMENT_TIMEOUT_S}s) measuring ${measured.toMillis()} ms " +
+                "(> G); store ahead 3500 s: kept=${h.exists(pa.outputKey)}; resumed acquires " +
                 "behind=${pb.committed} ahead=${pa.committed}; output deletions=$outputDeletions expected=1",
         )
         h.exists(pb.outputKey) shouldBe false
         (margin > Duration.ofSeconds(STATEMENT_TIMEOUT_S)) shouldBe true
+        (measured > h.grace) shouldBe true
         pb.committed shouldBe DEADLINE_REFUSED
         h.exists(pa.outputKey) shouldBe true
         deletes.none { it.first == pa.outputKey } shouldBe true

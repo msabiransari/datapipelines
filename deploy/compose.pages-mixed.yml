@@ -1,0 +1,21 @@
+# DP Pages mixed-routing Compose overlay (#1353).
+# Mounts operator-prepared pages-ingress directory and preview handoff secret read-only.
+services:
+  datapipelines:
+    environment:
+      DP_PAGES_INGRESS_FILE: /run/pages-ingress/pages-ingress.json
+      DP_PAGES_PREVIEW_RECOVERY_FILE: /run/pages-ingress/preview-recovery.json
+      DP_PAGES_HANDOFF_PASSWORD_FILE: /run/secrets/dp-pages/preview-handoff/password
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_INGRESS_DIR:?provide the prepared pages-ingress directory}
+        target: /run/pages-ingress
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DP_PAGES_HANDOFF_SECRET_DIR:?provide the preview handoff secret directory}
+        target: /run/secrets/dp-pages/preview-handoff
+        read_only: true
+        bind:
+          create_host_path: false

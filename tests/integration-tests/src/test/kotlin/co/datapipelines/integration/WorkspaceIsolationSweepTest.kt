@@ -14,7 +14,9 @@ import io.restassured.http.ContentType
 import io.restassured.specification.RequestSpecification
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertAll
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationContext
 import java.sql.DriverManager
 import java.util.UUID
 
@@ -67,7 +69,31 @@ import java.util.UUID
  * the same information from the same source; what it gives up is Spring's pattern
  * normalisation, which these routes do not use.
  */
+@Suppress("LargeClass")
 class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
+    @Autowired
+    private lateinit var context: ApplicationContext
+
+    private val foreignPage by lazy {
+        SavedPageFixture(context).seed(WorkspaceIsolationIntegrationTest.WS_GLOBEX, WorkspaceIsolationIntegrationTest.BOB)
+    }
+
+    private val absentPage by lazy { foreignPage.absent() }
+
+    private fun privateRoutes(
+        pattern: String,
+        handler: String,
+    ): List<Route> {
+        val visible = requireNotNull(foreignPage.path(pattern))
+        val foreign = WorkspaceIsolationIntegrationTest.WS_GLOBEX
+        val selected = WorkspaceIsolationIntegrationTest.WS_ACME
+        val wrongWorkspace = Route("GET", visible, handler, visible.replace(foreign, ABSENT_VALUES.getValue("id")))
+        if ("{id}" !in pattern) return listOf(wrongWorkspace)
+        val local = visible.replace(foreign, selected)
+        val missing = checkNotNull(absentPage.path(pattern)).replace(foreign, selected)
+        return listOf(wrongWorkspace, Route("GET", local, handler, missing))
+    }
+
     @LocalServerPort
     private var port: Int = 0
 
@@ -75,6 +101,7 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
     fun `no REST route hands an ACME session a GLOBEX row`() {
         WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
 
+        pagesControls()
         val leaks = sweep { spec -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
 
         // Joined into ONE string rather than asserted empty as a list: a collection assertion
@@ -114,6 +141,249 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
             }
 
         failures.joinToString("\n") shouldBe ""
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun `seeded foreign workspace Pages resources return opaque 404 across member, dual-member, unselected, and super admin postures`() {
+        WorkspaceIsolationIntegrationTest.ensureSeeded(WorkspaceIsolationSweepTest::class.java)
+        val foreignWs = WorkspaceIsolationIntegrationTest.WS_GLOBEX
+        val selectedWs = WorkspaceIsolationIntegrationTest.WS_ACME
+        val foreignSiteId = UUID.randomUUID()
+        val foreignGrantId = UUID.randomUUID()
+        val foreignShapeId = UUID.randomUUID()
+        val foreignPageId = foreignPage.address.id
+        val dualUserId = UUID.randomUUID()
+        val dualEmail = "dual-member-${dualUserId.toString().take(8)}@iso1354.test"
+        val superUserId = UUID.randomUUID()
+        val superEmail = "super-acme-${superUserId.toString().take(8)}@iso1354.test"
+        val pg = SharedE2e.postgres
+        try {
+            seedForeignPagesFixtures(
+                pg = pg,
+                selectedWs = selectedWs,
+                foreignWs = foreignWs,
+                foreignSiteId = foreignSiteId,
+                foreignGrantId = foreignGrantId,
+                foreignShapeId = foreignShapeId,
+                dualUserId = dualUserId,
+                dualEmail = dualEmail,
+                superUserId = superUserId,
+                superEmail = superEmail,
+            )
+            val dualAcmeJwt =
+                E2eSession.jwt(
+                    SharedApp.jwtSecret,
+                    dualUserId.toString(),
+                    dualEmail,
+                    workspace = "acme",
+                    seedAuthenticator = false,
+                )
+            val unselectedJwt =
+                E2eSession.jwt(
+                    SharedApp.jwtSecret,
+                    dualUserId.toString(),
+                    dualEmail,
+                    workspace = null,
+                    seedAuthenticator = false,
+                )
+            val acmeSuperJwt =
+                E2eSession.jwt(
+                    SharedApp.jwtSecret,
+                    superUserId.toString(),
+                    superEmail,
+                    workspace = "acme",
+                    seedAuthenticator = false,
+                )
+
+            // 1. Foreign {workspaceId} or unselected session -> pre-handler opaque 404 workspace.not_found (including super admin!).
+            val foreignWsRoutes =
+                listOf(
+                    "GET" to "/api/system/v1/workspaces/$foreignWs/pages",
+                    "GET" to "/api/system/v1/workspaces/$foreignWs/shapes/$foreignShapeId",
+                    "GET" to "/api/system/v1/workspaces/$foreignWs/sites/$foreignSiteId",
+                    "GET" to "/pages-admin/$foreignWs/pages/$foreignPageId",
+                    "GET" to "/pages-admin/$foreignWs/sites/$foreignSiteId",
+                    "PUT" to "/api/system/v1/workspaces/$foreignWs/sites/$foreignSiteId/grants/$foreignGrantId",
+                )
+            for ((label, jwt) in listOf(
+                "member-of-A" to WorkspaceIsolationIntegrationTest.acmeSession(),
+                "dual-member-A-selected" to dualAcmeJwt,
+                "unselected" to unselectedJwt,
+                "super-admin-A-selected" to acmeSuperJwt,
+            )) {
+                for ((method, path) in foreignWsRoutes) {
+                    val resp = call(Route(method, path, "PagesIsolation[$label]")) { s -> s.cookie(SESSION_COOKIE, jwt) }
+                    withClue("$label $method $path") {
+                        resp.status shouldBe HTTP_NOT_FOUND
+                        if (path.startsWith("/api/")) resp.fingerprint shouldContain "workspace.not_found"
+                    }
+                }
+            }
+
+            // 2. Matched selected {workspaceId} (WS_ACME) with seeded foreign child IDs ->
+            // domain opaque 404 identical to absent UUIDs, 0 mutations!
+            val absentUuid = "0d0e0000-0000-0000-0000-0000000000aa"
+            val childPairs =
+                listOf(
+                    Triple(
+                        "GET",
+                        "/api/system/v1/workspaces/$selectedWs/pages/$foreignPageId",
+                        "/api/system/v1/workspaces/$selectedWs/pages/$absentUuid",
+                    ),
+                    Triple(
+                        "GET",
+                        "/api/system/v1/workspaces/$selectedWs/shapes/$foreignShapeId",
+                        "/api/system/v1/workspaces/$selectedWs/shapes/$absentUuid",
+                    ),
+                    Triple(
+                        "GET",
+                        "/api/system/v1/workspaces/$selectedWs/sites/$foreignSiteId",
+                        "/api/system/v1/workspaces/$selectedWs/sites/$absentUuid",
+                    ),
+                    Triple("GET", "/pages-admin/$selectedWs/pages/$foreignPageId", "/pages-admin/$selectedWs/pages/$absentUuid"),
+                    Triple("GET", "/pages-admin/$selectedWs/shapes/$foreignShapeId", "/pages-admin/$selectedWs/shapes/$absentUuid"),
+                    Triple("GET", "/pages-admin/$selectedWs/sites/$foreignSiteId", "/pages-admin/$selectedWs/sites/$absentUuid"),
+                )
+            for ((method, foreignPath, absentPath) in childPairs) {
+                val fResp = call(Route(method, foreignPath, "PagesChild")) { s -> s.cookie(SESSION_COOKIE, dualAcmeJwt) }
+                val aResp = call(Route(method, absentPath, "PagesChild")) { s -> s.cookie(SESSION_COOKIE, dualAcmeJwt) }
+                withClue("$method $foreignPath vs $absentPath") {
+                    fResp.status shouldBe HTTP_NOT_FOUND
+                    aResp.status shouldBe HTTP_NOT_FOUND
+                }
+            }
+
+            assertSiteRevisionUnchanged(pg, foreignSiteId, 1L)
+        } finally {
+            cleanupForeignPagesSeed(pg, foreignSiteId, foreignShapeId)
+        }
+    }
+
+    @Test
+    fun `every Pages operator route with a child identifier answers a foreign object exactly as an absent one`() {
+        PagesIsolationSweep.run(SharedE2e.postgres, walkMappings())
+    }
+
+    @Suppress("LongParameterList")
+    private fun seedForeignPagesFixtures(
+        pg: org.testcontainers.postgresql.PostgreSQLContainer,
+        selectedWs: String,
+        foreignWs: String,
+        foreignSiteId: UUID,
+        foreignGrantId: UUID,
+        foreignShapeId: UUID,
+        dualUserId: UUID,
+        dualEmail: String,
+        superUserId: UUID,
+        superEmail: String,
+    ) {
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    "INSERT INTO shapes(id, workspace_id, name, current_version, revision, next_version) " +
+                        "VALUES ('$foreignShapeId', '$foreignWs', 'GlobexShape1354', NULL, 1, 2) ON CONFLICT (id) DO NOTHING",
+                )
+                st.execute(
+                    "INSERT INTO shape_versions(workspace_id, object_id, version, status, schema_format, body_json, body_hash, " +
+                        "pins_json, requirements_json, created_by, released_at, released_by) " +
+                        """VALUES ('$foreignWs', '$foreignShapeId', 1, 'RELEASED', 1, """ +
+                        """'{"name":"GlobexShape1354","fields":[{"id":"q","label":"Q","type":"STRING","nullable":false}],""" +
+                        """"projections":{"public":["q"],"editor":["q"]}}'::jsonb, '${"a".repeat(64)}', """ +
+                        """'[]'::jsonb, '[]'::jsonb, '${WorkspaceIsolationIntegrationTest.BOB}', now(), """ +
+                        """'${WorkspaceIsolationIntegrationTest.BOB}') ON CONFLICT DO NOTHING""",
+                )
+                st.execute("UPDATE shapes SET current_version = 1 WHERE workspace_id = '$foreignWs' AND id = '$foreignShapeId'")
+                st.execute(
+                    "INSERT INTO sites(id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
+                        "VALUES ('$foreignSiteId', '$foreignWs', 'globex-site-1354', false, 1, '{}'::jsonb, '{}'::jsonb) " +
+                        "ON CONFLICT (id) DO NOTHING",
+                )
+                st.execute(
+                    "INSERT INTO site_exposure_grants(workspace_id, site_id, grant_id, sources_json, shape_id, shape_version, " +
+                        "fields_json, pipeline_pin_json, predicate_json, audience, enabled, revision) " +
+                        "VALUES ('$foreignWs', '$foreignSiteId', '$foreignGrantId', '[]'::jsonb, '$foreignShapeId', 1, " +
+                        """'["q"]'::jsonb, NULL, '{}'::jsonb, 'public', true, 1) ON CONFLICT DO NOTHING""",
+                )
+                seedDualAndSuperUsers(
+                    conn = conn,
+                    dualUserId = dualUserId,
+                    dualEmail = dualEmail,
+                    superUserId = superUserId,
+                    superEmail = superEmail,
+                )
+                st.execute(
+                    "INSERT INTO workspace_members(workspace_id, user_id, role) " +
+                        "VALUES ('$selectedWs', '$dualUserId', 'workspace_admin')",
+                )
+                st.execute(
+                    "INSERT INTO workspace_members(workspace_id, user_id, role) " +
+                        "VALUES ('$foreignWs', '$dualUserId', 'workspace_admin')",
+                )
+            }
+        }
+        E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, dualUserId.toString(), epoch = 1)
+        E2eSession.seedAuthenticator(pg.jdbcUrl, pg.username, pg.password, superUserId.toString(), epoch = 1)
+    }
+
+    private fun seedDualAndSuperUsers(
+        conn: java.sql.Connection,
+        dualUserId: UUID,
+        dualEmail: String,
+        superUserId: UUID,
+        superEmail: String,
+    ) {
+        SharedE2e.insertHumanUser(
+            connection = conn,
+            id = dualUserId,
+            email = dualEmail,
+            displayName = "Dual Member",
+            provider = "test",
+            providerSubject = dualEmail,
+            isActive = true,
+            isAdmin = false,
+        )
+        SharedE2e.insertHumanUser(
+            connection = conn,
+            id = superUserId,
+            email = superEmail,
+            displayName = "Acme Super",
+            provider = "test",
+            providerSubject = superEmail,
+            isActive = true,
+            isAdmin = true,
+        )
+    }
+
+    private fun assertSiteRevisionUnchanged(
+        pg: org.testcontainers.postgresql.PostgreSQLContainer,
+        siteId: UUID,
+        expected: Long,
+    ) {
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT revision FROM sites WHERE id = '$siteId'").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getLong(1) shouldBe expected
+                }
+            }
+        }
+    }
+
+    private fun cleanupForeignPagesSeed(
+        pg: org.testcontainers.postgresql.PostgreSQLContainer,
+        foreignSiteId: UUID,
+        foreignShapeId: UUID,
+    ) {
+        DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("DELETE FROM site_exposure_grants WHERE site_id = '$foreignSiteId'")
+                st.execute("DELETE FROM sites WHERE id = '$foreignSiteId'")
+                st.execute("UPDATE shapes SET current_version = NULL WHERE id = '$foreignShapeId'")
+                st.execute("DELETE FROM shape_versions WHERE object_id = '$foreignShapeId'")
+                st.execute("DELETE FROM shapes WHERE id = '$foreignShapeId'")
+            }
+        }
     }
 
     @Test
@@ -287,7 +557,8 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
             swept.any { it.path.startsWith("/api/v1/executions/" + WorkspaceIsolationIntegrationTest.EXEC_GLOBEX) } shouldBe true
         }
         withClue("every swept route actually carries a foreign identifier") {
-            swept.none { route -> FOREIGN_VALUES.values.none { it in route.path } } shouldBe true
+            val identifiers = FOREIGN_VALUES.values + WorkspaceIsolationIntegrationTest.WS_GLOBEX + foreignPage.address.id.toString()
+            swept.none { route -> identifiers.none { it in route.path } } shouldBe true
         }
         MCP_TOOL_ARGUMENTS.size shouldBeGreaterThanOrEqual MINIMUM_SWEPT_TOOLS
     }
@@ -394,11 +665,34 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                     methods.map { method -> Triple(method, pattern, handler) }
                 }
             }.filterNot { (_, pattern, _) -> isPublic(pattern) }
-            .mapNotNull { (method, pattern, handler) ->
-                val foreign = substitute(pattern, FOREIGN_VALUES) ?: return@mapNotNull null
-                val control = substitute(pattern, ABSENT_VALUES) ?: return@mapNotNull null
-                Route(method, foreign, handler, control)
+            .flatMap { (method, pattern, handler) ->
+                if (method == "GET" && foreignPage.path(pattern) != null) return@flatMap privateRoutes(pattern, handler)
+                val foreign = substitute(pattern, FOREIGN_VALUES) ?: return@flatMap emptyList()
+                val absent = substitute(pattern, ABSENT_VALUES) ?: return@flatMap emptyList()
+                listOf(Route(method, foreign, handler, absent))
             }.distinct()
+
+    private fun pagesControls() {
+        val admitted = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.globexSession()) }
+        val outsider = { spec: RequestSpecification -> spec.cookie(SESSION_COOKIE, WorkspaceIsolationIntegrationTest.acmeSession()) }
+        val probes = sweepableRoutes().filter { it.path.startsWith(foreignPage.root) || it.path.startsWith(foreignPage.tree) }
+        probes.size shouldBe 5
+        val scoped = sweepableRoutes().filter { it.path.startsWith("/pages-admin/${WorkspaceIsolationIntegrationTest.WS_ACME}/pages/") }
+        scoped.size shouldBe 2
+        scoped.forEach { route ->
+            val hidden = call(route, outsider)
+            val absent = call(route.copy(path = route.controlPath), outsider)
+            hidden.status shouldBe HTTP_NOT_FOUND
+            absent.status shouldBe HTTP_NOT_FOUND
+        }
+        probes.forEach { route ->
+            withClue(route.path) {
+                call(route, admitted).status shouldBe HTTP_OK
+                call(route, outsider).status shouldBe HTTP_NOT_FOUND
+                call(route.copy(path = route.controlPath), outsider).status shouldBe HTTP_NOT_FOUND
+            }
+        }
+    }
 
     /** The leaking routes: `method path handler -> foreign vs control`, empty when D-R5 holds. */
     private fun sweep(authenticate: (RequestSpecification) -> RequestSpecification): List<String> =
@@ -475,6 +769,8 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
         route: Route,
         authenticate: (RequestSpecification) -> RequestSpecification,
     ): Answer {
+        val denial = if (route.path.contains("/sample?version=")) SampleDenial(context) else null
+        val after = denial?.snapshot()
         val csrf = "sweep-csrf-token"
         val spec =
             authenticate(given().port(port))
@@ -492,7 +788,14 @@ class WorkspaceIsolationSweepTest : SharedTwoProviderOidcE2eBase() {
                 "DELETE" -> request.delete(route.path)
                 else -> request.get(route.path)
             }.then().extract()
-        return Answer(response.statusCode(), fingerprint(response.asString(), route.path))
+        val refusal =
+            if (denial != null && response.statusCode() == HTTP_FORBIDDEN) {
+                val actor = WorkspaceIsolationIntegrationTest.acmeKeyId()
+                denial.reason(response.response(), checkNotNull(after), actor, route.path.substringBefore('?'))
+            } else {
+                response.asString()
+            }
+        return Answer(response.statusCode(), fingerprint(refusal, route.path))
     }
 
     private fun runtimeBody(route: Route): String =

@@ -109,7 +109,7 @@ internal enum class RolloutPoolEntry(
                 plain(this).split(SENTENCE).any { sentence ->
                     NUMBER
                         .findAll(sentence)
-                        .map { it.value.toInt() }
+                        .mapNotNull { it.value.toIntOrNull() }
                         .toSet()
                         .containsAll(numbers.toList())
                 }

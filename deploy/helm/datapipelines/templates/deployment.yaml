@@ -67,8 +67,148 @@ spec:
           {{- range $name := keys .Values.extraEnv }}{{ if eq (upper (replace "." "_" $name)) "LOADER_PATH" }}{{ fail "LOADER_PATH comes from the image, never from extraEnv.LOADER_PATH (deployment.md §9)" }}{{ end }}{{- end }}
           {{- range $name := keys .Values.extraEnv }}{{ if has (upper $name) (list "JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS") }}{{ fail (printf "extraEnv.%s is refused: a JVM option variable can override the image's launcher path (deployment.md §9)" $name) }}{{ end }}{{- end }}
           {{- if and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "") (not (has .Values.script.js.isolateDir (list "/opt/graaljs" "/app/lib"))) }}{{ fail "script.js.isolateDir must be one of the image's LOADER_PATH entries (/app/lib,/opt/graaljs) and contain js-isolate.jar (deployment.md §6.4)" }}{{- end }}
-          {{- if or .Values.extraEnv .Values.duckdb.extensionDirectory .Values.duckdb.memoryLimit (and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "")) (and (ne .Values.script.js.maxHeapMb nil) (ne (toString .Values.script.js.maxHeapMb) "")) (and (ne .Values.script.js.isolateMemoryMb nil) (ne (toString .Values.script.js.isolateMemoryMb) "")) (and (ne .Values.script.js.maxStatements nil) (ne (toString .Values.script.js.maxStatements) "")) (and (ne .Values.script.js.maxAstDepth nil) (ne (toString .Values.script.js.maxAstDepth) "")) (and (ne .Values.script.js.maxStackFrames nil) (ne (toString .Values.script.js.maxStackFrames) "")) (and (ne .Values.script.js.maxOutputBytes nil) (ne (toString .Values.script.js.maxOutputBytes) "")) (and (ne .Values.script.js.maxResultMb nil) (ne (toString .Values.script.js.maxResultMb) "")) (and (ne .Values.script.js.maxInputMb nil) (ne (toString .Values.script.js.maxInputMb) "")) .Values.management.expose .Values.lake.egressProxy.enabled (and (ne .Values.memoryAdmission.processReserve nil) (ne (toString .Values.memoryAdmission.processReserve) "")) (and (ne .Values.memoryAdmission.memoryHeadroom nil) (ne (toString .Values.memoryAdmission.memoryHeadroom) "")) (and (ne .Values.memoryAdmission.maxRetiredGenerations nil) (ne (toString .Values.memoryAdmission.maxRetiredGenerations) "")) }}
+          {{- range $name := keys .Values.extraEnv }}
+          {{- if or (hasPrefix "DP_PAGES_" (upper $name)) (hasPrefix "DATAPIPELINES_PAGES_" (upper $name)) }}
+          {{- fail "use the explicit pages settings instead of extraEnv for Pages" }}
+          {{- end }}
+          {{- end }}
+          {{- if or .Values.pages.fleetCapabilitiesFile .Values.pages.fleetCapabilitiesSha256 .Values.pages.fleetConfigMap }}
+          {{- if not (and .Values.pages.fleetCapabilitiesFile .Values.pages.fleetCapabilitiesSha256 .Values.pages.fleetConfigMap) }}
+          {{- fail "set pages.fleetCapabilitiesFile, pages.fleetCapabilitiesSha256 and pages.fleetConfigMap together" }}
+          {{- end }}
+          {{- end }}
+          {{- if .Values.pagesIngress.mixedRouting }}
+          {{- if ne .Values.pages.admissionMode "enrolled" }}
+          {{- fail "pagesIngress.mixedRouting requires pages.admissionMode=enrolled" }}
+          {{- end }}
+          {{- if not .Values.pagesIngress.authorities }}
+          {{- fail "pagesIngress.mixedRouting requires non-empty pagesIngress.authorities" }}
+          {{- end }}
+          {{- if not .Values.pagesIngress.configJson }}
+          {{- fail "pagesIngress.mixedRouting requires pagesIngress.configJson" }}
+          {{- end }}
+          {{- if not .Values.pages.ingressListeners }}
+          {{- fail "pagesIngress.mixedRouting requires pages.ingressListeners" }}
+          {{- end }}
+          {{- end }}
+          {{- if or .Values.extraEnv .Values.pages .Values.pagesIngress.mixedRouting .Values.duckdb.extensionDirectory .Values.duckdb.memoryLimit (and (ne .Values.script.js.isolateDir nil) (ne (toString .Values.script.js.isolateDir) "")) (and (ne .Values.script.js.maxHeapMb nil) (ne (toString .Values.script.js.maxHeapMb) "")) (and (ne .Values.script.js.isolateMemoryMb nil) (ne (toString .Values.script.js.isolateMemoryMb) "")) (and (ne .Values.script.js.maxStatements nil) (ne (toString .Values.script.js.maxStatements) "")) (and (ne .Values.script.js.maxAstDepth nil) (ne (toString .Values.script.js.maxAstDepth) "")) (and (ne .Values.script.js.maxStackFrames nil) (ne (toString .Values.script.js.maxStackFrames) "")) (and (ne .Values.script.js.maxOutputBytes nil) (ne (toString .Values.script.js.maxOutputBytes) "")) (and (ne .Values.script.js.maxResultMb nil) (ne (toString .Values.script.js.maxResultMb) "")) (and (ne .Values.script.js.maxInputMb nil) (ne (toString .Values.script.js.maxInputMb) "")) .Values.management.expose .Values.lake.egressProxy.enabled (and (ne .Values.memoryAdmission.processReserve nil) (ne (toString .Values.memoryAdmission.processReserve) "")) (and (ne .Values.memoryAdmission.memoryHeadroom nil) (ne (toString .Values.memoryAdmission.memoryHeadroom) "")) (and (ne .Values.memoryAdmission.maxRetiredGenerations nil) (ne (toString .Values.memoryAdmission.maxRetiredGenerations) "")) }}
           env:
+            {{- with .Values.pages.maxComponents }}
+            - name: DATAPIPELINES_PAGES_MAX_COMPONENTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxBindings }}
+            - name: DATAPIPELINES_PAGES_MAX_BINDINGS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxRows }}
+            - name: DATAPIPELINES_PAGES_MAX_ROWS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxDesignBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_DESIGN_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxProjectedBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.maxResponseBytes }}
+            - name: DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.deadlineMs }}
+            - name: DATAPIPELINES_PAGES_DEADLINE_MS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.pages.connectionLimit }}
+            - name: DATAPIPELINES_PAGES_CONNECTION_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.maxSourceBytes nil }}
+            - name: DATAPIPELINES_PAGES_MAX_SOURCE_BYTES
+              value: {{ .Values.pages.maxSourceBytes | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.parallelBindings nil }}
+            - name: DATAPIPELINES_PAGES_PARALLEL_BINDINGS
+              value: {{ .Values.pages.parallelBindings | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.clientReadsPerMinute nil }}
+            - name: DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE
+              value: {{ .Values.pages.clientReadsPerMinute | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.siteReadsPerMinute nil }}
+            - name: DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE
+              value: {{ .Values.pages.siteReadsPerMinute | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.siteConcurrency nil }}
+            - name: DATAPIPELINES_PAGES_SITE_CONCURRENCY
+              value: {{ .Values.pages.siteConcurrency | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.installationConcurrency nil }}
+            - name: DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY
+              value: {{ .Values.pages.installationConcurrency | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.sitemapMaxUrls nil }}
+            - name: DATAPIPELINES_PAGES_SITEMAP_MAX_URLS
+              value: {{ .Values.pages.sitemapMaxUrls | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.sitemapMaxBytes nil }}
+            - name: DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES
+              value: {{ .Values.pages.sitemapMaxBytes | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.sitemapDeadlineMs nil }}
+            - name: DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS
+              value: {{ .Values.pages.sitemapDeadlineMs | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.previewOrigin nil }}
+            - name: DATAPIPELINES_PAGES_PREVIEW_ORIGIN
+              value: {{ .Values.pages.previewOrigin | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.ingressListeners nil }}
+            - name: DATAPIPELINES_PAGES_INGRESS_LISTENERS
+              value: {{ .Values.pages.ingressListeners | quote }}
+            {{- end }}
+            {{- if .Values.pagesIngress.mixedRouting }}
+            - name: DP_PAGES_INGRESS_FILE
+              value: "/run/pages-ingress/pages-ingress.json"
+            - name: DP_PAGES_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- end }}
+            {{- if .Values.pages.previewHandoffSecret }}
+            - name: DP_PAGES_HANDOFF_PASSWORD_FILE
+              value: "/run/secrets/dp-pages/preview-handoff/password"
+            {{- end }}
+            {{- if .Values.pages.previewRecoveryConfigMap }}
+            - name: DP_PAGES_PREVIEW_RECOVERY_FILE
+              value: "/run/pages-preview-recovery/preview-recovery.json"
+            {{- end }}
+            {{- if ne .Values.pages.installationId nil }}
+            - name: DATAPIPELINES_PAGES_INSTALLATION_ID
+              value: {{ .Values.pages.installationId | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.witnessTarget nil }}
+            - name: DATAPIPELINES_PAGES_WITNESS_TARGET
+              value: {{ .Values.pages.witnessTarget | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.enrollmentFile nil }}
+            - name: DATAPIPELINES_PAGES_ENROLLMENT_FILE
+              value: {{ .Values.pages.enrollmentFile | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.admissionMode nil }}
+            - name: DP_PAGES_ADMISSION_MODE
+              value: {{ .Values.pages.admissionMode | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.fleetCapabilitiesFile nil }}
+            - name: DP_PAGES_FLEET_CAPABILITIES_FILE
+              value: {{ .Values.pages.fleetCapabilitiesFile | quote }}
+            {{- end }}
+            {{- if ne .Values.pages.fleetCapabilitiesSha256 nil }}
+            - name: DP_PAGES_FLEET_CAPABILITIES_SHA256
+              value: {{ .Values.pages.fleetCapabilitiesSha256 | quote }}
+            {{- end }}
             {{- if .Values.duckdb.extensionDirectory }}
             - name: DATAPIPELINES_DUCKDB_EXTENSION_DIRECTORY
               value: {{ .Values.duckdb.extensionDirectory | quote }}
@@ -167,6 +307,42 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.pages.servingWitnessSecret }}
+            - name: witness-login
+              mountPath: /run/secrets/dp-pages/witness
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pages.enrollmentConfigMap }}
+            - name: pages-registry
+              mountPath: {{ required "pages.enrollmentFile must name the registry copy" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json
+              readOnly: true
+            - name: pages-registry
+              mountPath: {{ printf "%s.admission" .Values.pages.enrollmentFile | quote }}
+              subPath: enrollment.json.admission
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pages.fleetCapabilitiesFile }}
+            - name: pages-fleet
+              mountPath: {{ .Values.pages.fleetCapabilitiesFile | quote }}
+              subPath: inventory.json
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pagesIngress.mixedRouting }}
+            - name: pages-ingress
+              mountPath: /run/pages-ingress
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pages.previewHandoffSecret }}
+            - name: pages-preview-handoff
+              mountPath: /run/secrets/dp-pages/preview-handoff
+              readOnly: true
+            {{- end }}
+            {{- if .Values.pages.previewRecoveryConfigMap }}
+            - name: pages-preview-recovery
+              mountPath: /run/pages-preview-recovery
+              readOnly: true
+            {{- end }}
             - name: temporary-storage
               mountPath: /tmp
             {{- if .Values.libVolume.enabled }}
@@ -175,6 +351,65 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.pages.servingWitnessSecret }}
+        {{- $witness := mustFromJson (required "the serving witness requires pages.witnessTarget" .Values.pages.witnessTarget) }}
+        {{- $key := required "the serving witness requires a runtime reference" $witness.credential_ref }}
+        {{- if not (and (eq .Values.pages.admissionMode "enrolled") (eq $witness.kind "postgres") (regexMatch "^[A-Za-z0-9_-]+$" $key)) }}
+        {{- fail "use a PostgreSQL runtime coordinate on an enrolled deployment" }}
+        {{- end }}
+        - name: witness-login
+          secret:
+            secretName: {{ .Values.pages.servingWitnessSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: runtime.json
+                path: {{ $key | quote }}
+              - key: root.crt
+                path: root.crt
+        {{- end }}
+        {{- if .Values.pages.enrollmentConfigMap }}
+        - name: pages-registry
+          configMap:
+            name: {{ .Values.pages.enrollmentConfigMap | quote }}
+            items:
+              - key: enrollment.json
+                path: enrollment.json
+              - key: enrollment.json.admission
+                path: enrollment.json.admission
+        {{- end }}
+        {{- if .Values.pages.fleetCapabilitiesFile }}
+        - name: pages-fleet
+          configMap:
+            name: {{ .Values.pages.fleetConfigMap | quote }}
+            items:
+              - key: inventory.json
+                path: inventory.json
+        {{- end }}
+        {{- if .Values.pagesIngress.mixedRouting }}
+        - name: pages-ingress
+          configMap:
+            name: {{ printf "%s-pages-ingress" (include "datapipelines.fullname" .) | quote }}
+            items:
+              - key: pages-ingress.json
+                path: pages-ingress.json
+        {{- end }}
+        {{- if .Values.pages.previewHandoffSecret }}
+        - name: pages-preview-handoff
+          secret:
+            secretName: {{ .Values.pages.previewHandoffSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: password
+                path: password
+        {{- end }}
+        {{- if .Values.pages.previewRecoveryConfigMap }}
+        - name: pages-preview-recovery
+          configMap:
+            name: {{ .Values.pages.previewRecoveryConfigMap | quote }}
+            items:
+              - key: preview-recovery.json
+                path: preview-recovery.json
+        {{- end }}
         - name: temporary-storage
           # Disk-backed: DuckDB spills must not consume the pod's memory budget.
           emptyDir:

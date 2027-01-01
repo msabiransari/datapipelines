@@ -34,6 +34,7 @@ import java.util.UUID
 class LocalSessionStreamAuthorityTest {
     private val userId = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val opening = WorkspaceContext(UUID.randomUUID(), "alpha", WorkspaceRole.AUTHOR)
     private val directory = StreamBindingDirectory(userId)
     private val mfa = mockk<MfaRepository>()
@@ -58,6 +59,7 @@ class LocalSessionStreamAuthorityTest {
             workspace = opening,
             bindingPin = directory.pin,
             revocationEpoch = 0,
+            ceremonyId = signIn,
         )
 
     private val authorities: Map<String, (AuthenticatedPrincipal) -> StreamVerdict> =
@@ -106,7 +108,7 @@ class LocalSessionStreamAuthorityTest {
     private fun given(case: Case) {
         directory.answer(state = case.binding)
         every { mfa.mode } returns case.mode
-        every { mfa.readLiveSessionAuthority(userId) } returns
+        every { mfa.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = case.active,
@@ -115,6 +117,7 @@ class LocalSessionStreamAuthorityTest {
                 factorStatus = null,
                 factorEpoch = case.factorEpoch,
                 holdsDirectoryLogin = case.directoryLogin,
+                holdsSignIn = true,
                 factorEverReset = case.factorEpoch != null,
             )
     }

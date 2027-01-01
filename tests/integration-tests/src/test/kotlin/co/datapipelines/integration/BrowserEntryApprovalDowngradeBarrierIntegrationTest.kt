@@ -58,6 +58,7 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         previousBarriers = work.resolve("previous-barriers").toFile().also(File::mkdirs)
         shippedBarriers = work.resolve("shipped-barriers").toFile().also(File::mkdirs)
         repoFile("$resources/downgrade-barrier").listFiles { f -> f.isFile && f.name.endsWith(".sql") }.orEmpty().forEach { file ->
+            if (file.name in LATER_BARRIERS) return@forEach
             Files.copy(file.toPath(), shippedBarriers.toPath().resolve(file.name))
             if (file.name != BARRIER_FILE) Files.copy(file.toPath(), previousBarriers.toPath().resolve(file.name))
         }
@@ -367,6 +368,9 @@ class BrowserEntryApprovalDowngradeBarrierIntegrationTest {
         const val PREVIOUS_BUSINESS = 3
         const val SHIPPED_BUSINESS = 4
         const val BARRIER_FILE = "R__browser_entry_approval_downgrade_barrier.sql"
+
+        /** The barrier of V81: a V79 release neither ships it nor has the table it comments on. */
+        val LATER_BARRIERS = setOf("R__oauth_grants_downgrade_barrier.sql")
         const val ROLLBACK_START = "<!-- v79-rollback:start -->"
         const val ROLLBACK_END = "<!-- v79-rollback:end -->"
         const val COLUMN_SQL =

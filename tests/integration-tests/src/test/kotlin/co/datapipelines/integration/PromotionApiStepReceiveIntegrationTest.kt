@@ -1874,9 +1874,23 @@ class PromotionApiStepReceiveIntegrationTest {
         val serviceType = Class.forName("co.datapipelines.pipeline.PipelineService")
         val service = author().getBean(serviceType)
         val method =
-            serviceType.getMethod("discardVersion", UUID::class.java, UUID::class.java, Int::class.javaPrimitiveType, UUID::class.java)
+            serviceType.getMethod(
+                "discardVersion",
+                UUID::class.java,
+                UUID::class.java,
+                Int::class.javaPrimitiveType,
+                UUID::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
         return try {
-            method.invoke(service, UUID.fromString(workspaceId()), UUID.fromString(pipelineId), 1, UUID.fromString(ADMIN_ID))
+            method.invoke(
+                service,
+                UUID.fromString(workspaceId()),
+                UUID.fromString(pipelineId),
+                1,
+                UUID.fromString(ADMIN_ID),
+                false,
+            )
             DiscardAnswer(null, emptyMap<String, Any?>())
         } catch (e: InvocationTargetException) {
             val refusal = e.targetException

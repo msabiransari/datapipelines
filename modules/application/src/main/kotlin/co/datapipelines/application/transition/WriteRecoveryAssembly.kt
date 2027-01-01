@@ -7,8 +7,28 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.business.BusinessAssignmentHoldRecovery
+import co.datapipelines.application.oauth.BusinessDelegationPolicies
+import co.datapipelines.application.oauth.BusinessHumanPolicies
+import co.datapipelines.application.oauth.BusinessOauthActivation
+import co.datapipelines.application.oauth.IssuerKeyApplierSide
+import co.datapipelines.application.oauth.IssuerKeyAuthorityVerifier
+import co.datapipelines.application.oauth.IssuerKeyCommandApplier
+import co.datapipelines.application.oauth.IssuerKeyLimits
+import co.datapipelines.application.oauth.IssuerKeySide
+import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
+import co.datapipelines.application.oauth.OauthGrantClosures
+import co.datapipelines.application.oauth.SystemOauthActivation
+import co.datapipelines.auth.AuditEventSink
 import co.datapipelines.auth.business.BusinessAssignmentHoldWork
+import co.datapipelines.auth.oauth.OauthRevocationRepository
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.authorization.ClientSideAccess
 import co.datapipelines.authorization.CredentialIssuance
+import co.datapipelines.authorization.OwnerEpochReader
+import co.datapipelines.authorization.SideClearanceSource
+import co.datapipelines.authorization.SystemClientAccess
+import co.datapipelines.authorization.SystemDelegationConsents
+import co.datapipelines.authorization.TenantAccessState
 import co.datapipelines.authorization.TransitionEligibility
 import co.datapipelines.authorization.TransitionService
 import co.datapipelines.authorization.TransitionTargetApplier
@@ -19,6 +39,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.PlatformTransactionManager
 import java.time.Clock
+import java.util.UUID
 import javax.sql.DataSource
 
 /**
@@ -73,6 +94,36 @@ class WriteRecoverySpec(
     val workerDataSource: DataSource? = null,
     /** Active Business registration, resolved after the shared authority runtime binds its Business adapters. */
     val businessHoldRecovery: () -> BusinessAssignmentHoldRecovery? = { null },
+    /** The issuer-key lifecycle of this assembly, resolved after it exists; the tick applies its commands first. */
+    val issuerKeys: () -> IssuerSigningKeyLifecycle? = { null },
+)
+
+/** What the issuer-key lifecycle of a running application is assembled from; one entry per installed side. */
+class IssuerKeyLifecycleSpec(
+    val deploymentId: UUID,
+    val sides: List<Pair<IssuerKeySide, OauthRevocationRepository>>,
+    val verifier: IssuerKeyAuthorityVerifier,
+    val transactionManager: PlatformTransactionManager,
+    val audit: AuditEventSink,
+    val limits: IssuerKeyLimits = IssuerKeyLimits(),
+)
+
+/** The delivered parts System issuance waits for; none has a permissive default. */
+class SystemOauthActivationSpec(
+    val access: SystemClientAccess,
+    val sideAccess: ClientSideAccess,
+    val clearance: SideClearanceSource,
+    val ownerEpochs: OwnerEpochReader,
+    val consents: SystemDelegationConsents = SystemDelegationConsents.Refusing,
+)
+
+/** The delivered parts Business issuance waits for; none has a permissive default. */
+class BusinessOauthActivationSpec(
+    val sideAccess: ClientSideAccess,
+    val clearance: SideClearanceSource,
+    val tenantAccess: TenantAccessState,
+    val people: BusinessHumanPolicies = BusinessHumanPolicies(),
+    val delegation: BusinessDelegationPolicies = BusinessDelegationPolicies(),
 )
 
 /**
@@ -80,10 +131,80 @@ class WriteRecoverySpec(
  * test fixture. Production registers no assembly until the adapters it needs exist (#1239, #1294, #1298, #1300).
  */
 class WriteRecoveryAssembly private constructor(
-    val transitions: TransitionService,
+    private val coordinator: ConditionalTransitions,
     val runtime: WriteRecoveryRuntime,
     val holds: WriteRestoreHolds,
+    private val parts: TransitionParts,
 ) : AutoCloseable {
+    val transitions: TransitionService get() = coordinator
+
+    /**
+     * The private OAuth closure of one side (#1239 §A.4), over the same fences, transitions and recovery as [transitions].
+     * It never leaves this module: no route, port or caller credential reaches it.
+     */
+    internal fun oauthClosures(repository: OauthRevocationRepository): OauthClosureCoordinator =
+        OauthClosureCoordinator(parts, OauthClosureDigests(parts.admissionDigests), JdbcOauthClosureLedger(repository))
+
+    /** The worker that completes the durable receipts of [repositories], one per installed side (#1239 §A.4). */
+    fun oauthMaintenance(
+        repositories: List<OauthRevocationRepository>,
+        limits: OauthClosureLimits = OauthClosureLimits(),
+    ): OauthClosureMaintenance {
+        require(repositories.distinctBy { it.side }.size == repositories.size) { "each side has one receipt store" }
+        return OauthClosureMaintenance(
+            repositories.map { OauthClosureWorker(oauthClosures(it), it, parts.transactions, limits) },
+        )
+    }
+
+    /**
+     * System issuance over this assembly (#1239 §A.4): what it issues can be closed and settled by the same transitions.
+     * #1327 calls it once the delivered projection, Recovery's clearance and the owner generations are all verified.
+     */
+    fun systemOauthActivation(spec: SystemOauthActivationSpec): SystemOauthActivation {
+        // The receipts share this assembly's connection: a closure writes them and its transition in one transaction.
+        val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.SYSTEM)
+        val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.SYSTEM)
+        return SystemOauthActivation(spec.access, spec.sideAccess, spec.clearance, spec.ownerEpochs, closures, spec.consents)
+    }
+
+    /** Business issuance over this assembly (#1239 §A.4), under the same rules as [systemOauthActivation]. */
+    fun businessOauthActivation(spec: BusinessOauthActivationSpec): BusinessOauthActivation {
+        val receipts = OauthRevocationRepository(parts.admissionFactory.jdbc, OauthSide.BUSINESS)
+        val closures = OauthGrantClosures(oauthClosures(receipts), OauthClosureDigests(parts.admissionDigests), OauthSide.BUSINESS)
+        return BusinessOauthActivation(
+            sideAccess = spec.sideAccess,
+            clearance = spec.clearance,
+            tenantAccess = spec.tenantAccess,
+            policies = spec.people,
+            delegation = spec.delegation,
+            closures = closures,
+            transitions = coordinator,
+        )
+    }
+
+    /**
+     * The issuer-key lifecycle of the installed sides (#1239 §A.4), able to apply accepted commands because this assembly
+     * settles what a revoked key had admitted. Give it to [WriteRecoverySpec.issuerKeys] so the recovery tick runs it.
+     */
+    fun issuerKeyLifecycle(spec: IssuerKeyLifecycleSpec): IssuerSigningKeyLifecycle {
+        val digests = OauthClosureDigests(parts.admissionDigests)
+        val applierSides =
+            spec.sides.map { (stores, receipts) ->
+                require(stores.side == receipts.side) { "an issuer key and its receipts are stored on one side" }
+                val worker = OauthClosureWorker(oauthClosures(receipts), receipts, parts.transactions, OauthClosureLimits())
+                IssuerKeyApplierSide(stores, receipts, worker)
+            }
+        val applier = IssuerKeyCommandApplier(spec.deploymentId, applierSides, digests, spec.transactionManager, spec.audit, spec.limits)
+        return IssuerSigningKeyLifecycle(
+            deploymentId = spec.deploymentId,
+            sides = spec.sides.map { it.first },
+            verifier = spec.verifier,
+            transactionManager = spec.transactionManager,
+            audit = spec.audit,
+            applier = applier,
+        )
+    }
+
     override fun close() {
         runtime.close()
     }
@@ -99,24 +220,23 @@ class WriteRecoveryAssembly private constructor(
         fun create(spec: WriteRecoverySpec): WriteRecoveryAssembly {
             val factory = spec.runtimeFactory
             val digests = TransitionDigests(factory.digests)
-            val revalidator = TransitionRevalidator(spec.eligibility, spec.applier, factory.digests)
+            val eligibility = OauthClosureEligibility(spec.eligibility, spec.clock)
+            val revalidator = TransitionRevalidator(eligibility, OauthClosureApplier(spec.applier), factory.digests)
             val metadata = Pieces(factory.jdbc, spec.metadataTransactionManager, factory.repository, spec.clock)
             val worker = workerPieces(spec)
-            val finalizer = metadata.finalizer(digests, revalidator, spec)
-            val coordinator =
-                TransitionCoordinator(
-                    TransitionParts(
-                        transactions = metadata.transactions,
-                        repository = metadata.transitions,
-                        work = metadata.work,
-                        admissionFactory = factory,
-                        admissionStore = spec.admissionStore,
-                        digests = digests,
-                        finalizer = finalizer,
-                        adapters = TransitionAdapters(spec.eligibility, spec.targetResolver, spec.issuance),
-                        clock = spec.clock,
-                        proofTtl = spec.limits.proofTtl,
-                    ),
+            val finalizer = metadata.finalizer(digests, revalidator, eligibility, spec)
+            val parts =
+                TransitionParts(
+                    transactions = metadata.transactions,
+                    repository = metadata.transitions,
+                    work = metadata.work,
+                    admissionFactory = factory,
+                    admissionStore = spec.admissionStore,
+                    digests = digests,
+                    finalizer = finalizer,
+                    adapters = TransitionAdapters(eligibility, spec.targetResolver, spec.issuance),
+                    clock = spec.clock,
+                    proofTtl = spec.limits.proofTtl,
                 )
             val holdStore = RoutingRestoreHoldStore(requestStore = metadata.holds, workerStore = worker.holds)
             val holds =
@@ -134,14 +254,15 @@ class WriteRecoveryAssembly private constructor(
                 WriteRecoverySweep(
                     store = WriteRecoveryStore(worker.transactions, worker.work, worker.admissions),
                     settlement = spec.settlement,
-                    completions = worker.finalizer(digests, revalidator, spec),
+                    completions = worker.finalizer(digests, revalidator, eligibility, spec),
                     holds = holds,
                     lateAuditor = spec.lateAuditor,
                     limits = spec.limits,
                     clock = spec.clock,
                     heldCompletions = BusinessHoldCompletions(worker.transactions, spec.businessHoldRecovery, spec.limits),
+                    beforeRecovery = { spec.issuerKeys()?.applyPending() },
                 )
-            return WriteRecoveryAssembly(coordinator, WriteRecoveryRuntime.active(sweep), holds)
+            return WriteRecoveryAssembly(TransitionCoordinator(parts), WriteRecoveryRuntime.active(sweep), holds, parts)
         }
 
         /**
@@ -175,6 +296,7 @@ class WriteRecoveryAssembly private constructor(
         fun finalizer(
             digests: TransitionDigests,
             revalidator: TransitionRevalidator,
+            eligibility: TransitionEligibility,
             spec: WriteRecoverySpec,
         ): TransitionFinalizer =
             TransitionFinalizer(
@@ -183,7 +305,7 @@ class WriteRecoveryAssembly private constructor(
                 admissions,
                 digests,
                 revalidator,
-                spec.eligibility,
+                eligibility,
                 clock,
                 spec.businessHoldRecovery,
             )

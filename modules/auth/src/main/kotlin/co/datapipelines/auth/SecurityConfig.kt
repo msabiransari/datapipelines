@@ -211,6 +211,9 @@ class SecurityConfig(
             // Workspace resolution (design §5) runs once a credential has authenticated:
             // after the JWT filter, before OAuth2 login / authorization.
             .addFilterAfter(filters.workspaceResolution, JwtAuthenticationFilter::class.java)
+            // #1239: after every refusal above, so a refused logout ends nothing, and ahead of LogoutFilter: the sign-in
+            // and its audit row are committed before the cookie is cleared.
+            .addFilterAt(filters.signOut, LogoutFilter::class.java)
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .exceptionHandling {
                 it.authenticationEntryPoint(authEntryPoint)

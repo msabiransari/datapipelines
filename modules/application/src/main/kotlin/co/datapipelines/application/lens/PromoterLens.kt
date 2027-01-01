@@ -53,7 +53,27 @@ open class LensedView(
      * defaulted).
      */
     val endpoints: ReadLens = ReadLens.Everything,
+    /** Private designs have independent peer support. A missing arm is unavailable, an empty Only is available. */
+    pages: ReadLens? = if (pipelines.isEverything && unavailable == null) ReadLens.Everything else null,
+    shapes: ReadLens? = if (pipelines.isEverything && unavailable == null) ReadLens.Everything else null,
 ) {
+    protected open val pageView: ReadLens? = pages
+    protected open val shapeView: ReadLens? = shapes
+
+    val pages: ReadLens get() = pageView ?: ReadLens.NOTHING
+    val shapes: ReadLens get() = shapeView ?: ReadLens.NOTHING
+
+    val unavailableFamilies: Set<String>
+        get() =
+            buildSet {
+                if (pageView == null) add("page")
+                if (shapeView == null) add("shape")
+            }
+
+    val pagesAvailable: Boolean get() = unavailable == null && pageView != null
+
+    val shapesAvailable: Boolean get() = unavailable == null && shapeView != null
+
     /**
      * True when this view narrows anything — the surfaces that pay for a view ask this first. The eager
      * arms are asked first and the `||` short-circuits: the lazy dashboard arms are read only when all
@@ -66,7 +86,9 @@ open class LensedView(
                 !parameterSets.isEverything ||
                 !endpoints.isEverything ||
                 !visualizations.isEverything ||
-                !dashboards.isEverything
+                !dashboards.isEverything ||
+                !pages.isEverything ||
+                !shapes.isEverything
 
     /**
      * Why a lensed view is empty: the target's base URL (never its key) and the transport or configuration
@@ -93,8 +115,10 @@ open class LensedView(
             templates: ReadLens,
             parameterSets: ReadLens,
             endpoints: ReadLens,
+            pages: () -> ReadLens? = { null },
+            shapes: () -> ReadLens? = { null },
             arms: () -> Pair<ReadLens, ReadLens>,
-        ): LensedView = LazyDashboardArms(pipelines, templates, parameterSets, endpoints, arms)
+        ): LensedView = LazyDashboardArms(pipelines, templates, parameterSets, endpoints, pages, shapes, arms)
     }
 }
 
@@ -104,9 +128,15 @@ private class LazyDashboardArms(
     templates: ReadLens,
     parameterSets: ReadLens,
     endpoints: ReadLens,
+    pageNames: () -> ReadLens?,
+    shapeNames: () -> ReadLens?,
     val armsThunk: () -> Pair<ReadLens, ReadLens>,
 ) : LensedView(pipelines, templates, parameterSets = parameterSets, endpoints = endpoints) {
     private val arms: Pair<ReadLens, ReadLens> by lazy(armsThunk)
+
+    override val pageView: ReadLens? by lazy(pageNames)
+
+    override val shapeView: ReadLens? by lazy(shapeNames)
 
     override val visualizations: ReadLens get() = arms.first
 

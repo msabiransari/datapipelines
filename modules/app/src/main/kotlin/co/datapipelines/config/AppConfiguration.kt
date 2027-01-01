@@ -1,6 +1,7 @@
 package co.datapipelines.config
 
 import co.datapipelines.web.config.BusinessPreMigrationImport
+import co.datapipelines.web.config.PagesStartup
 import co.datapipelines.web.config.ProviderNamespaceBackfillStep
 import co.datapipelines.web.configuration.ActivityOwnership
 import co.datapipelines.web.endpoints.ConversionLocks
@@ -29,6 +30,9 @@ class AppConfiguration {
         environment: Environment,
         ownership: ActivityOwnership,
     ): ConfigValidator = ConfigValidator(environment, activityManaged = ownership.managed)
+
+    @Bean
+    fun pagesStartup(configValidator: ConfigValidator): PagesStartup = configValidator.pagesStartup
 
     /**
      * #786 §E.1 — the upgrade's in-place conversion families, run after Flyway and before serving or dispatch; #895 —

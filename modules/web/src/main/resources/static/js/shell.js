@@ -210,7 +210,12 @@
     return path === prefix || path.indexOf(prefix + "/") === 0;
   }
 
-  function isActiveSection(section, path) {
+  function isActiveSection(section, path, workspace) {
+    if (section === "/pages") {
+      var selected = workspace || document.documentElement.dataset.dpWorkspaceId;
+      var match = /^\/pages-admin\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/pages(?:\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?$/.exec(path.split("?")[0]);
+      return !!match && match[1] === selected;
+    }
     if (!section || !path || path === "/admin/configuration") return false;
     return ownsPath(section, path) || ownsPath("/overview" + section, path);
   }

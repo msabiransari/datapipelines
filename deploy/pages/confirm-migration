@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Custodian approval of a pending migration proposal (docs/deployment.md, section 7.4).
+#   confirm-migration                      review the pending proposal and approve it by typing its operation id
+#   confirm-migration --withdraw <uuid>    withdraw an approval that migrate has not consumed
+#
+# The custody lock is taken twice and never held while the custodian reads. Each phase sources custody.sh in its
+# own subshell, so the lock's only descriptor closes with that subshell. A caller that already holds the lock
+# cannot approve: the prompt would then wait under custody.
+set -eu
+umask 077
+cd -- "$(dirname -- "$0")/../.."
+
+refuse() {
+    printf '{"code":"%s"}\n' "$1" >&2
+    exit 1
+}
+
+mode=approve
+operation=
+if (($# == 2)) && [[ $1 == --withdraw ]]; then
+    mode=withdraw
+    operation=$2
+elif (($# != 0)); then
+    refuse page.unavailable
+fi
+[[ -n ${DP_PAGES_STORE_PROFILE:-} ]] || refuse page.unavailable
+
+IFS= read -r -d '' program <<'PY' || true
+import json
+import os
+import stat
+import sys
+import tempfile
+import uuid
+
+LIMIT = 1048576
+MEMBERS = ["operation_id", "tuple", "expected_generation", "prior", "proposed", "replacement"]
+
+
+class Refusal(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def demand(condition, code="page.conflict"):
+    if not condition:
+        raise Refusal(code)
+
+
+def unique(pairs):
+    fields = dict(pairs)
+    demand(len(fields) == len(pairs))
+    return fields
+
+
+def parse(raw):
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except ValueError:
+        raise Refusal("page.conflict") from None
+
+
+def protected(path):
+    """Read one custodian-owned 0600 regular file through a descriptor that never followed a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        raise Refusal("page.conflict") from None
+    with os.fdopen(fd, "rb") as handle:
+        facts = os.fstat(handle.fileno())
+        demand(stat.S_ISREG(facts.st_mode) and stat.S_IMODE(facts.st_mode) == 0o600)
+        demand(facts.st_uid == os.geteuid() and facts.st_nlink == 1)
+        raw = handle.read(LIMIT + 1)
+    demand(0 < len(raw) <= LIMIT)
+    return raw
+
+
+def sync(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(target, raw):
+    directory = os.path.dirname(target)
+    fd, pending = tempfile.mkstemp(prefix=".confirm-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(pending, target)
+    except BaseException:
+        if os.path.lexists(pending):
+            os.unlink(pending)
+        raise
+    sync(directory)
+
+
+def registry_path():
+    with open(os.environ["DP_PAGES_STORE_PROFILE"], "rb") as handle:
+        path = json.loads(handle.read().decode("utf-8"))["enrollment_file"]
+    demand(os.path.isabs(path) and os.path.normpath(path) == path, "page.unavailable")
+    demand(os.path.realpath(path) == path, "page.unavailable")
+    return path
+
+
+def verified_proposal(registry):
+    """The pending bytes, only while they are the exact unaccepted successor of the current registry."""
+    raw = protected(registry + ".migration-proposal.json")
+    fields = parse(raw)
+    demand(isinstance(fields, dict) and sorted(fields) == sorted(MEMBERS))
+    demand(isinstance(fields["operation_id"], str) and str(uuid.UUID(fields["operation_id"])) == fields["operation_id"])
+    demand(type(fields["expected_generation"]) is int)
+    fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as handle:
+        authority = handle.read(LIMIT + 1)
+    current = parse(authority)
+    demand(current["installation_id"] == fields["replacement"]["installation_id"])
+    demand(type(current["generation"]) is int and current["generation"] == fields["expected_generation"])
+    demand(not os.path.lexists(registry + ".migration-accepted.json"))
+    return raw, authority, fields
+
+
+def snapshot(directory):
+    raw, authority, _ = verified_proposal(registry_path())
+    publish(os.path.join(directory, "proposal"), raw)
+    publish(os.path.join(directory, "authority"), authority)
+
+
+def review(directory):
+    """Runs without the custody lock. The operator sees every member before typing anything."""
+    fields = parse(protected(os.path.join(directory, "proposal")))
+    for name in MEMBERS:
+        sys.stderr.write("%s: %s\n" % (name, json.dumps(fields[name], indent=2, sort_keys=True)))
+    sys.stderr.write("Type the operation_id to approve this migration: ")
+    sys.stderr.flush()
+    demand(sys.stdin.readline() == fields["operation_id"] + "\n")
+
+
+def confirm(directory):
+    registry = registry_path()
+    raw, authority, fields = verified_proposal(registry)
+    demand(raw == protected(os.path.join(directory, "proposal")))
+    demand(authority == protected(os.path.join(directory, "authority")))
+    target = registry + ".migration-confirm.json"
+    if os.path.lexists(target):
+        demand(protected(target) == raw)
+    publish(target, raw)
+    print(json.dumps({"confirmed": fields["operation_id"]}))
+
+
+def withdraw(operation):
+    registry = registry_path()
+    target = registry + ".migration-confirm.json"
+    demand(not os.path.lexists(registry + ".migration-accepted.json"))
+    demand(parse(protected(target))["operation_id"] == operation)
+    proposal = registry + ".migration-proposal.json"
+    if os.path.lexists(proposal) and parse(protected(proposal))["operation_id"] == operation:
+        os.unlink(proposal)
+        sync(os.path.dirname(registry))
+    os.unlink(target)
+    sync(os.path.dirname(registry))
+    print(json.dumps({"withdrawn": operation}))
+
+
+try:
+    {"snapshot": snapshot, "review": review, "confirm": confirm, "withdraw": withdraw}[sys.argv[1]](sys.argv[2])
+except Refusal as refusal:
+    code = refusal.code
+except (KeyError, TypeError, ValueError):
+    code = "page.conflict"
+except OSError:
+    code = "page.unavailable"
+else:
+    sys.exit(0)
+sys.stderr.write(json.dumps({"code": code}, separators=(",", ":")) + "\n")
+sys.exit(1)
+PY
+
+phase() {
+    /usr/bin/python3 -IB -c "$program" "$@"
+}
+
+if [[ $mode == withdraw ]]; then
+    source deploy/pages/custody.sh
+    phase withdraw "$operation"
+    exit
+fi
+
+[[ ! -v DP_PAGES_CUSTODY_INHERITED ]] || refuse page.unavailable
+reviewed=$(mktemp -d)
+trap 'rm -rf -- "$reviewed"' EXIT
+(
+    source deploy/pages/custody.sh
+    phase snapshot "$reviewed"
+) || exit 1
+phase review "$reviewed" || exit 1
+(
+    source deploy/pages/custody.sh
+    phase confirm "$reviewed"
+) || exit 1

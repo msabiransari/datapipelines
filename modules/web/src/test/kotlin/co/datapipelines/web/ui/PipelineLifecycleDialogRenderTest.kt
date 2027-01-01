@@ -1,6 +1,9 @@
 package co.datapipelines.web.ui
 
+import co.datapipelines.pipeline.PageBlockers
+import co.datapipelines.pipeline.PageVersionPin
 import co.datapipelines.pipeline.PipelineVersionStatus
+import co.datapipelines.pipeline.SiteGrantPin
 import co.datapipelines.web.ui.ReleaseDialogFixtures.blocking
 import co.datapipelines.web.ui.ReleaseDialogFixtures.draft
 import co.datapipelines.web.ui.ReleaseDialogFixtures.plan
@@ -802,6 +805,93 @@ class PipelineLifecycleDialogRenderTest {
             pinnerPipelines = emptyList(),
         )
 
+    @Test
+    fun `each removal form hides concealed pins and displays only visible private addresses`() {
+        val ref = PageVersionPin(UUID.randomUUID(), 7)
+        val visible = PageBlockers(listOf(ref))
+        val concealed = PageBlockers(concealed = true)
+        for (action in REMOVALS) {
+            fun sheet(blockers: PageBlockers) = removal(action, blockers)
+            val shown = sheet(visible)
+            shown shouldContain ref.pageId.toString()
+            shown shouldContain "v7"
+            shown shouldNotContain "<form"
+            val hidden = sheet(concealed)
+            hidden shouldContain "A protected reference prevents this change."
+            hidden shouldNotContain ref.pageId.toString()
+            hidden shouldNotContain "data-page-reference"
+            hidden shouldNotContain "<form"
+        }
+    }
+
+    @Test
+    fun `each removal form lists a visible site grant with its site and grant, even as the only blocker`() {
+        val grants = List(2) { SiteGrantPin(UUID.randomUUID(), UUID.randomUUID()) }
+        for (action in REMOVALS) {
+            val alone = removal(action, PageBlockers(siteGrants = grants.take(1)))
+            alone shouldContain grants[0].siteId.toString()
+            alone shouldContain grants[0].grantId.toString()
+            alone shouldNotContain PROTECTED
+            alone shouldNotContain "data-page-reference"
+            alone shouldNotContain "<form"
+            val both = removal(action, PageBlockers(siteGrants = grants))
+            Regex("data-site-grant-reference").findAll(both).count() shouldBe 2
+            for (grant in grants) {
+                both shouldContain grant.siteId.toString()
+                both shouldContain grant.grantId.toString()
+            }
+        }
+    }
+
+    @Test
+    fun `each removal form shows a concealed pin beside the visible ones as one sentence and keeps its form when nothing blocks`() {
+        val page = PageVersionPin(UUID.randomUUID(), 7)
+        val grant = SiteGrantPin(UUID.randomUUID(), UUID.randomUUID())
+        for (action in REMOVALS) {
+            val mixed = removal(action, PageBlockers(listOf(page), concealed = true, siteGrants = listOf(grant)))
+            for (shown in listOf(page.pageId, grant.siteId, grant.grantId)) mixed shouldContain shown.toString()
+            Regex(PROTECTED).findAll(mixed).count() shouldBe 1
+            mixed shouldNotContain "<form"
+            val open = removal(action, PageBlockers())
+            open shouldContain "<form"
+            open shouldNotContain "data-site-grant-reference"
+            open shouldNotContain PROTECTED
+        }
+    }
+
+    private fun removal(
+        action: String,
+        pins: PageBlockers,
+    ): String {
+        val dialog: Any =
+            when (action) {
+                "discard" -> {
+                    discardDialog().copy(pageBlockers = pins)
+                }
+
+                "purge" -> {
+                    purgeDialog(0).copy(pageBlockers = pins)
+                }
+
+                else -> {
+                    PipelineLifecycleDialogModel.PurgeEntityDialog(
+                        LEAF_ID,
+                        "nyc/mobility/probe",
+                        "probe",
+                        1,
+                        emptyList(),
+                        "nyc/mobility/probe",
+                        null,
+                        pageBlockers = pins,
+                    )
+                }
+            }
+        return render("partials/pipeline-lifecycle-$action") {
+            setVariable("dlg", dialog)
+            setVariable("from", "editor")
+        }
+    }
+
     private fun renderDiscard(
         isCurrent: Boolean = true,
         fallback: String? = "v1 becomes current.",
@@ -907,6 +997,8 @@ class PipelineLifecycleDialogRenderTest {
         }
 
     private companion object {
+        val REMOVALS = listOf("discard", "purge", "purge-entity")
+        const val PROTECTED = "A protected reference prevents this change."
         val LEAF_ID: UUID = UUID.fromString("22222222-2222-2222-2222-222222222222")
         val ROOT = root("pipeline", "nyc/mobility/probe", 3)
         val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)

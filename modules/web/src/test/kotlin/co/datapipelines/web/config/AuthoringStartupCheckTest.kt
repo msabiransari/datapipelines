@@ -81,6 +81,29 @@ class AuthoringStartupCheckTest {
     ) = AuthoringStartupCheck(environment, pipelines, templates, parameterSets, visualizations, dashboards, slots, runtime)
 
     @Test
+    fun `a receiver names a page or shape draft even when every original family is clear`() {
+        every { pipelines.findAllDraftPipelineNames() } returns emptyList()
+        every { templates.findAllDraftTemplateNames() } returns emptyList()
+        every { parameterSets.findAllDraftParameterSetNames() } returns emptyList()
+        for (kind in listOf("page", "shape")) {
+            val check =
+                AuthoringStartupCheck(
+                    environment("false"),
+                    pipelines,
+                    templates,
+                    parameterSets,
+                    visualizations,
+                    dashboards,
+                    slots,
+                    runtime,
+                    designDrafts = { mapOf(kind to listOf("Synthetic")) },
+                )
+            val refusal = shouldThrow<IllegalStateException> { check.check() }
+            refusal.message shouldContain "$kind: Synthetic"
+        }
+    }
+
+    @Test
     fun `authoring enabled with no promotion key is the quiet default`() {
         val check = startupCheck(environment("true"))
 

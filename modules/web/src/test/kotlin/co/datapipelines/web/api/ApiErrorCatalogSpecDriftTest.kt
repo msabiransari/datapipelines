@@ -514,8 +514,12 @@ class ApiErrorCatalogSpecDriftTest {
          *
          * 561 → 562 with #820: §13.25 gains `lake.definition.unapplied_release` (HTTP `—`, NEVER_RETURNED_LIVE).
          * 562 → 570 with #1365: the new §13.28 holds the eight `configuration.*` codes.
+         * 570 → 593 with #1348: two writer and selection refusals plus 21 private design codes.
+         * 593 → 595 with #1353: §13.29 gains `page.busy` (429) and `page.binding_invalid` (500).
+         * 595 → 600 with #1354: §13.29 gains `page.enrollment_required` (409) and §13.31 gains
+         * `content.invalid_record` (400), `content.not_found` (404), `content.conflict` (409) and `content.quota` (409).
          */
-        const val SECTION_13_ROW_COUNT = 570
+        const val SECTION_13_ROW_COUNT = 600
 
         /**
          * §12's distinct validation codes.

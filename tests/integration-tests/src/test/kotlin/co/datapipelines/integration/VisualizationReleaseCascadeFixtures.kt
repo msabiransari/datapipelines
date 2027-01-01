@@ -184,7 +184,8 @@ internal class VisualizationReleaseCascadeFixtures(
         execute("DELETE FROM workspace_members WHERE workspace_id = ?::uuid", workspaceId)
         execute("DELETE FROM audit_log WHERE user_id = ?::uuid", userId)
         execute("DELETE FROM workspaces WHERE id = ?::uuid", workspaceId)
-        // The factor E2eSession.jwt seeded references the user row (#1237).
+        // The factor and the sign-in E2eSession.jwt seeded reference the user row (#1237, #1239).
+        execute("DELETE FROM oauth_system_ceremonies WHERE member_id = ?::uuid", userId)
         execute("DELETE FROM member_authenticators WHERE member_id = ?::uuid", userId)
         execute("DELETE FROM users WHERE id = ?::uuid", userId)
         execute("DELETE FROM auth_identities WHERE side = 'system' AND local_account_id = ?::uuid", userId)

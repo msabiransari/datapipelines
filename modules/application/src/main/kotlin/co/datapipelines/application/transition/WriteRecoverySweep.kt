@@ -43,6 +43,8 @@ class WriteRecoverySweep internal constructor(
     val limits: WriteRecoveryLimits = WriteRecoveryLimits(),
     private val clock: Clock = Clock.systemUTC(),
     private val heldCompletions: BusinessHoldCompletions? = null,
+    /** Runs first in every tick, inside its budget: a revoked issuer key is denied before ordinary recovery work. */
+    private val beforeRecovery: () -> Unit = {},
 ) : AutoCloseable {
     private val threadIds = AtomicInteger()
     private val pool: ExecutorService =
@@ -69,6 +71,7 @@ class WriteRecoverySweep internal constructor(
             val tally = Tally()
             val tickEnd = startedNanos + limits.tickBudget.toNanos()
             val reserve = limits.phaseReserve.toNanos()
+            guard(tally) { beforeRecovery() }
             guard(tally) { holds.observe() }
             guard(tally) { repair(tally) }
             guard(tally) { dispatch(tally, tickEnd - reserve) }

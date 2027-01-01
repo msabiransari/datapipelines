@@ -1,0 +1,45 @@
+# Enrolled DP Pages WAL custodian overlay (#1350, deployment.md §7.4).
+# Stock deployments omit this overlay completely. Never pass DP_PAGES_STORE_JVM_TMPDIR here.
+# The permit helper is not a service. It runs on this host, where it may read the host's Docker socket and hold the
+# control credential, and this workload sees nothing of it except the directory of its Unix socket.
+services:
+  pages-wal-custodian:
+    image: ${PAGES_STORE_IMAGE:-datapipelines-pages-store:local}
+    entrypoint:
+      - java
+      - -Duser.timezone=UTC
+      - -cp
+      - /opt/dp-pages-store/lib/*
+      - co.datapipelines.pages.store.WalCustodianMain
+    environment:
+      DP_PAGES_STORE_PROFILE: /run/dp-pages/operator/profile.json
+      DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS: ${DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS:?set DP_PAGES_STORE_UPLOAD_CYCLE_SECONDS}
+      DP_PAGES_PERMIT_SOCKET: /run/dp-pages/permit/helper.sock
+      DP_PAGES_WAL_SPOOL_DIR: /var/lib/dp-pages/wal-spool
+    volumes:
+      - type: bind
+        source: ${DP_PAGES_OPERATOR_PROFILE_MOUNT:?set DP_PAGES_OPERATOR_PROFILE_MOUNT}
+        target: /run/dp-pages/operator/profile.json
+        read_only: true
+      - type: bind
+        source: ${DP_PAGES_REPLICATION_SECRETS_MOUNT:?set DP_PAGES_REPLICATION_SECRETS_MOUNT}
+        target: /run/secrets/dp-pages/replication
+        read_only: true
+      - type: bind
+        source: ${DP_PAGES_ARCHIVE_SECRETS_MOUNT:?set DP_PAGES_ARCHIVE_SECRETS_MOUNT}
+        target: /run/secrets/dp-pages/archive
+        read_only: true
+      - type: bind
+        source: ${DP_PAGES_PERMIT_SOCKET_DIRECTORY:?set DP_PAGES_PERMIT_SOCKET_DIRECTORY}
+        target: /run/dp-pages/permit
+        read_only: true
+      - pages-wal-spool:/var/lib/dp-pages/wal-spool
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  pages-wal-spool:

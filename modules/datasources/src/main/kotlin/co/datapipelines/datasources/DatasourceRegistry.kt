@@ -320,7 +320,68 @@ interface DatasourceRegistry {
 
     /** #818 — the catalog snapshot [name]'s live managed generation was built from, or null. */
     fun liveManagedGeneration(name: String): ManagedLakeGeneration? = null
+
+    /**
+     * #1352 (P6 A3) — single-statement certified-source resolution for an approved `(name, expectedIncarnationId)`
+     * pair in [workspaceId]. Releases the metadata connection before any customer pool build, acquisition, or query,
+     * and binds cached pool handles to exact `(incarnation_id, generation)` identity.
+     */
+    fun resolveCertifiedPool(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        metadataTimeoutSeconds: Int? = null,
+    ): CertifiedPoolOutcome = CertifiedPoolOutcome.AuthorityUnavailable
+
+    /**
+     * #1352 (P6 A3) — acquires a bounded customer connection for an approved `(name, expectedIncarnationId)` pair
+     * under [deadlineNanos], rechecking [admitted] before any cold pool build or customer acquisition and restarting
+     * admission within [deadlineNanos] if the matched pool retires before acquisition.
+     */
+    @Suppress("LongParameterList")
+    fun acquireCertifiedConnection(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long = System::nanoTime,
+    ): CertifiedLeaseOutcome = CertifiedLeaseOutcome.AuthorityUnavailable
+
+    /**
+     * #1352 (P6 A3) — scoped metadata-only batch certification lookup for P7 sitemap selection and P8 site status.
+     * Skips the register when [sources] is empty; shares per-instance `datasource.certification_{missing,unreadable}`
+     * deduplication state with lease admissions.
+     */
+    fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        timeoutSeconds: Int? = null,
+    ): ScopedCertificationBatchResult =
+        if (sources.isEmpty()) ScopedCertificationBatchResult.Resolved(emptyMap()) else ScopedCertificationBatchResult.RegisterUnavailable
+
+    /**
+     * #1352-r2.4 — sub-second monotonic deadline-bounded scoped metadata certification lookup.
+     * Bounds both metadata connection checkout and statement execution by [deadlineNanos], returning
+     * [ScopedCertificationBatchResult.RegisterUnavailable] on time without recording `unreadable`
+     * when the register was never queried.
+     */
+    fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long = System::nanoTime,
+    ): ScopedCertificationBatchResult {
+        if (sources.isEmpty()) return ScopedCertificationBatchResult.Resolved(emptyMap())
+        val remaining = deadlineNanos - nanoClock()
+        if (remaining <= 0L) return ScopedCertificationBatchResult.RegisterUnavailable
+        val secs = ((remaining + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND).coerceAtLeast(1L).toInt()
+        return checkCertifiedSources(workspaceId, sources, secs)
+    }
 }
+
+private const val NANOS_PER_SECOND = 1_000_000_000L
 
 /**
  * One pipeline node's reference to a datasource — the delete guard's evidence (061/T79,

@@ -57,7 +57,7 @@ import java.util.UUID
  * exists, so a missing collaborator still fails startup.
  */
 @Configuration
-@Import(PromotionFamilyDeclarations::class)
+@Import(PromotionFamilyDeclarations::class, DesignFamilyConfiguration::class)
 class PromotionFamilyConfiguration {
     @Bean
     fun templatePromotableFamily(

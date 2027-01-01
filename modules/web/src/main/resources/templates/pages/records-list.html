@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-records-list>
+    <h1 th:text="${t.recordsTitle + ' · ' + recordType}">Editorial records</h1>
+    <a th:if="${canAuthor}"
+       th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/new'}"
+       th:text="${t.recordsNewTitle}">New record</a>
+    <p th:if="${items.empty}" th:text="${t.empty}">Nothing to show yet.</p>
+    <ul>
+      <li th:each="item : ${items}">
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + siteId + '/types/' + recordType + '/records/' + item.id}"
+           th:text="${item.id}"></a>
+        <span th:text="${'rev ' + item.editRevision}"></span>
+      </li>
+    </ul>
+  </section>
+</th:block>
+</html>

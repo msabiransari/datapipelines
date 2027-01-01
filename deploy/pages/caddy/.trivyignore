@@ -1,0 +1,32 @@
+# deploy/pages/caddy/.trivyignore — baseline for the DP Pages Caddy TLS fixture scan ONLY
+# (scripts/container-scan.sh, trivy 0.74.0). Kept inside deploy/pages/caddy/ and strictly separate
+# from the server image .trivyignore and .trivyignore.egress-proxy so no suppression leaks across
+# images. Every entry carries a reason, triage date, and exp: date so it expires loudly.
+
+# --- Caddy 2.11.9-alpine Go binary baseline (2026-12-30, #1353) ----------------
+# caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 is the
+# latest stable Caddy 2 Alpine release published on Docker Hub as of 2026-12-30 (Alpine 3.24.4 base
+# has 0 OS CVEs; Dockerfile has 0 misconfigurations). The 17 Go stdlib / Go module findings below
+# (0 CRITICAL) are in the upstream prebuilt /usr/bin/caddy binary with no newer upstream Caddy 2
+# release available yet. Exposure: the fixture binds loopback-only (127.0.0.1) in isolated local
+# rehearsals and tests behind Host allowlisting with non-root user and read-only rootfs. Revisit on
+# the next stable Caddy 2 release; the exp: date forces re-triage.
+CVE-2026-116585 exp:2027-06-30
+CVE-2026-116586 exp:2027-06-30
+CVE-2026-116587 exp:2027-06-30
+CVE-2026-116591 exp:2027-06-30
+CVE-2026-128085 exp:2027-06-30
+CVE-2026-162186 exp:2027-06-30
+CVE-2026-162188 exp:2027-06-30
+CVE-2026-162195 exp:2027-06-30
+CVE-2026-78661 exp:2027-06-30
+CVE-2026-97044 exp:2027-06-30
+CVE-2026-97045 exp:2027-06-30
+CVE-2026-97047 exp:2027-06-30
+CVE-2026-97048 exp:2027-06-30
+CVE-2026-97049 exp:2027-06-30
+CVE-2026-97050 exp:2027-06-30
+CVE-2026-97053 exp:2027-06-30
+CVE-2026-97054 exp:2027-06-30
+# golang.org/x/crypto/openpgp unmaintained package advisory — Caddy reverse-proxy TLS fixture never invokes openpgp.
+GO-2026-5932 exp:2027-06-30

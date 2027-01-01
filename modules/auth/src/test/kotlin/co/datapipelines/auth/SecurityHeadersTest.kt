@@ -84,7 +84,7 @@ class SecurityHeadersTest {
             UserRepository(
                 jdbc,
             ).insertHumanFixture("headers-$tag@company.com", "Headers", null, "keycloak", "sub-headers-$tag", isAdmin = true)
-        session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
+        session = TestMfaSupport.issueAssuredSession(jwtService, TestMfaSupport.signIns(jdbc), mfaRepository, mfaSealer, user)
     }
 
     private fun headersFor(uri: String): MockHttpServletResponse {
@@ -209,6 +209,34 @@ class SecurityHeadersTest {
         val request = MockHttpServletRequest("GET", "/dp/pipelines/abc-123/editor").apply { contextPath = "/dp" }
         SecurityHeaders.cspWriters().forEach { it.writeHeaders(request, response) }
         response.getHeader(SecurityHeaders.CSP_HEADER) shouldBe SecurityHeaders.CSP_POLICY
+    }
+
+    @Test
+    fun `live preview form CSP widens both form-action and frame-src in one single header only when marked`() {
+        val previewOrigin = "https://preview.example.test"
+        val markedRequest =
+            MockHttpServletRequest(
+                "GET",
+                "/pages-admin/00000000-0000-4000-8000-000000000001/pages/00000000-0000-4000-8000-000000000002/preview",
+            )
+        SecurityHeaders.markLivePreviewForm(markedRequest, previewOrigin)
+        val markedResponse = MockHttpServletResponse()
+        SecurityHeaders.cspWriters().forEach { it.writeHeaders(markedRequest, markedResponse) }
+
+        val headers = markedResponse.getHeaders(SecurityHeaders.CSP_HEADER)
+        headers.size shouldBe 1
+        val policy = headers.single()
+        policy shouldBe SecurityHeaders.livePreviewFormCspPolicy(previewOrigin)
+        policy.contains("form-action 'self' $previewOrigin") shouldBe true
+        policy.contains("frame-src $previewOrigin") shouldBe true
+        policy.contains("unsafe-inline") shouldBe false
+        policy.contains("unsafe-eval") shouldBe false
+
+        // Unmarked request on the same path (e.g. stock deployment or error) keeps unmodified base CSP.
+        val unmarkedRequest = MockHttpServletRequest("GET", markedRequest.requestURI)
+        val unmarkedResponse = MockHttpServletResponse()
+        SecurityHeaders.cspWriters().forEach { it.writeHeaders(unmarkedRequest, unmarkedResponse) }
+        unmarkedResponse.getHeaders(SecurityHeaders.CSP_HEADER) shouldBe listOf(SecurityHeaders.CSP_POLICY)
     }
 
     // ------------------------------------------------- the chain's cache headers (#1023)

@@ -542,6 +542,204 @@
       },
       "restriction": "Evaluate a parameter set (the record's §5: the whole set re-rendered against the submitted selections — a viewer row, because the evaluate fan-out's callers include every viewer, C24; it reads the datasources the set's selectors name, which a viewer can already read through). REST/UI: POST /api/v1/parameter-sets/{id}/evaluate (also the workspace page's live form since #374, through the initParameters entry of the dashboard runtime — the page renders the form only for a role this row admits, so a promoter's page issues no evaluate), POST /api/v1/parameter-sets/{id}/evaluations (the OBSERVED evaluation — the same act streamed as Server-Sent Events for the Parameter Sets page, rest-api §21.5; session-only, every write re-judged against this row). MCP: parameter_sets_evaluate"
     },
+    "page.read": {
+      "member_roles": {
+        "viewer": "✓",
+        "author": "✓",
+        "promoter": "lens",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Read saved Pages designs, saved samples, and the component catalog in the selected workspace. Session only. System: GET /api/system/v1/workspaces/{workspaceId}/pages, GET /api/system/v1/workspaces/{workspaceId}/pages/{id}, GET /api/system/v1/workspaces/{workspaceId}/pages/catalog, GET /api/system/v1/workspaces/{workspaceId}/pages/tree, GET /api/system/v1/workspaces/{workspaceId}/pages/tree/search. UI: GET /pages-admin/{workspaceId}/pages, GET /pages-admin/{workspaceId}/pages/{id}, GET /pages-admin/{workspaceId}/pages/{id}/sample, GET /pages-admin/{workspaceId}/pages/catalog."
+    },
+    "shape.read": {
+      "member_roles": {
+        "viewer": "✓",
+        "author": "✓",
+        "promoter": "lens",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Read saved Pages shape designs in the selected workspace. Session only. System: GET /api/system/v1/workspaces/{workspaceId}/shapes, GET /api/system/v1/workspaces/{workspaceId}/shapes/{id}. UI: GET /pages-admin/{workspaceId}/shapes, GET /pages-admin/{workspaceId}/shapes/{id}."
+    },
+    "page.edit": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Create, replace, and validate draft page designs in the selected workspace. Session only. System: POST /api/system/v1/workspaces/{workspaceId}/pages, PUT /api/system/v1/workspaces/{workspaceId}/pages/{id}, POST /api/system/v1/workspaces/{workspaceId}/pages/validate. UI: GET /pages-admin/{workspaceId}/pages/new, POST /pages-admin/{workspaceId}/pages, GET /pages-admin/{workspaceId}/pages/{id}/edit, POST /pages-admin/{workspaceId}/pages/{id}/save, POST /pages-admin/{workspaceId}/pages/validate."
+    },
+    "shape.edit": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Create, replace, and validate draft shape designs in the selected workspace. Session only. System: POST /api/system/v1/workspaces/{workspaceId}/shapes, PUT /api/system/v1/workspaces/{workspaceId}/shapes/{id}, POST /api/system/v1/workspaces/{workspaceId}/shapes/validate. UI: GET /pages-admin/{workspaceId}/shapes/new, POST /pages-admin/{workspaceId}/shapes, GET /pages-admin/{workspaceId}/shapes/{id}/edit, POST /pages-admin/{workspaceId}/shapes/{id}/save, POST /pages-admin/{workspaceId}/shapes/validate."
+    },
+    "page.preview": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Mint and launch single-use live preview handoffs for page designs in the selected workspace (working records mode additionally requires content.read and an active editor shape mapping). Session only. System: POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/preview. UI: GET /pages-admin/{workspaceId}/pages/{id}/preview, POST /pages-admin/{workspaceId}/pages/{id}/preview."
+    },
+    "content.read": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Read editorial content records and working previews in the selected workspace. Session only. System: GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records, GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}. UI: GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records, GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}."
+    },
+    "content.edit": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Create and replace editorial content records in the selected workspace. Session only. System: POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}. UI: GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new, POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records, GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/edit, POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/save."
+    },
+    "content.publish": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Publish, withdraw, and archive editorial content records in the selected workspace. Human interactive session with live MFA only. System: POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish, POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw, POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive. UI: GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish, POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish, GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw, POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw, GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive, POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive."
+    },
+    "page.release": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Release, switch, discard, restore, and purge page design versions in the selected workspace. Human interactive session with live MFA only. System: POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/release, POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/switch, POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/discard, POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/restore, POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/purge. UI: GET /pages-admin/{workspaceId}/pages/{id}/release, POST /pages-admin/{workspaceId}/pages/{id}/release, GET /pages-admin/{workspaceId}/pages/{id}/switch, POST /pages-admin/{workspaceId}/pages/{id}/switch, GET /pages-admin/{workspaceId}/pages/{id}/discard, POST /pages-admin/{workspaceId}/pages/{id}/discard, GET /pages-admin/{workspaceId}/pages/{id}/restore, POST /pages-admin/{workspaceId}/pages/{id}/restore, GET /pages-admin/{workspaceId}/pages/{id}/purge, POST /pages-admin/{workspaceId}/pages/{id}/purge."
+    },
+    "shape.release": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✓",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Release, switch, discard, restore, and purge shape design versions in the selected workspace. Human interactive session with live MFA only. System: POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/release, POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/switch, POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/discard, POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/restore, POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/purge. UI: GET /pages-admin/{workspaceId}/shapes/{id}/release, POST /pages-admin/{workspaceId}/shapes/{id}/release, GET /pages-admin/{workspaceId}/shapes/{id}/switch, POST /pages-admin/{workspaceId}/shapes/{id}/switch, GET /pages-admin/{workspaceId}/shapes/{id}/discard, POST /pages-admin/{workspaceId}/shapes/{id}/discard, GET /pages-admin/{workspaceId}/shapes/{id}/restore, POST /pages-admin/{workspaceId}/shapes/{id}/restore, GET /pages-admin/{workspaceId}/shapes/{id}/purge, POST /pages-admin/{workspaceId}/shapes/{id}/purge."
+    },
+    "site.manage": {
+      "member_roles": {
+        "viewer": "✗",
+        "author": "✗",
+        "promoter": "✗",
+        "workspace_admin": "✓",
+        "super_admin": "✓"
+      },
+      "key_roles": {
+        "api_caller": "✗",
+        "promotion_receiver": "✗",
+        "mcp:author": "✗",
+        "mcp:promoter": "✗",
+        "mcp:ws_admin": "✗",
+        "dashboard_viewer": "✗"
+      },
+      "restriction": "Manage Pages sites, keyed settings, source grants, access policies, editor shape mappings, exposure activation/deactivation, and held-workspace reconciliation in the selected workspace. Human interactive session with live MFA only. System: GET /api/system/v1/workspaces/{workspaceId}/sites, POST /api/system/v1/workspaces/{workspaceId}/sites, GET /api/system/v1/workspaces/{workspaceId}/sites/{site}, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/origin, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/enabled, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/branding, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/store, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/grants/{grantId}, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/policies/{name}, PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/editor-shapes/{type}, POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/activate, POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/deactivate, POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/reconcile. UI: GET /pages-admin/{workspaceId}/sites, GET /pages-admin/{workspaceId}/sites/new, POST /pages-admin/{workspaceId}/sites, GET /pages-admin/{workspaceId}/sites/{site}, GET /pages-admin/{workspaceId}/sites/{site}/origin/edit, POST /pages-admin/{workspaceId}/sites/{site}/origin/save, GET /pages-admin/{workspaceId}/sites/{site}/enabled/edit, POST /pages-admin/{workspaceId}/sites/{site}/enabled/save, GET /pages-admin/{workspaceId}/sites/{site}/branding/edit, POST /pages-admin/{workspaceId}/sites/{site}/branding/save, GET /pages-admin/{workspaceId}/sites/{site}/store/edit, POST /pages-admin/{workspaceId}/sites/{site}/store/save, GET /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit, POST /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/save, GET /pages-admin/{workspaceId}/sites/{site}/policies/{name}/edit, POST /pages-admin/{workspaceId}/sites/{site}/policies/{name}/save, GET /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/edit, POST /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/save, GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate, POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate, GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate, POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate, GET /pages-admin/{workspaceId}/sites/{site}/reconcile, POST /pages-admin/{workspaceId}/sites/{site}/reconcile."
+    },
     "visualization.read": {
       "member_roles": {
         "viewer": "✓",
@@ -2509,12 +2707,12 @@
       "inapplicable": "The per-user request limiter over `/api/v1` and `/mcp` ([REST API §12](rest-api.md#12-rate-limiting))."
     },
     {
-      "id": "filter|requestBodyCapFilterRegistration | RequestBodyCapFilter | /api/v1/*, /mcp, /mcp/* · order -2147483635",
+      "id": "filter|requestBodyCapFilterRegistration | RequestBodyCapFilter | /api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483635",
       "family": "filter",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
       "owner": "requestBodyCapFilterRegistration",
-      "edge": "/api/v1/*, /mcp, /mcp/* · order -2147483635",
+      "edge": "/api/system/v1/workspaces/*, /api/v1/*, /mcp, /mcp/*, /pages-admin/* · order -2147483635",
       "audience": "System",
       "caller_kinds": [
         "anonymous",
@@ -2606,6 +2804,39 @@
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
       "inapplicable": "Delegates to Spring Security's filter chain — the `security-chain` rows below."
+    },
+    {
+      "id": "filter|sampleDispatch | PagesSampleDispatchFilter | /* · order -2147483647",
+      "family": "filter",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "sampleDispatch",
+      "edge": "/* · order -2147483647",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous",
+        "human",
+        "service"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "purpose": "system_boundary",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "One path check and a bounded status document on internal dispatch.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Boundary and selected operation checks.",
+      "replacement": "current_system_boundary",
+      "inapplicable": "On REQUEST mark the private Pages sample GET before authentication. On ERROR and FORWARD for a marked request, return a standalone status document. Pass other dispatches through."
     },
     {
       "id": "filter|webMvcObservationFilter | ServerHttpObservationFilter | /* · order -2147483647",
@@ -10362,6 +10593,3900 @@
         "outcome"
       ],
       "denial": "The current permission, credential kind and target binding apply.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/pages/tree",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/pages/tree",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/pages/tree/search",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/pages/tree/search",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/sample",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/sample",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/pages",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/pages",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/pages/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/pages/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/pages/catalog",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/pages/catalog",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/catalog",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/catalog",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/shapes",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/shapes",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/shapes/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/shapes/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/pages/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/pages/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/validate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/validate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/new",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/new",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/validate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/validate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/shapes/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/shapes/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/validate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/validate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/new",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/new",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/validate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/validate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/preview",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/preview",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.preview",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.preview.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/preview",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/preview",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.preview",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.preview.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/preview",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/preview",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.preview",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.preview.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.read",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.read.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.edit",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.edit.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "content.publish",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and content.publish.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/pages/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/pages/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/pages/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/pages/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/pages/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "page.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and page.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/shapes/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/release",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/release",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/switch",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/switch",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/discard",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/discard",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/restore",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/restore",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/shapes/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/shapes/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/shapes/{id}/purge",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/shapes/{id}/purge",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "shape.release",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and shape.release.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/sites",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/sites",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /api/system/v1/workspaces/{workspaceId}/sites/{site}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /api/system/v1/workspaces/{workspaceId}/sites/{site}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/origin",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/origin",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/enabled",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/enabled",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/branding",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/branding",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/store",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/store",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/grants/{grantId}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/grants/{grantId}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/policies/{name}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/policies/{name}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/editor-shapes/{type}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "PUT /api/system/v1/workspaces/{workspaceId}/sites/{site}/editor-shapes/{type}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/reconcile",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /api/system/v1/workspaces/{workspaceId}/sites/{site}/reconcile",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/new",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/new",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/origin/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/origin/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/origin/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/origin/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/enabled/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/enabled/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/enabled/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/enabled/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/branding/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/branding/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/branding/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/branding/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/store/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/store/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/store/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/store/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/policies/{name}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/policies/{name}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/policies/{name}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/policies/{name}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/edit",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/edit",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/save",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/save",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|GET /pages-admin/{workspaceId}/sites/{site}/reconcile",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "GET /pages-admin/{workspaceId}/sites/{site}/reconcile",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
+      "replacement": "system_oauth",
+      "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
+    },
+    {
+      "id": "handler|POST /pages-admin/{workspaceId}/sites/{site}/reconcile",
+      "family": "handler",
+      "source": "docs/auth.md §7.6",
+      "discovery": "registered MVC mapping",
+      "owner": "System",
+      "edge": "POST /pages-admin/{workspaceId}/sites/{site}/reconcile",
+      "audience": "System",
+      "caller_kinds": [
+        "human"
+      ],
+      "channels": [
+        "screen"
+      ],
+      "scope": "workspace",
+      "purpose": "system_operation",
+      "pre_role": "none",
+      "permission": "site.manage",
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "The registered operation and current platform request budget.",
+      "errors": [
+        "auth.role_required"
+      ],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Require a matching selected workspace, an interactive session and site.manage.",
       "replacement": "system_oauth",
       "inapplicable": "The current System entry predates separately versioned resource and policy descriptors."
     },
@@ -20947,6 +25072,37 @@
       "inapplicable": "Internal write recovery (#1286): settles admitted writes only from proven writer outcomes and finalizes pending access transitions ([Metadata DB §5A](metadata-db.md#5a-promotion-classification)). Inactive — no statement, no writer lease, no activation — until a verified runtime adapter is registered; no installation registers one yet."
     },
     {
+      "id": "scheduled|PagesRecoveryScheduler#sweep | fixedDelay | every PT30S",
+      "family": "scheduled",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "PagesRecoveryScheduler#sweep",
+      "edge": "every PT30S",
+      "audience": "System",
+      "caller_kinds": [
+        "scheduler"
+      ],
+      "channels": [
+        "job"
+      ],
+      "scope": "system",
+      "purpose": "maintenance",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "write",
+      "limits": "One bounded batch of at most 100 joined workspaces per tick in identifier order, continued on the next tick; a reservation is recovered only when seen pending again at least twice the writer lock budget (and at least one tick) after its first sighting; one workspace failure defers only that workspace; on `dp-scheduled`.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "No request dispatch.",
+      "replacement": "named_system_workload",
+      "inapplicable": "Pages reservation recovery (#1349 A3): recovers a workspace reservation a writer left pending, competing on the marker row so a late writer loses. Reads nothing on an installation without enrolled continuity."
+    },
+    {
       "id": "scheduler-task|schedule-dispatcher | recurring | every PT10S",
       "family": "scheduler-task",
       "source": "docs/auth.md §8.6.1",
@@ -21434,7 +25590,7 @@
       "inapplicable": "Resolves the active workspace onto the principal (§5.6)."
     },
     {
-      "id": "security-chain|chain 1 #12 | LogoutFilter | any request",
+      "id": "security-chain|chain 1 #12 | SystemSignOutFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21456,7 +25612,7 @@
       "resource_pin": null,
       "policy_pin": null,
       "access": "read",
-      "limits": "Constant per request; key and session checks read the §11.4 cache.",
+      "limits": "One short primary-PostgreSQL transaction, on logout only.",
       "errors": [],
       "safe_audit_fields": [
         "correlation_id",
@@ -21464,10 +25620,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`POST /logout`: clears the session cookie and audits (§6.5)."
+      "inapplicable": "`POST /logout` with an authentic `dp_session`: ends the recorded sign-in, its receipt and the `auth.logout` row in one transaction before the cookie is cleared; 503 with the cookie kept when the primary cannot commit (§6.5). Inert elsewhere."
     },
     {
-      "id": "security-chain|chain 1 #13 | OidcSignedInBounceFilter | any request",
+      "id": "security-chain|chain 1 #13 | LogoutFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21497,10 +25653,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "A signed-in visitor never starts a new authorization ceremony at `/oauth2/authorization/*`."
+      "inapplicable": "`POST /logout`: clears the session cookie and audits (§6.5)."
     },
     {
-      "id": "security-chain|chain 1 #14 | OAuth2AuthorizationRequestRedirectFilter | any request",
+      "id": "security-chain|chain 1 #14 | OidcSignedInBounceFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21530,10 +25686,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`/oauth2/authorization/{provider}`: the redirect to the identity provider (§5.4)."
+      "inapplicable": "A signed-in visitor never starts a new authorization ceremony at `/oauth2/authorization/*`."
     },
     {
-      "id": "security-chain|chain 1 #15 | OAuth2LoginAuthenticationFilter | any request",
+      "id": "security-chain|chain 1 #15 | OAuth2AuthorizationRequestRedirectFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21563,10 +25719,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`/login/oauth2/code/{provider}`: the OIDC callback (§5.4–5.5)."
+      "inapplicable": "`/oauth2/authorization/{provider}`: the redirect to the identity provider (§5.4)."
     },
     {
-      "id": "security-chain|chain 1 #16 | RequestCacheAwareFilter | any request",
+      "id": "security-chain|chain 1 #16 | OAuth2LoginAuthenticationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21596,10 +25752,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Spring Security's saved-request hook (no session: nothing is saved)."
+      "inapplicable": "`/login/oauth2/code/{provider}`: the OIDC callback (§5.4–5.5)."
     },
     {
-      "id": "security-chain|chain 1 #17 | SecurityContextHolderAwareRequestFilter | any request",
+      "id": "security-chain|chain 1 #17 | RequestCacheAwareFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21629,10 +25785,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Exposes the principal through the servlet request API."
+      "inapplicable": "Spring Security's saved-request hook (no session: nothing is saved)."
     },
     {
-      "id": "security-chain|chain 1 #18 | AnonymousAuthenticationFilter | any request",
+      "id": "security-chain|chain 1 #18 | SecurityContextHolderAwareRequestFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21662,10 +25818,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Marks a request with no credential anonymous, so the §8.3 allowlist can admit it."
+      "inapplicable": "Exposes the principal through the servlet request API."
     },
     {
-      "id": "security-chain|chain 1 #19 | SessionManagementFilter | any request",
+      "id": "security-chain|chain 1 #19 | AnonymousAuthenticationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21695,10 +25851,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Session policy: stateless, no servlet session is created."
+      "inapplicable": "Marks a request with no credential anonymous, so the §8.3 allowlist can admit it."
     },
     {
-      "id": "security-chain|chain 1 #20 | ExceptionTranslationFilter | any request",
+      "id": "security-chain|chain 1 #20 | SessionManagementFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -21728,14 +25884,47 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Turns an access refusal into the entry point's 401/302 or the 403 handler (§8.2)."
+      "inapplicable": "Session policy: stateless, no servlet session is created."
     },
     {
-      "id": "security-chain|chain 1 #21 | AuthorizationFilter | any request",
+      "id": "security-chain|chain 1 #21 | ExceptionTranslationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
       "owner": "chain 1 #21",
+      "edge": "any request",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous",
+        "human",
+        "service"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "purpose": "system_boundary",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "Constant per request; key and session checks read the §11.4 cache.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Boundary and selected operation checks.",
+      "replacement": "current_system_boundary",
+      "inapplicable": "Turns an access refusal into the entry point's 401/302 or the 403 handler (§8.2)."
+    },
+    {
+      "id": "security-chain|chain 1 #22 | AuthorizationFilter | any request",
+      "family": "security-chain",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "chain 1 #22",
       "edge": "any request",
       "audience": "System",
       "caller_kinds": [

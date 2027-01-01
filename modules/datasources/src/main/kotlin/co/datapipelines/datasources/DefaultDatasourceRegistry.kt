@@ -145,6 +145,9 @@ class DefaultDatasourceRegistry(
     /** #818 — the managed datasource's read rules over [managedLake]. */
     private val managedReads = ManagedLakeReads(managedLake)
 
+    /** #1352 — per-instance deduplicated log state for certification_missing and certification_unreadable. */
+    private val certificationEvents = CertificationEventTracker()
+
     /**
      * Decrypts inside the pool-build factory only (§7.4). `computeIfAbsent` runs this at most
      * once per datasource, so the credential is decrypted once per pool build, not per lease —
@@ -162,20 +165,7 @@ class DefaultDatasourceRegistry(
                     requireNotNull(repository.findByName(datasource.name)) {
                         "datasource '${datasource.name}' not found for pool build"
                     }
-                metadataTargets.requireAllowed(row.toDatasource())
-                audit(DatasourceAuditEvents.POOL_BUILD, datasource.name, DatasourceAuditEvent.SYSTEM_ACTOR)
-                val withCredential = row.toDatasource(decryptOrNull(row))
-                val builtViews = lakeViewInit(row, withCredential)
-                ConnectionPoolManager.buildHikariPool(
-                    withCredential,
-                    duckdbExtensionDirectory = duckdbExtensionDirectory,
-                    duckdbMemoryLimit = duckdbMemoryLimit,
-                    lakeViews = builtViews.viewInit,
-                    fileRoots = fileRoots,
-                    onRestrictedAuthFailure = { retirePool(datasource.name, PoolRetirementCause.RESTRICTED_AUTH_FAILURE) },
-                    projectionRepairBaseline = builtViews.baseline,
-                    builtRowVersion = row.updatedAt,
-                )
+                buildPoolFromRow(row)
             },
             retireCeiling = retireCeiling,
             managedRetireCeiling = managedRetireCeiling,
@@ -767,6 +757,80 @@ class DefaultDatasourceRegistry(
 
     override fun poolFor(datasource: Datasource): ConnectionPool = poolManager.poolFor(datasource)
 
+    private val certifiedCoordinator by lazy {
+        CertifiedDatasourceLeaseCoordinator(
+            queries = repository.certificationQueries,
+            poolManager = poolManager,
+            certificationEvents = certificationEvents,
+            buildPool = { buildPoolFromRow(it.row, it.incarnationId, it.generation) },
+            onPoolRebuild = { audit(DatasourceAuditEvents.POOL_REBUILD, it, DatasourceAuditEvent.SYSTEM_ACTOR) },
+        )
+    }
+
+    override fun resolveCertifiedPool(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        metadataTimeoutSeconds: Int?,
+    ): CertifiedPoolOutcome = certifiedCoordinator.resolveCertifiedPool(name, workspaceId, expectedIncarnationId, metadataTimeoutSeconds)
+
+    @Suppress("LongParameterList")
+    override fun acquireCertifiedConnection(
+        name: String,
+        workspaceId: UUID,
+        expectedIncarnationId: UUID,
+        deadlineNanos: Long,
+        admitted: () -> Boolean,
+        cancelled: () -> Boolean,
+        nanoClock: () -> Long,
+    ): CertifiedLeaseOutcome =
+        certifiedCoordinator.acquireCertifiedConnection(
+            name,
+            workspaceId,
+            expectedIncarnationId,
+            deadlineNanos,
+            admitted,
+            cancelled,
+            nanoClock,
+        )
+
+    override fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        timeoutSeconds: Int?,
+    ): ScopedCertificationBatchResult = certifiedCoordinator.checkCertifiedSources(workspaceId, sources, timeoutSeconds)
+
+    override fun checkCertifiedSources(
+        workspaceId: UUID,
+        sources: Collection<ExpectedDatasourceIncarnation>,
+        deadlineNanos: Long,
+        nanoClock: () -> Long,
+    ): ScopedCertificationBatchResult =
+        certifiedCoordinator.checkCertifiedSourcesWithDeadline(workspaceId, sources, deadlineNanos, nanoClock)
+
+    private fun buildPoolFromRow(
+        row: DatasourceRow,
+        builtIncarnationId: UUID? = null,
+        builtGeneration: Long? = null,
+    ): ConnectionPool {
+        metadataTargets.requireAllowed(row.toDatasource())
+        audit(DatasourceAuditEvents.POOL_BUILD, row.name, DatasourceAuditEvent.SYSTEM_ACTOR)
+        val withCredential = row.toDatasource(decryptOrNull(row))
+        val builtViews = lakeViewInit(row, withCredential)
+        return ConnectionPoolManager.buildHikariPool(
+            withCredential,
+            duckdbExtensionDirectory = duckdbExtensionDirectory,
+            duckdbMemoryLimit = duckdbMemoryLimit,
+            lakeViews = builtViews.viewInit,
+            fileRoots = fileRoots,
+            onRestrictedAuthFailure = { retirePool(row.name, PoolRetirementCause.RESTRICTED_AUTH_FAILURE) },
+            projectionRepairBaseline = builtViews.baseline,
+            builtRowVersion = row.updatedAt,
+            builtIncarnationId = builtIncarnationId,
+            builtGeneration = builtGeneration,
+        )
+    }
+
     /**
      * The §8.1 probe — and, since 061/T84, the write that makes its outcome VISIBLE without
      * an execution (§8.1B): the result is recorded on the row before it is returned, so the
@@ -1000,89 +1064,6 @@ class DefaultDatasourceRegistry(
         return root.ifEmpty { null }
     }
 
-    /** The longest prefix of [a] and [b] that ends at a `/` boundary — a DIRECTORY, never a partial segment. */
-    private fun commonDirectoryPrefix(
-        a: String,
-        b: String,
-    ): String {
-        val limit = minOf(a.length, b.length)
-        var index = 0
-        while (index < limit && a[index] == b[index]) index++
-        return a.substring(0, a.lastIndexOf('/', index - 1) + 1)
-    }
-
-    /** A `file://` root the glob literal can carry safely — no quote, no backslash (the §5.6 no-escaping rule). */
-    private fun isGlobbableFileRoot(declared: String): Boolean =
-        declared.startsWith("file://") && declared.none { it == '\'' || it == '\\' || it == '"' }
-
-    /**
-     * One LIST of [root], through the probe's own connection (the adapter init has already
-     * loaded httpfs and created the secret, so the glob exercises EXACTLY the path a query
-     * would). A failure is wrapped in [LakeListingFailure] so the refusal's message can carry
-     * the one-line IAM hint — the difference between "probe failed" and "grant s3:ListBucket
-     * on the prefix". Both exception families are caught on purpose (the probe's DS-SEC-6 rule:
-     * DuckDB surfaces some internal faults as RuntimeExceptions).
-     */
-    @Suppress("TooGenericExceptionCaught")
-    private fun assertLakeListing(
-        connection: java.sql.Connection,
-        root: String,
-    ) {
-        try {
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT count(*) FROM glob('$root*')").use { it.next() }
-            }
-        } catch (e: SQLException) {
-            throw LakeListingFailure(root, e)
-        } catch (e: RuntimeException) {
-            throw LakeListingFailure(root, e)
-        }
-    }
-
-    /** Marks a listing refusal so [failedProbe] appends the IAM hint; the cause keeps the engine text. */
-    private class LakeListingFailure(
-        val root: String,
-        cause: Throwable,
-    ) : RuntimeException("the lake probe could not list '$root'", cause)
-
-    private fun failedProbe(
-        e: Exception,
-        datasource: Datasource,
-    ): TestResult {
-        var message = rootMessage(e)?.scrubbedForError(datasource.secret)
-        // 109 §B — the one-line hint the T176 operator needed: the probe LISTED, so the remedy
-        // is the bucket policy, not the credential. Only for s3 roots — a file:// glob failure
-        // means the directory is missing, and an S3 sentence would misdirect.
-        val listingFailure = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<LakeListingFailure>().firstOrNull()
-        if (listingFailure != null && message != null && listingFailure.root.startsWith("s3://")) {
-            message +=
-                " — the lake probe lists '${listingFailure.root}'; grant s3:ListBucket on that prefix " +
-                "(and s3:GetObject under it), not object reads alone"
-        }
-        return TestResult(
-            connected = false,
-            testedAt = Instant.now(),
-            error = message,
-            errorClass = e.javaClass.name,
-        )
-    }
-
-    /**
-     * The DEEPEST message in the cause chain, not the outermost one.
-     *
-     * HikariCP wraps a rejected login in its own "Connection is not available, request timed
-     * out after 10007ms" — which is what the operator's screen showed, and which says nothing
-     * about the actual problem. The driver's `FATAL: password authentication failed for user
-     * "dp_demo_ro"` is two causes down, and it is the sentence that ends the investigation
-     * (061/T84 — the incident's message is the incident's diagnosis). Scrubbing runs on the
-     * result either way, so a deeper message is no more of a leak surface than a shallower one.
-     */
-    private fun rootMessage(e: Throwable): String? =
-        generateSequence(e) { it.cause }
-            .toList()
-            .lastOrNull { !it.message.isNullOrBlank() }
-            ?.message
-
     private companion object {
         const val PROBE_CONNECTION_TIMEOUT_MS = 10_000L
         const val NANOS_PER_MILLI = 1_000_000L
@@ -1091,3 +1072,86 @@ class DefaultDatasourceRegistry(
         const val MAX_LOGGED_CAUSE_CHARS = 500
     }
 }
+
+/** The longest prefix of [a] and [b] that ends at a `/` boundary — a DIRECTORY, never a partial segment. */
+private fun commonDirectoryPrefix(
+    a: String,
+    b: String,
+): String {
+    val limit = minOf(a.length, b.length)
+    var index = 0
+    while (index < limit && a[index] == b[index]) index++
+    return a.substring(0, a.lastIndexOf('/', index - 1) + 1)
+}
+
+/** A `file://` root the glob literal can carry safely — no quote, no backslash (the §5.6 no-escaping rule). */
+private fun isGlobbableFileRoot(declared: String): Boolean =
+    declared.startsWith("file://") && declared.none { it == '\'' || it == '\\' || it == '"' }
+
+/**
+ * One LIST of [root], through the probe's own connection (the adapter init has already
+ * loaded httpfs and created the secret, so the glob exercises EXACTLY the path a query
+ * would). A failure is wrapped in [LakeListingFailure] so the refusal's message can carry
+ * the one-line IAM hint — the difference between "probe failed" and "grant s3:ListBucket
+ * on the prefix". Both exception families are caught on purpose (the probe's DS-SEC-6 rule:
+ * DuckDB surfaces some internal faults as RuntimeExceptions).
+ */
+@Suppress("TooGenericExceptionCaught")
+private fun assertLakeListing(
+    connection: java.sql.Connection,
+    root: String,
+) {
+    try {
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT count(*) FROM glob('$root*')").use { it.next() }
+        }
+    } catch (e: SQLException) {
+        throw LakeListingFailure(root, e)
+    } catch (e: RuntimeException) {
+        throw LakeListingFailure(root, e)
+    }
+}
+
+/** Marks a listing refusal so [failedProbe] appends the IAM hint; the cause keeps the engine text. */
+private class LakeListingFailure(
+    val root: String,
+    cause: Throwable,
+) : RuntimeException("the lake probe could not list '$root'", cause)
+
+private fun failedProbe(
+    e: Exception,
+    datasource: Datasource,
+): TestResult {
+    var message = rootMessage(e)?.scrubbedForError(datasource.secret)
+    // 109 §B — the one-line hint the T176 operator needed: the probe LISTED, so the remedy
+    // is the bucket policy, not the credential. Only for s3 roots — a file:// glob failure
+    // means the directory is missing, and an S3 sentence would misdirect.
+    val listingFailure = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<LakeListingFailure>().firstOrNull()
+    if (listingFailure != null && message != null && listingFailure.root.startsWith("s3://")) {
+        message +=
+            " — the lake probe lists '${listingFailure.root}'; grant s3:ListBucket on that prefix " +
+            "(and s3:GetObject under it), not object reads alone"
+    }
+    return TestResult(
+        connected = false,
+        testedAt = Instant.now(),
+        error = message,
+        errorClass = e.javaClass.name,
+    )
+}
+
+/**
+ * The DEEPEST message in the cause chain, not the outermost one.
+ *
+ * HikariCP wraps a rejected login in its own "Connection is not available, request timed
+ * out after 10007ms" — which is what the operator's screen showed, and which says nothing
+ * about the actual problem. The driver's `FATAL: password authentication failed for user
+ * "dp_demo_ro"` is two causes down, and it is the sentence that ends the investigation
+ * (061/T84 — the incident's message is the incident's diagnosis). Scrubbing runs on the
+ * result either way, so a deeper message is no more of a leak surface than a shallower one.
+ */
+private fun rootMessage(e: Throwable): String? =
+    generateSequence(e) { it.cause }
+        .toList()
+        .lastOrNull { !it.message.isNullOrBlank() }
+        ?.message

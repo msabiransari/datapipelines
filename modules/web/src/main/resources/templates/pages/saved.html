@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-saved-pages th:attr="data-pages-root=${pagesRoot}">
+    <span hidden th:if="${detail}" data-nav-current="pages"
+          th:attr="data-nav-current-id=${choices[0].id},data-nav-current-path=${choices[0].name}"></span>
+    <h1 th:text="${detail ? choices[0].name : (t != null ? t.pagesTitle : 'Pages')}">Pages</h1>
+    <nav th:if="${workspaceId != null}" aria-label="Pages navigation">
+      <a th:href="${pagesRoot + '/catalog'}" th:text="${t != null ? t.catalogTitle : 'Component catalog'}">Component catalog</a>
+      <a th:if="${canAuthor}" th:href="${pagesRoot + '/new'}"
+         th:text="${t != null ? t.pagesNewTitle : 'New page'}">New page</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes'}"
+         th:text="${t != null ? t.shapesTitle : 'Shapes'}">Shapes</a>
+      <a th:if="${canAdminWorkspace}"
+         th:href="${'/pages-admin/' + workspaceId + '/sites'}"
+         th:text="${t != null ? t.sitesTitle : 'Sites'}">Sites</a>
+    </nav>
+    <p th:if="${unavailable == true}" role="status">Pages are temporarily unavailable. Try again shortly.</p>
+    <p th:if="${unavailable != true and choices.empty}">No pages in this workspace.</p>
+    <ul>
+      <li th:each="choice : ${choices}">
+        <a th:href="${pagesRoot + '/' + choice.id + (detail ? '?version=' + choice.version : '')}"
+           th:attr="aria-current=${choice == selected ? 'page' : null}"
+           th:text="${detail ? 'Version ' + choice.version + ' · ' + choice.status : choice.name}"></a>
+      </li>
+    </ul>
+    <div th:if="${selected != null}">
+      <div th:if="${unmetRequirements != null and !unmetRequirements.empty}" role="status" data-unmet-requirements>
+        <p th:text="${t != null ? t.currencyUnconfigured : 'This page shows local amounts, and the deployment has no currency configured.'}"></p>
+        <ul>
+          <li th:each="req : ${unmetRequirements}" th:text="${req}"></li>
+        </ul>
+      </div>
+      <div th:if="${canAuthor}">
+        <a th:href="${pagesRoot + '/' + selected.id + '/edit'}"
+           th:text="${t != null ? t.pagesEditTitle : 'Edit page'}">Edit page</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/preview?version=' + selected.version}"
+           th:text="${t != null ? t.previewFormTitle : 'Live preview'}">Live preview</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/release?version=' + selected.version}"
+           th:text="${t != null ? t.actionRelease : 'Release version'}">Release version</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/switch?version=' + selected.version}"
+           th:text="${t != null ? t.actionSwitch : 'Switch current version'}">Switch current version</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/discard?version=' + selected.version}"
+           th:text="${t != null ? t.actionDiscard : 'Discard version'}">Discard version</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/restore?version=' + selected.version}"
+           th:text="${t != null ? t.actionRestore : 'Restore version'}">Restore version</a>
+        <a th:href="${pagesRoot + '/' + selected.id + '/purge?version=' + selected.version}"
+           th:text="${t != null ? t.actionPurge : 'Purge draft'}">Purge draft</a>
+      </div>
+      <h2 th:text="${sampleLabel}">Sample data</h2>
+      <iframe sandbox="" referrerpolicy="no-referrer"
+              th:title="${selected.name + ' · ' + sampleLabel + ' · ' + selected.version}"
+              th:attr="data-saved-sample=${pagesRoot + '/' + selected.id + '/sample?version=' + selected.version + '&hash=' + selected.digest}"></iframe>
+    </div>
+  </section>
+</th:block>
+</html>

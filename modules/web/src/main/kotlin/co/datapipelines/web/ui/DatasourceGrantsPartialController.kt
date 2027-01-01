@@ -7,6 +7,7 @@ import co.datapipelines.auth.RequiredScope
 import co.datapipelines.auth.WorkspaceService
 import co.datapipelines.datasources.DatasourceAuditEvents
 import co.datapipelines.datasources.DatasourceErrorCodes
+import co.datapipelines.datasources.DatasourceGrantFence
 import co.datapipelines.datasources.DatasourceGrantRepository
 import co.datapipelines.datasources.DatasourceRegistry
 import co.datapipelines.datasources.isManagedLake
@@ -53,6 +54,8 @@ class DatasourceGrantsPartialController(
     private val grants: DatasourceGrantRepository,
     private val actorNames: ActorNames,
     private val auditLogger: AuditLogger,
+    /** #1349 A2: Pages continuity around the grant write; the managed refusal runs first. */
+    private val grantFence: DatasourceGrantFence,
 ) : ShellPage {
     /** The dialog: the grants this datasource holds, plus the add form. */
     @GetMapping("/partials/datasources/{name}/grants")
@@ -76,7 +79,7 @@ class DatasourceGrantsPartialController(
         val principal = requirePrincipal()
         datasources.get(name) ?: return notFound(name)
         val target = workspaces.read(principal, workspace)
-        val created = grants.grant(name, target.id, principal.userId)
+        val created = grantFence.around(name, target.id) { grants.grant(name, target.id, principal.userId) }
         audit(principal, DatasourceAuditEvents.GRANTED, name, workspace, mapOf("already_granted" to !created))
         return render(model, name) ?: notFound(name)
     }
@@ -106,7 +109,7 @@ class DatasourceGrantsPartialController(
             )
         }
         val target = workspaces.read(principal, workspace)
-        val removed = grants.revoke(name, target.id)
+        val removed = grantFence.around(name, target.id) { grants.revoke(name, target.id) }
         audit(principal, DatasourceAuditEvents.REVOKED, name, workspace, mapOf("had_grant" to removed))
         return render(model, name) ?: notFound(name)
     }

@@ -288,6 +288,11 @@ datapipelines:
     oauth:
       enabled: ${DATAPIPELINES_AUTH_OAUTH_ENABLED:false}
       mfa-per-account: ${DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT:5}
+      # #1239 — authorization attempt and code lifetimes, and the two shared minute budgets of the protocol routes.
+      transaction-ttl-seconds: ${DATAPIPELINES_AUTH_OAUTH_TRANSACTION_TTL_SECONDS:600}
+      code-ttl-seconds: ${DATAPIPELINES_AUTH_OAUTH_CODE_TTL_SECONDS:300}
+      authorize-per-ip: ${DATAPIPELINES_AUTH_OAUTH_AUTHORIZE_PER_IP:10}
+      token-per-client: ${DATAPIPELINES_AUTH_OAUTH_TOKEN_PER_CLIENT:60}
 
   executor:
     max-parallel-nodes: ${DATAPIPELINES_EXECUTOR_MAX_PARALLEL_NODES:4}
@@ -795,6 +800,30 @@ datapipelines:
     expiry-seconds: ${DATAPIPELINES_CONFIGURATION_EXPIRY_SECONDS:30}
     poll-seconds: ${DATAPIPELINES_CONFIGURATION_POLL_SECONDS:5}
     retention-seconds: ${DATAPIPELINES_CONFIGURATION_RETENTION_SECONDS:86400}
+
+  pages:
+    max-components: ${DATAPIPELINES_PAGES_MAX_COMPONENTS:32}
+    max-bindings: ${DATAPIPELINES_PAGES_MAX_BINDINGS:4}
+    max-rows: ${DATAPIPELINES_PAGES_MAX_ROWS:100}
+    max-design-bytes: ${DATAPIPELINES_PAGES_MAX_DESIGN_BYTES:262144}
+    max-projected-bytes: ${DATAPIPELINES_PAGES_MAX_PROJECTED_BYTES:1048576}
+    max-response-bytes: ${DATAPIPELINES_PAGES_MAX_RESPONSE_BYTES:1048576}
+    deadline-ms: ${DATAPIPELINES_PAGES_DEADLINE_MS:3000}
+    connection-limit: ${DATAPIPELINES_PAGES_CONNECTION_LIMIT:24}
+    max-source-bytes: ${DATAPIPELINES_PAGES_MAX_SOURCE_BYTES:2097152}
+    parallel-bindings: ${DATAPIPELINES_PAGES_PARALLEL_BINDINGS:2}
+    client-reads-per-minute: ${DATAPIPELINES_PAGES_CLIENT_READS_PER_MINUTE:60}
+    site-reads-per-minute: ${DATAPIPELINES_PAGES_SITE_READS_PER_MINUTE:600}
+    site-concurrency: ${DATAPIPELINES_PAGES_SITE_CONCURRENCY:8}
+    installation-concurrency: ${DATAPIPELINES_PAGES_INSTALLATION_CONCURRENCY:32}
+    sitemap-max-urls: ${DATAPIPELINES_PAGES_SITEMAP_MAX_URLS:10000}
+    sitemap-max-bytes: ${DATAPIPELINES_PAGES_SITEMAP_MAX_BYTES:1048576}
+    sitemap-deadline-ms: ${DATAPIPELINES_PAGES_SITEMAP_DEADLINE_MS:3000}
+    preview-origin: ${DATAPIPELINES_PAGES_PREVIEW_ORIGIN:}
+    ingress-listeners: ${DATAPIPELINES_PAGES_INGRESS_LISTENERS:}
+    installation-id: ${DATAPIPELINES_PAGES_INSTALLATION_ID:}
+    witness-target: ${DATAPIPELINES_PAGES_WITNESS_TARGET:}
+    enrollment-file: ${DATAPIPELINES_PAGES_ENROLLMENT_FILE:}
 
 # db-scheduler's starter reads its OWN prefix; every value is a datapipelines.scheduler.* key above
 # (configuration.md §3.29 is the one definition — D8), so the library's defaults (10 threads, a

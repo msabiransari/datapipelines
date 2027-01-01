@@ -3,6 +3,8 @@ package co.datapipelines.application.admission
 import co.datapipelines.authorization.CanonicalValue
 import co.datapipelines.authorization.FenceDimension
 import co.datapipelines.authorization.FenceTarget
+import co.datapipelines.authorization.OauthGrantReference
+import co.datapipelines.authorization.RegistrySide
 import co.datapipelines.authorization.WriteAdmissionCommand
 import co.datapipelines.authorization.WriteAuthorityContext
 import co.datapipelines.authorization.WriteCallerKind
@@ -37,6 +39,15 @@ class WriteAdmissionDigestsTest {
         digests.fenceKey(a) shouldBe digests.fenceKey(a.copy())
         digests.fenceKey(a) shouldNotBe digests.fenceKey(b)
         digests.fenceKey(a) shouldNotBe digests.fenceKey(c)
+    }
+
+    @Test
+    fun `the OAuth grant a write came from is no part of its identity`() {
+        val base = command()
+        val reference = OauthGrantReference(RegistrySide.SYSTEM, UUID.randomUUID())
+        val underGrant = base.copy(authority = base.authority.copy(oauthGrant = reference))
+        digests.commandId(underGrant) shouldBe digests.commandId(base)
+        digests.commandDigest(digests.commandId(underGrant), underGrant) shouldBe digests.commandDigest(digests.commandId(base), base)
     }
 
     @Test

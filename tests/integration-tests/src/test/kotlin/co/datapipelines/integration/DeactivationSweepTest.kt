@@ -1,5 +1,8 @@
 package co.datapipelines.integration
 
+import co.datapipelines.pages.Pages
+import co.datapipelines.pages.PagesPresentations
+import co.datapipelines.pages.PagesTextKey
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -159,6 +162,18 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
                 val deadPrint = fingerprint(deactivated, route.path, WS_DEAD_NAME)
                 val unknownPrint = fingerprint(unknown, route.path, UNKNOWN_WORKSPACE)
                 when {
+                    route.codeless() -> {
+                        if (standalone(deactivated, HTTP_NOT_FOUND) &&
+                            standalone(unknown, HTTP_NOT_FOUND) &&
+                            deadPrint == unknownPrint
+                        ) {
+                            null
+                        } else {
+                            "${route.method} ${route.pattern} standalone mismatch: " +
+                                "deactivated=${deactivated.statusCode()} unknown=${unknown.statusCode()}"
+                        }
+                    }
+
                     deactivated.statusCode() != HTTP_NOT_FOUND || deactivated.code() != WORKSPACE_NOT_FOUND -> {
                         "${route.method} ${route.pattern} named the deactivated workspace -> " +
                             "${deactivated.statusCode()} ${deactivated.code()} (expected 404 $WORKSPACE_NOT_FOUND)"
@@ -286,9 +301,13 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
         val code: String,
         val key: E2eAuth.SeededKey?,
         val session: String? = null,
+        val live: E2eAuth.SeededKey? = null,
     ) {
         val authenticate: (RequestSpecification) -> RequestSpecification =
             { spec -> if (key != null) spec.header(API_KEY_HEADER, key.plaintext) else spec.cookie(SESSION_COOKIE, checkNotNull(session)) }
+
+        val liveTwin: (RequestSpecification) -> RequestSpecification =
+            { spec -> if (live != null) spec.header(API_KEY_HEADER, live.plaintext) else CONTROL.authenticate(spec) }
 
         fun matches(response: ExtractableResponse<Response>): Boolean = response.statusCode() == status && response.code() == code
 
@@ -307,7 +326,32 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
         val pattern: String,
         val path: String,
         val handler: String,
-    )
+    ) {
+        fun codeless(): Boolean = method == "GET" && pattern == SAMPLE_PATTERN
+    }
+
+    private fun standalone(
+        response: ExtractableResponse<Response>,
+        status: Int,
+    ): Boolean {
+        val label = if (status == HTTP_UNAUTHORIZED) PagesTextKey.STATUS_UNAUTHORIZED else PagesTextKey.STATUS_NOT_FOUND
+        val expected = Pages.statusDocuments().render(status, label, label, null, PagesPresentations.productionDefault(null))
+        return response.statusCode() == status &&
+            response.contentType().substringBefore(';') == "text/html" &&
+            response.header("Location") == null &&
+            response.header("HX-Redirect") == null &&
+            response.asByteArray().contentEquals(expected.body)
+    }
+
+    private fun refusedWithoutCode(
+        route: Route,
+        arm: Arm,
+        response: ExtractableResponse<Response>,
+    ): Boolean {
+        val live = call(route, arm.liveTwin).statusCode()
+        println("event=deactivation.sample arm=${arm.name} status=${response.statusCode()} live=$live")
+        return standalone(response, arm.status) && live != arm.status
+    }
 
     private fun walk(
         routes: List<Route>,
@@ -320,14 +364,14 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
             if (status >= HTTP_SERVER_ERROR) tally.crashes += "${arm.name} ${route.method} ${route.pattern} -> $status"
             when {
                 arm === CONTROL -> {
-                    if (response.code() in LIVENESS_CODES) {
+                    if (response.code() in LIVENESS_CODES || (route.codeless() && status == HTTP_UNAUTHORIZED)) {
                         tally.leaks += "${arm.name} ${route.method} ${route.pattern} -> $status ${response.code()}"
                     } else {
                         tally.reached++
                     }
                 }
 
-                arm.matches(response) -> {
+                if (route.codeless()) refusedWithoutCode(route, arm, response) else arm.matches(response) -> {
                     tally.refused++
                 }
 
@@ -540,6 +584,7 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
         private const val MIN_TOKEN = 6
         private const val PROMOTION_RECEIVER_PREFIX = "/api/v1/promotion/"
         private const val MCP_KEY_ROTATE_PREFIX = "/partials/mcp-key"
+        private const val SAMPLE_PATTERN = "/pages-admin/{workspaceId}/pages/{id}/sample"
         private const val ABSENT_UUID = "0d0e0000-0000-0000-0000-0000000000dd"
         private const val UNKNOWN_WORKSPACE = "nobody-has-this-one"
         private val MAPPER = ObjectMapper()
@@ -694,13 +739,55 @@ class DeactivationSweepTest : SharedTwoProviderOidcE2eBase() {
                     key = null,
                     session = sessionJwt(DEAD_USER, "dead@dsweep.test", WS_LIVE_NAME),
                 ),
-                Arm("mcp-key:deactivated-identity", HTTP_UNAUTHORIZED, PRINCIPAL_DEACTIVATED, DEAD_OWNER_USER_KEY),
-                Arm("mcp-key:deactivated-owner", HTTP_UNAUTHORIZED, PRINCIPAL_DEACTIVATED, DEAD_CREATOR_MCP_KEY),
-                Arm("mcp-key:deactivated-workspace", HTTP_NOT_FOUND, KEY_WORKSPACE_INACTIVE, DEAD_WS_USER_KEY),
-                Arm("endpoint-key:deactivated-identity", HTTP_UNAUTHORIZED, PRINCIPAL_DEACTIVATED, DEAD_IDENTITY_ENDPOINT_KEY),
-                Arm("endpoint-key:deactivated-workspace", HTTP_NOT_FOUND, KEY_WORKSPACE_INACTIVE, DEAD_WS_ENDPOINT_KEY),
-                Arm("server-key:deactivated-identity", HTTP_UNAUTHORIZED, PRINCIPAL_DEACTIVATED, DEAD_IDENTITY_SERVER_KEY),
-                Arm("server-key:deactivated-workspace", HTTP_NOT_FOUND, KEY_WORKSPACE_INACTIVE, DEAD_WS_SERVER_KEY),
+                Arm(
+                    "mcp-key:deactivated-identity",
+                    HTTP_UNAUTHORIZED,
+                    PRINCIPAL_DEACTIVATED,
+                    DEAD_OWNER_USER_KEY,
+                    live = CONTROL_KEY,
+                ),
+                Arm(
+                    "mcp-key:deactivated-owner",
+                    HTTP_UNAUTHORIZED,
+                    PRINCIPAL_DEACTIVATED,
+                    DEAD_CREATOR_MCP_KEY,
+                    live = CONTROL_KEY,
+                ),
+                Arm(
+                    "mcp-key:deactivated-workspace",
+                    HTTP_NOT_FOUND,
+                    KEY_WORKSPACE_INACTIVE,
+                    DEAD_WS_USER_KEY,
+                    live = CONTROL_KEY,
+                ),
+                Arm(
+                    "endpoint-key:deactivated-identity",
+                    HTTP_UNAUTHORIZED,
+                    PRINCIPAL_DEACTIVATED,
+                    DEAD_IDENTITY_ENDPOINT_KEY,
+                    live = CONTROL_ENDPOINT_KEY,
+                ),
+                Arm(
+                    "endpoint-key:deactivated-workspace",
+                    HTTP_NOT_FOUND,
+                    KEY_WORKSPACE_INACTIVE,
+                    DEAD_WS_ENDPOINT_KEY,
+                    live = CONTROL_ENDPOINT_KEY,
+                ),
+                Arm(
+                    "server-key:deactivated-identity",
+                    HTTP_UNAUTHORIZED,
+                    PRINCIPAL_DEACTIVATED,
+                    DEAD_IDENTITY_SERVER_KEY,
+                    live = CONTROL_SERVER_KEY,
+                ),
+                Arm(
+                    "server-key:deactivated-workspace",
+                    HTTP_NOT_FOUND,
+                    KEY_WORKSPACE_INACTIVE,
+                    DEAD_WS_SERVER_KEY,
+                    live = CONTROL_SERVER_KEY,
+                ),
             )
         }
 

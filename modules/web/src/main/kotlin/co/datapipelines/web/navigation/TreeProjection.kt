@@ -101,7 +101,7 @@ class TreeProjection {
         val after = cursor?.let { decode(it, identity) }.orEmpty()
         val rows = load(NavigationRequest(workspace, lens, root, parent, normalized, after, NavigationRequest.PAGE_SIZE + 1))
         val delivered = rows.take(NavigationRequest.PAGE_SIZE)
-        val (projected, accepted) = projectNodes(family, delivered, root, normalized != null, reviewed = needsReview != null)
+        val (projected, accepted) = projectNodes(family, workspace, delivered, root, normalized != null, reviewed = needsReview != null)
         val nodes = if (needsReview == null) projected else marked(projected, needsReview)
         val next = if (rows.size > accepted) encode(identity, delivered[accepted - 1].orderKey) else null
         return TreePage(
@@ -130,6 +130,7 @@ class TreeProjection {
      */
     private fun projectNodes(
         family: NavigationFamily,
+        workspace: UUID,
         rows: List<NavigationRow>,
         root: String,
         searching: Boolean,
@@ -140,7 +141,7 @@ class TreeProjection {
         var accepted = 0
         for (row in rows) {
             val ancestors = if (searching) ancestors(row.path, root).map { folder(it, root) } else emptyList()
-            val node = if (row.id == null) folder(row.path, root) else artifact(family, row, root, searching, reviewed)
+            val node = if (row.id == null) folder(row.path, root) else artifact(family, workspace, row, root, searching, reviewed)
             val additions = (ancestors + node).filter { it.key !in nodes }
             val cost = additions.sumOf { mapper.writeValueAsBytes(it).size + 1 }
             if (cost > MAX_RESPONSE_BYTES - bytes) {
@@ -176,6 +177,7 @@ class TreeProjection {
 
     private fun artifact(
         family: NavigationFamily,
+        workspace: UUID,
         row: NavigationRow,
         root: String,
         matched: Boolean,
@@ -198,7 +200,7 @@ class TreeProjection {
             hasChildren = false,
             match = matched,
             resourceId = row.id,
-            href = "/${family.route}/$target",
+            href = if (family == NavigationFamily.PAGES) "/pages-admin/$workspace/pages/$target" else "/${family.route}/$target",
             version = row.version,
             draftVersion = row.draftVersion,
             needsReview = if (reviewed) false else null,

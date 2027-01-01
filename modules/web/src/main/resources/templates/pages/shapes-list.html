@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-shapes-list>
+    <h1 th:text="${t.shapesTitle}">Shapes</h1>
+    <a th:if="${canAuthor}"
+       th:href="${'/pages-admin/' + workspaceId + '/shapes/new'}"
+       th:text="${t.shapesNewTitle}">New shape</a>
+    <p th:if="${unavailable == true}" role="status" th:text="${t.lensUnavailable}">Pages are unavailable in this view right now.</p>
+    <p th:if="${unavailable != true and items.empty}" th:text="${t.empty}">Nothing to show yet.</p>
+    <ul>
+      <li th:each="item : ${items}">
+        <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + item.id}" th:text="${item.name}"></a>
+      </li>
+    </ul>
+  </section>
+</th:block>
+</html>

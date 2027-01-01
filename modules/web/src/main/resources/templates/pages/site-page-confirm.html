@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-page-confirm>
+    <h1 th:text="${heading}">Confirm site page</h1>
+    <div th:if="${error != null}" role="alert" data-form-error>
+      <p th:text="${error.message}"></p>
+      <p data-error-code th:text="${error.code}"></p>
+    </div>
+    <form method="post" hx-boost="false" th:action="${actionUrl}">
+      <input type="hidden" name="version" th:value="${version}" />
+      <input type="hidden" name="expected_revision" th:value="${expectedRevision}" />
+      <div th:if="${action == 'activate'}">
+        <label for="activate-inputs" th:text="${t.fieldInputs}">Preview inputs (JSON)</label>
+        <textarea id="activate-inputs" name="inputs" rows="4"></textarea>
+      </div>
+      <button type="submit" th:text="${action == 'activate' ? t.actionActivate : t.actionDeactivate}"></button>
+      <a th:href="${cancelUrl}" th:text="${t.actionCancel}">Cancel</a>
+    </form>
+  </section>
+</th:block>
+</html>

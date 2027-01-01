@@ -462,7 +462,7 @@ class MfaKeyRetirementIntegrationTest {
             val jwtKey = ByteArray(32).also(SecureRandom()::nextBytes)
             val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(jwtKey)), properties)
             val userService = UserService(users, cache, properties, audit)
-            val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, txManager)
+            val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, txManager, TestMfaSupport.signIns(jdbc))
             return MfaService(
                 repository = repository,
                 userRepository = users,
@@ -480,7 +480,7 @@ class MfaKeyRetirementIntegrationTest {
         }
 
         fun cleanup(vararg memberIds: UUID) {
-            val tables = listOf("member_mfa_challenges", "member_mfa_enrollment_authorizations", "member_authenticators")
+            val tables = TestMfaSupport.MEMBER_TABLES
             for (memberId in memberIds) {
                 for (table in tables) {
                     jdbc.jdbcTemplate.update("DELETE FROM public.$table WHERE member_id = ?", memberId)

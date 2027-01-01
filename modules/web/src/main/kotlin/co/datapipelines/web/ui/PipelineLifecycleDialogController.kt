@@ -50,6 +50,8 @@ class PipelineLifecycleDialogController(
     private val releaseFlash: ReleaseFlash,
     /** #876 §F.2 — the release dialog's plan: the session plan and its prerequisites, one planning read. */
     private val previews: ReleasePreviews,
+    /** #1354 A2 — verified `site.manage` + live MFA disclosure check for pipeline pin dialogs and submits. */
+    private val siteManageAuthority: co.datapipelines.application.pages.EditorialSessionAuthority? = null,
 ) : ShellPage {
     // ------------------------------------------------------------------ release
 
@@ -147,8 +149,10 @@ class PipelineLifecycleDialogController(
         @PathVariable id: UUID,
         @RequestParam version: Int,
     ): String {
-        LifecycleVerbs.requireSession()
-        model.addAttribute("dlg", dialogs.purge(currentPrincipal().requireWorkspace().id, id, version))
+        val principal = LifecycleVerbs.requireSession()
+        val workspaceId = principal.requireWorkspace().id
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        model.addAttribute("dlg", dialogs.purge(workspaceId, id, version, showSiteGrants))
         // #401 — the editor surface is the only one; the `from` the Versions tab's
         // links still send is ignored, and the dialog always renders the editor shape.
         model.addAttribute("from", FROM_EDITOR)
@@ -168,7 +172,8 @@ class PipelineLifecycleDialogController(
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
         requireTypedConfirm(confirm, "v$version")
-        val purged = pipelines.purgeVersion(workspaceId, id, version)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val purged = pipelines.purgeVersion(workspaceId, id, version, showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_VERSION_PURGED,
@@ -199,12 +204,14 @@ class PipelineLifecycleDialogController(
         @PathVariable id: UUID,
         @RequestParam version: Int,
     ): String {
-        LifecycleVerbs.requireSession()
+        val principal = LifecycleVerbs.requireSession()
+        val workspaceId = principal.requireWorkspace().id
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
         // #273 — the dialog's schedules evidence is read through the caller's lens (the Usage
         // tab's PrincipalTargetViewer): a promoter's view is R3's, never a second answer.
         model.addAttribute(
             "dlg",
-            dialogs.discard(currentPrincipal().requireWorkspace().id, id, version, PrincipalTargetViewer(currentPrincipal())),
+            dialogs.discard(workspaceId, id, version, PrincipalTargetViewer(principal), showSiteGrants),
         )
         // #401 — the editor surface is the only one; the `from` the Versions tab's
         // links still send is ignored, and the dialog always renders the editor shape.
@@ -223,7 +230,8 @@ class PipelineLifecycleDialogController(
     ): ResponseEntity<String> {
         val principal = LifecycleVerbs.requireSession()
         val workspaceId = principal.requireWorkspace().id
-        val result = pipelines.discardVersion(workspaceId, id, version, principal.userId)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val result = pipelines.discardVersion(workspaceId, id, version, principal.userId, showSiteGrants)
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_VERSION_DISCARDED,
@@ -293,8 +301,10 @@ class PipelineLifecycleDialogController(
         model: Model,
         @PathVariable id: UUID,
     ): String {
-        LifecycleVerbs.requireSession()
-        model.addAttribute("dlg", dialogs.purgeEntity(currentPrincipal().requireWorkspace().id, id))
+        val principal = LifecycleVerbs.requireSession()
+        val workspaceId = principal.requireWorkspace().id
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        model.addAttribute("dlg", dialogs.purgeEntity(workspaceId, id, showSiteGrants))
         // #401 — the editor surface is the only one; the `from` the Versions tab's
         // links still send is ignored, and the dialog always renders the editor shape.
         model.addAttribute("from", FROM_EDITOR)
@@ -323,7 +333,14 @@ class PipelineLifecycleDialogController(
                     details = mapOf("pipeline_id" to id.toString()),
                 )
         requireTypedConfirm(confirm, record.name)
-        val result = pipelines.purgeEntity(workspaceId, id, includeExclusiveDraftTemplates = includeExclusive)
+        val showSiteGrants = siteManageAuthority?.hasVerifiedSiteManage(principal, workspaceId) == true
+        val result =
+            pipelines.purgeEntity(
+                workspaceId,
+                id,
+                includeExclusiveDraftTemplates = includeExclusive,
+                siteGrantsVisible = showSiteGrants,
+            )
         LifecycleVerbs.audit(
             audit,
             LifecycleVerbs.AUDIT_ENTITY_PURGED,

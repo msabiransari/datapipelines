@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "pages": {
+      "type": "object",
+      "properties": {
+        "maxComponents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 32,
+          "description": "Component instances"
+        },
+        "maxBindings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 4,
+          "description": "Design bindings"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100,
+          "description": "Rows per binding"
+        },
+        "maxDesignBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144,
+          "default": 262144,
+          "description": "UTF-8 bytes before decoding"
+        },
+        "maxProjectedBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Combined projected JSON bytes before formatting"
+        },
+        "maxResponseBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Escaped sample document bytes including CSS and images"
+        },
+        "deadlineMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3000,
+          "default": 3000,
+          "description": "Milliseconds per private operation"
+        },
+        "connectionLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "default": 24,
+          "description": "Maximum sum of content-store pool maxima across active and draining generations on one server instance"
+        },
+        "maxSourceBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152,
+          "default": 2097152,
+          "description": "Combined source payload ceiling in bytes per page read"
+        },
+        "parallelBindings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "default": 2,
+          "description": "Maximum parallel source bindings per page read"
+        },
+        "clientReadsPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 60,
+          "description": "Visitor reads per minute per client"
+        },
+        "siteReadsPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600,
+          "default": 600,
+          "description": "Visitor reads per minute per site"
+        },
+        "siteConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 8,
+          "description": "Concurrent active page reads per site"
+        },
+        "installationConcurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 32,
+          "description": "Concurrent active page reads across the installation"
+        },
+        "sitemapMaxUrls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 10000,
+          "description": "Maximum indexable URLs per sitemap"
+        },
+        "sitemapMaxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "default": 1048576,
+          "description": "Maximum UTF-8 bytes per sitemap"
+        },
+        "sitemapDeadlineMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3000,
+          "default": 3000,
+          "description": "Monotonic millisecond deadline for sitemap generation"
+        },
+        "previewOrigin": {
+          "type": ["null", "string"],
+          "description": "Isolated HTTPS preview origin"
+        },
+        "ingressListeners": {
+          "type": ["null", "string"],
+          "description": "Validated ingress listener mapping"
+        },
+        "previewHandoffSecret": {
+          "type": ["null", "string"],
+          "description": "Secret carrying the Redis pages-handoff password key",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
+        "previewRecoveryConfigMap": {
+          "type": ["null", "string"],
+          "description": "ConfigMap carrying preview-recovery.json",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
+        "installationId": {
+          "type": ["null", "string"],
+          "description": "Deployment UUID in canonical lowercase notation"
+        },
+        "witnessTarget": {
+          "type": ["null", "string"],
+          "description": "Tagged JSON string with runtime credential reference only"
+        },
+        "servingWitnessSecret": {
+          "type": ["null", "string"],
+          "description": "Deployment-pinned Secret with runtime.json and the independent primary root.crt",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$"
+        },
+        "enrollmentFile": {
+          "type": ["null", "string"],
+          "description": "Absolute read-only operator registry path"
+        },
+        "admissionMode": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Deployment choice kept outside restores. Omit only on independently verified virgin stock.",
+          "enum": [
+            null,
+            "stock",
+            "enrolled"
+          ]
+        },
+        "fleetCapabilitiesFile": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Absolute path of the read-only intersection for the admitted builds.",
+          "pattern": "^/.+"
+        },
+        "fleetCapabilitiesSha256": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Independent lowercase SHA-256 digest of the checked inventory bytes.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fleetConfigMap": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "minLength": 1
+        }
+      }
+    },
+    "pagesIngress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mixedRouting": {
+          "type": "boolean",
+          "default": false,
+          "description": "Sticky first-use mixed-routing marker updated by prepare-mixed"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic ingress configuration generation"
+        },
+        "authorities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Normalized external Host authorities allowed by edge and listener"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Canonical SHA-256 digest of pages-ingress.json"
+        },
+        "configJson": {
+          "type": "string",
+          "minLength": 2,
+          "description": "Canonical JSON payload rendered to /run/pages-ingress/pages-ingress.json"
+        }
+      }
+    },
+    "pagesWalCustodian": {
+      "type": "object",
+      "properties": {
+        "uploadCycleSeconds": {
+          "type": [
+            "null",
+            "integer"
+          ],
+          "minimum": 1,
+          "maximum": 2147483647,
+          "description": "Per-cycle upload deadline in whole seconds for the enrolled WAL custodian"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": ["null", "string"],
+              "description": "Optional sha256: digest pinning the custodian image",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            }
+          }
+        },
+        "spoolSize": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$",
+          "description": "Requested size of the persistent WAL spool claim"
+        },
+        "spoolStorageClass": {
+          "type": "string"
+        },
+        "trustStoreConfigMap": {
+          "type": "string",
+          "description": "ConfigMap whose key truststore.p12 replaces the image's certificate trust"
+        },
+        "drainProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "database": {
+              "type": "string"
+            },
+            "secret": {
+              "type": "string",
+              "description": "Secret with the keys username and password of a pg_read_all_stats login"
+            },
+            "sources": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[1-9][0-9]{0,19}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "host",
+                  "port",
+                  "database",
+                  "secret"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "database": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "secret": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

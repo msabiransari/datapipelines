@@ -124,7 +124,25 @@ tasks.named<Test>("test") {
             ?: "2g"
     // #991: the look reference page is a declared input, so a changed page reruns the class that checks it.
     inputs.files(lookReference).withPropertyName("lookReference").withPathSensitivity(PathSensitivity.RELATIVE)
-    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Ddp.reference.dir=" + lookReference.singleFile.absolutePath) })
+    // #1353: private Caddy TLS fixture and operator prepare-mixed distribution for PagesDeliveryBrowserTest
+    // (no ProjectDependency edge added to preserve module-structure §5.12 and PregateGuardInventoryTest).
+    dependsOn(":modules:pages:installPrepareMixedDist")
+    val pagesCaddyDir = rootProject.layout.projectDirectory.dir("deploy/pages/caddy")
+    val prepareMixedDistDir = rootProject.layout.projectDirectory.dir("modules/pages/build/install/prepare-mixed")
+    val contentStoreInstallSql =
+        rootProject.layout.projectDirectory.file("modules/pages-store/src/main/resources/content-store/v1/install.sql")
+    inputs.dir(pagesCaddyDir).withPropertyName("pagesCaddyDir").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(contentStoreInstallSql).withPropertyName("contentStoreInstallSql").withPathSensitivity(PathSensitivity.RELATIVE)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Ddp.reference.dir=" + lookReference.singleFile.absolutePath,
+                "-Ddp.pages.caddyDir=" + pagesCaddyDir.asFile.absolutePath,
+                "-Ddp.prepareMixed.dist=" + prepareMixedDistDir.asFile.absolutePath,
+                "-Ddp.pages.contentStoreInstallSql=" + contentStoreInstallSql.asFile.absolutePath,
+            )
+        },
+    )
     maxParallelForks =
         project.providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
     // #139: ONE class order for CI and the box — each fork boots its own containers, app and

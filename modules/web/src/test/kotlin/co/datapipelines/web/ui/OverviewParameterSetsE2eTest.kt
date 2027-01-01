@@ -281,6 +281,7 @@ class OverviewParameterSetsE2eTest {
                 DashboardRepository(jdbc),
                 VisualizationRepository(jdbc),
                 repository,
+                io.mockk.mockk<co.datapipelines.application.pages.DesignBrowser>(relaxed = true),
             )
         val counted = counted(ReadLens.Everything)
 

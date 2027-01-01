@@ -81,6 +81,10 @@ class FamilyRecent(
                         visualizations.recent(workspaceId, view.visualizations).map { it.entry("/visualizations/${it.id}") }
                     }
 
+                    NavigationFamily.PAGES -> {
+                        emptyList()
+                    }
+
                     NavigationFamily.PARAMETER_SETS -> {
                         parameterSets.recent(workspaceId, view.parameterSets).map { it.entry("/parameter-sets/${it.id}") }
                     }

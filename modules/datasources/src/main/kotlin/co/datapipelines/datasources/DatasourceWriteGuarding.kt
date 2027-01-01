@@ -30,6 +30,11 @@ class DatasourceWriteGuarding(
     private val jdbc: NamedParameterJdbcTemplate?,
     private val transactions: TransactionOperations?,
     val guard: MetadataWriterGuard,
+    /**
+     * #1349 A2: the Pages fence around the outermost definition write, resolved at call time (the Pages writer is built
+     * after this bean). Without Pages, and for [UNGUARDED], [DatasourceGrantFence.NONE].
+     */
+    private val fence: () -> DatasourceGrantFence = { DatasourceGrantFence.NONE },
 ) {
     /** Whether this instance actually locks — false only for [UNGUARDED]. */
     val isGuarded: Boolean get() = transactions != null
@@ -42,7 +47,26 @@ class DatasourceWriteGuarding(
         name: String,
         extraWorkspaces: Collection<UUID?> = emptyList(),
         block: () -> T,
-    ): T = guarded(name, { affectedBy(name) + extraWorkspaces.filterNotNull() }, block)
+    ): T {
+        val affected = { affectedBy(name) + extraWorkspaces.filterNotNull() }
+        if (!isGuarded || TransactionSynchronizationManager.isActualTransactionActive()) return guarded(name, affected, block)
+        // #1349 A2: the outermost definition write is one Pages operation over its owner and every grantee.
+        return fence()
+            .definition(name, affected) { planned ->
+                Held(
+                    guarded(name, {
+                        val locked = affected()
+                        if (planned != null && locked != planned) throw DefinitionSetChanged()
+                        locked
+                    }, block),
+                )
+            }.value
+    }
+
+    /** Carries a possibly-null definition result through the fence, whose results are non-null. */
+    private class Held<T>(
+        val value: T,
+    )
 
     /** A grant write of [name]: the key, then the workspaces [workspaces] answers (read under the key), then [block]. */
     fun <T> grant(

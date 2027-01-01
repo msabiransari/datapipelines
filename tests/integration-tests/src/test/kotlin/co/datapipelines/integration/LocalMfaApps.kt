@@ -33,6 +33,10 @@ internal class LocalMfaApps(
     val jdbc = JdbcTemplate(DriverManagerDataSource(db.jdbcUrl, db.username, db.password))
     private val running = mutableListOf<ConfigurableApplicationContext>()
 
+    init {
+        E2eSession.registerSignInDb(db.jdbcUrl, db.username, db.password)
+    }
+
     /** A seeded local account; its password is [PASSWORD]. */
     data class Member(
         val id: UUID,

@@ -44,6 +44,9 @@ import javax.sql.DataSource
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes = [FamilyInventoryE2eTest.InventoryConfiguration::class], webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class FamilyInventoryE2eTest {
+    // Pages has a private workspace tree and no family charts. These fixtures require the five overview schemas.
+    private val overviewFamilies = NavigationFamily.entries - NavigationFamily.PAGES
+
     @Autowired private lateinit var inventory: FamilyInventory
 
     @Autowired private lateinit var jdbc: NamedParameterJdbcTemplate
@@ -72,13 +75,13 @@ class FamilyInventoryE2eTest {
     @AfterEach
     fun cleanOwnRows() {
         val params = mapOf("ids" to listOf(workspace, otherWorkspace))
-        NavigationFamily.entries.forEach { jdbc.update("DELETE FROM ${it.table} WHERE workspace_id IN (:ids)", params) }
+        overviewFamilies.forEach { jdbc.update("DELETE FROM ${it.table} WHERE workspace_id IN (:ids)", params) }
         jdbc.update("DELETE FROM workspaces WHERE id IN (:ids)", params)
         jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `four buckets count distinct objects and catalog excludes only discarded`(family: NavigationFamily) {
         fixture(family)
         val expected = Inventory(1, 1, 1, 1)
@@ -108,7 +111,7 @@ class FamilyInventoryE2eTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `each family lens hides drafts before classification and names without releases are absent`(family: NavigationFamily) {
         fixture(family)
         insert(family, "hidden_release", listOf("RELEASED"))
@@ -124,7 +127,7 @@ class FamilyInventoryE2eTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `empty and unavailable lenses execute zero SQL while a normal aggregate uses one read`(family: NavigationFamily) {
         fixture(family)
         val source = CountingSource(requireNotNull(jdbc.jdbcTemplate.dataSource))
@@ -143,7 +146,7 @@ class FamilyInventoryE2eTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NavigationFamily::class)
+    @EnumSource(NavigationFamily::class, mode = EnumSource.Mode.EXCLUDE, names = ["PAGES"])
     fun `three releases count once and purged objects disappear`(family: NavigationFamily) {
         insert(family, "multiple", listOf("RELEASED", "RELEASED", "RELEASED"))
         withClue("distinct objects, never version rows") { available(family) shouldBe Inventory(0, 1, 0, 0) }
@@ -205,7 +208,7 @@ class FamilyInventoryE2eTest {
         // because the pinning dashboard's pointer row is a draft and a draft pin is not a
         // lens name (#563).
         val draftPointer = derivedLens()
-        NavigationFamily.entries.forEach { family ->
+        overviewFamilies.forEach { family ->
             withClue("the draft pointer must be invisible to $family's inventory through the real derivation") {
                 available(family, draftPointer) shouldBe Inventory(0, 0, 0, 0)
             }
@@ -214,14 +217,14 @@ class FamilyInventoryE2eTest {
         // The pointer returns to the release (the manual switch back): each family's object is
         // promotable again — R2a (#523): N above the empty target's 0 and a released source
         // pointer, the same rule for every family — and surface c counts exactly the one admitted object.
-        NavigationFamily.entries.forEach { family ->
+        overviewFamilies.forEach { family ->
             jdbc.update(
                 "UPDATE ${family.table} SET current_version = 1 WHERE id = :id",
                 mapOf("id" to idOf(family, chain)),
             )
         }
         val released = derivedLens()
-        NavigationFamily.entries.forEach { family ->
+        overviewFamilies.forEach { family ->
             withClue("the release must be $family inventory's one admitted object through the real derivation") {
                 available(family, released) shouldBe Inventory(0, 1, 0, 0)
             }
@@ -323,6 +326,7 @@ class FamilyInventoryE2eTest {
             NavigationFamily.DASHBOARDS -> DashboardRepository(jdbc).navigation(request)
             NavigationFamily.VISUALIZATIONS -> VisualizationRepository(jdbc).navigation(request)
             NavigationFamily.PARAMETER_SETS -> ParameterSetRepository(jdbc).navigation(request)
+            NavigationFamily.PAGES -> error("Use the V82 DesignBrowser fixture for a private design")
         }.map { it.path }.toSet()
     }
 

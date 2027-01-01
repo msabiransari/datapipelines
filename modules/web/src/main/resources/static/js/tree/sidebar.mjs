@@ -24,13 +24,15 @@ let active = null;
 
 try { retiredTreeKeys(workspaceName, families).forEach(key => localStorage.removeItem(key)); } catch (_) { /* preference only */ }
 
+document.body.addEventListener("dp:pages-clear", () => instances.get("pages")?.select(null));
+
 function markCurrent() {
   const current = document.querySelector("#app-main [data-nav-current]");
   const family = current?.getAttribute("data-nav-current");
   const id = current?.getAttribute("data-nav-current-id");
   instances.forEach((instance, source) => {
     let key = source === family && id ? `artifact:${id}` : null;
-    if (!key || source === "templates") {
+    if (source !== "pages" && (!key || source === "templates")) {
       const matching = [...Array.from(instance.state.levels.values()).flatMap(level => Array.from(level.nodes.values())),
         ...instance.state.search.nodes.values()]
         .find(node => node.href === location.pathname);
@@ -71,7 +73,7 @@ function mount(family) {
    if the browser is on screen. Called on load, after every settled swap and history
    restore, and when the browser is shown or hidden. */
 function sync() {
-  const family = familyForPath(location.pathname, families);
+  const family = familyForPath(location.pathname, families, workspace);
   const changed = family !== active;
   active = family;
   if (browser) browser.hidden = !family;

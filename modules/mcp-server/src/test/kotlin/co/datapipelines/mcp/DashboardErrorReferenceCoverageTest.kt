@@ -212,8 +212,16 @@ class DashboardErrorReferenceCoverageTest {
         mapOf(
             "OidcSignedInBounceFilter" to "only the OIDC authorization prefix (shouldNotFilter)",
             "LoginRateLimitFilter" to "only the sign-in prefixes (METERED_PREFIXES)",
+            "SystemSignOutFilter" to "only POST /logout (isLogout)",
+            "OauthProtocolFilter" to "only the issuer's own conditional chain (OauthRoutes); it answers in OAuth terms",
+            "BusinessProtocolFilter" to "only the issuer's own conditional Business chain (BusinessRoute)",
+            "BusinessEndpoints" to "only the issuer's own conditional Business chain (BusinessRoute)",
             "PromotionServerKeyFilter" to "only the promotion prefix (isPromotionRoute)",
             "McpAuthFilter" to "only the MCP servlet — another surface",
+            "PagesSampleDispatchFilter" to "marks only private sample GETs and writes only their internal error dispatches",
+            "PagesHostClassifierFilter" to
+                "mixed-routing Pages host classifier (loaded only when DP_PAGES_INGRESS_FILE is set); isolates customer, " +
+                "preview and probe hosts with empty 404/414 or HTML faults and passes platform requests straight through",
             "FontErrorCacheFilter" to "only font files (SecurityHeaders.isFontFile); it adds headers, refuses nothing",
             "EndpointKeyBudgetFilter" to "only published serve paths, and only an api_caller key (shouldNotFilter)",
             "UiExceptionHandler" to "the UI controllers' advice (basePackageClasses) — HTML pages, not REST",
@@ -257,6 +265,10 @@ class DashboardErrorReferenceCoverageTest {
 
     private val notTraced: Map<String, String> =
         mapOf(
+            "Authority" to
+                "Provider.kt names its own sealed interface. Pages' policy and selection ports declare no Authority type " +
+                "and no producer of the four routes calls them. " +
+                "DirectDesignSelection.kt raises activation_conflict on a direct design switch.",
             "ApiErrorCatalog" to "the status and person's-text dictionary — a lookup, never a thrower",
             "ApiErrors" to "the helper object — each CALLED function is resolved at its call site instead",
             "ArtifactHttp" to "the artifact helper — each CALLED ArtifactFamily function is resolved at its call site instead",
@@ -355,6 +367,9 @@ class DashboardErrorReferenceCoverageTest {
             "PublicPaths" to
                 "the table of unauthenticated paths ScopeInterceptor and the filters consult; it names other routes' " +
                 "types (the visualization test's capabilities) for their paths, and calls none of them",
+            "PagesHostDispatchConfiguration" to
+                "bean wiring for mixed-routing Pages host dispatch — PagesRequestBodyCap reads only " +
+                "PagesHostClassifierFilter.HOST_CLASS_ATTRIBUTE and calls none of its mixed handlers or services",
         )
 
     /**
@@ -398,6 +413,7 @@ class DashboardErrorReferenceCoverageTest {
      */
     private val producerCannotReach: Map<String, String> =
         mapOf(
+            "auth.session.required" to "ScopeInterceptor refuses non-session credentials only on the two matched System Pages tree GETs",
             "pipeline.node.timeout" to "DashboardTestResult uses this delegated code to classify the MCP test summary's timed_out state",
             "auth.role_required" to
                 "ScopeMatrix raises it when a role cell lacks the route's permission, and ApiKeyService when minting: " +
@@ -410,6 +426,13 @@ class DashboardErrorReferenceCoverageTest {
                 "AuthenticatedPrincipal.requireWorkspace — ScopeInterceptor refuses a principal with no workspace " +
                 "first (workspace.not_found, documented), before any handler asks",
             "visualization.test.screenshot_too_large" to "RequestBodyCapFilter's screenshot upload cap — that route only",
+            "page.limit_exceeded" to
+                "RequestBodyCapFilter and ApiExceptionHandler — host-conditioned platform Pages POST/PUT routes under " +
+                "/api/system/v1/workspaces/* and /pages-admin/* only, never the four dashboard runtime routes",
+            "page.invalid_design" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System page-design route prefix only",
+            "shape.invalid_design" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System shape-design route prefix only",
+            "content.invalid_record" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System editorial-record route prefix only",
+            "page.invalid_request" to "ApiExceptionHandler.malformedBodyCodeFor — Pages System workspace route prefix only",
             "dashboard.binding.path_invalid" to "DashboardKeyService's binding verb — key creation, not these routes",
             "datasource.validation.properties_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
             "parameter.validation.body_invalid" to "ApiExceptionHandler.malformedBodyCodeFor — another route prefix",
@@ -529,6 +552,16 @@ class DashboardErrorReferenceCoverageTest {
             }
         }
         return Trace(producers, passedThrough, unclassified, met)
+    }
+
+    @Test
+    fun `Provider declares its own Authority and the sole Authority file contains only unrelated Pages ports`() {
+        val declaration = Regex("""\b(?:class|interface|object)\s+Authority\b""")
+        val ports = File(root, "modules/pages/src/main/kotlin/co/datapipelines/pages/Authority.kt")
+        scan.sourcesByName["Authority"] shouldBe listOf(ports)
+        declaration.containsMatchIn(ProducerCodeScan.code(ports)) shouldBe false
+        val provider = File(root, "modules/dependency-contract/src/main/kotlin/co/datapipelines/dependencies/Provider.kt")
+        declaration.containsMatchIn(ProducerCodeScan.code(provider)) shouldBe true
     }
 
     @Test

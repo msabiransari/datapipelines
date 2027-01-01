@@ -37,6 +37,8 @@ class PromotionService(
     private val sendRepository: PromotionSendRepository? = null,
     private val exposureClassifier: PromotionExposureClassifier = PromotionExposureClassifier(),
     private val wireLimits: PromotionWireLimits = PromotionWireLimits(),
+    /** Present on an enrolled source only (#1349 A2): page and shape releases are read and sent under a Pages pin. */
+    private val sendFence: PromotionSendFence? = null,
     private val runIds: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val log = LoggerFactory.getLogger(PromotionService::class.java)
@@ -119,7 +121,7 @@ class PromotionService(
         workspaceName: String,
     ): Plan {
         val (view, inventory) =
-            when (val computed = views.compute(workspaceId, workspaceName)) {
+            when (val computed = listing(workspaceId) { views.compute(workspaceId, workspaceName) }) {
                 is PromotableViews.Computed.Ready -> {
                     computed.view to computed.inventory
                 }
@@ -179,6 +181,11 @@ class PromotionService(
         )
     }
 
+    private fun <T : Any> listing(
+        workspaceId: UUID,
+        read: () -> T,
+    ): T = sendFence?.listing(workspaceId, read) ?: read()
+
     /** Legacy six-list convenience entry point delegating to [promoteSelection]. */
     fun promote(
         workspaceId: UUID,
@@ -228,6 +235,22 @@ class PromotionService(
         }
     }
 
+    /** Nothing but a selected page or shape brings one into a plan, so every other press leaves Pages unread. */
+    private fun admissionOf(
+        workspaceId: UUID,
+        actor: UUID,
+        selection: Map<FamilyKey, List<String>>,
+    ): PromotionSendAdmission? = sendFence?.open(workspaceId, actor)?.also { if (selectsDesign(selection)) it.admit() }
+
+    private fun stageFlagsOf(
+        workspaceId: UUID,
+        plan: PromotionPlan,
+        target: TargetInventoryProjection,
+    ): List<Boolean> =
+        exposureClassifier.classifyPlan(workspaceId, plan, target, registry) { fam, key, ver ->
+            payloads.readDefinition(workspaceId, fam, key, ver)
+        }
+
     private fun planAndExecute(
         workspaceId: UUID,
         workspaceName: String,
@@ -237,6 +260,7 @@ class PromotionService(
         submissionId: UUID?,
         normalizedSelectionJson: String,
     ): PromotionRun {
+        val admission = admissionOf(workspaceId, actor, selection)
         val inventory = fetchVerifiedInventory(workspaceName)
         val deadline = Deadline.after(Duration.ofSeconds(promotionProperties.planDeadlineSeconds.toLong()), clock)
         val planning = planner.deadlineOf(deadline)
@@ -244,6 +268,7 @@ class PromotionService(
         planner.checkPosture(target, selection)
         val plan = buildPlan(workspaceId, actor, lensed, selection, target, deadline, planning)
         val formats = negotiateFormatsAndCapabilities(plan, target)
+        val exposureStamp = RetainedExposure.negotiatedStamp(target, plan)
         lakeTablesQuestion?.refuseUnavailable(workspaceId, workspaceName, inventory, plan)
 
         val operationId = runIds()
@@ -255,12 +280,10 @@ class PromotionService(
             plan.steps.size,
             plan.plannedReleases,
         )
-        val stageFlags =
-            exposureClassifier.classifyPlan(workspaceId, plan, target, registry) { fam, key, ver ->
-                payloads.readDefinition(workspaceId, fam, key, ver)
-            }
+        val stageFlags = stageFlagsOf(workspaceId, plan, target)
+        val built = executor.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags, exposureStamp)
         val builtPushes =
-            when (val built = executor.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags)) {
+            when (built) {
                 is PromotionSendExecutor.BuiltSteps.Ready -> built.pushes
                 is PromotionSendExecutor.BuiltSteps.SourceFailure -> return built.run
             }
@@ -291,8 +314,12 @@ class PromotionService(
             initialRecord = persisted,
             retainedReceipts = LinkedHashMap(),
             startStepIndex = 0,
+            admission = admission,
         )
     }
+
+    private fun selectsDesign(selection: Map<FamilyKey, List<String>>): Boolean =
+        selection.any { (family, names) -> names.isNotEmpty() && PromotionSendFence.covers(family) }
 
     private fun fetchVerifiedInventory(workspaceName: String): PromotionWire.Inventory {
         val inventory = client.inventory(workspaceName)
@@ -330,7 +357,8 @@ class PromotionService(
                 return executor.reconstructTerminalRun(record, plan, receipts)
             }
             val pushes = PromotionSendState.decodeStepPushes(record.stepPushesJson)
-            return executor.reconcileAndContinue(workspaceId, workspaceName, record, plan, pushes, receipts)
+            val admission = sendFence?.open(workspaceId, actor)
+            return executor.reconcileAndContinue(workspaceId, workspaceName, record, plan, pushes, receipts, admission)
         } finally {
             client.invalidate(workspaceName)
         }
@@ -394,6 +422,7 @@ class PromotionService(
                         workspaceId,
                         deadline,
                         planning.progress(PromotionPlanDeadline.Phase.SOURCE_ROWS),
+                        unread = if (sendFence == null || selectsDesign(selection)) emptySet() else PromotionSendFence.FAMILIES,
                     )
                 val view = PromotableView.of(projection, target, registry, planning)
                 plannerProjection(projection, planning) to portableKeys.associateWith { view.rows(it, planning) }

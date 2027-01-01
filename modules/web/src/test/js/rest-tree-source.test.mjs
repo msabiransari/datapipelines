@@ -62,3 +62,21 @@ test('unsafe destinations and dependency paths refuse schemes, traversal and for
   for(const path of ['https://elsewhere/js/code.js','/js/../secret.js','/api/v1/x.js','/js/code.js?url=secret'])assert.throws(()=>assetPath(path));
   assert.equal(assetPath('/vendor/alpinejs/alpine.min.js'),'/vendor/alpinejs/alpine.min.js');
 });
+
+test("Pages destinations bind the workspace and exact returned resource", async () => {
+  const workspace = "123e4567-e89b-12d3-a456-426614174000";
+  const id = "223e4567-e89b-12d3-a456-426614174000";
+  const href = `/pages-admin/${workspace}/pages/${id}`;
+  const source = restTreeSource("pages", async url => {
+    assert.equal(url, `/api/system/v1/workspaces/${workspace}/pages/tree?root=&parent=`);
+    return response({ family: "pages", workspace_id: workspace, view_token: "selected", mode: "browse",
+      root: "", parent: "", query: null, nodes: [{ kind: "artifact", href, resource_id: id }] });
+  });
+  const level = await source.loadChildren(null, null, { context: { workspace } }, new AbortController().signal);
+  assert.equal(level.nodes[0].href, href);
+  assert.equal(safeHref(href, "pages", id, id), false);
+  assert.equal(safeHref(href, "pages", workspace, workspace), false);
+  for (const suffix of ["/sample", "?version=2", "/..", "#hash", "/"]) {
+    assert.equal(safeHref(href + suffix, "pages", workspace, id), false);
+  }
+});

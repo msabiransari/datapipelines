@@ -6,6 +6,7 @@ import co.datapipelines.auth.PromotionProperties
 import co.datapipelines.dependencies.Deadline
 import co.datapipelines.dependencies.FamilyKey
 import co.datapipelines.dependencies.PromotableFamilyRegistry
+import co.datapipelines.typesystem.DatapipelinesException
 import org.springframework.dao.DataIntegrityViolationException
 import java.time.Clock
 import java.time.Duration
@@ -60,6 +61,7 @@ internal class PromotionSendExecutor(
         plan: PromotionPlan,
         pushes: List<PromotionSendState.StoredPush>,
         retainedReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
+        admission: PromotionSendAdmission? = null,
     ): PromotionRun {
         var current = initial
         val applied =
@@ -71,14 +73,17 @@ internal class PromotionSendExecutor(
         val pendingStep = current.pendingStep
         if (pendingStep != null) {
             val pendingOutcome =
-                pending.resolve(
-                    workspaceId,
-                    workspaceName,
-                    current,
-                    pushes[pendingStep - 1],
-                    allReceipts,
-                    plan.steps.size,
-                )
+                resumable(current.operationId, pendingStep) {
+                    pending.resolve(
+                        workspaceId,
+                        workspaceName,
+                        current,
+                        pushes[pendingStep - 1],
+                        allReceipts,
+                        plan.steps.size,
+                        admission,
+                    )
+                }
             when (pendingOutcome) {
                 is PromotionPendingStep.PendingResult.Applied -> {
                     current = pendingOutcome.record
@@ -101,8 +106,20 @@ internal class PromotionSendExecutor(
                 current.planSha256,
             )
         }
-        return continueAfterPending(workspaceId, workspaceName, current, plan, pushes, allReceipts, applied)
+        return continueAfterPending(workspaceId, workspaceName, current, plan, pushes, allReceipts, applied, admission)
     }
+
+    /** A withheld step's refusal names the operation it leaves resumable at [stepId]; every other failure passes unchanged. */
+    private fun <T> resumable(
+        operationId: UUID?,
+        stepId: Int,
+        block: () -> T,
+    ): T =
+        try {
+            block()
+        } catch (refusal: DatapipelinesException) {
+            throw if (PromotionSendFence.withholds(refusal)) PromotionSendFence.paused(refusal, operationId, stepId) else refusal
+        }
 
     private fun continueAfterPending(
         workspaceId: UUID,
@@ -112,16 +129,15 @@ internal class PromotionSendExecutor(
         pushes: List<PromotionSendState.StoredPush>,
         allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
         applied: List<PromotionRun.AppliedStep>,
+        admission: PromotionSendAdmission?,
     ): PromotionRun {
+        val remaining = pushes.drop(current.nextStep - 1)
         val freshInventory = client.inventory(workspaceName)
         val drift =
-            rechecks.recheckStepPrerequisites(
-                workspaceId,
-                workspaceName,
-                freshInventory,
-                pushes.drop(current.nextStep - 1),
-                allReceipts.values,
-            )
+            resumable(current.operationId, current.nextStep) {
+                if (remaining.any { PromotionSendFence.covers(it) }) admission?.admit()
+                rechecks.recheckStepPrerequisites(workspaceId, workspaceName, freshInventory, remaining, allReceipts.values)
+            }
         if (drift != null) {
             val failedStepId = current.nextStep
             progress.update(
@@ -146,6 +162,7 @@ internal class PromotionSendExecutor(
             retainedReceipts = allReceipts,
             startStepIndex = current.nextStep - 1,
             alreadyApplied = applied,
+            admission = admission,
         )
     }
 
@@ -178,6 +195,7 @@ internal class PromotionSendExecutor(
         retainedReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
         startStepIndex: Int,
         alreadyApplied: List<PromotionRun.AppliedStep> = emptyList(),
+        admission: PromotionSendAdmission? = null,
     ): PromotionRun {
         var currentRecord = initialRecord
         val allReceipts = LinkedHashMap(retainedReceipts)
@@ -194,6 +212,7 @@ internal class PromotionSendExecutor(
                         totalSteps = plan.steps.size,
                         currentRecord = currentRecord,
                         allReceipts = allReceipts,
+                        admission = admission,
                     )
                 currentRecord = nextRec
                 outcome
@@ -221,15 +240,14 @@ internal class PromotionSendExecutor(
         totalSteps: Int,
         currentRecord: PromotionSendRecord?,
         allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
+        admission: PromotionSendAdmission?,
     ): Pair<PromotionSendRecord?, PromotionStepOutcome> {
-        if (stepId > 1) {
-            rechecks.recheckStepSource(workspaceId, step, savedPush)?.let { sourceFailure ->
-                val next =
-                    currentRecord?.let {
-                        progress.update(workspaceId, it, stepId, null, null, PromotionSendRecord.STATUS_STOPPED, allReceipts)
-                    }
-                return next to sourceFailure
-            }
+        sourceFailure(workspaceId, stepId, step, savedPush, currentRecord, allReceipts, admission)?.let { failure ->
+            val next =
+                currentRecord?.let {
+                    progress.update(workspaceId, it, stepId, null, null, PromotionSendRecord.STATUS_STOPPED, allReceipts)
+                }
+            return next to failure
         }
         val marked =
             currentRecord?.let {
@@ -247,6 +265,30 @@ internal class PromotionSendExecutor(
         val updated = persistPushOutcome(workspaceId, workspaceName, stepId, totalSteps, marked, allReceipts, pushed)
         return updated to pushed
     }
+
+    /**
+     * Why the source no longer sends [step], or null. A page or shape step on an enrolled source is checked last, just before
+     * its send intent is recorded: a withheld step leaves the operation paused at it with no pending send (#1349 D-2).
+     */
+    private fun sourceFailure(
+        workspaceId: UUID,
+        stepId: Int,
+        step: PlannedStep,
+        savedPush: PromotionSendState.StoredPush,
+        record: PromotionSendRecord?,
+        allReceipts: LinkedHashMap<Int, PromotionWire.StepReceipt>,
+        admission: PromotionSendAdmission?,
+    ): PromotionStepOutcome? =
+        try {
+            val stored = if (stepId > 1) rechecks.recheckStepSource(workspaceId, step, savedPush) else null
+            val moved =
+                admission?.takeIf { PromotionSendFence.covers(savedPush) }?.handOver { rechecks.savedDrift(workspaceId, savedPush) }
+            stored ?: moved
+        } catch (refusal: DatapipelinesException) {
+            if (!PromotionSendFence.withholds(refusal)) throw refusal
+            record?.let { progress.update(workspaceId, it, stepId, null, null, PromotionSendRecord.STATUS_PAUSED, allReceipts) }
+            throw PromotionSendFence.paused(refusal, record?.operationId, stepId)
+        }
 
     private fun persistPushOutcome(
         workspaceId: UUID,
@@ -363,5 +405,6 @@ internal class PromotionSendExecutor(
         plan: PromotionPlan,
         formats: Map<FamilyKey, Int>,
         stageFlags: List<Boolean>,
-    ): BuiltSteps = rechecks.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags)
+        exposureStamp: String? = null,
+    ): BuiltSteps = rechecks.serializePlanSteps(workspaceId, workspaceName, operationId, plan, formats, stageFlags, exposureStamp)
 }

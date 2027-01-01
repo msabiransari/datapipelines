@@ -9,6 +9,7 @@ import co.datapipelines.auth.MfaTokens
 import co.datapipelines.auth.SessionInvalidException
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserService
+import co.datapipelines.auth.oauth.AttemptCookie
 import co.datapipelines.auth.sessionCookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -60,8 +61,14 @@ class LocalLoginController(
                 )
         ) {
             is LocalAuthService.LocalLoginResult.Success -> {
-                val primaryOnly = mfaService.primaryOnlyLogin(result.user, LoginMethod.PWD, UserService.LOCAL_PROVIDER)
-                if (primaryOnly != null) signIn(primaryOnly, request, response) else startNextStep(result.user, response)
+                val primaryOnly =
+                    mfaService.primaryOnlyLogin(
+                        result.user,
+                        LoginMethod.PWD,
+                        UserService.LOCAL_PROVIDER,
+                        attemptLocator = AttemptCookie.read(request),
+                    )
+                if (primaryOnly != null) signIn(primaryOnly, request, response) else startNextStep(result.user, request, response)
             }
 
             // Unknown email, OIDC-only account and wrong password all land here — the
@@ -83,6 +90,7 @@ class LocalLoginController(
     /** The authenticator or forced password change step, with no session until it is done. */
     private fun startNextStep(
         user: User,
+        request: HttpServletRequest,
         response: HttpServletResponse,
     ): String {
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
@@ -91,6 +99,7 @@ class LocalLoginController(
                 user = user,
                 loginMethod = LoginMethod.PWD,
                 provider = UserService.LOCAL_PROVIDER,
+                attemptLocator = AttemptCookie.read(request),
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         return "redirect:${started.redirectPath}"

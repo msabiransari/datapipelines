@@ -406,8 +406,10 @@ class AdminAuthWebTest {
                 .withBean(BusinessGrantRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessProviderRegistryRepository::class.java, { mockk(relaxed = true) })
                 // #1338: the entry reader AuthRegistryConfiguration installs in every mode.
-                .withBean(EntryRegistryRuntime::class.java, { EntryRegistryRuntime.create(mockk(relaxed = true), null) })
-                .withBean(AuthEntryRepository::class.java, { mockk(relaxed = true) })
+                .withBean(
+                    EntryRegistryRuntime::class.java,
+                    { EntryRegistryRuntime.create(mockk(relaxed = true), null, mockk(relaxed = true)) },
+                ).withBean(AuthEntryRepository::class.java, { mockk(relaxed = true) })
                 .withBean(BusinessEntryRepository::class.java, { mockk(relaxed = true) })
                 .withBean(ProviderMetadataHttpClient::class.java, { mockk(relaxed = true) })
                 .withBean(ObjectMapper::class.java, { mapper })

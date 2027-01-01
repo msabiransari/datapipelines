@@ -5,6 +5,7 @@ import co.datapipelines.integration.E2eSession.asSession
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.restassured.RestAssured.given
@@ -99,6 +100,15 @@ class PermissionSeamE2eTest {
             val routeAnswers = routes.associateWith { route -> callRoute(route, principal) }
             routeAnswers.filterValues { it.first in UNSCORABLE_STATUSES }.forEach { (route, answer) ->
                 mismatches += "$permission UNSCORABLE ${route.method} ${route.pattern}: ${answer.first} ${answer.second.take(EXCERPT)}"
+            }
+            val pageAnswers = routeAnswers.filterKeys { it.method == "GET" && pageRoutes(principal).path(it.pattern) != null }
+            pageAnswers.size shouldBe 5
+            pageAnswers.forEach { (route, answer) ->
+                if (permission == "page.read") {
+                    withClue(route.pattern) { answer.first shouldBe 200 }
+                } else {
+                    withClue(route.pattern) { answer.roleRefusal() shouldBe true }
+                }
             }
             val reachedRoutes = routeAnswers.filterValues { !it.roleRefusal() }.keys.toList()
             // The oracle is the REVIEWED placement — the routes §7.6 names on this permission's row —
@@ -229,6 +239,13 @@ class PermissionSeamE2eTest {
         holds.invoke(installed, UUID.randomUUID(), viewer, false, permission("pipeline.delete")) shouldBe false
     }
 
+    @Test
+    fun `isolated Pages permissions prove real CONTENT_READ, CONTENT_EDIT, CONTENT_PUBLISH, SITE_MANAGE, and PAGE_PREVIEW effects`() {
+        PagesPermissionSeamSupport.verifyIsolatedPagesPermissions(SharedE2e.postgres) { wsId, perms ->
+            if (perms == null) DYNAMIC_GRANTS.remove(wsId) else DYNAMIC_GRANTS[wsId] = perms
+        }
+    }
+
     // ------------------------------------------------------------------ the synthetic grant
 
     /**
@@ -276,11 +293,17 @@ class PermissionSeamE2eTest {
         ): Any? =
             when (method.name) {
                 "holds" -> {
-                    val granted = GRANTS[args!![0] as UUID?]
-                    if (granted == null) {
-                        method.invoke(production, *args)
+                    val wsId = args!![0] as UUID?
+                    val dynamic = wsId?.let { DYNAMIC_GRANTS[it] }
+                    if (dynamic != null) {
+                        wireOf(args[3]!!) in dynamic
                     } else {
-                        wireOf(args[3]!!) == granted
+                        val granted = GRANTS[wsId]
+                        if (granted == null) {
+                            method.invoke(production, *args)
+                        } else {
+                            wireOf(args[3]!!) == granted
+                        }
                     }
                 }
 
@@ -303,6 +326,14 @@ class PermissionSeamE2eTest {
     }
 
     // ------------------------------------------------------------------ the walk
+
+    private val admitted by lazy {
+        val reader = principals.getValue("page.read")
+        SavedPageFixture(context).seed(reader.address, reader.actor)
+    }
+
+    private fun pageRoutes(witness: Witness): SavedRoutes =
+        admitted.copy(address = admitted.address.copy(workspaceId = UUID.fromString(witness.address)))
 
     private data class Route(
         val method: String,
@@ -333,6 +364,11 @@ class PermissionSeamE2eTest {
         route: Route,
         principal: Witness,
     ): Pair<Int, String> {
+        val selected = pageRoutes(principal)
+        val path =
+            (if (route.method == "GET") selected.path(route.pattern) else null)
+                ?: EntryDiscovery.concretePath(route.pattern.replace("{workspaceId}", principal.address))
+        val after = if (path == selected.sample) SampleDenial(context).snapshot() else null
         val request =
             given()
                 .port(port)
@@ -345,17 +381,23 @@ class PermissionSeamE2eTest {
                 .`when`()
         val response =
             when (route.method) {
-                "POST" -> request.post(route.path)
-                "PUT" -> request.put(route.path)
-                "PATCH" -> request.patch(route.path)
-                "DELETE" -> request.delete(route.path)
-                else -> request.get(route.path)
+                "POST" -> request.post(path)
+                "PUT" -> request.put(path)
+                "PATCH" -> request.patch(path)
+                "DELETE" -> request.delete(path)
+                else -> request.get(path)
             }.then().extract()
-        return response.statusCode() to response.asString()
+        val status = response.statusCode()
+        if (path == selected.sample && status == HTTP_FORBIDDEN) {
+            val code = SampleDenial(context).refusal(response.response(), requireNotNull(after), principal.actor)
+            code shouldBe ROLE_REQUIRED
+            return status to code
+        }
+        return status to response.asString()
     }
 
     private fun Pair<Int, String>.roleRefusal(): Boolean =
-        first == HTTP_FORBIDDEN && CODE.find(second)?.groupValues?.get(1) == ROLE_REQUIRED
+        first == HTTP_FORBIDDEN && (second == ROLE_REQUIRED || CODE.find(second)?.groupValues?.get(1) == ROLE_REQUIRED)
 
     // ---------------------------------------------------------- the tool witness (#239)
 
@@ -480,6 +522,8 @@ class PermissionSeamE2eTest {
 
     /** One witnessed permission's principal: a viewer member of its own workspace, with a session. */
     private data class Witness(
+        val address: String,
+        val actor: String,
         val session: String,
     )
 
@@ -487,6 +531,8 @@ class PermissionSeamE2eTest {
         WITNESSED.associateWith { permission ->
             val index = WITNESSED.indexOf(permission)
             Witness(
+                address = workspaceId(index),
+                actor = userId(index),
                 session = E2eSession.jwt(jwtSecret, userId(index), email(index), workspace = workspaceName(index)),
             )
         }
@@ -546,6 +592,7 @@ class PermissionSeamE2eTest {
         val WITNESSED =
             listOf(
                 "pipeline.read",
+                "page.read",
                 "pipeline.create",
                 "pipeline.delete",
                 "pipeline.execute",
@@ -599,6 +646,17 @@ class PermissionSeamE2eTest {
                 // REST routes' row the same commit the dashboard twin landed.)
                 "api_key.bind",
                 "dashboard.key.bind",
+                // #1354: Private Pages authoring, preview, editorial content, release, and site management permissions.
+                "shape.read",
+                "page.edit",
+                "shape.edit",
+                "page.preview",
+                "content.read",
+                "content.edit",
+                "content.publish",
+                "page.release",
+                "shape.release",
+                "site.manage",
             )
 
         /** `workspace id -> the one permission granted there`, read by the synthetic grant. */
@@ -607,6 +665,8 @@ class PermissionSeamE2eTest {
                 UUID.fromString(workspaceId(index)) to
                     wire
             }
+
+        private val DYNAMIC_GRANTS = java.util.concurrent.ConcurrentHashMap<UUID, Set<String>>()
 
         private fun workspaceId(index: Int) = "5e5e0000-0000-0000-0000-%012d".format(index + WORKSPACE_ID_BASE)
 

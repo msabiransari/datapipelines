@@ -66,7 +66,9 @@ class PromotionStoredReleasesStatementCountTest {
             params,
         )
         jdbc.update("DELETE FROM published_endpoints WHERE workspace_id IN (:ids)", params)
-        NavigationFamily.entries.forEach { jdbc.update("DELETE FROM ${it.table} WHERE workspace_id IN (:ids)", params) }
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach { family ->
+            jdbc.update("DELETE FROM ${family.table} WHERE workspace_id IN (:ids)", params)
+        }
         jdbc.update("DELETE FROM workspaces WHERE id IN (:ids)", params)
         jdbc.update("DELETE FROM users WHERE id = :id", mapOf("id" to actor))
     }
@@ -149,7 +151,7 @@ class PromotionStoredReleasesStatementCountTest {
         workspace: UUID,
         size: Int,
     ) {
-        NavigationFamily.entries.forEach { family ->
+        (NavigationFamily.entries - NavigationFamily.PAGES).forEach { family ->
             (1..size).forEach { index ->
                 val statuses = List(RELEASES) { "RELEASED" } + if (index == 1) listOf("DRAFT") else emptyList()
                 val current =

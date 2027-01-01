@@ -109,10 +109,100 @@ class RequestBodyCapFilterTest {
     }
 
     @Test
-    fun `the filter is registered on the two JSON surfaces only - never on every path`() {
+    fun `the filter is registered on the five bounded URL patterns only - never on every path`() {
         val registration = RequestLimitsConfiguration().requestBodyCapFilterRegistration(filter)
 
-        registration.urlPatterns.toList() shouldContainExactlyInAnyOrder listOf("/api/v1/*", "/mcp", "/mcp/*")
+        registration.urlPatterns.toList() shouldContainExactlyInAnyOrder
+            listOf("/api/v1/*", "/mcp", "/mcp/*", "/api/system/v1/workspaces/*", "/pages-admin/*")
+    }
+
+    @Test
+    fun `platform Pages System JSON PUT refuses declared and chunked over-cap with 413 page limit_exceeded`() {
+        val path = "/api/system/v1/workspaces/$ID/pages/$ID"
+        // Declared cap + 1 -> 413 page.limit_exceeded with setting detail, chain never runs
+        val declared = MockHttpServletRequest("PUT", path).apply { setContent(ByteArray(cap.toInt() + 1)) }
+        val declaredResp = MockHttpServletResponse()
+        val declaredChain = MockFilterChain()
+        filter.doFilter(declared, declaredResp, declaredChain)
+        declaredResp.status shouldBe 413
+        declaredResp.contentAsString shouldContain """"code":"page.limit_exceeded""""
+        declaredResp.contentAsString shouldContain """"setting":"datapipelines.web.max-request-bytes""""
+        declaredChain.request.shouldBeNull()
+
+        // Chunked cap + 1 -> refused at cap + 1 bytes read
+        val recording = RecordingStream(ByteArray(cap.toInt() + 1))
+        val chunked =
+            object : HttpServletRequestWrapper(MockHttpServletRequest("PUT", path)) {
+                override fun getInputStream(): ServletInputStream = recording
+
+                override fun getContentLengthLong(): Long = -1
+            }
+        val chunkedResp = MockHttpServletResponse()
+        filter.doFilter(chunked, chunkedResp) { wrapped, _ -> wrapped.getInputStream().readAllBytes() }
+        chunkedResp.status shouldBe 413
+        chunkedResp.contentAsString shouldContain """"code":"page.limit_exceeded""""
+        recording.maxPulled shouldBe cap + 1
+
+        // Anonymous chunked PUT whose security chain rejects before opening body pulls 0 bytes
+        val anonRecording = RecordingStream(ByteArray(cap.toInt() + 100))
+        val anonChunked =
+            object : HttpServletRequestWrapper(MockHttpServletRequest("PUT", path)) {
+                override fun getInputStream(): ServletInputStream = anonRecording
+
+                override fun getContentLengthLong(): Long = -1
+            }
+        val anonResp = MockHttpServletResponse()
+        filter.doFilter(anonChunked, anonResp) { _, res -> (res as MockHttpServletResponse).status = 401 }
+        anonResp.status shouldBe 401
+        anonRecording.maxPulled shouldBe 0
+    }
+
+    @Test
+    fun `platform Pages UI form POST bounds pre-security form parsing and skips non-platform hosts`() {
+        val path = "/pages-admin/$ID/pages/$ID/save"
+        val validBody = "body=%7B%7D&expected_revision=1".toByteArray(Charsets.UTF_8)
+        val okReq =
+            MockHttpServletRequest("POST", path).apply {
+                contentType = "application/x-www-form-urlencoded"
+                setContent(validBody)
+            }
+        var seenBody: String? = null
+        filter.doFilter(okReq, MockHttpServletResponse()) { wrapped, _ -> seenBody = wrapped.getParameter("body") }
+        seenBody shouldBe "{}"
+
+        // Chunked form body over cap refuses pre-security at cap + 1 bytes
+        val oversized = ("body=" + "a".repeat(cap.toInt() + 50)).toByteArray(Charsets.UTF_8)
+        val recording = RecordingStream(oversized)
+        val chunkedForm =
+            object : HttpServletRequestWrapper(
+                MockHttpServletRequest("POST", path).apply { contentType = "application/x-www-form-urlencoded" },
+            ) {
+                override fun getInputStream(): ServletInputStream = recording
+
+                override fun getContentLengthLong(): Long = -1
+            }
+        val formResp = MockHttpServletResponse()
+        val formChain = MockFilterChain()
+        filter.doFilter(chunkedForm, formResp, formChain)
+        formResp.status shouldBe 413
+        formResp.contentAsString shouldContain """"code":"page.limit_exceeded""""
+        formChain.request.shouldBeNull()
+        recording.maxPulled shouldBe cap + 1
+
+        // Non-platform host (e.g., CUSTOMER) bypasses PagesRequestBodyCap
+        val customerReq =
+            MockHttpServletRequest("POST", path).apply {
+                setAttribute(
+                    co.datapipelines.web.config.PagesHostDispatchConfiguration.ATTR_HOST_CLASS,
+                    co.datapipelines.pages.PagesHostClass.CUSTOMER,
+                )
+                setContent(ByteArray(cap.toInt() + 10))
+            }
+        val customerResp = MockHttpServletResponse()
+        val customerChain = MockFilterChain()
+        filter.doFilter(customerReq, customerResp, customerChain)
+        customerChain.request.shouldNotBeNull()
+        customerResp.status shouldBe 200
     }
 
     @Test

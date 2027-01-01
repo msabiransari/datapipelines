@@ -1,0 +1,29 @@
+{{- if .Values.pagesIngress.mixedRouting }}
+{{- if ne .Values.pages.admissionMode "enrolled" }}
+{{- fail "pagesIngress.mixedRouting requires pages.admissionMode=enrolled" }}
+{{- end }}
+{{- if not .Values.pagesIngress.authorities }}
+{{- fail "pagesIngress.mixedRouting requires non-empty pagesIngress.authorities" }}
+{{- end }}
+{{- if not .Values.pagesIngress.configJson }}
+{{- fail "pagesIngress.mixedRouting requires pagesIngress.configJson" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-pages-ingress" (include "datapipelines.fullname" .) }}
+  labels:
+    {{- include "datapipelines.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pages-ingress
+  annotations:
+    datapipelines.co/pages-mixed-routing: "true"
+    {{- if .Values.pagesIngress.generation }}
+    datapipelines.co/pages-ingress-generation: {{ .Values.pagesIngress.generation | quote }}
+    {{- end }}
+    {{- if .Values.pagesIngress.digest }}
+    datapipelines.co/pages-ingress-digest: {{ .Values.pagesIngress.digest | quote }}
+    {{- end }}
+data:
+  pages-ingress.json: |
+    {{- .Values.pagesIngress.configJson | nindent 4 }}
+{{- end }}

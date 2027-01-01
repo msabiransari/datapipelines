@@ -39,6 +39,7 @@ internal class PromotionSendRechecks(
         plan: PromotionPlan,
         formats: Map<FamilyKey, Int>,
         stageFlags: List<Boolean>,
+        exposureStamp: String? = null,
     ): PromotionSendExecutor.BuiltSteps {
         val drafts = ArrayList<PromotionWire.PushStep>(plan.steps.size)
         plan.steps.forEachIndexed { idx, step ->
@@ -52,6 +53,7 @@ internal class PromotionSendRechecks(
                     step = step,
                     formatVersion = formats.getValue(step.family),
                     stageFlags = stageFlags,
+                    exposureStamp = exposureStamp,
                 )
             if (built is DraftOutcome.Failed) return PromotionSendExecutor.BuiltSteps.SourceFailure(built.run)
             drafts += (built as DraftOutcome.Ready).draft
@@ -85,11 +87,13 @@ internal class PromotionSendRechecks(
         step: PlannedStep,
         formatVersion: Int,
         stageFlags: List<Boolean>,
+        exposureStamp: String?,
     ): DraftOutcome {
         val entries =
             try {
                 step.releases.map { payloads.stepEntryOf(workspaceId, step.family, it, formatVersion) }
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 val stopped =
                     PromotionRun.StoppedStep(idx + 1, step, PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code))
                 return DraftOutcome.Failed(
@@ -123,6 +127,7 @@ internal class PromotionSendRechecks(
                 entries = entries,
                 lakeReferences = lakeRefs,
                 stageRequired = stageFlags.getOrElse(idx) { false },
+                exposureStamp = exposureStamp,
                 payloadSha256 = ZERO_SHA256,
             ),
         )
@@ -142,6 +147,12 @@ internal class PromotionSendRechecks(
             )
         }
         val target = PromotionIdentities.fromWire(inventory)
+        if (stepsToCheck.any { it.step.exposureStamp != null && it.step.exposureStamp != target.exposure?.stamp }) {
+            return PromotionStepOutcome.SourceFailed(
+                PipelineErrorCodes.Versioning.PROMOTION_TARGET_CHANGED,
+                "Retained exposure changed. Start a fresh promotion plan.",
+            )
+        }
         val targetDatasources = inventory.datasources.toSet()
         val scope = OwnerScope.Workspace(workspaceId)
         val pins = PromotionPinRecheck(target, acknowledged)
@@ -231,6 +242,7 @@ internal class PromotionSendRechecks(
             try {
                 payloads.stepEntryOf(workspaceId, family, unplanned, formatVersion)
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
             }
         val what =
@@ -286,10 +298,22 @@ internal class PromotionSendRechecks(
             try {
                 payloads.stepEntryOf(workspaceId, step.family, release, savedPush.step.formatVersion)
             } catch (e: DatapipelinesException) {
+                if (PromotionSendFence.withholds(e)) throw e
                 return PromotionStepOutcome.SourceFailed(e.code, e.message ?: e.code)
             }
         }
         return null
+    }
+
+    /** The saved digests and pins of [savedPush] against what this source stores now (#1349: its pin changed since planning). */
+    fun savedDrift(
+        workspaceId: UUID,
+        savedPush: PromotionSendState.StoredPush,
+    ): PromotionStepOutcome.SourceFailed? {
+        val family = FamilyKey(savedPush.step.family)
+        return savedPush.step.entries.firstNotNullOfOrNull { entry ->
+            sourceDrift(workspaceId, family, savedPush.step.formatVersion, LogicalObjectKey(entry.identity), entry)
+        }
     }
 
     private companion object {

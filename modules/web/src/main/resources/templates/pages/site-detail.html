@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-site-detail>
+    <h1 th:text="${site != null ? site.name : t.sitesDetailTitle}">Site settings</h1>
+    <div th:if="${pending != null}" data-diagnostics-pending="true">
+      <p data-site-revision th:text="${pending.revision}"></p>
+      <p th:text="${t.diagnosticsPending}">Diagnostics pending</p>
+    </div>
+    <div th:if="${site != null}">
+      <p data-site-revision th:text="${site.revision}"></p>
+      <p data-site-enabled th:text="${site.enabled}"></p>
+      <p data-site-origin th:text="${site.origin}"></p>
+      <nav aria-label="Site settings">
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/origin/edit'}" th:text="${t.fieldOrigin}">Origin URL</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/enabled/edit'}" th:text="${t.fieldEnabled}">Site enabled</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/branding/edit'}" th:text="${t.fieldBrandingAlt}">Logo alt text</a>
+        <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/store/edit'}" th:text="${t.fieldStore}">Content store</a>
+      </nav>
+      <section data-site-policies>
+        <h2 th:text="${t.sectionPolicies}">Policies</h2>
+        <form method="get" hx-boost="false" data-site-open-policy
+              th:action="${'/pages-admin/' + workspaceId + '/sites/' + site.id}">
+          <input type="hidden" name="open_kind" value="policy" />
+          <label for="open-policy-key" th:text="${t.fieldName}">Name</label>
+          <input id="open-policy-key" type="text" name="open_key" value="" required="required" />
+          <button type="submit" th:text="${t.actionEdit}">Edit</button>
+        </form>
+        <ul>
+          <li th:each="pol : ${site.settings['policies']}" th:attr="data-site-policy=${pol.key}">
+            <span th:text="${pol.key + ': ' + pol.value}"></span>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/policies/' + pol.key + '/edit'}" th:text="${t.actionEdit}">Edit</a>
+          </li>
+        </ul>
+      </section>
+      <section data-site-grants>
+        <h2 th:text="${t.sectionGrants}">Exposure grants</h2>
+        <form method="get" hx-boost="false" data-site-open-grant
+              th:action="${'/pages-admin/' + workspaceId + '/sites/' + site.id}">
+          <input type="hidden" name="open_kind" value="grant" />
+          <label for="open-grant-key" th:text="${t.fieldName}">Name</label>
+          <input id="open-grant-key" type="text" name="open_key" th:value="${newGrantId}" required="required" />
+          <button type="submit" th:text="${t.actionEdit}">Edit</button>
+        </form>
+        <ul>
+          <li th:each="gr : ${site.settings['grants']}" th:attr="data-site-grant=${gr.key},data-grant-source-current=${gr.value['source_current']}">
+            <span th:text="${gr.value['source'] + ' (' + gr.value['shape'] + ')'}"></span>
+            <span data-grant-status th:text="${gr.value['source_current'] ? t.sourceCurrent : t.sourceStale}"></span>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/grants/' + gr.key + '/edit'}" th:text="${t.actionEdit}">Edit</a>
+          </li>
+        </ul>
+      </section>
+      <section data-site-editor-shapes>
+        <h2 th:text="${t.sectionEditorShapes}">Editor shapes</h2>
+        <form method="get" hx-boost="false" data-site-open-editor-shape
+              th:action="${'/pages-admin/' + workspaceId + '/sites/' + site.id}">
+          <input type="hidden" name="open_kind" value="editor-shape" />
+          <label for="open-editor-shape-key" th:text="${t.fieldName}">Name</label>
+          <input id="open-editor-shape-key" type="text" name="open_key" value="" required="required" />
+          <button type="submit" th:text="${t.actionEdit}">Edit</button>
+        </form>
+        <ul>
+          <li th:each="es : ${site.settings['editor_shapes']}" th:attr="data-site-editor-shape=${es.key}">
+            <span th:text="${es.key + ' -> ' + es.value}"></span>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/editor-shapes/' + es.key + '/edit'}" th:text="${t.actionEdit}">Edit</a>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/types/' + es.key + '/records'}" th:text="${t.actionOpenRecords}">Open records</a>
+          </li>
+        </ul>
+      </section>
+      <section data-site-pages>
+        <h2 th:text="${t.sectionPages}">Site pages</h2>
+        <ul>
+          <li th:each="p : ${site.pages}" th:attr="data-site-page=${p.page_id}">
+            <span th:text="${p.page_id + ' v' + p.exposed_version}"></span>
+            <span th:if="${p.missing_requirements != null}" th:text="${p.missing_requirements}"></span>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/pages/' + p.page_id + '/activate?version=' + p.exposed_version}" th:text="${t.actionActivate}">Activate page on site</a>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/pages/' + p.page_id + '/deactivate?version=' + p.exposed_version}" th:text="${t.actionDeactivate}">Deactivate page on site</a>
+          </li>
+          <li th:each="up : ${unexposedPages}" th:attr="data-site-unexposed-page=${up.pageId}">
+            <span th:text="${up.name + ' v' + up.currentVersion}"></span>
+            <a th:href="${'/pages-admin/' + workspaceId + '/sites/' + site.id + '/pages/' + up.pageId + '/activate?version=' + up.currentVersion}" th:text="${t.actionActivate}">Activate page on site</a>
+          </li>
+        </ul>
+      </section>
+      <section data-site-diagnostics>
+        <h2 th:text="${t.sectionDiagnostics}">Diagnostics</h2>
+        <p data-site-currency-configured th:text="${site.diagnostics['currency_configured']}"></p>
+      </section>
+    </div>
+  </section>
+</th:block>
+</html>

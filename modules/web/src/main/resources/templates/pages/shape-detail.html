@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{layouts/default :: page(~{::content})}">
+<th:block th:fragment="content">
+  <section hx-history="false" data-pages-shape-detail>
+    <h1 th:text="${shape.name}">Shape</h1>
+    <p th:text="${'v' + shape.version + ' · ' + shape.status}"></p>
+    <div th:if="${canAuthor}">
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/edit'}"
+         th:text="${t.shapesEditTitle}">Edit shape</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/release?version=' + shape.version}"
+         th:text="${t.actionRelease}">Release version</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/switch?version=' + shape.version}"
+         th:text="${t.actionSwitch}">Switch current version</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/discard?version=' + shape.version}"
+         th:text="${t.actionDiscard}">Discard version</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/restore?version=' + shape.version}"
+         th:text="${t.actionRestore}">Restore version</a>
+      <a th:href="${'/pages-admin/' + workspaceId + '/shapes/' + shape.id + '/purge?version=' + shape.version}"
+         th:text="${t.actionPurge}">Purge draft</a>
+    </div>
+    <pre th:text="${shape.rawBody}"></pre>
+  </section>
+</th:block>
+</html>

@@ -28,6 +28,13 @@ import java.util.UUID
 fun interface WriteAdmissionHook {
     fun onAdmitted(record: WriteAdmissionRecord)
 
+    /** This hook and then [next], both inside the admission's transaction; when either fails nothing is admitted. */
+    fun then(next: WriteAdmissionHook): WriteAdmissionHook =
+        WriteAdmissionHook {
+            onAdmitted(it)
+            next.onAdmitted(it)
+        }
+
     companion object {
         val NOOP = WriteAdmissionHook { }
     }

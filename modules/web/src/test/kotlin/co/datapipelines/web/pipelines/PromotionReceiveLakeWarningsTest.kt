@@ -69,7 +69,7 @@ class PromotionReceiveLakeWarningsTest {
                 mockk(relaxed = true),
             ).let { base ->
                 PromotableFamilyRegistry.assemble(
-                    BuiltInPromotableFamilies.ALL,
+                    BuiltInPromotableFamilies.BEFORE_PAGES,
                     base.all.map { fam ->
                         if (fam.descriptor.key == FamilyKey.PIPELINE) {
                             StepPortSaveHooks.family<PipelineReleasedDef>({ pipelinePort }) {
@@ -134,6 +134,8 @@ class PromotionReceiveLakeWarningsTest {
     init {
         every { inventory.contextFor("acme") } returns WorkspaceContext(WORKSPACE, "acme")
         every { inventory.datasourceNames(WORKSPACE) } returns emptyList()
+        every { inventory.retainedUnderLock(WORKSPACE, FamilyKey.PIPELINE) } returns
+            RetainedExposure.Complete("a".repeat(64), emptyMap())
         every { pipelineRepo.computeBodyHash(any()) } returns HASH
         every { pipelinePort.read(WORKSPACE, any()) } answers {
             val entry = secondArg<PromotionStepShape.Entry>()

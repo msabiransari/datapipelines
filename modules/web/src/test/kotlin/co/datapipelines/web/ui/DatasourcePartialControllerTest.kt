@@ -51,7 +51,11 @@ class DatasourcePartialControllerTest {
 
     /** The delete dialog's usage question. Default: nothing references anything (§6.2). */
     private var references = co.datapipelines.datasources.DatasourceReferences.NONE
-    private val grants = mockk<co.datapipelines.datasources.DatasourceGrantRepository>(relaxed = true)
+    private val grants =
+        mockk<co.datapipelines.datasources.DatasourceGrantRepository>(relaxed = true) {
+            // #1349 A2: the form's registration and its grant run as one definition write through the grant writer's guard.
+            every { writes } returns co.datapipelines.datasources.DatasourceWriteGuarding.UNGUARDED
+        }
 
     private val controller =
         DatasourcePartialController(
@@ -346,6 +350,32 @@ class DatasourcePartialControllerTest {
 
         response.status shouldBe HttpStatus.BAD_REQUEST
         refusalMessage(response) shouldContain "already exists"
+    }
+
+    @Test
+    fun `1349 - a name registered between the first check and the key is refused under the key and nothing is written`() {
+        every { rules.resolveCreateBinding(any(), any(), any(), any(), any()) } returns workspaceId
+        every { datasources.exists("racer") } returnsMany listOf(false, true)
+
+        val response =
+            controller.register(
+                model,
+                name = "racer",
+                dialect = "postgres",
+                jdbcUrl = "jdbc:postgresql://h/d",
+                credentialKind = "password",
+                username = "u",
+                password = "p",
+                displayName = null,
+                description = null,
+                global = false,
+                readonly = false,
+                params = emptyMap(),
+            ) as ModelAndView
+
+        refusalMessage(response) shouldContain "already exists"
+        verify(exactly = 0) { datasources.save(any(), any()) }
+        verify(exactly = 0) { grants.grantOnRegistration(any(), any(), any()) }
     }
 
     @Test

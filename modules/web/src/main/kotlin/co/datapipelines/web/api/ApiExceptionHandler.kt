@@ -187,15 +187,22 @@ class ApiExceptionHandler {
         request: HttpServletRequest,
     ): ResponseEntity<ApiErrorResponse> {
         log.debug("413 {} {}: request body over the cap", request.method, request.requestURI)
+        val code = if (error.pagesRoute) PipelineErrorCodes.Page.LIMIT_EXCEEDED else PipelineErrorCodes.Request.BODY_TOO_LARGE
+        val details =
+            if (error.pagesRoute) {
+                mapOf("limit_bytes" to error.limitBytes, "setting" to "datapipelines.web.max-request-bytes")
+            } else {
+                mapOf("limit_bytes" to error.limitBytes)
+            }
         return ResponseEntity
-            .status(ApiErrorCatalog.statusFor(PipelineErrorCodes.Request.BODY_TOO_LARGE))
+            .status(ApiErrorCatalog.statusFor(code))
             .contentType(JSON)
             .body(
                 ApiErrorResponse.of(
-                    code = PipelineErrorCodes.Request.BODY_TOO_LARGE,
+                    code = code,
                     message = "Request body exceeded the ${error.limitBytes}-byte cap; refused before any parser read it.",
-                    details = mapOf("limit_bytes" to error.limitBytes),
-                    userMessage = ApiErrorCatalog.userMessageFor(PipelineErrorCodes.Request.BODY_TOO_LARGE),
+                    details = details,
+                    userMessage = ApiErrorCatalog.userMessageFor(code),
                 ),
             )
     }
@@ -420,13 +427,41 @@ class ApiExceptionHandler {
             // (pipeline-contract §13.20) — the routes read their body the #291 way since 321.
             uri.startsWith("$API_PREFIX/parameter-sets") -> PipelineErrorCodes.Parameters.BODY_INVALID
 
+            // #1354 (DP Pages P8): input-specific 400 codes for malformed/depth-101 System JSON bodies.
+            uri.startsWith(SYSTEM_WORKSPACE_PREFIX) -> pagesMalformedBodyCode(uri)
+
             else -> PipelineErrorCodes.Validation.SCHEMA_VERSION_UNSUPPORTED
         }
+
+    private fun pagesMalformedBodyCode(uri: String): String {
+        val rest = uri.removePrefix(SYSTEM_WORKSPACE_PREFIX).substringAfter('/', "")
+        return when {
+            rest == "pages" || rest == "pages/validate" || PAGE_ITEM_SUFFIX.matches(rest) -> {
+                PipelineErrorCodes.Page.INVALID_DESIGN
+            }
+
+            rest == "shapes" || rest == "shapes/validate" || SHAPE_ITEM_SUFFIX.matches(rest) -> {
+                PipelineErrorCodes.Shape.INVALID_DESIGN
+            }
+
+            RECORD_BODY_SUFFIX.matches(rest) -> {
+                PipelineErrorCodes.Content.INVALID_RECORD
+            }
+
+            else -> {
+                PipelineErrorCodes.Page.INVALID_REQUEST
+            }
+        }
+    }
 
     private companion object {
         val JSON: MediaType = MediaType.APPLICATION_JSON
 
         const val API_PREFIX = "/api/v1"
+        const val SYSTEM_WORKSPACE_PREFIX = "/api/system/v1/workspaces/"
+        val PAGE_ITEM_SUFFIX = Regex("^pages/[^/]+$")
+        val SHAPE_ITEM_SUFFIX = Regex("^shapes/[^/]+$")
+        val RECORD_BODY_SUFFIX = Regex("^sites/[^/]+/types/[^/]+/records(?:/[^/]+)?$")
         const val MAX_BODY_CAUSE_DEPTH = 8
 
         /**

@@ -133,6 +133,9 @@ class PipelineErrorCodesSpecDriftTest {
          */
         val DOMAINS =
             listOf(
+                "page.",
+                "shape.",
+                "content.",
                 "pipeline.validation.",
                 "pipeline.import.",
                 "pipeline.execution.",
@@ -185,6 +188,30 @@ class PipelineErrorCodesSpecDriftTest {
 
         val KNOWN_TWO_SEGMENT_CODES =
             setOf(
+                PipelineErrorCodes.Page.INVALID_DESIGN,
+                PipelineErrorCodes.Page.RESERVED_SELECTOR,
+                PipelineErrorCodes.Page.INVALID_REQUEST,
+                PipelineErrorCodes.Page.UNSAFE_HTML,
+                PipelineErrorCodes.Page.INVALID_ASSET,
+                PipelineErrorCodes.Page.AUTHORING_DISABLED,
+                PipelineErrorCodes.Page.NOT_FOUND,
+                PipelineErrorCodes.Page.LIMIT_EXCEEDED,
+                PipelineErrorCodes.Page.CONFLICT,
+                PipelineErrorCodes.Page.REQUIREMENT_MISSING,
+                PipelineErrorCodes.Page.ENROLLMENT_REQUIRED,
+                PipelineErrorCodes.Page.INCOMPATIBLE,
+                PipelineErrorCodes.Page.RECOVERY_HOLD,
+                PipelineErrorCodes.Page.BUSY,
+                PipelineErrorCodes.Page.BINDING_INVALID,
+                PipelineErrorCodes.Page.UNAVAILABLE,
+                PipelineErrorCodes.Shape.INVALID_DESIGN,
+                PipelineErrorCodes.Shape.AUTHORING_DISABLED,
+                PipelineErrorCodes.Shape.NOT_FOUND,
+                PipelineErrorCodes.Shape.CONFLICT,
+                PipelineErrorCodes.Content.INVALID_RECORD,
+                PipelineErrorCodes.Content.NOT_FOUND,
+                PipelineErrorCodes.Content.CONFLICT,
+                PipelineErrorCodes.Content.QUOTA,
                 PipelineErrorCodes.Datasource.IN_USE,
                 PipelineErrorCodes.Datasource.NOT_FOUND,
                 PipelineErrorCodes.Datasource.DRIVER_NOT_LOADED,

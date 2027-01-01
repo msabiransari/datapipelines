@@ -35,6 +35,15 @@
           <span class="u-mono" th:text="${s.name}">reports/nightly</span>
           <span class="u-muted u-text-meta">schedule</span>
         </li>
+        <li th:each="page : ${dlg.pageBlockers.visible}" data-page-reference>
+          <span class="u-mono" th:text="${page.pageId}">Page</span>
+          <span class="u-muted u-text-meta" th:text="'v' + ${page.version}">v1</span>
+        </li>
+        <li th:each="grant : ${dlg.pageBlockers.siteGrants}" data-site-grant-reference>
+          <span class="u-mono" th:text="${grant.siteId}">Site</span>
+          <span class="u-muted u-text-meta" th:text="${grant.grantId}">Grant</span>
+        </li>
+        <li th:if="${dlg.pageBlockers.concealed}">A protected reference prevents this change.</li>
       </ul>
     </th:block>
 

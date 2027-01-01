@@ -5,6 +5,7 @@ import co.datapipelines.auth.BusinessBrowserPrincipal
 import co.datapipelines.auth.BusinessRequestAuthorizer
 import co.datapipelines.auth.WorkspaceMembership
 import co.datapipelines.auth.WorkspaceService
+import co.datapipelines.pages.PagesTextKey
 import co.datapipelines.pipeline.SearchNeedle
 import co.datapipelines.web.configuration.ConfigurationSessionAccess
 import jakarta.servlet.http.HttpServletRequest
@@ -63,6 +64,9 @@ class UiWorkspaceAdvice(
         principal()?.let { principal -> workspaceService.listOwn(principal).filter { it.workspaceActive } }
 
     /** Server-derived identity used to admit personalized navigation projections. */
+    @ModelAttribute("pagesFailure")
+    fun pagesFailure(): String = PagesTextKey.NAVIGATION_ERROR.english
+
     @ModelAttribute("activeWorkspaceId")
     fun activeWorkspaceId(): String? = principal()?.workspace?.id?.toString()
 

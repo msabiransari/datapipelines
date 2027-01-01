@@ -23,9 +23,9 @@ import co.datapipelines.visualization.VisualizationErrorCodes
 import co.datapipelines.visualization.VisualizationRepository
 
 /**
- * The eight built-in System family declarations (design record §8, P01a #1290 A1):
- * six `PORTABLE` families at ranks 1..6 and two `LOCAL_ONLY` graph families (`schedule`, `datasource`) at ranks
- * 901..902 (leaving ranks 7..900 free for test extensions and future Business families 101..104).
+ * The ten built-in System family declarations (design record §8, P01a #1290 A1):
+ * eight `PORTABLE` families at ranks 1..6 and 8..9 and two `LOCAL_ONLY` graph families (`schedule`, `datasource`) at ranks
+ * 901..902 (reserving rank 7 and leaving 10..900 free for test extensions and future Business families 101..104).
  */
 object BuiltInPromotableFamilies {
     private val PORTABLE_CAPS = Capabilities(ReleaseCapability.ARTIFACT_RELEASE, PromotionCapability.VERSIONED_ARTIFACT)
@@ -145,6 +145,41 @@ object BuiltInPromotableFamilies {
                 ),
         )
 
+    val SHAPE =
+        PromotableFamilyDescriptor(
+            key = FamilyKey("shape"),
+            classification = TransferClassification.PORTABLE,
+            capabilities = PORTABLE_CAPS,
+            rank = 8,
+            label = "Shape",
+            pluralLabel = "Shapes",
+            supportedFormatVersions = setOf(1),
+            errorPrefix = "shape",
+            supportedPinTargets = emptySet(),
+            groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
+            conflictErrorCode = "shape.conflict",
+            notFoundErrorCode = "shape.not_found",
+            checksNameHeld = true,
+        )
+
+    val PAGE =
+        PromotableFamilyDescriptor(
+            key = FamilyKey("page"),
+            classification = TransferClassification.PORTABLE,
+            capabilities = PORTABLE_CAPS,
+            rank = 9,
+            label = "Page",
+            pluralLabel = "Pages",
+            supportedFormatVersions = setOf(1, 2),
+            errorPrefix = "page",
+            supportedPinTargets = setOf(SHAPE.key, FamilyKey.PIPELINE),
+            groupingPolicy = GroupingPolicy.SINGLE_OBJECT,
+            conflictErrorCode = "page.conflict",
+            notFoundErrorCode = "page.not_found",
+            checksNameHeld = true,
+            checksPinNames = true,
+        )
+
     val SCHEDULE =
         PromotableFamilyDescriptor(
             key = FamilyKey.SCHEDULE,
@@ -173,15 +208,19 @@ object BuiltInPromotableFamilies {
             groupingPolicy = GroupingPolicy.NONE,
         )
 
-    /** The six built-in `PORTABLE` System family declarations in rank order. */
-    val PORTABLE: List<PromotableFamilyDescriptor> =
+    private val ORIGINAL =
         listOf(TEMPLATE, PARAMETER_SET, PIPELINE, VISUALIZATION, DASHBOARD, API_ENDPOINT)
+
+    val PORTABLE: List<PromotableFamilyDescriptor> = ORIGINAL + SHAPE + PAGE
 
     /** The two built-in `LOCAL_ONLY` System graph family declarations. */
     val LOCAL_ONLY: List<PromotableFamilyDescriptor> = listOf(SCHEDULE, DATASOURCE)
 
-    /** All eight built-in System family declarations in rank order. */
+    /** All ten built-in System family declarations in rank order. */
     val ALL: List<PromotableFamilyDescriptor> = PORTABLE + LOCAL_ONLY
+
+    /** The exact declaration set of the pre-Pages peer, also used by read-only repository clients. */
+    val BEFORE_PAGES: List<PromotableFamilyDescriptor> = ORIGINAL + LOCAL_ONLY
 
     /** Standard non-transferable providers for `schedule` and `datasource`. */
     fun localOnlyProviders(): List<LocalOnlyPromotableFamily> = LOCAL_ONLY.map(::LocalOnlyPromotableFamily)
@@ -200,7 +239,7 @@ object BuiltInPromotableFamilies {
         endpoints: PublishedEndpointVersionRepository,
     ): PromotableFamilyRegistry =
         PromotableFamilyRegistry.assemble(
-            ALL,
+            BEFORE_PAGES,
             listOf(
                 TemplatePromotableFamily(templates, FamilySaveHooks.readOnlyForUnitTest()),
                 ParameterSetPromotableFamily(parameterSets, templates, FamilySaveHooks.readOnlyForUnitTest()),

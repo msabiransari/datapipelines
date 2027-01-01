@@ -98,6 +98,10 @@ if [[ "${1:-}" == "--self-test" ]]; then
     echo 'Logs `scheduler.nonexistent_event` here.'
     echo 'Raises `parameter.evaluate.nonexistent_code` here.'
     echo 'Cites `user.raed` here.'
+    echo 'Cites `page.invalid_design` and `page.read` here.'
+    echo 'Raises `page.nonexistent_code` here.'
+    echo 'Raises `shape.nonexistent_code` here.'
+    echo 'Raises `content.nonexistent_code` here.'
     echo 'Reads `docs.css` here.'
     echo 'Reads `auth.css` here.'
     echo 'Runs /app/datapipelines.jar here.'
@@ -111,25 +115,31 @@ if [[ "${1:-}" == "--self-test" ]]; then
     echo '## Change Log (self-test probe)'
     echo '- v0.0 — mentions NoSuchThingTest.kt in a Change Log row: history, not a citation.'
   } >> "$tmp/docs/staging.md"
+  # Prose in the defining document must never declare a code by mentioning it.
+  echo '## Citation probe' >> "$tmp/docs/pipeline-contract.md"
+  echo 'See page.nonexistent_code here.' >> "$tmp/docs/pipeline-contract.md"
   # D over the NON-docs scan set, which checks A-C never reach: a header that still
   # sends a deployer to a file 081 deleted must fail exactly like a stale spec line.
   echo '# see deploy/env/posture/development.env' >> "$tmp/deploy/compose.yml"
   # The doctoring must fail EXACTLY as planted (#307's non-vacuity: the probe count,
   # the permission and auth probes CAUGHT, and the negatives — the docs.css/auth.css
-  # filenames and the fenced JSON path — never named). 14 = A:1 B:1 C:9 (8 codes/events + the
+  # filenames and the fenced JSON path — never named). 18 = A:1 B:1 C:13 (12 codes/events + the
   # permission probe) D:2 E:1 (the invented test-file citation; its Change-Log twin
   # is exempt, so exactly ONE 'cited test file not in tree' line may appear).
   out=$( (cd "$tmp" && bash scripts/docs-audit.sh 2>&1) || true)
   if echo "$out" | grep -q "permission not in auth.md" && \
+     [ "$(printf '%s\n' "$out" | grep -c 'error code not in pipeline-contract catalog: page\.nonexistent_code')" -eq 2 ] && \
+     echo "$out" | grep -q 'error code not in pipeline-contract catalog: shape\.nonexistent_code' && \
+     echo "$out" | grep -q 'error code not in pipeline-contract catalog: content\.nonexistent_code' && \
      echo "$out" | grep -q "user\.raed" && \
      echo "$out" | grep -q "cited test file not in tree: NoSuchThingTest\.kt" && \
      [ "$(printf '%s\n' "$out" | grep -c 'cited test file not in tree')" -eq 1 ] && \
      ! echo "$out" | grep -E "docs\.css|auth\.css|user\.name|datapipelines\.jar" | grep -q "^  " && \
-     [ "$(printf '%s\n' "$out" | grep -c '^  [A-E] ')" -eq 14 ]; then
-    echo "self-test OK: doctored docs fail with all 14 planted defects — the permission, auth and invented test-file probes caught; the filename, fence, jar-path and Change-Log-row negatives clean"
+     [ "$(printf '%s\n' "$out" | grep -c '^  [A-E] ')" -eq 18 ]; then
+    echo "self-test OK: doctored docs fail with all 18 planted defects — the permission, auth and invented test-file probes caught; the filename, fence, jar-path and Change-Log-row negatives clean"
     exit 0
   else
-    echo "SELF-TEST FAILED: doctored docs did not fail exactly as planted (expected 14 failures, the user.raed permission, auth.nonexistent_code and invented test-file citation caught, no docs.css/auth.css/user.name/datapipelines.jar line, the Change-Log row not flagged)" >&2
+    echo "SELF-TEST FAILED: doctored docs did not fail exactly as planted (expected 18 failures, the user.raed permission, auth.nonexistent_code and invented test-file citation caught, no docs.css/auth.css/user.name/datapipelines.jar line, the Change-Log row not flagged)" >&2
     printf '%s\n' "$out" | tail -25 >&2
     exit 1
   fi
@@ -356,6 +366,14 @@ if cat_at >= 0:
             permissions |= set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)+)`", cat_s.strip("|").split("|")[0]))
         elif seen_row and cat_s:
             break
+# Private designs share a prefix with permissions. Only §13 first cells define
+# diagnostics. Search all three families even before their permissions ship.
+design_name = r"(?:page|shape|content)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*"
+section13 = re.search(r"^## 13\..*?(?=^## 14\.)", strip_fences(texts["docs/pipeline-contract.md"]), re.M | re.S)
+if section13 is None:
+    sys.exit("pipeline-contract.md §13 missing")
+catalog.update(re.findall(r"^\| `(" + design_name + r")` \|", section13.group(), re.M))
+design_citation = re.compile(r"(?<![.\w-])" + design_name + r"(?![\w-])")
 events |= permissions
 # PERMISSION CITATIONS (#307). The extraction above DEFINES the names; this makes
 # the audit SEE them. Check C's CODE_RE scan matches only its own 16 namespace
@@ -373,6 +391,7 @@ events |= permissions
 perm_scan_re = None
 if permissions:
     code_words = set(re.search(r"\(\?:([^)]+)\)", CODE_RE).group(1).split("|"))
+    code_words.update(("page", "shape", "content"))
     perm_families = sorted({p.split(".")[0] for p in permissions} - code_words)
     if perm_families:
         perm_scan_re = re.compile(
@@ -400,6 +419,9 @@ for p, t in texts.items():
     for i, line in body_lines(t):
         if NEGATION.search(line):
             continue
+        for c in set(design_citation.findall(line)):
+            if c not in catalog and c not in permissions and not c.endswith((".js", ".md", ".html", ".css")):
+                failures.append(f"C {p}:{i}: error code not in pipeline-contract catalog: {c}")
         for c in set(re.findall(CODE_RE, line)):
             # A FILENAME is not a code: `dashboard.html` (a Thymeleaf template ui-screens cites) joined the
             # .js/.md skip when #10 L1a added `dashboard` to CODE_RE.

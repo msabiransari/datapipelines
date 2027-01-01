@@ -48,22 +48,27 @@ class PromotionStoredReleases(
         stagedVersions = null,
     )
 
-    /** Every registered portable family's grouped read, in ascending rank order; [read] bounds one family's read. */
+    /**
+     * Every registered portable family's grouped read, in ascending rank order; [read] bounds one family's read. A family of
+     * [unread] is answered empty without its read (#1349: a press that sends no page or shape on an enrolled source).
+     */
     fun projection(
         workspaceId: UUID,
         progress: ReadProgress = ReadProgress.NONE,
+        unread: Set<FamilyKey> = emptySet(),
         read: (FamilyKey, () -> List<StoredObjectSummary>) -> List<StoredObjectSummary> = { _, body -> body() },
     ): Projection {
         val summariesByFamily = LinkedHashMap<FamilyKey, List<StoredObjectSummary>>(registry.portableKeys.size)
         for (family in registry.portableKeys) {
-            summariesByFamily[family] = read(family) { summariesOf(workspaceId, family, progress) }
+            summariesByFamily[family] =
+                if (family in unread) emptyList() else read(family) { summariesOf(workspaceId, family, progress) }
         }
         val stagedByFamily = stagedVersions?.listByWorkspace(workspaceId).orEmpty().groupBy { it.family }
         val byFamily = LinkedHashMap<FamilyKey, List<StoredReleaseRow>>(registry.portableKeys.size)
         val endpointRows = ArrayList<StoredEndpointReleaseRow>()
         for (family in registry.portableKeys) {
             val summaries = summariesByFamily.getValue(family)
-            val staged = stagedByFamily[family].orEmpty()
+            val staged = if (family in unread) emptyList() else stagedByFamily[family].orEmpty()
             byFamily[family] = mergedRows(family, summaries, staged)
             if (family == FamilyKey.API_ENDPOINT) {
                 endpointRows += endpointRowsOf(summaries, staged)

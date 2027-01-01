@@ -102,6 +102,55 @@ class PipelinePurgePinGuardTest {
     }
 
     @Test
+    fun `a page refuses the pinned version and the whole pipeline without disclosing a concealed version`() {
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
+        val page = UUID.randomUUID()
+        val references =
+            PipelinePageReferences { workspace, name, number ->
+                workspace shouldBe WORKSPACE
+                name shouldBe NAME
+                when (number) {
+                    2 -> PageBlockers(listOf(PageVersionPin(page, 4)))
+                    null -> PageBlockers(concealed = true)
+                    else -> PageBlockers()
+                }
+            }
+        val guarded = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins, references)
+        val exact = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        exact.details["referencing_pages"] shouldBe listOf(mapOf("page_id" to page.toString(), "version" to 4))
+        val whole = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2, entityPurge = true) }
+        whole.code shouldBe PipelineErrorCodes.Versioning.PINNED
+        whole.details.containsKey("referencing_pages") shouldBe false
+        whole.message.orEmpty().contains(page.toString()) shouldBe false
+        // #1349 P-11: only the concealed refusal carries pins_hidden, and nothing else differs.
+        whole.details["pins_hidden"] shouldBe true
+        exact.details.containsKey("pins_hidden") shouldBe false
+        (exact.details - "referencing_pages") shouldBe (whole.details - "pins_hidden")
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 3) } returns emptyList()
+        guarded.refuseIfPinned(WORKSPACE, record, 3)
+    }
+
+    @Test
+    fun `1349 P-11 - a visible site grant is disclosed exactly, a concealed one only as pins_hidden, one or several alike`() {
+        every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
+        val site = UUID.randomUUID()
+        val grant = UUID.randomUUID()
+        var blockers = PageBlockers(siteGrants = listOf(SiteGrantPin(site, grant)))
+        val guarded = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins) { _, _, _ -> blockers }
+        val visible = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        visible.details["referencing_site_grants"] shouldBe listOf(mapOf("site_id" to site.toString(), "grant_id" to grant.toString()))
+        visible.details.containsKey("pins_hidden") shouldBe false
+        visible.message.orEmpty() shouldContain "a protected reference"
+        blockers = PageBlockers(concealed = true)
+        val one = shouldThrow<DatapipelinesException> { guarded.refuseIfPinned(WORKSPACE, record, 2) }
+        one.details.containsKey("referencing_site_grants") shouldBe false
+        one.details["pins_hidden"] shouldBe true
+        one.message.orEmpty().contains(site.toString()) shouldBe false
+        (visible.details - "referencing_site_grants") shouldBe (one.details - "pins_hidden")
+        visible.message shouldBe one.message
+    }
+
+    @Test
     fun `nothing pinning passes`() {
         every { pipelines.findLiveParentsPinningVersion(WORKSPACE, NAME, 2) } returns emptyList()
         val quiet = PipelinePurgePinGuard(pipelines, NoDashboards, NoApiVersionPins, NoSchedulePins)

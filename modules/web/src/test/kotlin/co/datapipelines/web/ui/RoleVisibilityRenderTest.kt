@@ -1294,4 +1294,91 @@ class RoleVisibilityRenderTest {
         )
         setVariable("from", "editor")
     }
+
+    // ------------------------------------------------------------------ #1354: Private Pages UI role visibility
+
+    @Test
+    fun `Pages templates hide edit, release, preview, and site-manage controls from viewers and expose them to authorized roles`() {
+        val ws = java.util.UUID.fromString("11111111-1111-4111-8111-111111111111")
+        val id = java.util.UUID.fromString("22222222-2222-4222-8222-222222222222")
+        val textMap =
+            co.datapipelines.web.ui.pages.PagesUiSupport
+                .buildTextMap(co.datapipelines.pages.PagesTextProvider.ENGLISH)
+
+        fun WebContext.pagesSavedModel() {
+            setVariable("workspaceId", ws)
+            setVariable("pagesRoot", "/pages-admin/$ws/pages")
+            setVariable("sampleLabel", "Sample data")
+            setVariable("t", textMap)
+            setVariable("detail", true)
+            setVariable("unmetRequirements", emptyList<String>())
+            setVariable(
+                "selected",
+                co.datapipelines.web.ui.pages.SavedChoice(
+                    id = id,
+                    name = "Directory",
+                    version = 1,
+                    status = co.datapipelines.pages.DesignStatus.DRAFT,
+                    digest = "abc",
+                    current = false,
+                ),
+            )
+            setVariable("choices", listOf(getVariable("selected")))
+        }
+
+        val viewer =
+            render("pages/saved") {
+                pagesSavedModel()
+                withRoles(RoleModel.NONE.copy(canRead = true, canExecute = true, roleLabel = "viewer"))
+            }
+        viewer shouldNotContain "/pages/new"
+        viewer shouldNotContain "/edit"
+        viewer shouldNotContain "/release"
+        viewer shouldNotContain "/preview"
+        viewer shouldNotContain "/sites"
+
+        val author =
+            render("pages/saved") {
+                pagesSavedModel()
+                withRoles(RoleModel.NONE.copy(canRead = true, canExecute = true, canAuthor = true, roleLabel = "author"))
+            }
+        author shouldContain "/pages/new"
+        author shouldContain "/edit"
+        author shouldContain "/release"
+        author shouldContain "/preview"
+        author shouldNotContain "/pages-admin/$ws/sites"
+
+        val wsAdmin =
+            render("pages/saved") {
+                pagesSavedModel()
+                withRoles(
+                    RoleModel.NONE.copy(
+                        canRead = true,
+                        canExecute = true,
+                        canAuthor = true,
+                        canAdminWorkspace = true,
+                        roleLabel = "workspace admin",
+                    ),
+                )
+            }
+        wsAdmin shouldContain "/pages-admin/$ws/sites"
+
+        // Design form carries the pages.demo.readers notice with aria-describedby
+        val form =
+            render("pages/design-form") {
+                setVariable("t", textMap)
+                setVariable("family", "pages")
+                setVariable("showDemo", true)
+                setVariable("actionUrl", "/pages-admin/$ws/pages")
+                setVariable("validateUrl", "/pages-admin/$ws/pages/validate")
+                setVariable("cancelUrl", "/pages-admin/$ws/pages")
+                setVariable("bodyValue", "{}")
+                setVariable("demoValue", "{}")
+                withRoles(RoleModel.NONE.copy(canRead = true, canExecute = true, canAuthor = true, roleLabel = "author"))
+            }
+        form shouldContain "aria-describedby=\"pages-demo-readers-notice\""
+        form shouldContain
+            co.datapipelines.pages.PagesText
+                .english(co.datapipelines.pages.PagesTextKey.DEMO_READERS)
+    }
 }

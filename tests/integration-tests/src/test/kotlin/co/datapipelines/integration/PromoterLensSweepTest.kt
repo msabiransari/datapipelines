@@ -109,6 +109,11 @@ class PromoterLensSweepTest {
     fun `as the promoter every reachable GET answers a hidden id exactly as an absent one, and no body leaks a hidden name`() {
         ensureSeeded()
         val walk = reachableGetRoutes()
+        val privateGets = walk.filter { hiddenPage.path(it.pattern) != null }
+        privateGets.size shouldBe 5
+        privateGets.forEach { route ->
+            withClue(route.pattern) { call(route.path, sessionFor(VIEWER)).status shouldBe HTTP_OK }
+        }
         println("event=lens.sweep.inventory routes=${walk.size}")
         walk.size shouldBeGreaterThanOrEqual MINIMUM_ROUTES
 
@@ -1066,6 +1071,7 @@ class PromoterLensSweepTest {
 
     @Test
     @Order(12)
+    @Suppress("LongMethod")
     fun `with the target unreachable the promoter sees nothing, is told once per window, and the counter moved`() {
         ensureSeeded()
         // A snapshot (#484): the booted application's threads log while the capture is attached.
@@ -1096,6 +1102,57 @@ class PromoterLensSweepTest {
             withClue("never a 502 to a promoter's read: the promotion page is the one place the target's state is an error") {
                 call("/promotion", auth).body.contains("Could not read the target") shouldBe true
             }
+
+            // #1354-r2.3 / B:437,487-488: Pages unreachable-target outcomes (after target cache is warm, catalog makes 0 target calls).
+            val unreachableBeforePagesCatalog = unreachableCount()
+            val sysCatalog = call("/api/system/v1/workspaces/$WS_ID/pages/catalog", auth)
+            sysCatalog.status shouldBe HTTP_OK
+            sysCatalog.body.contains("single-column@1") shouldBe true
+            val uiCatalog = call("/pages-admin/$WS_ID/pages/catalog", auth)
+            uiCatalog.status shouldBe HTTP_OK
+            unreachableCount() shouldBe unreachableBeforePagesCatalog
+
+            val sysPagesList = getJson("/api/system/v1/workspaces/$WS_ID/pages", auth).path("data")
+            sysPagesList.path("items").size() shouldBe 0
+            sysPagesList.path("next_cursor").let { it.isMissingNode || it.isNull } shouldBe true
+            val sysShapesList = getJson("/api/system/v1/workspaces/$WS_ID/shapes", auth).path("data")
+            sysShapesList.path("items").size() shouldBe 0
+            sysShapesList.path("next_cursor").let { it.isMissingNode || it.isNull } shouldBe true
+
+            val uiPagesList = call("/pages-admin/$WS_ID/pages", auth)
+            uiPagesList.status shouldBe HTTP_OK
+            uiPagesList.body.contains("unavailable", ignoreCase = true) shouldBe true
+            val uiShapesList = call("/pages-admin/$WS_ID/shapes", auth)
+            uiShapesList.status shouldBe HTTP_OK
+            uiShapesList.body.contains("unavailable", ignoreCase = true) shouldBe true
+
+            val seededPageId = hiddenPage.address.id
+            call("/api/system/v1/workspaces/$WS_ID/pages/$seededPageId", auth).status shouldBe HTTP_NOT_FOUND
+            call("/api/system/v1/workspaces/$WS_ID/shapes/$ABSENT_UUID", auth).status shouldBe HTTP_NOT_FOUND
+            call("/pages-admin/$WS_ID/pages/$seededPageId", auth).status shouldBe HTTP_NOT_FOUND
+            call("/pages-admin/$WS_ID/shapes/$ABSENT_UUID", auth).status shouldBe HTTP_NOT_FOUND
+            call(hiddenPage.sample, auth).status shouldBe HTTP_NOT_FOUND
+
+            val treeResp =
+                auth(given().port(port))
+                    .redirects()
+                    .follow(false)
+                    .get("/api/system/v1/workspaces/$WS_ID/pages/tree")
+                    .then()
+                    .extract()
+            treeResp.statusCode() shouldBe 503
+            treeResp.header("Retry-After") shouldBe "5"
+            treeResp.asString().contains("navigation.view.unavailable") shouldBe true
+            val searchResp =
+                auth(given().port(port))
+                    .redirects()
+                    .follow(false)
+                    .get("/api/system/v1/workspaces/$WS_ID/pages/tree/search?q=a")
+                    .then()
+                    .extract()
+            searchResp.statusCode() shouldBe 503
+            searchResp.header("Retry-After") shouldBe "5"
+            searchResp.asString().contains("navigation.view.unavailable") shouldBe true
 
             val warns =
                 warnings.events().filter {
@@ -1132,12 +1189,16 @@ class PromoterLensSweepTest {
      * minus the routes the interceptor refuses the role (a 403 for every id tells the lens
      * nothing). Read once; the refusal probe is the role walk's job, not this suite's.
      */
+    private val hiddenPage by lazy { SavedPageFixture(context).seed(WS_ID, USERS.getValue(AUTHOR)) }
+    private val absentPage by lazy { hiddenPage.absent() }
+
     private fun reachableGetRoutes(): List<Route> =
         handlerPatterns()
             .filterNot { isPublic(it.first) }
             .filterNot { it.first.startsWith(PROMOTION_RECEIVER_PREFIX) }
-            .map { (pattern, handler) -> Route(pattern, substitute(pattern, ABSENT_UUID, ABSENT_NAME), handler) }
-            .distinct()
+            .map { (pattern, handler) ->
+                Route(pattern, hiddenPage.path(pattern) ?: substitute(pattern, ABSENT_UUID, ABSENT_NAME), handler)
+            }.distinct()
             .filter { call(it.path, sessionFor(PROMOTER)).status != HTTP_FORBIDDEN }
             .sortedBy { it.pattern }
 
@@ -1149,6 +1210,10 @@ class PromoterLensSweepTest {
      */
     private fun identifierPairs(route: Route): List<Pair<String, String>> =
         when {
+            "{id}" in route.pattern && hiddenPage.path(route.pattern) != null -> {
+                listOf(route.path to requireNotNull(absentPage.path(route.pattern)))
+            }
+
             // #875: a tree route names its root in the query; each hidden root of its family against an absent one.
             DependencyTreeQueries.familyOf(route.pattern) != null -> {
                 val family = requireNotNull(DependencyTreeQueries.familyOf(route.pattern))
@@ -1223,6 +1288,7 @@ class PromoterLensSweepTest {
                     "version" -> "1"
                     "nodeId" -> "n1"
                     "name", "templateName" -> name
+                    "workspaceId" -> WS_ID
                     "workspace" -> "no-such-workspace"
                     else -> if (variable.lowercase().endsWith("id")) id else "nobody-owns-this"
                 }

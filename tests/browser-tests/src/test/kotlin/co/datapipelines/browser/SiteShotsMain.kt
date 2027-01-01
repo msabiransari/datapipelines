@@ -96,6 +96,7 @@ import java.nio.file.StandardCopyOption
  * | /dashboards          | overview-dashboards   | dashboards      |
  * | /visualizations      | overview-visualizations | visualizations |
  * | /parameter-sets      | overview-parameter-sets | parameter-sets |
+ * | /pages               | —                     | — (walked only) |
  * | /executions          | —                     | executions      |
  * | /schedules           | overview-schedules    | schedules       |
  * | /api-console         | overview-api-console  | api-console     |
@@ -301,6 +302,9 @@ object SiteShotsMain {
             AppSectionShots("/dashboards", listOf("/overview/dashboards", "/dashboards")),
             AppSectionShots("/visualizations", listOf("/overview/visualizations", "/visualizations")),
             AppSectionShots("/parameter-sets", listOf("/overview/parameter-sets", "/parameter-sets")),
+            // Pages: the rail link is workspace-scoped (/pages-admin/{workspaceId}/pages), so the walk
+            // clicks it by its own href and the still pass, which takes fixed routes, photographs nothing.
+            AppSectionShots("/pages", emptyList()),
             AppSectionShots("/executions", listOf("/executions")),
             AppSectionShots("/schedules", listOf("/overview/schedules", "/schedules")),
             AppSectionShots("/api-console", listOf("/overview/api-console", "/api-console")),

@@ -107,7 +107,7 @@ internal class PromotionEngineRig(
 
     val registry: PromotableFamilyRegistry =
         PromotableFamilyRegistry.assemble(
-            BuiltInPromotableFamilies.ALL + spi.declaration(),
+            BuiltInPromotableFamilies.BEFORE_PAGES + spi.declaration(),
             providers() + extension,
             graphDescriptors() + spi.createGraphDescriptor(bridge),
         )

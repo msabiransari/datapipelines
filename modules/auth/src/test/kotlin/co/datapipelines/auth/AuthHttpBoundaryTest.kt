@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder
 import org.springframework.boot.resttestclient.TestRestTemplate
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate
 import org.springframework.boot.test.context.SpringBootTest
@@ -277,6 +278,9 @@ class AuthHttpBoundaryTest {
 
     @BeforeAll
     fun seed() {
+        // Boot picks Apache HttpClient where it finds it, and that one repeats a request answered 429 or 503 by itself. This
+        // suite counts requests, so it names a client that sends each one once.
+        restTemplate.restTemplate.requestFactory = ClientHttpRequestFactoryBuilder.jdk().build()
         // The shared container arrives migrated — but a TRUNCATE users CASCADE from an
         // earlier suite in this JVM takes `workspaces` with it (the FK cascade is by
         // constraint, not by data), and apiKeyService.issue writes api_keys.workspace_id
@@ -300,7 +304,7 @@ class AuthHttpBoundaryTest {
         expiredKey = seedUserKey("dpk_EXPIREDKEYAA", deadKeyOwner.id, "expired-key", Instant.now().minusSeconds(3600))
         revokedKey = seedUserKey("dpk_REVOKEDKEYAA", revokedKeyOwner.id, "revoked-key", expiresAt = null)
         apiKeyService.revokeOwn(revokedKey.substringBefore('.'), revokedKeyOwner.id)
-        session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
+        session = TestMfaSupport.issueAssuredSession(jwtService, TestMfaSupport.signIns(jdbc), mfaRepository, mfaSealer, user)
 
         // A user mid forced-change (§5A.4): the gate reads must_change_password
         // from the row on every request, so seeding it here is enough.
@@ -309,7 +313,8 @@ class AuthHttpBoundaryTest {
                 jdbc,
             ).insertHumanFixture("mustchange@company.com", "Must Change", null, "local", "mustchange@company.com", isAdmin = false)
         UserRepository(jdbc).setPassword(mustChangeUser.id, "not-a-real-hash", mustChange = true)
-        mustChangeSession = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, mustChangeUser)
+        val signIns = TestMfaSupport.signIns(jdbc)
+        mustChangeSession = TestMfaSupport.issueAssuredSession(jwtService, signIns, mfaRepository, mfaSealer, mustChangeUser)
     }
 
     // ---------------------------------------------------------------- helpers
@@ -584,24 +589,29 @@ class AuthHttpBoundaryTest {
     /**
      * #834: a session in the pre-upgrade issuer's exact layout ([SessionTokenCrafter], which `JwtServiceTest` proves
      * byte-equal to that issuer's committed output), signed under this context's key and still inside its window,
-     * passes the upgraded filter chain. The SAME signed principal is refused once its live authority is revoked:
+     * names no recorded sign-in, so since #1239 the upgraded chain asks it for a fresh proof (`auth.mfa_required`). The
+     * positive control is the same member under a recorded sign-in. Once the member is deactivated the SAME token is
      * `auth.principal_deactivated`, the cookie cleared exactly once, and the handler never reached.
      */
     @Test
-    fun `a pre-upgrade session passes the upgraded chain, and the same token is refused once its authority is revoked`() {
+    fun `a pre-upgrade session is asked for a fresh proof, and the same token is refused as deactivated once its member is`() {
         // A super admin like this class's own session user, so the probe's workspace resolution admits it without a membership.
         val member =
             UserRepository(jdbc)
                 .insertHumanFixture("pre-upgrade@company.com", "Pre Upgrade", null, "keycloak", "sub-834", isAdmin = true)
-        TestMfaSupport.seedActiveAuthenticator(mfaRepository, mfaSealer, member.id)
+        val recorded = TestMfaSupport.issueAssuredSession(jwtService, TestMfaSupport.signIns(jdbc), mfaRepository, mfaSealer, member)
         val epoch = checkNotNull(mfaRepository.findAuthenticator(member.id)).epoch
         val token = SessionTokenCrafter.preUpgradeSession(Base64.getDecoder().decode(JWT_SECRET), member, epoch)
         val cookie = headers(cookies = listOf("dp_session=$token"))
 
-        val live = call(HttpMethod.GET, "/api/v1/probe", cookie)
+        val live = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$recorded")))
         live.statusCode.value() shouldBe 200
         mapper.readValue(live.body, Map::class.java)["email"] shouldBe member.email
         clearsSession(live) shouldBe false
+
+        val unbound = call(HttpMethod.GET, "/api/v1/probe", cookie)
+        unbound.statusCode.value() shouldBe 401
+        code(unbound) shouldBe AuthErrorCodes.MFA_REQUIRED
 
         jdbc.update("UPDATE users SET is_active = FALSE WHERE id = :id", mapOf("id" to member.id))
         val revoked = call(HttpMethod.GET, "/api/v1/probe", cookie)
@@ -661,7 +671,14 @@ class AuthHttpBoundaryTest {
         val key = Base64.getDecoder().decode(JWT_SECRET)
         val now = Instant.now().epochSecond
         val epoch = checkNotNull(mfaRepository.findAuthenticator(user.id)).epoch
-        val mfa = arrayOf<Pair<String, Any>>("mfa_at" to now, "mfa_epoch" to epoch, "primary_at" to now)
+        val signIn = TestMfaSupport.signIns(jdbc).open(user.id, LoginMethod.PWD, null, epoch, Instant.now()).id
+        val mfa =
+            arrayOf<Pair<String, Any>>(
+                "mfa_at" to now,
+                "mfa_epoch" to epoch,
+                "primary_at" to now,
+                JwtService.SIGN_IN_CLAIM to signIn.toString(),
+            )
         val members = UntrustedSessionHeaders.liveMembers(user.id.toString(), user.email, user.displayName, *mfa)
         val controlToken = SessionTokenCrafter.hs256(key, *members)
         val control = call(HttpMethod.GET, "/api/v1/probe", headers(cookies = listOf("dp_session=$controlToken")))

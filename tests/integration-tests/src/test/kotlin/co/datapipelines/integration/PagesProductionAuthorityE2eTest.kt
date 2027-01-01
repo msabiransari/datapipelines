@@ -35,7 +35,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
  * bean of each port, each from its `PagesAuthorityConfiguration` method. Both refuse the pinned synthetic requests:
  * preparation stays unresolved, a direct selection is 409 `pipeline.promotion.activation_conflict` because the
  * future provider is absent, and only the in-process `RequiredReaderUnavailable` observation turns either into 503.
- * The booted handler mappings add nothing under the Pages roots and every live handler template is in the static
+ * The only handlers under the Pages roots are the three saved design GETs. Every live handler template is in the static
  * reservation scan. A separate test assembly with permissive beans is approved, and the stock assertions refuse it.
  * The compiler runs on this Standalone assembly in the outbound (release) and receive contexts.
  */
@@ -73,7 +73,7 @@ class PagesProductionAuthorityE2eTest : SharedOneProviderOidcE2eBase() {
     }
 
     @Test
-    fun `the boot adds no Pages handler and every live template is scanned or reserved`() {
+    fun `the boot registers exactly the saved Pages reads and every live template is scanned or reserved`() {
         val live = EntryDiscovery.handlerMethods(context)
         // A framework handler outside co.datapipelines (the Boot error controller) is reserved through PublicPaths.
         val known =
@@ -85,13 +85,14 @@ class PagesProductionAuthorityE2eTest : SharedOneProviderOidcE2eBase() {
         }
         val pagesRoots = listOf("/pages-admin", "/_pages", "/preview")
         withClue("a handler under a Pages root") {
-            val underRoots = live.map { it.pattern }.filter { pattern -> pagesRoots.any { pattern == it || pattern.startsWith("$it/") } }
-            underRoots.joinToString("\n") shouldBe ""
+            val underRoots = live.filter { row -> pagesRoots.any { row.pattern == it || row.pattern.startsWith("$it/") } }
+            underRoots.filter { it.pattern.startsWith("/_pages") || it.pattern.startsWith("/preview") } shouldBe emptyList()
+            underRoots.map { it.method to it.pattern }.toSet() shouldBe EXPECTED_STOCK_ADMIN_ROUTES
         }
         withClue("a Pages type is a handler or filter") {
             val types = EntryRuntime.handlerBeanTypes(context).map { it.name } + EntryRuntime.filters(context).map { it.type }
             val pagesTypes = types.filter { it.startsWith("co.datapipelines.pages.") || it.substringAfterLast('.').startsWith("Pages") }
-            pagesTypes.joinToString("\n") shouldBe ""
+            pagesTypes.toSet() shouldBe EXPECTED_STOCK_PAGES_TYPES
         }
     }
 
@@ -153,5 +154,104 @@ class PagesProductionAuthorityE2eTest : SharedOneProviderOidcE2eBase() {
 
     private companion object {
         const val LIMIT = 1_048_576L
+
+        val EXPECTED_STOCK_PAGES_TYPES =
+            setOf(
+                "co.datapipelines.web.navigation.PagesTreeController",
+                "co.datapipelines.web.ui.pages.PagesUiController",
+                "co.datapipelines.web.ui.pages.PagesSampleController",
+                "co.datapipelines.web.ui.pages.PagesUiDesignController",
+                "co.datapipelines.web.ui.pages.PagesUiShapeController",
+                "co.datapipelines.web.ui.pages.PagesUiSiteController",
+                "co.datapipelines.web.ui.pages.PagesUiRecordController",
+                "co.datapipelines.web.pages.PagesSystemDesignController",
+                "co.datapipelines.web.pages.PagesSystemShapeController",
+                "co.datapipelines.web.pages.PagesSystemSiteController",
+                "co.datapipelines.web.pages.PagesSystemRecordController",
+                "PagesSampleDispatchFilter",
+            )
+
+        val EXPECTED_STOCK_ADMIN_ROUTES =
+            setOf(
+                // P2 saved design reads
+                "GET" to "/pages-admin/{workspaceId}/pages",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/sample",
+                // P8 pages authoring, lifecycle, and live preview forms
+                "GET" to "/pages-admin/{workspaceId}/pages/catalog",
+                "GET" to "/pages-admin/{workspaceId}/pages/new",
+                "POST" to "/pages-admin/{workspaceId}/pages",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/edit",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/save",
+                "POST" to "/pages-admin/{workspaceId}/pages/validate",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/release",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/release",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/switch",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/switch",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/discard",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/discard",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/restore",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/restore",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/purge",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/purge",
+                "GET" to "/pages-admin/{workspaceId}/pages/{id}/preview",
+                "POST" to "/pages-admin/{workspaceId}/pages/{id}/preview",
+                // P8 shapes authoring and lifecycle forms
+                "GET" to "/pages-admin/{workspaceId}/shapes",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}",
+                "GET" to "/pages-admin/{workspaceId}/shapes/new",
+                "POST" to "/pages-admin/{workspaceId}/shapes",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/edit",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/save",
+                "POST" to "/pages-admin/{workspaceId}/shapes/validate",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/release",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/release",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/switch",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/switch",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/discard",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/discard",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/restore",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/restore",
+                "GET" to "/pages-admin/{workspaceId}/shapes/{id}/purge",
+                "POST" to "/pages-admin/{workspaceId}/shapes/{id}/purge",
+                // P8 sites management and held reconcile forms
+                "GET" to "/pages-admin/{workspaceId}/sites",
+                "GET" to "/pages-admin/{workspaceId}/sites/new",
+                "POST" to "/pages-admin/{workspaceId}/sites",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/origin/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/origin/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/enabled/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/enabled/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/branding/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/branding/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/store/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/store/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/grants/{grantId}/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/policies/{name}/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/policies/{name}/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/editor-shapes/{type}/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/activate",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/pages/{id}/deactivate",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/reconcile",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/reconcile",
+                // P8 editorial records forms
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/new",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/edit",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/save",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/publish",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/withdraw",
+                "GET" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+                "POST" to "/pages-admin/{workspaceId}/sites/{site}/types/{type}/records/{id}/archive",
+            )
     }
 }
