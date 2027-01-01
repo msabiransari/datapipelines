@@ -149,7 +149,7 @@ gate_crash_note() {
   return 0
 }
 
-# The integration-suite fork decision (#974): the exclusive gate picks its own
+# The integration-suite fork decision (#974): the gate picks its own
 # -Pdp.test.forks.e2e= for :tests:integration-tests. Four forks need memory — the floor
 # below refuses the upgrade when MemAvailable at the gate's start cannot hold the run.
 # Default floor: the gate's own measured peak footprint (#974 run 2026-11-13T21:07:58Z,
@@ -527,7 +527,7 @@ gate_e2e_fork_args() {
 # ---- #1165: the wide tier --------------------------------------------------------------
 # When MemAvailable at the gate's start holds the measured footprint of the wide run
 # (2026-11-29T23:18Z on 21c2572c0, PASS build cycle: highest java + containers line, net
-# of what ran before the gate, 45297 MiB -> 45 GB), the exclusive gate also raises the
+# of what ran before the gate, 45297 MiB -> 45 GB), the gate also raises the
 # ordinary modules' forks and Gradle's workers, and gives the integration suite eight forks.
 GATE_WIDE_E2E_FORKS=8
 GATE_WIDE_FORKS=6

@@ -1,13 +1,17 @@
 package co.datapipelines.integration
 
+import co.datapipelines.application.configuration.ProductionRunningValues
 import co.datapipelines.integration.ConfigurationApiClient.Companion.BASE
 import co.datapipelines.integration.ConfigurationApiClient.Companion.ROUTES
 import co.datapipelines.integration.ConfigurationApiClient.Companion.tag
 import co.datapipelines.integration.ConfigurationApiClient.Companion.window
 import co.datapipelines.web.configuration.ActivitySetting
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
@@ -536,6 +540,50 @@ internal fun JsonNode.shouldMatchExample(example: String) {
     withClue("$example: $this") { failures.shouldBeEmpty() }
 }
 
+/** Compares `running_values` key set independently against `/catalog` descriptors for the same head. */
+internal fun JsonNode.shouldMatchRunningValuesCatalog(catalog: JsonNode) {
+    this["generation"] shouldBe catalog["generation"]
+    this["revision"] shouldBe catalog["revision"]
+    val running = this["running_values"]
+    withClue("status must include running_values object") { running?.isObject shouldBe true }
+    val actualKeys = running.fieldNames().asSequence().toSet()
+    val expectedKeys = catalog["descriptors"].map { it["key"].textValue() }.toSet()
+    actualKeys shouldBe expectedKeys
+}
+
+/** Falsification self-check proving `sameShape` and catalog reconciliation reject every invalid `running_values` shape. */
+internal fun verifyRunningValuesShapeChecks() {
+    val valid = fleetGolden("status/instances.json").deepCopy<ObjectNode>()
+    valid.shouldMatchExample("status/instances.json")
+
+    val maskedWithValue = valid.deepCopy()
+    (maskedWithValue["running_values"]["test.window-note"] as ObjectNode).put("value", "leaked")
+    shapeFailures(maskedWithValue, "status/instances.json").shouldNotBeEmpty()
+
+    val badOrigin = valid.deepCopy()
+    (badOrigin["running_values"]["test.window-days"] as ObjectNode).put("origin", "guessed")
+    shapeFailures(badOrigin, "status/instances.json").shouldNotBeEmpty()
+
+    val badState = valid.deepCopy()
+    (badState["running_values"]["test.window-note"] as ObjectNode).put("state", "hidden")
+    shapeFailures(badState, "status/instances.json").shouldNotBeEmpty()
+
+    val missingKey = valid.deepCopy()
+    (missingKey["running_values"] as ObjectNode).remove("test.window-note")
+    val gen = valid["generation"].textValue()
+    val rev = valid["revision"].longValue()
+    val catalog =
+        parsedJson(
+            """{"generation":"$gen","revision":$rev,"descriptors":[{"key":"test.window-days"},{"key":"test.window-note"}]}""",
+        )
+    shouldThrow<AssertionError> { missingKey.shouldMatchRunningValuesCatalog(catalog) }
+}
+
+private fun shapeFailures(
+    actual: JsonNode,
+    example: String,
+): List<String> = mutableListOf<String>().also { sameShape(actual, fleetGolden(example), "$", it) }
+
 /**
  * The members of these objects are keyed by setting, or (constraints) by the rules of a type: their values are compared, and
  * their names only against the example's set.
@@ -569,12 +617,68 @@ private fun sameShape(
     }
     if (actual.isNull || example.isNull) return
     when {
+        example.isObject && at.substringAfterLast('.') == "running_values" -> runningValuesShape(actual, at, failures)
         example.isObject && at.substringAfterLast('.') in KEYED -> keyedShape(actual, example, at, failures, subset)
         example.isObject -> objectShape(actual, example, at, failures, subset)
         example.isArray -> arrayShape(actual, example, at, failures, subset)
         actual.nodeType != example.nodeType -> failures += "$at is ${actual.nodeType}, the example ${example.nodeType}"
     }
 }
+
+private val RUNNING_VALUE_ORIGINS = setOf("default", "explicit", "unknown")
+private val NON_VALUE_RUNNING_STATES = setOf("masked", "set", "not_set", "unknown")
+
+private fun runningValuesShape(
+    actual: JsonNode,
+    at: String,
+    failures: MutableList<String>,
+) {
+    if (!actual.isObject) {
+        failures += "$at is not an object"
+        return
+    }
+    for ((key, row) in actual.properties()) {
+        runningValueRowShape("$at.$key", row, failures)
+    }
+}
+
+private fun runningValueRowShape(
+    path: String,
+    row: JsonNode,
+    failures: MutableList<String>,
+) {
+    if (!row.isObject) {
+        failures += "$path is not an object"
+        return
+    }
+    val state = row["state"]?.takeIf { it.isTextual }?.textValue()
+    val fields = row.fieldNames().asSequence().toSet()
+    when (state) {
+        "value" -> runningValueEntryShape(path, row, fields, failures)
+        in NON_VALUE_RUNNING_STATES -> if (fields != setOf("state")) failures += "$path ($state) must carry only [state], had $fields"
+        else -> failures += "$path has unrecognized state '$state'"
+    }
+}
+
+private fun runningValueEntryShape(
+    path: String,
+    row: JsonNode,
+    fields: Set<String>,
+    failures: MutableList<String>,
+) {
+    if (fields != setOf("state", "value", "origin")) {
+        failures += "$path (value) must have exact fields [state, value, origin], had $fields"
+    }
+    if (!isScalarJson(row["value"])) {
+        failures += "$path.value must be a JSON scalar"
+    }
+    val origin = row["origin"]?.takeIf { it.isTextual }?.textValue()
+    if (origin !in RUNNING_VALUE_ORIGINS) {
+        failures += "$path.origin must be in $RUNNING_VALUE_ORIGINS, was '$origin'"
+    }
+}
+
+private fun isScalarJson(value: JsonNode?): Boolean = value != null && value.isValueNode && !value.isNull && !value.isBinary
 
 private fun keyedShape(
     actual: JsonNode,

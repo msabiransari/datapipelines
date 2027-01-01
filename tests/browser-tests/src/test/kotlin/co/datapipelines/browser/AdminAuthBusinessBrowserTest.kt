@@ -28,6 +28,7 @@ class AdminAuthBusinessBrowserTest : BrowserSuite() {
         val label = "w4-ok-${suffix()}"
         val response = submitBinding(page, targetClient, label)
         response.status() shouldBe HTTP_CREATED
+        page.waitForCondition { page.locator(FEEDBACK).textContent().isNotBlank() }
         page.locator(FEEDBACK).textContent() shouldBe "Saved."
         bindings(label) shouldBe 1
         // The form is posted by the script only: no boosted GET carried its fields in a URL.

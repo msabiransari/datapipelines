@@ -7,6 +7,7 @@ import co.datapipelines.application.configuration.ConfigurationCommands
 import co.datapipelines.application.configuration.ConfigurationCoordinator
 import co.datapipelines.application.configuration.ConfigurationSnapshotProvider
 import co.datapipelines.application.configuration.ConfigurationStatus
+import co.datapipelines.application.configuration.RunningValueRegistry
 import co.datapipelines.application.configuration.SettingsAdapterRegistry
 import co.datapipelines.application.configuration.SettingsCatalog
 import co.datapipelines.application.configurationstore.ConfigurationConnections
@@ -14,6 +15,7 @@ import co.datapipelines.application.configurationstore.MetadataConfigurationStat
 import co.datapipelines.auth.AuthErrorWriter
 import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaRepository
+import co.datapipelines.executor.ExecutorConfig
 import co.datapipelines.scheduler.LaunchPermission
 import co.datapipelines.scheduler.SchedulerAdmission
 import co.datapipelines.web.config.ExecutionDrainLifecycle
@@ -23,12 +25,14 @@ import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.core.env.Environment
 import org.springframework.data.redis.connection.RedisConnectionFactory
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.data.redis.listener.ChannelTopic
 import org.springframework.data.redis.listener.RedisMessageListenerContainer
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
+import org.springframework.scheduling.config.ScheduledTaskHolder
 import org.springframework.transaction.PlatformTransactionManager
 import javax.sql.DataSource
 
@@ -88,12 +92,28 @@ class ConfigurationRefreshConfiguration {
     ): LaunchPermission = ManagedLaunches(coordinator, launches.orderedStream().toList())
 
     @Bean
+    fun configurationRunningValues(
+        environment: ConfigurableEnvironment,
+        properties: ConfigurationRefreshProperties,
+        scheduledHolders: ObjectProvider<ScheduledTaskHolder>,
+        executorConfig: ObjectProvider<ExecutorConfig>,
+    ): RunningValueRegistry {
+        val provenance = DeploymentRunningValueProvenance.capture(environment)
+        return DeploymentRunningValueReaders(properties, scheduledHolders, executorConfig, provenance).registry()
+    }
+
+    @Bean
     fun configurationStatus(
         connections: ConfigurationConnections,
         properties: ConfigurationRefreshProperties,
         initialized: InitializedConfiguration,
+        runningValues: RunningValueRegistry,
     ): ConfigurationStatus =
-        ConfigurationStatus(MetadataConfigurationStatus(connections.dataSource, connections.transactions), properties.pollSeconds) {
+        ConfigurationStatus(
+            MetadataConfigurationStatus(connections.dataSource, connections.transactions),
+            properties.pollSeconds,
+            runningValues,
+        ) {
             initialized.servingBoot?.id
         }
 

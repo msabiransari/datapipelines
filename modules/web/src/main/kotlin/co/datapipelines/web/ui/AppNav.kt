@@ -91,7 +91,7 @@ object AppNav {
      * own title and no rail item is highlighted, which is exactly what those screens want.
      */
     fun activeFor(path: String?): Item? {
-        if (path.isNullOrBlank()) return null
+        if (path.isNullOrBlank() || path == "/admin/configuration") return null
         return ITEMS
             .filter { matches(it.section, path) }
             .maxByOrNull { it.section.length }
@@ -119,6 +119,7 @@ object AppNav {
      * [OFF_RAIL] — Settings is the one that matters, since the avatar menu links to it.
      */
     fun crumbFor(path: String?): Pair<String?, String>? {
+        if (path == "/admin/configuration") return "Admin" to "Configuration"
         if (path != null && owns("/admin/auth", path)) return "Admin" to "Auth"
         val item = activeFor(path)
         if (item != null) return item.group to item.label

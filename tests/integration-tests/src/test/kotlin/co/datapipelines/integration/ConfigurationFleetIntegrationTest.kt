@@ -248,6 +248,7 @@ class ConfigurationFleetIntegrationTest : SharedOneProviderOidcE2eBase() {
             listOf("COMMIT", "HINT").map(peer::reads) shouldBe listOf(0, 0)
             peer.reads("SUBSCRIBED") shouldBe subscribed
             peer.reads("TICK") shouldBeGreaterThan 0
+            FleetServer.awaitTrue("the peer's report of revision 2") { peer.ownRow()["applied_revision"].longValue() == 2L }
             peer.ownSetting()["status"].textValue() shouldBe "applied"
             peer.ownRow()["applied_revision"].longValue() shouldBe 2
             peer.active() shouldBe setOf(1)

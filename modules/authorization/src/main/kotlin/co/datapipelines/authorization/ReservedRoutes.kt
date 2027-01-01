@@ -96,6 +96,17 @@ internal object ReservedRoutes {
             requireNotNull(RouteTemplate.key(route.substringBefore(' '), route.substringAfter(' ')))
         }
 
+    /** The HTTP path templates of the reserved bindings, canonical (`{}` per parameter), without methods. */
+    val httpPaths: Set<String> by lazy {
+        bindings.keys
+            .filterNot { it.startsWith("INTERNAL ") }
+            .map { it.substringAfter(' ') }
+            .toSortedSet()
+    }
+
+    /** The restricted namespace roots, each without its terminal slash. */
+    val restrictedNamespaces: List<String> get() = restrictedPrefixes.map { it.trimEnd('/') }
+
     fun isBusiness(
         method: String,
         template: String,
@@ -190,4 +201,17 @@ internal object ReservedRoutes {
             "me",
             "roles",
         )
+}
+
+/**
+ * A read-only snapshot of what a published binding cannot claim, for assembly parity (#1347): the HTTP path
+ * templates of the reserved bindings and the restricted namespace roots. Non-HTTP entries are not paths and are left
+ * out. The checks above stay the authority; this view only lets another module compare its own inventory.
+ */
+object ReservedRouteSnapshot {
+    /** Canonical HTTP path templates, a parameter segment spelled `{}`. */
+    val httpPaths: Set<String> get() = ReservedRoutes.httpPaths
+
+    /** Namespace roots whose root and every descendant segment are restricted. */
+    val restrictedNamespaces: List<String> get() = ReservedRoutes.restrictedNamespaces
 }

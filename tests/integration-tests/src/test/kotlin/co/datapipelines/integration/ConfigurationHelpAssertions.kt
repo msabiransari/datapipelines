@@ -208,7 +208,21 @@ private fun assertNoLiveInputInArtifacts(
     for (export in outputs) {
         check(!Files.readString(export).contains(privateValue)) { "The offline output contained an installation value." }
     }
+    val marker = FleetHelpRelease.DEPLOYMENT_MARKER_VALUE
+    routes.forEach { it.verify(server.origin) shouldNotContain marker }
+    val adminApi = ConfigurationApiClient(server)
+    for (route in listOf("catalog", "values", "status", "history", "history/1")) {
+        val answer = adminApi.get(route)
+        answer.statusCode() shouldBe 200
+        answer.body() shouldNotContain marker
+        if (route == "status") {
+            val running = answer.answerJson["data"]["running_values"]
+            running[FleetHelpRelease.DEPLOYMENT_MARKER_KEY]["state"].textValue() shouldBe "masked"
+            running[FleetHelpRelease.PRIVATE_KEY]["state"].textValue() shouldBe "masked"
+        }
+    }
     server.logs() shouldNotContain privateValue
+    server.logs() shouldNotContain marker
 }
 
 private data class HelpProbe(

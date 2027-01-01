@@ -452,3 +452,13 @@ th.num > .dt-sort { flex-direction: row-reverse; }
   .dt-skeleton-row .dt-skel { animation: none; }
   .dt-sort-ic { transition: none; }
 }
+
+.dt-frame[data-dt-filters]:not([data-dt-paged]) th > :is(input, select) {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-1);
+  text-transform: none;
+}
+#settings tr[hidden] { display: none; }
+#settings td:first-child { overflow-wrap: anywhere; }
+#settings code { display: block; white-space: normal; }

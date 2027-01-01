@@ -71,7 +71,9 @@ internal class ConfigurationApiWire(
         FleetServer.awaitTrue("wire sample at ${head.revision}") {
             site.reports().values.any { it["retired_at"].isNull && it.path("applied_revision").asLong() == head.revision }
         }
-        api.get("status").shouldRepresent("status/instances.json", status(revision))
+        val statusAnswer = api.get("status")
+        statusAnswer.shouldRepresent("status/instances.json", status(revision))
+        statusAnswer.answerJson["data"].shouldMatchRunningValuesCatalog(api.get("catalog").answerJson["data"])
     }
 
     private fun catalog(): ObjectNode {
@@ -134,6 +136,13 @@ internal class ConfigurationApiWire(
         setting.set<JsonNode>("actual", reading["actual"])
         setting.set<JsonNode>("startup_input", reading["startup_input"])
         reading["actual"].intValue() shouldBe 7
+        val running = expected.putObject("running_values")
+        running
+            .putObject(key)
+            .put("state", "value")
+            .put("value", 7)
+            .put("origin", "explicit")
+        running.putObject("spring.datasource.url").put("state", "masked")
         return expected
     }
 

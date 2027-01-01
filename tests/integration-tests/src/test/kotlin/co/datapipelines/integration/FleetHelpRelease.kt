@@ -121,6 +121,16 @@ internal enum class FleetHelpRelease(
         privateSetting.putObject("default").put("kind", "literal").put("value", "deployment default")
         privateSetting.putArray("aliases").add(PRIVATE_ALIAS)
         authored.add(privateSetting)
+        val deploymentMarker = privateSetting.deepCopy()
+        deploymentMarker
+            .put("key", DEPLOYMENT_MARKER_KEY)
+            .put("policy", "DEFINITION_ONLY")
+            .put("owner", "deployment")
+            .put("change_via", "deployment")
+            .put("apply_mode", "restart")
+            .put("instructions", "Set in deployment and restart.")
+        deploymentMarker.putArray("aliases").add(DEPLOYMENT_MARKER_ALIAS)
+        authored.add(deploymentMarker)
     }
 
     private fun definitionOnly(
@@ -171,6 +181,9 @@ internal enum class FleetHelpRelease(
         const val PRIVATE_KEY = "datapipelines.fixture.private-observation"
         const val PRIVATE_ALIAS = "DP_FLEET_PRIVATE_OBSERVATION"
         const val PRIVATE_VALUE = "only-in-the-help-fixture-live-input-1364"
+        const val DEPLOYMENT_MARKER_KEY = "datapipelines.fixture.deployment-marker"
+        const val DEPLOYMENT_MARKER_ALIAS = "DP_FLEET_DEPLOYMENT_MARKER"
+        const val DEPLOYMENT_MARKER_VALUE = "runtime-only-deployment-probe-1430"
         private val JSON = ObjectMapper()
     }
 }

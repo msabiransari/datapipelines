@@ -43,8 +43,10 @@ internal class ConfigurationEditorStatusChecks(
                 assertThat(table).containsText(seen.asString)
                 editor.shows(DRAFT)
                 editor.page.selectOption("#visibility", "attention")
+                assertThat(editor.page.locator("#entries tr[data-key='$ACTIVITY']")).isVisible()
                 assertThat(editor.card).isVisible()
                 editor.page.selectOption("#visibility", "editable")
+                assertThat(editor.page.locator("#entries tr[data-key='$ACTIVITY']")).isVisible()
             }
         }
         feed { }

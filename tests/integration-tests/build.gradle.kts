@@ -25,6 +25,10 @@ dependencies {
     testImplementation(project(":modules:auth"))
     testImplementation(project(":modules:pipeline-contract"))
     testImplementation(project(":modules:dependency-contract"))
+    // #1347 — test-only: the Pages reservation parity, compiler contexts and production-authority boot; `locale` for
+    // the isolated presentation the Pages suites compare against.
+    testImplementation(project(":modules:pages"))
+    testImplementation(project(":modules:locale"))
 
     // The tracer-bullet E2E seeds API keys via SQL, and the stored hash must be a real
     // Argon2id of the full key (auth.md §7.2). The P7 brief asked for auth's
@@ -98,19 +102,32 @@ tasks.withType<Test>().configureEach {
 
 val e2eForks = providers.gradleProperty("dp.test.forks.e2e").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 val integrationTestSources = layout.projectDirectory.dir("src/test/kotlin").asFile
+val rolloutOverlays = layout.projectDirectory.dir("src/test/resources/configuration-rollout/releases")
+/** The releases that each rollout class starts. A class that is not named here starts none. */
+val rolloutConsumers =
+    rolloutOverlays
+        .file("consumers.tsv")
+        .asFile
+        .readLines()
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .associate { line -> line.split('\t').let { (name, releases) -> "co.datapipelines.integration.$name" to releases.split(' ') } }
+        .filterKeys { !it.endsWith("BrowserTest") }
+
+// Staged release builds configure this project too. Only CI selection and its guard need timing data.
+val ciEstimates by lazy {
+    IntegrationShards.Estimates(BalancedTestForks.parseSeconds(file("ci-shard-seconds.txt").readText()), rolloutConsumers)
+}
 val integrationShard =
     providers.gradleProperty(IntegrationShards.PROPERTY).orNull?.let { IntegrationShards.parseShard(it) }
 val shardClasses: List<String>? =
     integrationShard?.let { shard ->
-        IntegrationShards.partition(integrationTestSources, shard.index, shard.count).also { selected ->
+        IntegrationShards.partition(integrationTestSources, shard.index, shard.count, ciEstimates).also { selected ->
             require(selected.isNotEmpty()) {
                 "-P${IntegrationShards.PROPERTY}=${shard.index}/${shard.count} selects no class from $integrationTestSources"
             }
         }
     }
-// #1308: a 71-class shard holds shared-context groups of up to 23 classes, which exceed per-worker
-// capacity at >=4 forks. Pin sharded runs to 1 fork (matching CI); unsharded local runs keep
-// dp.test.forks.e2e unchanged.
+// Keep shared contexts on one worker in CI. Local runs still honor dp.test.forks.e2e.
 val effectiveE2eForks = if (integrationShard != null) 1 else e2eForks
 // #1259 / #1308: keep shared-context groups contiguous within one worker JVM and one 64-class batch across all fork counts.
 balanceIntegrationTestForks(effectiveE2eForks, forkEvery = 64, selectedClasses = shardClasses)
@@ -258,7 +275,12 @@ val verifyIntegrationShardPartition =
         outputs.cacheIf { false }
         doLast {
             val names = BrowserShards.testClassNames(integrationTestSources)
-            val shards = IntegrationShards.verifyPartition(integrationTestSources)
+            val shards = IntegrationShards.verifyPartition(integrationTestSources, estimates = ciEstimates)
+            integrationShard?.let { check(shardClasses == shards[it.index - 1]) { "Live selection differs from verified partition" } }
+            shards.forEachIndexed { index, classes ->
+                val releases = rolloutConsumers.filterKeys { it in classes }.values.flatten().toSortedSet()
+                logger.info("Integration leg ${index + 1}: releases=$releases classes=$classes")
+            }
             logger.lifecycle(
                 "integration shard partition: ${names.size} classes in ${shards.size} shards of ${shards.map { it.size }}",
             )
@@ -289,7 +311,6 @@ data class RolloutRelease(
     val step: String?,
 )
 
-val rolloutOverlays = layout.projectDirectory.dir("src/test/resources/configuration-rollout/releases")
 val rolloutRoot = layout.buildDirectory.dir("configuration-rollout")
 val rolloutReleases =
     providers
@@ -535,16 +556,6 @@ tasks.register("configurationTestReleases") {
     description = "Builds every release of the configuration rollout (#1367)."
     dependsOn(configurationReleaseShipped, rolloutProducers.values)
 }
-
-/** The releases that each rollout class starts. A class that is not named here starts none. */
-val rolloutConsumers =
-    rolloutOverlays
-        .file("consumers.tsv")
-        .asFile
-        .readLines()
-        .filter { it.isNotBlank() && !it.startsWith("#") }
-        .associate { line -> line.split('\t').let { (name, releases) -> "co.datapipelines.integration.$name" to releases.split(' ') } }
-        .filterKeys { !it.endsWith("BrowserTest") }
 
 /** The `--tests` patterns that this invocation gives to [task]. Empty means it runs every class its filter admits. */
 fun requestedTests(task: Test): List<String> {

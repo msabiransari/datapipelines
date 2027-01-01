@@ -54,7 +54,10 @@ datapipelines/
 │   ├── calculators/                     # [Calculators catalog] — pure kinds, layer 0 (§5.14)
 │   ├── scripting/                       # Script engine seam, layer 0 (§5.15)
 │   ├── locale/                          # the shipped message packs of the presentation locale, layer 1, #1247 (§5.25)
+│   ├── styles/                          # the DP Pages stylesheets and theme tokens, layer 0, #1347 (§5.28)
+│   ├── components/                      # the DP Pages packaged component catalog and renderer, layer 2, #1347 (§5.29)
 │   ├── pipeline-contract/               # [Pipeline Contract spec]
+│   ├── pages/                           # DP Pages: designs, compiler, shared ports, route reservations, layer 3, #1347 (§5.30)
 │   ├── templates/                       # [Templates spec]
 │   ├── datasources/                     # [Datasources spec]
 │   ├── staging/                         # [Staging spec]
@@ -88,6 +91,9 @@ datapipelines/
 | `js-rendered` | the js-rendered charts design record (this spec, §5.24) | The chart engine (#985, F1): the product's own JavaScript that turns a chart document plus its rows into primitives (`rect`, `line`, `path`, `circle`, `text`, `group`), never markup — classic script files on one namespace, `JsRendered`, in the fixed order of `LOAD-ORDER.txt`, run unchanged in a browser page and in the server's GraalJS sandbox; one template per chart type (`types/bar.js`). `JsRenderedEngineFiles` lists and concatenates the files for a JVM caller. No internal and no external dependency, no bundler, no npm. | — (no persistence) |
 | `scripting` | (this spec, §5.15) | The script engine seam: `ScriptEngine` (JSONata in-process; JavaScript in a GraalJS isolate, #8), one registry wired in web and injected into the validator, test runner and node support, the evaluation pool, the type gate, canonical JSON. Pure library — evaluates untrusted script bodies with no I/O surface. | — (no persistence) |
 | `locale` | (this spec, §5.25; the DP Locale design record) | The shipped message packs of the deployment's presentation locale (#1247): English (US) and Arabic (UAE) as JSON resources, their manifest, the one validator the build and the running product share, text direction, whole-message substitution and integral plurals; and the typed display of values, money, dates and times (#1248). Plain text only: no HTML, no Spring, no request. | — |
+| `styles` | the DP Pages records (this spec, §5.28) | The DP Pages stylesheets (#1347): the status sheet and one sheet per theme preset and accent, generated from typed theme tokens, each with its SHA-256 and CSP hash source. No internal and no external dependency. | — (no persistence) |
+| `components` | the DP Pages records (this spec, §5.29) | The DP Pages component catalog (#1347): the closed set of FreeMarker component, layout and part templates on its own classpath-only engine, passive-HTML and PNG checks on jsoup and the JDK, the bounded UTF-8 writer, and the document, fragment and status renderer that takes its locale and direction from an isolated `SitePresentation`. | — (no persistence) |
+| `pages` | the DP Pages records (this spec, §5.30) | DP Pages domain (#1347): page and shape designs, the one compiler behind validate, save, receive and release, the source-reader and authority ports with their stock refusing implementations, the production route reservations and their matcher, the live and saved-sample renderers and the Pages error codes. Spring-free. | — (no persistence in P1) |
 | `pipeline-contract` | [pipeline-contract.md](pipeline-contract.md) | Pipeline JSON model, validation, ExecutionContext type. | `PipelineRepository` → `pipelines`, `pipeline_versions` |
 | `templates` | [templates.md](templates.md) | Freemarker integration, library macros, template registry, versioning. | `TemplateRepository` → `templates`, `template_versions` |
 | `datasources` | [datasources.md](datasources.md) | Connection registry, HikariCP pools, dialect adapters, credential encryption. | `DatasourceRepository` → `datasources` |
@@ -131,6 +137,9 @@ layer 0 — no internal deps
 ┌───────────────┐
 │  log-capture  │  TEST-ONLY ← testImplementation of persistence, datasources, auth, dag, parameters,
 └───────────────┘               lake, application, web, app, tests/integration-tests — never a runtime edge (§5.23)
+┌──────────┐
+│  styles  │  the DP Pages stylesheets ← components (no edge), pages (the theme sheets, §5.28)
+└──────────┘
 ┌───────────────┐
 │  js-rendered  │  the chart engine (JavaScript resources) ← application (the ChartEngine port's
 └───────────────┘                                            implementation and the chart guards, §5.24),
@@ -151,11 +160,17 @@ layer 2
 ┌───────────────────┐
 │ pipeline-contract │  ← typesystem, calculators
 └───────────────────┘
+┌──────────────┐
+│  components  │  ← typesystem, locale (the DP Pages catalog and renderer, §5.29)
+└──────────────┘
 
 layer 3
 ┌──────────────┐ ┌─────────────┐
 │  templates   │ │  scheduler  │  templates ← typesystem, pipeline-contract, scripting
 └──────────────┘ └─────────────┘  scheduler ← typesystem, pipeline-contract (the name grammar only)
+┌──────────┐
+│  pages   │  ← components, styles, typesystem, locale, dependency-contract, pipeline-contract (§5.30)
+└──────────┘
 
 layer 4
 ┌──────────────┐ ┌──────────────┐ ┌────────┐
@@ -188,7 +203,7 @@ layer 8
 │     web      │  ← typesystem, calculators, scripting, pipeline-contract, templates,
 │              │    datasources, staging, dag, auth, application, mcp-server, scheduler,
 │              │    parameters, persistence, visualization, lake, dependency-contract,
-│              │    js-rendered, log-capture (test), promotion-test-family (test)
+│              │    js-rendered, pages, log-capture (test), promotion-test-family (test)
 └──────────────┘
 
 layer 9
@@ -200,7 +215,7 @@ layer 10 — the test suites
 ┌─────────────────────────┐ ┌─────────────────────┐
 │ tests/integration-tests │ │ tests/browser-tests │  ← app, web (integration-tests: + auth, pipeline-contract,
 │                         │ │                     │         dependency-contract, log-capture, authorization,
-│                         │ │                     │         application, promotion-test-family;
+│                         │ │                     │         application, promotion-test-family, pages, locale;
 │                         │ │                     │         browser-tests: + js-rendered, promotion-test-family)
 └─────────────────────────┘ └─────────────────────┘
 ```
@@ -224,6 +239,9 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `calculators` | `typesystem` |
 | `scripting` | `typesystem` |
 | `locale` | `typesystem` |
+| `styles` | *(none)* |
+| `components` | `typesystem`, `locale` |
+| `pages` | `components`, `styles`, `typesystem`, `locale`, `dependency-contract`, `pipeline-contract` |
 | `pipeline-contract` | `typesystem`, `calculators` |
 | `templates` | `typesystem`, `pipeline-contract`, `scripting` |
 | `datasources` | `typesystem`, `persistence`, `log-capture` |
@@ -236,9 +254,9 @@ There is **one** layering rule, and it is a table lookup, not a judgment call:
 | `lake` | `typesystem`, `persistence`, `datasources`, `staging`, `pipeline-contract`, `scheduler`, `auth`, `log-capture` |
 | `application` | `typesystem`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `parameters`, `visualization`, `dependency-contract`, `scheduler`, `js-rendered`, `authorization`, `log-capture` (test) |
 | `mcp-server` | `typesystem`, `calculators`, `pipeline-contract`, `templates`, `datasources`, `dag`, `auth`, `application`, `parameters`, `visualization` |
-| `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `log-capture`, `promotion-test-family` |
+| `web` | `typesystem`, `calculators`, `scripting`, `pipeline-contract`, `templates`, `datasources`, `staging`, `dag`, `auth`, `application`, `mcp-server`, `scheduler`, `parameters`, `persistence`, `visualization`, `lake`, `dependency-contract`, `js-rendered`, `pages`, `log-capture`, `promotion-test-family` |
 | `app` | `web`, `datasources`, `typesystem`, `log-capture` |
-| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family` |
+| `tests/integration-tests` | `app`, `web`, `auth`, `pipeline-contract`, `dependency-contract`, `log-capture`, `authorization`, `application`, `promotion-test-family`, `pages`, `locale` |
 | `tests/browser-tests` | `app`, `web`, `js-rendered`, `promotion-test-family` |
 
 Notes on the shape (explanatory, not additional rules):
@@ -260,6 +278,7 @@ Notes on the shape (explanatory, not additional rules):
 - `promotion-test-family` (#1290, #1291) is a second **test-only** module (`verifyModuleDependencies` `testOnlyModules`): it depends only on `dependency-contract` and supplies a synthetic rank-7 composite-key `PromotableFamily` fixture discovered on test classpaths via `ServiceLoader` (`PromotableExtensionTestSpi`). Only `web`, `tests/integration-tests` and `tests/browser-tests` declare it, strictly via `testImplementation`, and `PromotionFamilyExtensionIntegrationTest` proves it is absent from `bootJar`.
 - `js-rendered` (#985) has no internal dependencies: the chart engine is JavaScript resources and one Kotlin object that lists them, and it must sit below every module that draws a chart. It is NOT test-only (unlike `log-capture`). `application` declares it from main sources since #986 (F2): `JsRenderedChartEngine`, the `ChartEngine` port's implementation, loads the engine files as the scripting module's trusted-code program (§5.15). Its tests add one `testImplementation` edge to the consumable `jsRenderedTestData` configuration (Node's emitted results and the invariant checker) for the chart guards (§5.24). `web` declares it from main sources since #987 (F3): `ui/JsRenderedAssetConfig` serves the engine's files to the page from this module's resources, in the order `JsRenderedEngineFiles` gives, so the page and the server run the same files. Since #1064 `ui/ClientLibraryConfig` also serves the datapipelines-dashboard client an embedding page loads: `/js/datapipelines.js`, the engine's files in the order `JsRenderedEngineFiles` gives followed by the runtime's five files, and `/css/datapipelines.css`, the product's six stylesheets, joined from the same classpath sources once per process — no generated file and no new edge.
 - `locale` (#1247) lists `typesystem` alone: the supported locale tags (`SupportedPresentationLocales`) and the logical types live there. It is the producer of presentation text, so every surface that shows some sits above it, and it knows none of them. Web, MCP, auth and Spring stay off its row; a consumer adds its own edge to `locale` when it ships.
+- DP Pages (#1347) adds three modules. `styles` is a leaf: CSS resources and the typed tokens they are generated from. `components` lists `typesystem` (`LogicalType`, which decides how a formatted cell is isolated) and `locale` (`SitePresentation`, an `api` edge because its renderer takes one). `pages` lists `components` and `styles` (the catalog and the theme sheets it renders with), `typesystem` (the strict structured-body decoder and `LogicalType`), `locale` (presentation, kept out of its public signatures), `dependency-contract` (`DeclaredPin` and `FamilyKey`, which every compiled shape and pipeline pin is built through) and `pipeline-contract` (`OrgContext`, `ContextKeys` and `PipelineNameGrammar`, the reserved selectors and the pipeline reference grammar). `web` lists `pages` for `ui/PagesHtmxRuntime`, the Pages `HtmxRuntimeProvider` over its packaged htmx, and `config/PagesAuthorityConfiguration`, the two stock refusing authority beans. `tests/integration-tests` lists `pages` and `locale` for the reservation parity, the compiler contexts and the production-authority boot. `application`, `mcp-server`, `app` and a store module join in later phases, each with its own edge.
 - A module may use `api(project(...))` instead of `implementation(...)` only where its own public API exposes the other module's types (e.g. `pipeline-contract` exposes `ColumnSchema` from `typesystem`). The allowed-set is the same either way.
 
 **Enforcement:** a Gradle verification task compares each subproject's declared project dependencies against this table and fails the build on any extra entry. Adding an edge means editing this table first — that is the review gate.
@@ -989,6 +1008,81 @@ extension-harness proofs (#1290 P01a A4).
 **Tests.** Unit tests verify composite-key separation, allowlisted bounded codec, digest, exact pins, local
 requirements, and conservative impact/activation facts; integration tests verify PostgreSQL `StandardVersionedAdapter`
 semantics and absence from `bootJar`.
+
+### 5.28 `styles`
+
+**Dependencies (internal):** none. **Dependencies (external):** none.
+
+**What it is (#1347, DP Pages P1).** The stylesheets every DP Pages document uses: one status sheet and one sheet for
+each of the four preset and accent pairs, each declaring exactly the typed tokens of `ThemeTokens`. A page names a
+theme by its fixed wire values; nothing reads a colour, a font or a size from a design.
+
+**Public API (package `co.datapipelines.styles`):** `ThemePreset`, `ThemeAccent` and `Theme`; `PagesStylesheets`
+(`status`, `theme(theme)`, `all`, `hashSources`); `PackagedSheet` (the exact bytes, their SHA-256 and the CSP
+`sha256-` source). The sheets are inlined unchanged in the isolated sample document, whose policy lists exactly
+`hashSources`.
+
+**Tests:** exactly five sheets under `/co/datapipelines/styles/pages/v1/`, each declaring its theme's tokens and no
+colour outside them, inlinable unchanged, with each hash recomputed independently from the bytes.
+
+### 5.29 `components`
+
+**Dependencies (internal):** `typesystem`, `locale` (`api`). **Dependencies (external):** FreeMarker (the module's
+own classpath-only configuration) and jsoup (the passive-HTML parser).
+
+**What it is (#1347, DP Pages P1).** The closed DP Pages component catalog and the renderer behind it. Templates live
+under `/co/datapipelines/components/pages/v1/`; only a fixed catalog identifier selects one, so a design can never name
+a path, load a remote template or reach the template registry of `templates`. Auto-escaping is HTML, the API built-ins
+are off and lookups are neither localized nor cached across catalogs. Every value is formatted through the isolated
+`SitePresentation` it is handed, which also sets the document's `lang` and `dir`; the caller's request locale is never
+read for either.
+
+**Public API (package `co.datapipelines.components`):** `ComponentTemplate`, `LayoutTemplate` and `PagesTemplates`
+(the inventory); the typed views of `Views.kt`; `PassiveHtml` (the passive subset: allowed elements and attributes,
+safe links only); `PngImages` and `BundledLogo` (a bounded PNG check and the bundled logo); `BoundedUtf8Writer`;
+`PagesTemplateEngine` and its `TemplateLookupObserver`; `PageDocumentRenderer` (`document`, `fragment`, `status`)
+returning `RenderOutcome` (`Html`, `Counted`, `Overflow`, `ValueRejected`).
+
+**Tests:** unit tests for the writer, the passive subset and the PNG check; and `packagedComponentsTest`, a consumer of
+the built JAR with its own source set (`src/test/packaged/kotlin`) and none of the module's class or resource
+directories on its classpath. It checks the archive inventory, that the engine looks up only catalog paths, `lang`
+and `dir` under en-US and ar-AE for every layout and variant, landmarks, bidirectional isolation, inert samples,
+htmx configuration order, fragment parity and the exact byte ceiling.
+
+### 5.30 `pages`
+
+**Dependencies (internal):** `components`, `styles`, `typesystem`, `locale`, `dependency-contract`,
+`pipeline-contract`. **Dependencies (external):** none of its own.
+
+**What it is (#1347, DP Pages P1).** The DP Pages domain without Spring or storage. One compiler serves validate, save,
+receive and release for page and shape designs: it decodes a bounded body, refuses unknown members, resolves shape and
+pipeline references through the `DesignResolver` port, describes pipelines through the `SourceReader` port without
+executing them, checks the production route reservations and reserved selectors, applies the five execution limits
+and returns a typed `CompileResult`. The renderers turn a compiled plan and its values into a document, a fragment or
+an isolated saved-sample document. The authority ports carry the policy and protected-selection checks; their stock
+implementations refuse.
+
+**Public API (package `co.datapipelines.pages`):** `Pages` (`compiler()`, `renderer()`, `sampleRenderer()`);
+`DesignCompiler`, `CompileContext`, `CompileResult`, `CompiledDesign`, `RenderPlan` and the issue and pin types;
+`PagesPresentation` and `PagesPresentations`; `PagesText`; `SourceReader`, `LiveReadPolicy` and their request and
+outcome types; `PolicyPort`, `ProtectedSelectionPort`, `RequiredReaderUnavailable`, `RefusingPolicyPort` and
+`RefusingProtectedSelectionPort`; `PageRenderer`, `SavedSampleRenderer`, `HtmxRuntimeProvider` and
+`SampleDocumentPolicy`; `PageRouteReservations`; `PagesErrorCodes`. No public signature names a component model, a
+style token or a Locale type; the `pagesApiConsumer` source set, compiled against the built JAR alone, fails on one.
+
+**Resources.** `/co/datapipelines/pages/reservations/v1.txt`, the normalized production route reservations: the
+eleven segment roots, the two site files, every platform handler template, the public path patterns and the reserved
+authorization templates and namespaces, minus only the marketing pages. `PagesReservationParityTest`
+(`tests/integration-tests`) rebuilds the set from the tracked sources and fails on any difference.
+
+**Web.** `ui/PagesHtmxRuntime` implements `HtmxRuntimeProvider` over Web's packaged htmx, and
+`config/PagesAuthorityConfiguration` registers the two stock refusing ports as beans. P1 adds no handler, tool or
+grant.
+
+**Tests:** unit tests through the public API (the behavior record's examples, every limit at exact fit and one below,
+the validation cases, the five-case read decision, the authority ports, the renderer); the `pagesApiConsumer` compile;
+and in `tests/integration-tests` the reservation parity, the compiler contexts on a Standalone boot and the
+production-authority boot.
 
 ## 6. Version Catalog
 

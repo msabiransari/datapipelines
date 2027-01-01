@@ -3,6 +3,7 @@ package co.datapipelines.application.configurationstore
 import co.datapipelines.application.configuration.ConfigurationInstance
 import co.datapipelines.application.configuration.ConfigurationInstances
 import co.datapipelines.application.configuration.ConfigurationState
+import co.datapipelines.application.configuration.ManagedValueProvenance
 import co.datapipelines.application.configuration.SettingReading
 import com.fasterxml.jackson.databind.JsonNode
 import org.springframework.jdbc.core.JdbcTemplate
@@ -23,11 +24,48 @@ class MetadataConfigurationStatus internal constructor(
 
     private val budget = ConfigurationWorkBudget(dataSource, transactions, TransactionDefinition.ISOLATION_REPEATABLE_READ, readOnly = true)
 
-    override fun read(): ConfigurationInstances.Reading =
+    override fun read(): ConfigurationInstances.Reading = read(servingBoot = null, provenanceKeys = emptySet())
+
+    override fun read(
+        servingBoot: UUID?,
+        provenanceKeys: Set<String>,
+    ): ConfigurationInstances.Reading =
         budget.run { jdbc ->
             val state = ConfigurationStateReader(jdbc, lock = false).readState()
-            ConfigurationInstances.Reading(state, state?.let { instances(jdbc, it) }.orEmpty())
+            val list = state?.let { instances(jdbc, it) }.orEmpty()
+            val provenance = provenance(jdbc, state, list, servingBoot, provenanceKeys)
+            ConfigurationInstances.Reading(state, list, provenance)
         }
+
+    private fun provenance(
+        jdbc: JdbcTemplate,
+        state: ConfigurationState?,
+        instances: List<ConfigurationInstance>,
+        servingBoot: UUID?,
+        provenanceKeys: Set<String>,
+    ): Map<String, ManagedValueProvenance> {
+        val head =
+            state
+                ?.takeIf { !it.firstRun && it.generation != null && it.headRevision != null }
+                ?.head
+                ?.takeIf { it.id.generation == state.generation && it.id.revision == state.headRevision }
+        val serving =
+            if (head != null && servingBoot != null && provenanceKeys.isNotEmpty()) {
+                instances
+                    .filter { it.generation == head.id.generation && it.boot == servingBoot }
+                    .singleOrNull()
+                    ?.takeIf { !it.expired && it.sampledAt != null }
+            } else {
+                null
+            }
+        val applied = serving?.applied?.takeIf { head != null && it in 1..head.id.revision } ?: return emptyMap()
+        val generation = checkNotNull(head).id.generation
+        val reader = ManagedProvenanceReader(jdbc)
+        return provenanceKeys
+            .filter { it in head.values }
+            .mapNotNull { key -> reader.read(generation, key, applied)?.let { key to it } }
+            .toMap()
+    }
 
     /** A retired row is out at once, and any other at its pruning time even while it still waits to be deleted. */
     private fun instances(

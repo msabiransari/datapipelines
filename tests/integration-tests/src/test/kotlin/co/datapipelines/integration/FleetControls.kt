@@ -20,6 +20,7 @@ import co.datapipelines.web.configuration.ActivityWindow
 import co.datapipelines.web.configuration.ConfigurationFence
 import co.datapipelines.web.configuration.ConfigurationHintPublisher
 import co.datapipelines.web.configuration.ConfigurationReconciliationJob
+import co.datapipelines.web.configuration.ConfigurationRefreshProperties
 import co.datapipelines.web.configuration.ManagedLaunch
 import co.datapipelines.web.configuration.ServerConfigurationCommands
 import com.fasterxml.jackson.databind.JsonNode
@@ -28,6 +29,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.context.support.GenericApplicationContext
+import org.springframework.scheduling.config.FixedDelayTask
+import org.springframework.scheduling.config.ScheduledTaskHolder
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.util.UUID
@@ -156,6 +159,7 @@ internal class FleetControls(
             "drop-hints" -> done { hintsDropped = command[1].toBoolean() }
             "exhaust" -> done { connections.exhaust() }
             "refill" -> done { connections.refill() }
+            "consumers" -> consumers()
             else -> null
         }
 
@@ -187,6 +191,52 @@ internal class FleetControls(
             "mappings" -> mappings()
             else -> error("unknown_fleet_command")
         }
+
+    /** Reads the active consumer beans independently so tests can compare `running_values` against them. */
+    private fun consumers(): JsonNode {
+        val out = JSON.createObjectNode()
+        val props = bean<ConfigurationRefreshProperties>()
+        val expectedTask = "${ConfigurationReconciliationJob::class.java.name}.reconcile"
+        val scheduledSeconds =
+            context
+                .getBeansOfType(ScheduledTaskHolder::class.java)
+                .values
+                .flatMap { it.scheduledTasks }
+                .map { it.task }
+                .filterIsInstance<FixedDelayTask>()
+                .singleOrNull { task -> task.runnable.toString() == expectedTask }
+                ?.intervalDuration
+                ?.seconds
+        out.put("activity_in_use", context.getBeanProvider(ActivityWindow::class.java).ifAvailable?.inUse())
+        out.put("reconcile_scheduled_seconds", scheduledSeconds)
+        out.put("expiry_timings_seconds", props.timings.expiry.seconds)
+        out.put("poll_seconds", props.pollSeconds)
+        out.put("retention_timings_seconds", props.timings.retention.seconds)
+        val execType = Class.forName("co.datapipelines.executor.ExecutorConfig")
+        context.getBeanProvider(execType).ifAvailable?.let { exec ->
+            val getters =
+                mapOf(
+                    "max_parallel_nodes" to "getMaxParallelNodes",
+                    "max_concurrent_per_user" to "getMaxConcurrentExecutionsPerUser",
+                    "max_concurrent_per_instance" to "getMaxConcurrentExecutionsPerInstance",
+                    "node_query_timeout_seconds" to "getNodeQueryTimeoutSeconds",
+                    "execution_timeout_seconds" to "getExecutionTimeoutSeconds",
+                    "node_timeout_seconds" to "getNodeTimeoutSeconds",
+                    "node_timeout_max_seconds" to "getNodeTimeoutMaxSeconds",
+                    "node_query_timeout_max_seconds" to "getNodeQueryTimeoutMaxSeconds",
+                    "cancel_grace_seconds" to "getCancelGraceSeconds",
+                    "source_fetch_size" to "getSourceFetchSize",
+                    "progress_write_interval_seconds" to "getProgressWriteIntervalSeconds",
+                    "progress_sample_interval_seconds" to "getProgressSampleIntervalSeconds",
+                    "heartbeat_seconds" to "getHeartbeatSeconds",
+                    "lifecycle_write_timeout_seconds" to "getLifecycleWriteTimeoutSeconds",
+                )
+            for ((field, method) in getters) {
+                out.put(field, (execType.getMethod(method).invoke(exec) as Number).toLong())
+            }
+        }
+        return out
+    }
 
     /** The commands that reach the scheduler's service of this process, whose types are not on the test classpath; null for any other. */
     private fun scheduled(command: List<String>): JsonNode? =

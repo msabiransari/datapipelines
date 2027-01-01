@@ -59,6 +59,9 @@ dependencies {
     // #987 (js-rendered F3, brief D2): ui/JsRenderedAssetConfig serves the chart engine's files to the page from the
     // engine module's resources, in the order JsRenderedEngineFiles gives — the same files the server draws with.
     implementation(project(":modules:js-rendered"))
+    // #1347 — the Pages asset contract (web/ui/pages/PackagedHtmxRuntime implements HtmxRuntimeProvider over the one
+    // static/vendor/htmx file) and the two refusing authority beans (web/config/PagesAuthorityConfiguration).
+    implementation(project(":modules:pages"))
 
     implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.actuator)
@@ -121,11 +124,12 @@ dependencies {
     // directly (spring-jdbc is a main dependency — see above).
     // Konsist architecture guard for the web layer (module-structure.md §7.8).
     testImplementation(libs.konsist)
-    // jsoup: the script-block XSS render test (185) parses the rendered editor page to
-    // decide whether the JSON blobs stayed inside their script elements — a parse-level
-    // question a regex over the raw output cannot answer (a script element's content is
-    // raw text, so string content and injected markup are indistinguishable without a
-    // parser). Test scope only; version pinned in libs.versions.toml.
+    // jsoup, Web's own use: the script-block XSS render test (185) parses the rendered editor
+    // page to decide whether the JSON blobs stayed inside their script elements — a parse-level
+    // question a regex over the raw output cannot answer (a script element's content is raw
+    // text, so string content and injected markup are indistinguishable without a parser).
+    // Test scope here; Web's runtime receives the components module's production parser
+    // through `:modules:pages` (#1347). Version pinned in libs.versions.toml.
     testImplementation(libs.jsoup)
 }
 

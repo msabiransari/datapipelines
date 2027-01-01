@@ -13,7 +13,10 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 LIB="$ROOT/scripts/lib/temp-hygiene.sh"
 HELPER="$ROOT/scripts/lib/temp-hygiene-helper.py"
-unset VERIFICATION_TMP_SWEEP VERIFICATION_TMP_SWEEP_AGE_S VERIFICATION_TMP_BUDGET_S
+unset VERIFICATION_TMP_SWEEP VERIFICATION_TMP_SWEEP_AGE_S
+# The shipped budget is 60 s of wall clock. On a slow host a pass can need more: it stops early and a case that is not
+# about the budget fails. Every pass and wrapper here gets an hour; the budget cases move the clock or the deadline.
+export VERIFICATION_TMP_BUDGET_S=3600
 T="$(mktemp -d "${TMPDIR:-/tmp}/temp-hygiene-test.XXXXXX")" || exit 2
 T="$(cd "$T" && pwd -P)"
 HOLDERS=()
@@ -358,7 +361,8 @@ finish
 begin 16 'an invalid age, budget and mode each fall back with one stderr line'
 root="$(mkroot "$CO")"; payload "$root/leftover"
 payload "$BASE/libduckdb_java16.so"; old "$BASE/libduckdb_java16.so"
-VERIFICATION_TMP_SWEEP_AGE_S=abc VERIFICATION_TMP_BUDGET_S=0 VERIFICATION_TMP_SWEEP=bogus step
+# The invalid budget falls back to 60 s, so this pass's budget clock stands still.
+VERIFICATION_TMP_SWEEP_AGE_S=abc VERIFICATION_TMP_BUDGET_S=0 VERIFICATION_TMP_SWEEP=bogus step 'th::_clock() { TH_CLOCK=0; }'
 for line in "VERIFICATION_TMP_SWEEP_AGE_S='abc' is not a whole number >= 0; using the default 3600" \
             "VERIFICATION_TMP_BUDGET_S='0' is not a whole number >= 1; using the default 60" \
             "VERIFICATION_TMP_SWEEP='bogus' is neither real nor dry-run; the shared sweep runs as dry-run"; do

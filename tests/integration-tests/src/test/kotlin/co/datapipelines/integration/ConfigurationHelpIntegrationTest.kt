@@ -392,7 +392,10 @@ class ConfigurationHelpIntegrationTest {
                 start(
                     site,
                     listOf(FleetHelpRelease.PUBLIC.option),
-                    properties = Fleet.QUIET_TIMERS + (FleetHelpRelease.PRIVATE_KEY to FleetHelpRelease.PRIVATE_VALUE),
+                    properties =
+                        Fleet.QUIET_TIMERS +
+                            (FleetHelpRelease.PRIVATE_KEY to FleetHelpRelease.PRIVATE_VALUE) +
+                            (FleetHelpRelease.DEPLOYMENT_MARKER_KEY to FleetHelpRelease.DEPLOYMENT_MARKER_VALUE),
                 )
             assertOnlyPublicSettings(server, site)
         }

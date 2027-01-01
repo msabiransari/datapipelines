@@ -1,0 +1,8 @@
+/* DP Pages status sheet: bounded status and refusal documents (styles/pages/v1). */
+:root{--dp-scheme:light;--dp-bg:#ffffff;--dp-fg:#1b1f24;--dp-muted:#57606a;--dp-border:#d0d7de;--dp-surface:#f6f8fa;--dp-accent:#3d4752;--dp-accent-fg:#ffffff;--dp-space-1:0.25rem;--dp-space-2:0.5rem;--dp-space-3:1rem;--dp-space-4:2rem;--dp-radius:0.25rem;--dp-measure:72rem;--dp-font-body:system-ui,-apple-system,"Segoe UI",sans-serif;--dp-font-mono:ui-monospace,monospace}
+html{color-scheme:var(--dp-scheme);background:var(--dp-bg);color:var(--dp-fg);font-family:var(--dp-font-body);line-height:1.5}
+body{margin:0}
+.dp-status{max-inline-size:40rem;margin-inline:auto;padding:var(--dp-space-4) var(--dp-space-3)}
+.dp-status h1{font-size:1.25rem;margin-block:0 var(--dp-space-2)}
+.dp-status p{margin-block:0 var(--dp-space-2)}
+.dp-status-detail{color:var(--dp-muted);font-family:var(--dp-font-mono)}

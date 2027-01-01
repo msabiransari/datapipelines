@@ -49,9 +49,14 @@
     return isNum ? "number" : "text";
   }
 
+  function isHeaderFilter(node, filters) {
+    return Boolean(filters && node.nodeType === 1 && node.matches("input, select"));
+  }
+
   /** Authored header text, excluding the house visually-hidden utilities and resize handle. */
-  function visibleHeaderText(th) {
+  function visibleHeaderText(th, filters) {
     return Array.prototype.map.call(th.childNodes, function (node) {
+      if (isHeaderFilter(node, filters)) return "";
       if (node.nodeType === 1 && ["u-sr-only", "app-visually-hidden", "sr-only", "ps-visually-hidden", "dt-resizer"]
         .some(function (cls) { return node.classList.contains(cls); })) return "";
       return node.nodeType === 1 || node.nodeType === 3 ? node.textContent : "";
@@ -59,8 +64,8 @@
   }
 
   /** The same decision used by ensureHeader: visible action labels can explicitly opt out. */
-  function isSortableHeader(th) {
-    return th.getAttribute("data-sort") !== "off" && visibleHeaderText(th).trim() !== "";
+  function isSortableHeader(th, filters) {
+    return th.getAttribute("data-sort") !== "off" && visibleHeaderText(th, filters).trim() !== "";
   }
 
   /** The first number a cell carries — "v4", "1,234", "250 ms", "−3" — or null. */
@@ -293,10 +298,11 @@
   DataTable.prototype.ensureHeader = function (cells) {
     var self = this;
     var paged = this.frame.hasAttribute("data-dt-paged");
+    var filters = !paged && this.frame.hasAttribute("data-dt-filters");
     cells.forEach(function (th, i) {
       if (!th.hasAttribute("scope")) th.setAttribute("scope", "col");
       var button = childWithClass(th, "dt-sort");
-      var sortable = isSortableHeader(th);
+      var sortable = isSortableHeader(th, filters);
       if (sortable && !button) {
         button = document.createElement("button");
         button.type = "button";
@@ -304,7 +310,9 @@
         var label = document.createElement("span");
         label.className = "dt-sort-label";
         Array.prototype.slice.call(th.childNodes).forEach(function (node) {
-          if (!(node.nodeType === 1 && node.classList.contains("dt-resizer"))) label.appendChild(node);
+          if (node.nodeType === 1 && (node.classList.contains("dt-resizer") ||
+              isHeaderFilter(node, filters))) return;
+          label.appendChild(node);
         });
         var icon = document.createElementNS(SVG, "svg");
         icon.setAttribute("class", "ds-icon ds-icon-xs dt-sort-ic");
@@ -615,7 +623,7 @@
       }
       if (evt.key !== "ArrowDown" && evt.key !== "ArrowUp") return;
       var next = evt.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling;
-      while (next && !(next.tagName === "TR" && next.hasAttribute("data-href"))) {
+      while (next && (next.hidden || !(next.tagName === "TR" && next.hasAttribute("data-href")))) {
         next = evt.key === "ArrowDown" ? next.nextElementSibling : next.previousElementSibling;
       }
       if (next) {

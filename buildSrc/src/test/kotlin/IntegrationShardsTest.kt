@@ -155,14 +155,29 @@ class IntegrationShardsTest {
     }
 
     @Test
-    fun `parseShard accepts 1 through 3 of 3 and refuses invalid shapes and mismatched denominator`() {
-        assertEquals(BrowserShards.Shard(1, 3), IntegrationShards.parseShard("1/3"))
-        assertEquals(BrowserShards.Shard(2, 3), IntegrationShards.parseShard(" 2/3 "))
-        assertEquals(BrowserShards.Shard(3, 3), IntegrationShards.parseShard("3/3"))
+    fun `placement charges a shared build once and an unknown class the live median`() {
+        val times = mapOf("A" to 100.0, "B" to 300.0, "C" to 90.0, "D" to 100.0, "E" to 60.0, "Gone" to 999.0)
+        val releases = mapOf("A" to listOf("old"), "C" to listOf("old"), "B" to listOf("shipped"))
+        val estimates = IntegrationShards.Estimates(times, releases)
+        val names = times.keys.minus("Gone").toList() + "New"
+        assertEquals(100.0, estimates.medianSeconds(names))
+        assertEquals(1.0, estimates.medianSeconds(listOf("New")))
+        // A costs 310. B wins the 300 tie by name. C reuses A’s release and D brings leg two to 400.
+        // Order is A, B, C, D, New, E. New breaks the tie on leg one, then E lands on leg two.
+        val expected = listOf(listOf("A", "C", "New"), listOf("B", "D", "E"))
+        for (input in listOf(names, names.reversed())) {
+            assertEquals(expected, (1..2).map { IntegrationShards.partition(input, emptyMap(), it, 2, estimates) })
+        }
+    }
 
-        assertRefused("0/3", "outside 1..3")
-        assertRefused("4/3", "outside 1..3")
-        assertRefused("1/4", "IntegrationShards.INTEGRATION_SHARDS=3")
+    @Test
+    fun `parseShard accepts seven legs and refuses invalid shapes and mismatched denominator`() {
+        for (index in 1..7) {
+            assertEquals(BrowserShards.Shard(index, 7), IntegrationShards.parseShard(" $index/7 "))
+        }
+        assertRefused("0/7", "outside 1..7")
+        assertRefused("8/7", "outside 1..7")
+        assertRefused("1/3", "IntegrationShards.INTEGRATION_SHARDS=7")
         for (bad in listOf("", "1", "x/y", "1/3/3", "1/")) {
             assertRefused(bad, "is not <i>/<n>")
         }
@@ -464,6 +479,17 @@ class IntegrationShardsTest {
 
         val validShards = IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = 3)
         assertEquals(3, validShards.size)
+
+        val missing = validShards.map { it - "co.x.S1Test" }
+        val duplicate = validShards.mapIndexed { index, leg -> if (index == 0) leg + "co.x.S1Test" else leg }
+        val empty = listOf(validShards.flatten(), emptyList(), emptyList())
+        for ((invalid, reason) in listOf(missing to "in no shard", duplicate to "multiple shards", empty to "is empty")) {
+            val error =
+                assertThrows<GradleException> {
+                    IntegrationShards.verifyPartition(root, minClasses = 4, shardCount = 3, shardsOverride = invalid)
+                }
+            assertTrue(error.message.orEmpty().contains(reason), error.message)
+        }
 
         val splitShards = listOf(listOf("co.x.G1Test"), listOf("co.x.G2Test", "co.x.S1Test"), listOf("co.x.S2Test"))
         val splitError =
