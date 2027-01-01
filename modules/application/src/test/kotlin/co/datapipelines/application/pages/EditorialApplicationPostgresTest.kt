@@ -2268,6 +2268,7 @@ class EditorialApplicationPostgresTest {
             workspace = WorkspaceContext(env.workspace, "peers", role ?: WorkspaceRole.VIEWER, superAdmin),
             superAdmin = superAdmin,
             mfaEpoch = 1,
+            ceremonyId = SharedPostgres.openSignIn(env.jdbc, id),
         )
     }
 

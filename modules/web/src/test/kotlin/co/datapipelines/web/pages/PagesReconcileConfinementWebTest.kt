@@ -397,8 +397,17 @@ class PagesReconcileConfinementWebTest {
             listOf(WorkspaceMembership(localWs, "local", WorkspaceRole.WORKSPACE_ADMIN, Instant.now()))
         every { wsRepo.membershipsOf(authorId) } returns
             listOf(WorkspaceMembership(localWs, "local", WorkspaceRole.AUTHOR, Instant.now()))
-        every { mfaRepo.readLiveSessionAuthority(any()) } returns
-            LiveSessionAuthority(adminId, true, false, UserKind.HUMAN, MfaFactorStatus.ACTIVE, 1, holdsDirectoryLogin = true)
+        every { mfaRepo.readLiveSessionAuthority(any(), any(), any(), any()) } returns
+            LiveSessionAuthority(
+                userId = adminId,
+                isActive = true,
+                isAdmin = false,
+                kind = UserKind.HUMAN,
+                factorStatus = MfaFactorStatus.ACTIVE,
+                factorEpoch = 1,
+                holdsDirectoryLogin = true,
+                holdsSignIn = true,
+            )
 
         val sessionAuth = EditorialSessionAuthority(userRepo, wsRepo, mfaRepo)
         val reconciliation =
@@ -457,6 +466,7 @@ class PagesReconcileConfinementWebTest {
                 workspaceName = "local",
                 workspace = WorkspaceContext(wsId, "local", role, superAdmin = false, implicit = false),
                 mfaEpoch = 1,
+                ceremonyId = UUID.randomUUID(),
             )
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(principal, null, emptyList())
     }

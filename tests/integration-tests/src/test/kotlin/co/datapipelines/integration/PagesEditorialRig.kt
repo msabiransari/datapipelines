@@ -666,6 +666,7 @@ internal class EditorialCluster(
             workspace = WorkspaceContext(workspaceId, workspaceName, role ?: WorkspaceRole.VIEWER, superAdmin),
             superAdmin = superAdmin,
             mfaEpoch = 1,
+            ceremonyId = E2eSession.openSignIn(EditorialMetaDb.adminJdbc, id),
         )
     }
 
