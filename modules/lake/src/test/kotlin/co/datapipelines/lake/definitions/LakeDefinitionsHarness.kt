@@ -6,6 +6,7 @@ import co.datapipelines.lake.LakeLeases
 import co.datapipelines.lake.LakeMinio
 import co.datapipelines.lake.LakeProperties
 import co.datapipelines.lake.LakeTestDb
+import co.datapipelines.lake.profiles.LakeProfilesHarness
 import co.datapipelines.lake.settle.LakeMetadataReads
 import co.datapipelines.lake.settle.SettleBudget
 import co.datapipelines.pipeline.AuthoringGuard
@@ -105,6 +106,7 @@ internal class LakeDefinitionsHarness(
         LakeTestDb.ownerJdbc.execute(
             "TRUNCATE lake_column_semantics, lake_table_definition_versions, lake_tables_managed, lake_namespaces, lake_tables CASCADE",
         )
+        LakeProfilesHarness.restoreBuiltIns()
         LakeTestDb.insertHumanUser(
             jdbc = jdbc,
             email = "lane798@example.com",
