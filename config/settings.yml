@@ -4667,6 +4667,26 @@ settings:
     policy: DEFINITION_ONLY
     category: "Web request limits"
     label: "Largest request body"
+    description: "Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp`, refused with `413 request.body_too_large` (`details.limit_bytes`). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864"
+    example: 4194304
+    example_help: "A request body over 4 MiB is refused."
+    default: {kind: literal, value: 2097152}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_WEB_MAX_REQUEST_BYTES]
+    type: integer
+    unit: bytes
+    constraints: {min: 65536, max: 67108864}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_WEB_MAX_REQUEST_BYTES` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.web.max-request-bytes
+    version: 2
+    policy: DEFINITION_ONLY
+    category: "Web request limits"
+    label: "Largest request body"
     description: "Request-body limit in bytes (2 MiB) on `/api/v1` and `/mcp` (refused `413 request.body_too_large`, `details.limit_bytes`) and on host-conditioned platform Pages `POST`/`PUT` under `/api/system/v1/workspaces/*` and `/pages-admin/*` (refused `413 page.limit_exceeded`, `details.setting: datapipelines.web.max-request-bytes`, #1354). GET, HEAD and OPTIONS bypass the filter. The visualization-test screenshot upload route uses its fixed 4 MiB limit and `visualization.test.screenshot_too_large` instead; this key does not change that limit or ordinary non-Pages UI form limits. It also bounds each entry of a `datapipelines.bootstrap.examples-file` (§3.18), measured as that entry's import body at startup (#523). 65536..67108864"
     example: 4194304
     example_help: "A request body over 4 MiB is refused."
