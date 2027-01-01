@@ -38,6 +38,7 @@ import co.datapipelines.pages.RecordShapePin
 import co.datapipelines.pages.WorkingEditorMappingLookup
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.BeforeEach
@@ -68,6 +69,7 @@ class SessionLivePreviewAuthorizationPortTest {
     private val siblingSiteId = UUID.randomUUID()
     private val pageId = UUID.randomUUID()
     private val actorId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val shapeId = UUID.randomUUID()
     private val bindingId = UUID.randomUUID()
     private val shapeCanonicalBody =
@@ -140,7 +142,7 @@ class SessionLivePreviewAuthorizationPortTest {
             "db-$bindingId",
         )
         jdbc.update("UPDATE sites SET binding_id = ? WHERE id = ?", bindingId, siteId)
-        every { mfaRepo.readLiveSessionAuthority(actorId) } returns
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = actorId,
                 isActive = true,
@@ -149,6 +151,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
     }
 
@@ -233,7 +236,7 @@ class SessionLivePreviewAuthorizationPortTest {
         admitted2.channel shouldBe PagesChannel.UI
 
         // MFA factor reset (epoch bumped from 1 to 2) immediately invalidates freshSess2.
-        every { mfaRepo.readLiveSessionAuthority(actorId) } returns
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = actorId,
                 isActive = true,
@@ -242,11 +245,12 @@ class SessionLivePreviewAuthorizationPortTest {
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 2,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
 
         // Session expiry deadline invalidates session immediately.
-        every { mfaRepo.readLiveSessionAuthority(actorId) } returns
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = actorId,
                 isActive = true,
@@ -255,6 +259,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
         currentMillis = (nowSec + 3601L) * 1_000L
         port.authorize(workspaceId, siteId, pageId, freshSess2, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
@@ -425,6 +430,20 @@ class SessionLivePreviewAuthorizationPortTest {
     }
 
     @Test
+    fun `a preview ends with the server-side sign-in of its session`() {
+        every { userRepo.findById(actorId) } returns user(isActive = true, isAdmin = false)
+        every { wsRepo.findById(workspaceId) } returns workspace(isActive = true)
+        every { wsRepo.membershipsOf(actorId) } returns listOf(membership(WorkspaceRole.AUTHOR))
+        val port = createPort()
+        val session = bindSession()
+        port.authorize(workspaceId, siteId, pageId, session, actorId).shouldBeInstanceOf<LivePreviewAuthResult.Admitted>()
+
+        val live = requireNotNull(mfaRepo.readLiveSessionAuthority(actorId, signIn, 1, null))
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, 1, null) } returns live.copy(holdsSignIn = false)
+        port.authorize(workspaceId, siteId, pageId, session, actorId) shouldBe LivePreviewAuthResult.Unauthenticated
+    }
+
+    @Test
     fun `resolveWorkingPrincipal preserves session claims and super admin implicit access`() {
         val lookup = WorkingEditorMappingLookup { _, _, _ -> true }
         val port = createPort(lookup)
@@ -441,6 +460,7 @@ class SessionLivePreviewAuthorizationPortTest {
         principal?.workspace?.superAdmin shouldBe true
         principal?.workspace?.implicit shouldBe true
         principal?.mfaEpoch shouldBe 1
+        principal?.ceremonyId shouldBe signIn
         principal?.sessionExpiresAtMillis shouldBe ((nowSec + 3600L) * 1_000L)
 
         // Missing/unsigned sessionId returns null.
@@ -488,6 +508,7 @@ class SessionLivePreviewAuthorizationPortTest {
                 sessionAuthAtSec = minOf(jwtIatSec, mfaAtSec),
                 sessionExpiresAtMillis = expMillis,
                 providerPin = providerPin,
+                ceremonyId = signIn,
             ),
             subkey,
         )

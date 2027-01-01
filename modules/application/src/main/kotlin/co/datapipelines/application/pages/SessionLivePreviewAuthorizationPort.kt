@@ -29,7 +29,7 @@ import java.util.UUID
  * Production session live-preview authorization adapter (#1354-r2.1, #1354-r2.2, A3, Roles, P-7).
  *
  * Authenticates and revalidates the compact MAC-authenticated [PreviewSessionBinding] (original actor,
- * selected workspace, `UI`/`REST` channel, MFA epoch, optional OIDC [AuthProviderRepository] pin,
+ * selected workspace, `UI`/`REST` channel, MFA epoch, server-side sign-in, optional OIDC [AuthProviderRepository] pin,
  * session expiry deadline, and absence of keyless actor `auth.logout` at or after `sessionAuthAtSec`),
  * uncached user/workspace/membership standing, `PAGE_PREVIEW`/`CONTENT_READ`/`PAGE_EDIT` permissions,
  * exact current `site_exposure_grants` identity and datasource incarnations, and active `(site, type)`
@@ -168,6 +168,7 @@ class SessionLivePreviewAuthorizationPort(
             mfaAtEpochSeconds = claims.mfaAtSec,
             mfaEpoch = claims.mfaEpoch,
             providerPin = claims.providerPin,
+            ceremonyId = claims.ceremonyId,
         )
     }
 
@@ -214,7 +215,7 @@ class SessionLivePreviewAuthorizationPort(
     @Suppress("ReturnCount")
     private fun verifyLiveSessionAssurance(claims: PreviewSessionClaims): LivePreviewAuthResult? {
         if (clock.millis() >= claims.sessionExpiresAtMillis) return LivePreviewAuthResult.Unauthenticated
-        val mfa = LiveSessionAssurance.check(mfaRepository, claims.actorId, claims.mfaEpoch)
+        val mfa = LiveSessionAssurance.check(mfaRepository, claims.actorId, claims.mfaEpoch, revocationEpoch = null, claims.ceremonyId)
         if (mfa !is LiveSessionAuthorityOutcome.Valid) return LivePreviewAuthResult.Unauthenticated
         if (claims.loginMethod == LoginMethod.OIDC && providerRepository != null) {
             val pin = claims.providerPin ?: return LivePreviewAuthResult.Unauthenticated

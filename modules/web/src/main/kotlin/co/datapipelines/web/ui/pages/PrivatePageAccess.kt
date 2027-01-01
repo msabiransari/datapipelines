@@ -46,7 +46,10 @@ class PrivatePageAccess(
         workspace: UUID,
         permission: Permission,
     ): AuthenticatedPrincipal? {
-        val session = LiveSessionAssurance.check(factors, principal.userId, principal.mfaEpoch) as? LiveSessionAuthorityOutcome.Valid
+        // Pages requires a verified authenticator, so a session that only holds a revocation epoch is never offered as one.
+        val session =
+            LiveSessionAssurance.check(factors, principal.userId, principal.mfaEpoch, revocationEpoch = null, principal.ceremonyId)
+                as? LiveSessionAuthorityOutcome.Valid
         val ws = session?.let { workspaces.findById(workspace)?.takeIf { w -> w.isActive } } ?: return null
         val liveRole = workspaces.roleOf(workspace, principal.userId)
         val liveSuperAdmin = session.authority.isAdmin

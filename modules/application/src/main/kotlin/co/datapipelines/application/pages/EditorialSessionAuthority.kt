@@ -240,11 +240,24 @@ class EditorialSessionAuthority
             principal: AuthenticatedPrincipal,
             insideTransaction: Boolean,
         ) {
+            // Pages requires a verified authenticator, so a session that only holds a revocation epoch is never offered as one.
             val outcome =
                 if (insideTransaction) {
-                    LiveSessionAssurance.checkForShare(mfaRepository, principal.userId, principal.mfaEpoch)
+                    LiveSessionAssurance.checkForShare(
+                        mfaRepository,
+                        principal.userId,
+                        principal.mfaEpoch,
+                        revocationEpoch = null,
+                        principal.ceremonyId,
+                    )
                 } else {
-                    LiveSessionAssurance.check(mfaRepository, principal.userId, principal.mfaEpoch)
+                    LiveSessionAssurance.check(
+                        mfaRepository,
+                        principal.userId,
+                        principal.mfaEpoch,
+                        revocationEpoch = null,
+                        principal.ceremonyId,
+                    )
                 }
             if (outcome !is LiveSessionAuthorityOutcome.Valid) {
                 throw DatapipelinesException(AUTH_MFA_REQUIRED, "Live session MFA assurance invalid or revoked")

@@ -31,15 +31,17 @@ data class PreviewSessionClaims(
     val sessionAuthAtSec: Long,
     val sessionExpiresAtMillis: Long,
     val providerPin: ProviderPin?,
+    /** The server-side sign-in of the original session (#1239): a preview ends with it. */
+    val ceremonyId: UUID,
 )
 
 object PreviewSessionBinding {
     const val SUBKEY_LABEL = "dp-pages-preview-session-v1"
-    private const val VERSION = "v1"
+    private const val VERSION = "v2"
     private const val HMAC_SHA256 = "HmacSHA256"
     private const val SECONDS_PER_HOUR = 3_600L
     private const val UUID_BYTES = 16
-    private const val PART_COUNT = 13
+    private const val PART_COUNT = 14
     private val B64 = Base64.getUrlEncoder().withoutPadding()
     private val B64_DEC = Base64.getUrlDecoder()
 
@@ -93,22 +95,26 @@ object PreviewSessionBinding {
                 mfaAtSec <= nowSec &&
                 (nowSec - mfaAtSec) <= maxAgeSec
         if (!validTiming) return null
-        val loginMethod = LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as? String) ?: LoginMethod.PWD
         val providerPin = parseProviderPin(claims)
+        val ceremonyId = runCatching { JwtService.signInOf(claims) }.getOrNull() ?: return null
         val sessionAuthAtSec = minOf(jwtIatSec, mfaAtSec)
         return PreviewSessionClaims(
             actorId = subjectId,
             workspaceId = workspaceId,
             channel = channel,
-            loginMethod = loginMethod,
+            loginMethod = loginMethodOf(claims),
             mfaEpoch = mfaEpoch,
             mfaAtSec = mfaAtSec,
             jwtIatSec = jwtIatSec,
             sessionAuthAtSec = sessionAuthAtSec,
             sessionExpiresAtMillis = expMillis,
             providerPin = providerPin,
+            ceremonyId = ceremonyId,
         )
     }
+
+    private fun loginMethodOf(claims: SessionClaims): LoginMethod =
+        LoginMethod.fromAmr(claims[JwtService.AMR_CLAIM] as? String) ?: LoginMethod.PWD
 
     private fun parseProviderPin(claims: SessionClaims): ProviderPin? {
         val rawId = claims[JwtService.PROVIDER_ID_CLAIM] as? String ?: return null
@@ -147,6 +153,7 @@ object PreviewSessionBinding {
                 claims.sessionExpiresAtMillis.toString(),
                 pId,
                 pRev,
+                encodeUuid(claims.ceremonyId),
             ).joinToString("|")
         val mac = B64.encodeToString(computeMac(payload, subkey))
         return "$payload|$mac"
@@ -177,6 +184,7 @@ object PreviewSessionBinding {
         val timestamps = decodeTimestamps(parts) ?: return null
         val providerPin = decodeOptionalProviderPin(parts[10], parts[11])
         if (providerPin == INVALID_PIN_SENTINEL) return null
+        val ceremonyId = decodeUuid(parts[12]) ?: return null
         return PreviewSessionClaims(
             actorId = actorId,
             workspaceId = workspaceId,
@@ -188,6 +196,7 @@ object PreviewSessionBinding {
             sessionAuthAtSec = timestamps[2],
             sessionExpiresAtMillis = timestamps[3],
             providerPin = providerPin as ProviderPin?,
+            ceremonyId = ceremonyId,
         )
     }
 
