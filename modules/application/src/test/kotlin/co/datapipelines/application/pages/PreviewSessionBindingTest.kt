@@ -8,8 +8,11 @@ import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.JwtProperties
 import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthority
+import co.datapipelines.auth.LiveSessionAuthorityOutcome
 import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaFactorStatus
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderPin
@@ -28,6 +31,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
@@ -155,6 +159,28 @@ class PreviewSessionBindingTest {
     }
 
     @Test
+    fun `OIDC binding with maximum epochs and revision fits the preview store`() {
+        val claims =
+            PreviewSessionClaims(
+                actorId = actorId,
+                workspaceId = workspaceId,
+                channel = PagesChannel.REST,
+                loginMethod = LoginMethod.OIDC,
+                mfaEpoch = Int.MAX_VALUE,
+                mfaAtSec = nowSec,
+                jwtIatSec = nowSec,
+                sessionAuthAtSec = nowSec,
+                sessionExpiresAtMillis = (nowSec + 300L) * 1_000L,
+                providerPin = ProviderPin(providerId, Long.MAX_VALUE),
+                ceremonyId = signIn,
+            )
+        val key = PreviewSessionBinding.subkey(realJwtService)
+        val value = PreviewSessionBinding.encode(claims, key)
+        (value.length <= 256) shouldBe true
+        PreviewSessionBinding.verify(value, key) shouldBe claims
+    }
+
+    @Test
     fun `EditorialSessionAuthority verifies hasVerifiedSiteManage, session expiry, and OIDC provider pin freshness`() {
         val userRepo = mockk<UserRepository>()
         val wsRepo = mockk<WorkspaceRepository>()
@@ -197,6 +223,16 @@ class PreviewSessionBindingTest {
         val authority = EditorialSessionAuthority(userRepo, wsRepo, mfaRepo, null, provRepo, fixedClock)
         val goodOidc = sessionPrincipal(LoginMethod.OIDC, ProviderPin(providerId, 7L), (nowSec + 300L) * 1_000L)
         authority.hasVerifiedSiteManage(goodOidc, workspaceId) shouldBe true
+        val unverified = goodOidc.copy(mfaEpoch = null, revocationEpoch = 1)
+        every { mfaRepo.mode } returns ManagementMfaMode.NOT_REQUIRED
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, null, 1) } returns live
+        every { mfaRepo.readLiveSessionAuthorityForShare(actorId, signIn, null, 1) } returns live
+        LiveSessionAssurance.check(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        authority.hasVerifiedSiteManage(unverified, workspaceId) shouldBe false
+        LiveSessionAssurance.checkForShare(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        shouldThrow<DatapipelinesException> {
+            authority.authorizeSiteManage(unverified, workspaceId, insideTransaction = true)
+        }.code shouldBe AuthErrorCodes.MFA_REQUIRED
         authority.hasVerifiedSiteManage(null, workspaceId) shouldBe false
         // A session that names no sign-in, or one that is not this member's live one, manages nothing (#1239).
         authority.hasVerifiedSiteManage(goodOidc.copy(ceremonyId = null), workspaceId) shouldBe false
