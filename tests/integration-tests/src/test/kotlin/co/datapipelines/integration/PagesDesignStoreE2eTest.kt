@@ -48,12 +48,14 @@ import co.datapipelines.web.api.ApiErrorCatalog
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.JdbcTemplate
 import java.sql.Connection
+import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -65,6 +67,7 @@ import javax.sql.DataSource
 class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
     @Autowired
     private lateinit var context: ApplicationContext
+    private val workspaces = mutableListOf<UUID>()
     private val workspace by lazy { newWorkspace().workspaceId }
     private val actor = UUID.randomUUID()
     private val address by lazy { DesignAddress(workspace, DesignKind.PAGE, UUID.randomUUID()) }
@@ -127,8 +130,24 @@ class PagesDesignStoreE2eTest : SharedOneProviderOidcE2eBase() {
         AuthenticatedPrincipal(actor, email, "Test", AuthMethod.OIDC, superAdmin = true)
     }
 
+    @AfterEach
+    fun removeRowsALaterStartRefuses() {
+        if (workspaces.isEmpty()) return
+        val owner = SharedE2e.postgres
+        DriverManager.getConnection(owner.jdbcUrl, owner.username, owner.password).use { db ->
+            db.createStatement().use { statement ->
+                workspaces.forEach { key ->
+                    statement.execute("DELETE FROM promotion_staged_version WHERE workspace_id = '$key'")
+                    statement.execute("DELETE FROM site_exposure_grants WHERE workspace_id = '$key'")
+                    statement.execute("DELETE FROM sites WHERE workspace_id = '$key'")
+                }
+            }
+        }
+    }
+
     private fun newWorkspace(): DesignAddress {
         val id = UUID.randomUUID()
+        workspaces += id
         source.connection.use { connection ->
             connection.prepareStatement("INSERT INTO workspaces(id, name, display_name) VALUES (?, ?, 'Design race')").use {
                 it.setObject(1, id)

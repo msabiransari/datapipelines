@@ -42,12 +42,18 @@ internal class PagesAuthoringBrowserProbe(
         val shapeName: String,
         val customerDbName: String,
         val customerRoRole: String,
+        val approvingSiteId: UUID,
     ) : AutoCloseable {
         override fun close() {
             DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { db ->
                 db.createStatement().use { st ->
-                    runCatching { st.execute("""DROP DATABASE IF EXISTS "$customerDbName" WITH (FORCE)""") }
-                    runCatching { st.execute("""DROP ROLE IF EXISTS "$customerRoRole"""") }
+                    try {
+                        st.execute("DELETE FROM site_exposure_grants WHERE site_id = '$approvingSiteId'")
+                        st.execute("DELETE FROM sites WHERE id = '$approvingSiteId'")
+                    } finally {
+                        runCatching { st.execute("""DROP DATABASE IF EXISTS "$customerDbName" WITH (FORCE)""") }
+                        runCatching { st.execute("""DROP ROLE IF EXISTS "$customerRoRole"""") }
+                    }
                 }
             }
         }
@@ -428,6 +434,7 @@ internal class PagesAuthoringBrowserProbe(
             val custDbName = "brw_cust_$tag"
             val custRoRole = "brw_ro_$tag"
             val custRoPass = "RoPass1354!$tag"
+            val approvingSiteId = UUID.randomUUID()
 
             DriverManager.getConnection(SharedBrowserE2e.jdbcUrl, SharedBrowserE2e.username, SharedBrowserE2e.password).use { db ->
                 db.createStatement().use { st ->
@@ -638,7 +645,14 @@ internal class PagesAuthoringBrowserProbe(
                     st.setObject(2, shapeId)
                     st.executeUpdate()
                 }
-                insertApprovingSite(db, workspaceId, shapeId, parentPipeName, """[{"name":"$dsName","incarnation_id":"$incarnationId"}]""")
+                insertApprovingSite(
+                    db,
+                    workspaceId,
+                    approvingSiteId,
+                    shapeId,
+                    parentPipeName,
+                    """[{"name":"$dsName","incarnation_id":"$incarnationId"}]""",
+                )
                 db.commit()
             }
 
@@ -650,6 +664,7 @@ internal class PagesAuthoringBrowserProbe(
                 shapeName = shapeName,
                 customerDbName = custDbName,
                 customerRoRole = custRoRole,
+                approvingSiteId = approvingSiteId,
             )
         }
 
@@ -657,11 +672,11 @@ internal class PagesAuthoringBrowserProbe(
         private fun insertApprovingSite(
             db: java.sql.Connection,
             workspaceId: UUID,
+            siteId: UUID,
             shapeId: UUID,
             pipeline: String,
             sourcesJson: String,
         ) {
-            val siteId = UUID.randomUUID()
             db
                 .prepareStatement(
                     "INSERT INTO sites (id, workspace_id, name, enabled, revision, policies_json, branding_json) " +
