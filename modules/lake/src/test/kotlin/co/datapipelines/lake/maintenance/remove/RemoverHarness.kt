@@ -10,6 +10,7 @@ import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.LeaseOutcome
 import co.datapipelines.lake.ReaderPins
 import co.datapipelines.lake.definitions.LakeDefinitionRepository
+import co.datapipelines.lake.profiles.LakeProfilesHarness
 import org.apache.iceberg.DataFile
 import org.apache.iceberg.PartitionSpec
 import org.apache.iceberg.Schema
@@ -99,6 +100,7 @@ internal class RemoverHarness(
         close()
         LakeTestDb.reset()
         LakeTestDb.ownerJdbc.execute("TRUNCATE lake_tables_managed, lake_namespaces CASCADE")
+        LakeProfilesHarness.restoreBuiltIns()
         LakeTestDb.insertHumanUser(
             jdbc = jdbc,
             email = "lane958@example.com",

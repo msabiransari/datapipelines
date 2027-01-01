@@ -13,6 +13,7 @@ import co.datapipelines.lake.definitions.LakeDefinitionApplier
 import co.datapipelines.lake.definitions.LakeDefinitionFixtures
 import co.datapipelines.lake.definitions.LakeDefinitionRepository
 import co.datapipelines.lake.definitions.RecordingAuditSink
+import co.datapipelines.lake.profiles.LakeProfilesHarness
 import co.datapipelines.lake.settle.DeliverySettlementRepository
 import co.datapipelines.lake.settle.DeliverySettler
 import co.datapipelines.lake.settle.LakeMetadataReads
@@ -65,6 +66,7 @@ internal class DeliverySettlementHarness(
     fun reset() {
         resetDatabase()
         LakeTestDb.ownerJdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries, lake_tables_managed, lake_namespaces CASCADE")
+        LakeProfilesHarness.restoreBuiltIns()
         LakeTestDb.insertHumanUser(
             jdbc = jdbc,
             email = "lane799@example.com",

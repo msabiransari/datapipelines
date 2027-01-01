@@ -42,6 +42,7 @@ class SecurityFilterChainOrderTest {
         order shouldContain ApiKeyFilter::class.java.simpleName
         order shouldContain JwtAuthenticationFilter::class.java.simpleName
         order shouldContain WorkspaceResolutionFilter::class.java.simpleName
+        order shouldContain SystemSignOutFilter::class.java.simpleName
         order shouldContain LogoutFilter::class.java.simpleName
 
         val csrf = order.indexOf("CsrfFilter")
@@ -49,12 +50,15 @@ class SecurityFilterChainOrderTest {
         val apiKey = order.indexOf(ApiKeyFilter::class.java.simpleName)
         val jwt = order.indexOf(JwtAuthenticationFilter::class.java.simpleName)
         val workspace = order.indexOf(WorkspaceResolutionFilter::class.java.simpleName)
+        val signOut = order.indexOf(SystemSignOutFilter::class.java.simpleName)
         val logout = order.indexOf(LogoutFilter::class.java.simpleName)
 
         csrf shouldBeLessThan promotion
         apiKey shouldBeLessThan jwt
         jwt shouldBeLessThan workspace
-        workspace shouldBeLessThan logout
+        // #1239: a logout the workspace check refuses must not end the sign-in, and the cookie goes only after it ended.
+        workspace shouldBeLessThan signOut
+        signOut shouldBeLessThan logout
     }
 
     private companion object {

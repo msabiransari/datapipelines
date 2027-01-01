@@ -3,6 +3,7 @@ package co.datapipelines.lake.delivery
 import co.datapipelines.lake.LakeTestDb
 import co.datapipelines.lake.LeaseKind
 import co.datapipelines.lake.definitions.LakeDefinitionRepository
+import co.datapipelines.lake.profiles.LakeProfilesHarness
 import co.datapipelines.persistence.FailureShape
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
@@ -29,6 +30,7 @@ class DeliveryLedgerIntegrationTest {
     fun clean() {
         LakeTestDb.reset()
         LakeTestDb.ownerJdbc.execute("TRUNCATE lake_delivery_attempts, lake_deliveries, lake_tables_managed, lake_namespaces CASCADE")
+        LakeProfilesHarness.restoreBuiltIns()
         LakeTestDb.insertHumanUser(
             jdbc = jdbc,
             email = "lane799@example.com",

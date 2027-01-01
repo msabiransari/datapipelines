@@ -405,9 +405,16 @@ class DirectoryCustodyExtension(
         )
     }
 
-    /** Check whether the extension is installed (cutover exists) and permissions confine servingUser. */
+    /**
+     * Check whether the extension is installed (cutover exists) and permissions confine servingUser. Both reads share one
+     * hold of the writer lock, so neither meets the temporary file of a write in progress.
+     */
     fun verifyServingPermissions(servingUser: String) {
-        DirectoryCustodyFiles.verifyFileModes(root, servingUser)
-        if (!verifyConsistency()) throw WitnessUnavailableException("Directory custody-v1 consistency failed")
+        val consistent =
+            witness.withSharedLock { dir ->
+                DirectoryCustodyFiles.verifyFileModes(dir, servingUser)
+                verifyConsistencyUnlocked(dir)
+            }
+        if (!consistent) throw WitnessUnavailableException("Directory custody-v1 consistency failed")
     }
 }

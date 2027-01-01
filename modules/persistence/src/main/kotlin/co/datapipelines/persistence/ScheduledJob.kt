@@ -46,6 +46,9 @@ enum class ScheduledJob(
 
     /** Policy-controlled Redis result retention recheck and expiry cleanup (`dag`'s `ResultRetentionCleanup`, #1287). */
     RESULT_RETENTION("result_retention"),
+
+    /** Pending OAuth closure receipts and expired OAuth evidence (`application`'s and `auth`'s steps, hourly; #1239). */
+    OAUTH_RETENTION("oauth_retention"),
     ;
 
     companion object {

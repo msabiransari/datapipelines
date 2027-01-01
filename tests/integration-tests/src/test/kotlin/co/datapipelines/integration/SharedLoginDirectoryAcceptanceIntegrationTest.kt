@@ -443,6 +443,7 @@ class SharedLoginDirectoryAcceptanceIntegrationTest {
                 providerRevision = 1L,
                 bindingId = bindingId,
                 bindingRevision = bindingRevision,
+                ceremonyId = E2eSession.openSignIn(harness.migrator, user.id),
             )
         }
 

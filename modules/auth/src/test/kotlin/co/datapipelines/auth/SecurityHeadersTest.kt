@@ -84,7 +84,7 @@ class SecurityHeadersTest {
             UserRepository(
                 jdbc,
             ).insertHumanFixture("headers-$tag@company.com", "Headers", null, "keycloak", "sub-headers-$tag", isAdmin = true)
-        session = TestMfaSupport.issueAssuredSession(jwtService, mfaRepository, mfaSealer, user)
+        session = TestMfaSupport.issueAssuredSession(jwtService, TestMfaSupport.signIns(jdbc), mfaRepository, mfaSealer, user)
     }
 
     private fun headersFor(uri: String): MockHttpServletResponse {

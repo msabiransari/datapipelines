@@ -413,14 +413,33 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
         return shapeId
     }
 
+    /** Records a live sign-in of [member] and returns its id, as a completed sign-in leaves it (#1239). */
+    private fun openSignIn(member: UUID): UUID {
+        val id = UUID.randomUUID()
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
+            conn
+                .prepareStatement(
+                    "INSERT INTO public.oauth_system_ceremonies " +
+                        "(id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                        "VALUES (?, ?, 'https://browser.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours')",
+                ).use { ps ->
+                    ps.setObject(1, id)
+                    ps.setObject(2, member)
+                    ps.executeUpdate()
+                }
+        }
+        return id
+    }
+
     internal fun buildViewerJwt(): String {
         val now = Instant.now().epochSecond
+        val signIn = openSignIn(VIEWER_ID)
         val header = b64Url("""{"alg":"HS256","typ":"JWT"}""")
         val payload =
             b64Url(
                 """{"sub":"$VIEWER_ID","email":"$VIEWER_EMAIL","name":"Browser Viewer","iss":"datapipelines",""" +
                     """"iat":$now,"exp":${now + 3600},"active_workspace":"$WORKSPACE_NAME",""" +
-                    """"mfa_at":$now,"mfa_epoch":1,"primary_at":$now}""",
+                    """"mfa_at":$now,"mfa_epoch":1,"primary_at":$now,"sign_in":"$signIn"}""",
             )
         val sig =
             Mac.getInstance("HmacSHA256").run {
@@ -870,12 +889,13 @@ internal class PagesDeliveryBrowserFixture : AutoCloseable {
 
     internal fun buildAdminJwt(): String {
         val now = Instant.now().epochSecond
+        val signIn = openSignIn(ADMIN_ID)
         val header = b64Url("""{"alg":"HS256","typ":"JWT"}""")
         val payload =
             b64Url(
                 """{"sub":"$ADMIN_ID","email":"$ADMIN_EMAIL","name":"Browser Admin","iss":"datapipelines",""" +
                     """"iat":$now,"exp":${now + 3600},"active_workspace":"$WORKSPACE_NAME",""" +
-                    """"mfa_at":$now,"mfa_epoch":1,"primary_at":$now}""",
+                    """"mfa_at":$now,"mfa_epoch":1,"primary_at":$now,"sign_in":"$signIn"}""",
             )
         val sig =
             Mac.getInstance("HmacSHA256").run {

@@ -39,8 +39,8 @@ internal class EntryWorld(
     fun pair(
         code: String,
         tenant: UUID? = null,
+        origin: String = "https://$code.example.test",
     ): EntryPair {
-        val origin = "https://$code.example.test"
         val client = client(code, origin, "$origin/cb")
         val binding = binding(client.id, code)
         val approval = rig.entries.approve(superAdmin, provider.id, origin, "$origin/cb")

@@ -217,7 +217,7 @@ class SharedLoginDirectoryDowngradeBarrierIntegrationTest {
     private companion object {
         val VERSION_REGEX = Regex("""^V(\d+)__.*\.sql$""")
         const val BARRIER_FILE = "R__shared_login_directory_downgrade_barrier.sql"
-        val LATER_BARRIERS = setOf("R__browser_entry_approval_downgrade_barrier.sql")
+        val LATER_BARRIERS = setOf("R__browser_entry_approval_downgrade_barrier.sql", "R__oauth_grants_downgrade_barrier.sql")
         const val ROLLBACK_START = "<!-- v78-rollback:start -->"
         const val ROLLBACK_END = "<!-- v78-rollback:end -->"
     }

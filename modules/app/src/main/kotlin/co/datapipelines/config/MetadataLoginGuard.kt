@@ -508,10 +508,39 @@ internal class MetadataLoginGuard(
             """
         private const val REVOKE_ACTIVE_SESSIONS_ON_REENABLE =
             """
-            UPDATE $BUSINESS_SCHEMA.sessions
-               SET state = 'REVOKED',
-                   updated_at = clock_timestamp()
-             WHERE state IN ('ACTIVE', 'PENDING_TRANSITION')
+            WITH ended AS (
+                UPDATE $BUSINESS_SCHEMA.sessions
+                   SET state = 'REVOKED',
+                       session_revision = session_revision + 1,
+                       updated_at = clock_timestamp(),
+                       ended_at = CASE WHEN protocol THEN clock_timestamp() ELSE ended_at END
+                 WHERE state IN ('UNBOUND', 'NO_ACCESS', 'CHOOSING', 'ACTIVE', 'ACTING', 'PENDING_TRANSITION')
+                RETURNING sid
+            ),
+            closed_openings AS (
+                UPDATE $BUSINESS_SCHEMA.opening_grants
+                   SET state = 'CLOSED', consumed_at = clock_timestamp()
+                 WHERE state = 'ISSUED'
+            ),
+            closed_bearers AS (
+                UPDATE $BUSINESS_SCHEMA.session_bearers
+                   SET state = 'CLOSED', closed_at = clock_timestamp()
+                 WHERE state = 'LIVE'
+            ),
+            closed_proofs AS (
+                UPDATE $BUSINESS_SCHEMA.page_proofs
+                   SET state = 'CLOSED', closed_at = clock_timestamp()
+                 WHERE state = 'LIVE'
+            ),
+            closed_families AS (
+                UPDATE $BUSINESS_SCHEMA.oauth_families
+                   SET state = 'CLOSED', closed_at = clock_timestamp(), close_cause = 'session_closed',
+                       revision = revision + 1
+                 WHERE state = 'OPEN' AND session_id IS NOT NULL
+            )
+            UPDATE $BUSINESS_SCHEMA.oauth_grants
+               SET state = 'REVOKED', revoked_at = clock_timestamp(), revision = revision + 1
+             WHERE state = 'ACTIVE' AND session_id IS NOT NULL
             """
         private const val QUARANTINE_PENDING_LINKS_ON_REENABLE =
             """

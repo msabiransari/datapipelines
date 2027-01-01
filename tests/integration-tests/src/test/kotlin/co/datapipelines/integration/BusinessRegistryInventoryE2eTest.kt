@@ -642,6 +642,7 @@ internal fun bootProviderRegistryHttpFixture(
     database: SharedE2e.SharedPostgresRef,
     verifierConfig: Class<*>? = null,
 ): org.springframework.context.ConfigurableApplicationContext {
+    E2eSession.registerMetadataDb(database.jdbcUrl, MetadataLogins.MIGRATOR, database.password)
     val sources = listOfNotNull(DatapipelinesApplication::class.java, verifierConfig).toTypedArray()
     val props =
         mapOf(

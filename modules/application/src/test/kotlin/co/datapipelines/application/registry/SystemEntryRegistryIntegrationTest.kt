@@ -193,6 +193,16 @@ class SystemEntryRegistryIntegrationTest {
         val clientId = UUID.randomUUID()
         val entryId = UUID.randomUUID()
         rig.bed.migrator.update(
+            "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
+                "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', ?, ?, jsonb_build_array(CAST(? AS text)), ?, 1) " +
+                "ON CONFLICT (id) DO NOTHING",
+            clientId,
+            AUDIENCE,
+            ORIGIN,
+            REDIRECT,
+            superAdmin.userId,
+        )
+        rig.bed.migrator.update(
             "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
                 "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, 'browser', ?, ?, ?, ?)",
             entryId,

@@ -20,15 +20,30 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
 
-/** One persisted `write_transitions` row. */
+/** The public continuation proof a transition issued: its purpose, keyed digest and expiry. */
+internal data class StoredProof(
+    val kind: TransitionProofKind,
+    val digest: Digest32,
+    val expiresAt: Instant,
+)
+
+/** The public proof of a transition to record; the primary stamps its expiry [ttl] after creation. */
+internal data class NewProof(
+    val kind: TransitionProofKind,
+    val digest: Digest32,
+    val ttl: Duration,
+)
+
+/**
+ * One persisted `write_transitions` row. [proof] is null for a private OAuth closure (`oauth_internal`, #1239): nobody
+ * was given a proof for it, so no presented credential can ever match it.
+ */
 internal data class TransitionRow(
     val view: TransitionView,
     val commandId: Digest32,
     val commandDigest: Digest32,
     val originalProofDigest: Digest32,
-    val proofKind: TransitionProofKind,
-    val proofDigest: Digest32,
-    val proofExpiresAt: Instant,
+    val proof: StoredProof?,
     val state: TransitionLifecycle,
     val activeRevision: Long,
     val completedAt: Instant?,
@@ -45,16 +60,14 @@ internal data class TimedTransition(
     val databaseNow: Instant,
 )
 
-/** Values of a new pending transition; the primary stamps its times, the proof's expiry [proofTtl] after creation. */
+/** Values of a new pending transition; the primary stamps its times. A null [proof] records an `oauth_internal` row. */
 internal data class NewTransition(
     val view: TransitionView,
     val commandId: Digest32,
     val commandDigest: Digest32,
     val pinsJson: String,
     val originalProofDigest: Digest32,
-    val proofKind: TransitionProofKind,
-    val proofDigest: Digest32,
-    val proofTtl: Duration,
+    val proof: NewProof?,
 )
 
 /** A recorded fence of a transition and the epoch it holds. */
@@ -124,9 +137,9 @@ internal class TransitionRepository(
                 .addValue("sid", v.sid)
                 .addValue("pins", row.pinsJson)
                 .addValue("original", row.originalProofDigest.bytes(), Types.BINARY)
-                .addValue("proofKind", row.proofKind.wire)
-                .addValue("proofDigest", row.proofDigest.bytes(), Types.BINARY)
-                .addValue("proofTtlMs", row.proofTtl.toMillis())
+                .addValue("proofKind", row.proof?.kind?.wire ?: OAUTH_INTERNAL)
+                .addValue("proofDigest", row.proof?.digest?.bytes(), Types.BINARY)
+                .addValue("proofTtlMs", row.proof?.ttl?.toMillis(), Types.BIGINT)
                 .addValue("expected", v.expectedRevision)
                 .addValue("authorityNamespace", v.closedAuthority?.namespace)
                 .addValue("authorityKind", v.closedAuthority?.kind?.wire)
@@ -349,6 +362,9 @@ internal class TransitionRepository(
     companion object {
         /** Advisory lock namespace of transition commands; the second key is the command id's first four bytes. */
         const val ADVISORY_NAMESPACE = 1286
+
+        /** The stored-only proof discriminator of a private OAuth closure (V81); never a [TransitionProofKind]. */
+        const val OAUTH_INTERNAL = "oauth_internal"
         private val ZERO_UUID = UUID(0L, 0L)
 
         private val INSERT_TRANSITION =
@@ -406,9 +422,7 @@ internal class TransitionRepository(
                     commandId = Digest32.of(rs.getBytes("command_id")),
                     commandDigest = Digest32.of(rs.getBytes("command_digest")),
                     originalProofDigest = Digest32.of(rs.getBytes("original_proof_digest")),
-                    proofKind = TransitionProofKind.fromWire(rs.getString("proof_kind")),
-                    proofDigest = Digest32.of(rs.getBytes("proof_digest")),
-                    proofExpiresAt = instant(rs, "proof_expires_at")!!,
+                    proof = storedProof(rs),
                     state = TransitionLifecycle.fromWire(rs.getString("state")),
                     activeRevision = rs.getLong("active_revision"),
                     completedAt = instant(rs, "completed_at"),
@@ -416,6 +430,16 @@ internal class TransitionRepository(
                     provisionedFenceKey = rs.getBytes("provisioned_fence_key")?.let(Digest32::of),
                 )
             }
+
+        private fun storedProof(rs: ResultSet): StoredProof? {
+            val kind = rs.getString("proof_kind")
+            if (kind == OAUTH_INTERNAL) return null
+            return StoredProof(
+                kind = TransitionProofKind.fromWire(kind),
+                digest = Digest32.of(rs.getBytes("proof_digest")),
+                expiresAt = requireNotNull(instant(rs, "proof_expires_at")) { "a public proof has an expiry" },
+            )
+        }
 
         private fun closedAuthority(rs: ResultSet): ClosedAuthority? =
             rs.getString("authority_namespace")?.let { namespace ->

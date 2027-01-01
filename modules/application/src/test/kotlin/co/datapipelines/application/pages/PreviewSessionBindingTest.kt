@@ -8,8 +8,11 @@ import co.datapipelines.auth.AuthProviderRow
 import co.datapipelines.auth.AuthenticatedPrincipal
 import co.datapipelines.auth.JwtProperties
 import co.datapipelines.auth.JwtService
+import co.datapipelines.auth.LiveSessionAssurance
 import co.datapipelines.auth.LiveSessionAuthority
+import co.datapipelines.auth.LiveSessionAuthorityOutcome
 import co.datapipelines.auth.LoginMethod
+import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaFactorStatus
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderPin
@@ -28,6 +31,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
@@ -42,6 +46,7 @@ class PreviewSessionBindingTest {
     private val actorId: UUID = UUID.randomUUID()
     private val workspaceId: UUID = UUID.randomUUID()
     private val providerId: UUID = UUID.randomUUID()
+    private val signIn: UUID = UUID.randomUUID()
     private val nowSec: Long = 1_750_000_000L
     private val fixedClock: Clock = Clock.fixed(Instant.ofEpochSecond(nowSec), ZoneOffset.UTC)
     private val jwtSecret: String = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 3).toByte() })
@@ -86,6 +91,7 @@ class PreviewSessionBindingTest {
         decoded.loginMethod shouldBe LoginMethod.OIDC
         decoded.mfaEpoch shouldBe 2
         decoded.providerPin shouldBe ProviderPin(providerId, 5L)
+        decoded.ceremonyId shouldBe signIn
 
         val wrongSub = sessionClaims(UUID.randomUUID().toString(), nowSec, (nowSec + 60L) * 1_000L, nowSec, 1)
         val expired = sessionClaims(actorId.toString(), nowSec - 100L, (nowSec - 1L) * 1_000L, nowSec - 10L, 1)
@@ -95,7 +101,11 @@ class PreviewSessionBindingTest {
         every { jwtService.validate("expired") } returns expired
         every { jwtService.validate("future-mfa") } returns futureMfa
         every { jwtService.validate("no-mfa") } returns noMfa
-        for (tok in listOf("wrong-sub", "expired", "future-mfa", "no-mfa")) {
+        val noSignIn = sessionClaims(actorId.toString(), nowSec, (nowSec + 60L) * 1_000L, nowSec, 1, signInId = null)
+        val badSignIn = sessionClaims(actorId.toString(), nowSec, (nowSec + 60L) * 1_000L, nowSec, 1, signInId = "not-uuid")
+        every { jwtService.validate("no-sign-in") } returns noSignIn
+        every { jwtService.validate("bad-sign-in") } returns badSignIn
+        for (tok in listOf("wrong-sub", "expired", "future-mfa", "no-mfa", "no-sign-in", "bad-sign-in")) {
             PreviewSessionBinding
                 .bindFromSessionCookie(tok, principal, workspaceId, PagesChannel.UI, jwtService, props, fixedClock)
                 .shouldBeNull()
@@ -117,6 +127,7 @@ class PreviewSessionBindingTest {
                 sessionAuthAtSec = nowSec,
                 sessionExpiresAtMillis = (nowSec + 300L) * 1_000L,
                 providerPin = null,
+                ceremonyId = signIn,
             )
         val valid = PreviewSessionBinding.encode(claims, subkey)
         PreviewSessionBinding.verify(valid, subkey).shouldNotBeNull().loginMethod shouldBe LoginMethod.PWD
@@ -139,10 +150,34 @@ class PreviewSessionBindingTest {
                     this[10] = parts[1]
                     this[11] = ""
                 },
+                parts.toMutableList().apply { this[12] = "not-uuid" },
+                parts.dropLast(1).toMutableList().apply { this[0] = "v1" },
             )
         for (bad in badCases) {
             PreviewSessionBinding.verify(signPayload(bad.joinToString("|"), subkey), subkey).shouldBeNull()
         }
+    }
+
+    @Test
+    fun `OIDC binding with maximum epochs and revision fits the preview store`() {
+        val claims =
+            PreviewSessionClaims(
+                actorId = actorId,
+                workspaceId = workspaceId,
+                channel = PagesChannel.REST,
+                loginMethod = LoginMethod.OIDC,
+                mfaEpoch = Int.MAX_VALUE,
+                mfaAtSec = nowSec,
+                jwtIatSec = nowSec,
+                sessionAuthAtSec = nowSec,
+                sessionExpiresAtMillis = (nowSec + 300L) * 1_000L,
+                providerPin = ProviderPin(providerId, Long.MAX_VALUE),
+                ceremonyId = signIn,
+            )
+        val key = PreviewSessionBinding.subkey(realJwtService)
+        val value = PreviewSessionBinding.encode(claims, key)
+        (value.length <= 256) shouldBe true
+        PreviewSessionBinding.verify(value, key) shouldBe claims
     }
 
     @Test
@@ -167,7 +202,7 @@ class PreviewSessionBindingTest {
             Workspace(workspaceId, "ws", "WS", false, actorId, false, Instant.now(), null)
         every { wsRepo.membershipsOf(actorId) } returns
             listOf(WorkspaceMembership(workspaceId, "ws", WorkspaceRole.WORKSPACE_ADMIN, Instant.now()))
-        every { mfaRepo.readLiveSessionAuthority(actorId) } returns
+        val live =
             LiveSessionAuthority(
                 userId = actorId,
                 isActive = true,
@@ -176,7 +211,10 @@ class PreviewSessionBindingTest {
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
+        every { mfaRepo.readLiveSessionAuthority(actorId, any(), any(), any()) } returns live.copy(holdsSignIn = false)
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, 1, null) } returns live
         val activeProvider = mockk<AuthProviderRow>()
         every { activeProvider.isUsableForSystem(any()) } returns true
         every { activeProvider.revision } returns 7L
@@ -185,7 +223,11 @@ class PreviewSessionBindingTest {
         val authority = EditorialSessionAuthority(userRepo, wsRepo, mfaRepo, null, provRepo, fixedClock)
         val goodOidc = sessionPrincipal(LoginMethod.OIDC, ProviderPin(providerId, 7L), (nowSec + 300L) * 1_000L)
         authority.hasVerifiedSiteManage(goodOidc, workspaceId) shouldBe true
+        verifyRevocationOnlyRefusal(authority, mfaRepo, live, goodOidc)
         authority.hasVerifiedSiteManage(null, workspaceId) shouldBe false
+        // A session that names no sign-in, or one that is not this member's live one, manages nothing (#1239).
+        authority.hasVerifiedSiteManage(goodOidc.copy(ceremonyId = null), workspaceId) shouldBe false
+        authority.hasVerifiedSiteManage(goodOidc.copy(ceremonyId = UUID.randomUUID()), workspaceId) shouldBe false
 
         val expiredPrincipal = sessionPrincipal(LoginMethod.PWD, null, (nowSec - 1L) * 1_000L)
         shouldThrow<DatapipelinesException> { authority.authorizeSiteManage(expiredPrincipal, workspaceId) }.code shouldBe
@@ -198,6 +240,24 @@ class PreviewSessionBindingTest {
         shouldThrow<DatapipelinesException> { authority.authorizeSiteManage(goodOidc, workspaceId) }.code shouldBe
             AuthErrorCodes.SESSION_INVALID
         authority.hasVerifiedSiteManage(goodOidc, workspaceId) shouldBe false
+    }
+
+    private fun verifyRevocationOnlyRefusal(
+        authority: EditorialSessionAuthority,
+        mfaRepo: MfaRepository,
+        live: LiveSessionAuthority,
+        goodOidc: AuthenticatedPrincipal,
+    ) {
+        val unverified = goodOidc.copy(mfaEpoch = null, revocationEpoch = 1)
+        every { mfaRepo.mode } returns ManagementMfaMode.NOT_REQUIRED
+        every { mfaRepo.readLiveSessionAuthority(actorId, signIn, null, 1) } returns live
+        every { mfaRepo.readLiveSessionAuthorityForShare(actorId, signIn, null, 1) } returns live
+        LiveSessionAssurance.check(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        authority.hasVerifiedSiteManage(unverified, workspaceId) shouldBe false
+        LiveSessionAssurance.checkForShare(mfaRepo, actorId, null, 1, signIn).shouldBeInstanceOf<LiveSessionAuthorityOutcome.Valid>()
+        shouldThrow<DatapipelinesException> {
+            authority.authorizeSiteManage(unverified, workspaceId, insideTransaction = true)
+        }.code shouldBe AuthErrorCodes.MFA_REQUIRED
     }
 
     private fun sessionPrincipal(
@@ -216,6 +276,7 @@ class PreviewSessionBindingTest {
             loginMethod = loginMethod,
             providerPin = providerPin,
             sessionExpiresAtMillis = expiresAtMillis,
+            ceremonyId = signIn,
         )
 
     @Suppress("LongParameterList")
@@ -228,6 +289,7 @@ class PreviewSessionBindingTest {
         amr: String? = "pwd",
         providerId: String? = null,
         providerRev: Long? = null,
+        signInId: String? = signIn.toString(),
     ): SessionClaims {
         val claims = mockk<SessionClaims>()
         every { claims.subject } returns sub
@@ -238,6 +300,7 @@ class PreviewSessionBindingTest {
         every { claims[JwtService.AMR_CLAIM] } returns amr
         every { claims[JwtService.PROVIDER_ID_CLAIM] } returns providerId
         every { claims[JwtService.PROVIDER_REV_CLAIM] } returns providerRev
+        every { claims[JwtService.SIGN_IN_CLAIM] } returns signInId
         return claims
     }
 

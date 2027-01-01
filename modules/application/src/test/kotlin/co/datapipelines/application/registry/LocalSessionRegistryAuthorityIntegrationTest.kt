@@ -9,9 +9,11 @@ import co.datapipelines.auth.LoginMethod
 import co.datapipelines.auth.ManagementMfaMode
 import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.NamespaceKind
+import co.datapipelines.auth.SystemSignInOpener
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.VerifiedCredentialInput
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
@@ -21,12 +23,15 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 /**
  * #1417, row R7 for the System registry's caller check on PostgreSQL, before the registry lock and under it: a provider
  * super admin's session without MFA is live only while MFA is not required, and not after its account, directory identity
- * or binding ends.
+ * or binding ends. Each session names the sign-in record its sign-in left, opened by the production opener with the account
+ * it proved: no factor, the revocation epoch (#1239 round 3).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LocalSessionRegistryAuthorityIntegrationTest {
@@ -42,6 +47,7 @@ class LocalSessionRegistryAuthorityIntegrationTest {
             sharedLoginDirectory = rig.bed.sharedDirectory,
             mfaRepository = MfaRepository(named),
         )
+    private val signIns = SystemSignInOpener(SystemCeremonyRepository(named), "https://e2e.example", Duration.ofHours(8))
 
     @BeforeEach
     fun reset() = rig.reset()
@@ -55,6 +61,19 @@ class LocalSessionRegistryAuthorityIntegrationTest {
 
         refusals(admin, ManagementMfaMode.NOT_REQUIRED) shouldBe listOf(null, null)
         refusals(admin, ManagementMfaMode.REQUIRED) shouldBe NOT_LIVE
+    }
+
+    @Test
+    fun `a session without MFA that names no record, or a record of the other kind, is not live in either mode`() {
+        val admin = providerAdmin()
+        val unrecorded = admin.copy(ceremonyId = null, sessionExpiresAtMillis = null)
+        val relabelled = admin.copy(ceremonyId = verifiedRecord(admin.userId))
+
+        listOf(ManagementMfaMode.NOT_REQUIRED, ManagementMfaMode.REQUIRED).forEach { mode ->
+            withClue("$mode, no record") { refusals(unrecorded, mode) shouldBe NOT_LIVE }
+            withClue("$mode, a record of a verified factor") { refusals(relabelled, mode) shouldBe NOT_LIVE }
+        }
+        withClue("control: its own record") { refusals(admin, ManagementMfaMode.NOT_REQUIRED) shouldBe listOf(null, null) }
     }
 
     @Test
@@ -105,6 +124,7 @@ class LocalSessionRegistryAuthorityIntegrationTest {
         val credential = VerifiedCredentialInput(RegistryRig.SEEDED_PROVIDER, 1L, NamespaceKind.OIDC_ISSUER, ISSUER, subject)
         val claimed = users.claimFederatedLogin(email, "Provider Admin", null, "idp-example", subject, credential)
         rig.bed.migrator.update("UPDATE public.users SET is_admin = TRUE WHERE id = ?", claimed.user.id) shouldBe 1
+        val signIn = signIns.openWithoutFactor(claimed.user.id, LoginMethod.OIDC, null, revocationEpoch = 0, Instant.now())
         return AuthenticatedPrincipal(
             userId = claimed.user.id,
             email = email,
@@ -114,7 +134,21 @@ class LocalSessionRegistryAuthorityIntegrationTest {
             superAdmin = true,
             bindingPin = checkNotNull(claimed.bindingPin) { "a federated claim returns its binding pin" },
             revocationEpoch = 0,
+            ceremonyId = signIn.id,
+            sessionExpiresAtMillis = signIn.expiresAtMillis,
         )
+    }
+
+    /** A live record of [member] that proved a verified factor at epoch 1, which a session without MFA never names. */
+    private fun verifiedRecord(member: UUID): UUID {
+        val id = UUID.randomUUID()
+        rig.bed.migrator.update(
+            "INSERT INTO public.oauth_system_ceremonies (id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                "VALUES (?, ?, 'https://e2e.example', 'oidc', 1, NOW(), NOW() + INTERVAL '8 hours')",
+            id,
+            member,
+        ) shouldBe 1
+        return id
     }
 
     private companion object {

@@ -10,6 +10,7 @@ import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
 import co.datapipelines.application.admission.WriterSettlementVerifier
+import co.datapipelines.application.oauth.IssuerSigningKeyLifecycle
 import co.datapipelines.authorization.AuthorityKind
 import co.datapipelines.authorization.AuthorityScopeResolution
 import co.datapipelines.authorization.CanonicalValue
@@ -342,10 +343,12 @@ internal class TransitionFixture(
     lateAuditor: LateCompletionAuditor = LateCompletionAuditor.NOOP,
     clock: Clock = Clock.systemUTC(),
     workerDataSource: DataSource? = null,
+    /** Where the requests of this assembly take their connections. */
+    connections: DataSource = SharedPostgres.dataSource(),
 ) : AutoCloseable {
     val limits: WriteRecoveryLimits = limits
     val lateAuditor: LateCompletionAuditor = lateAuditor
-    val dataSource = CountingDataSource(SharedPostgres.dataSource())
+    val dataSource = CountingDataSource(connections)
     val jdbc = NamedParameterJdbcTemplate(dataSource)
     val txManager = DataSourceTransactionManager(dataSource)
     val digests = WriteAdmissionDigests(ByteArray(32) { (it + 41).toByte() })
@@ -368,6 +371,9 @@ internal class TransitionFixture(
             refresh()
         }
     val store: WriteAdmissionStore = context.getBean(WriteAdmissionStore::class.java)
+
+    /** Set after the assembly exists, as an application does; the recovery tick then applies its commands first. */
+    var issuerKeys: IssuerSigningKeyLifecycle? = null
     val assembly =
         WriteRecoveryAssembly.create(
             WriteRecoverySpec(
@@ -384,6 +390,7 @@ internal class TransitionFixture(
                 limits = limits,
                 clock = clock,
                 workerDataSource = workerDataSource,
+                issuerKeys = { issuerKeys },
             ),
         )
     val transitions = assembly.transitions
@@ -765,7 +772,8 @@ internal class TransitionFixture(
         fun truncateAll() {
             ensureTargetScopesTable()
             SharedPostgres.ownerJdbc.execute(
-                "TRUNCATE TABLE test_target_scopes, write_hold_permits, write_restore_holds, write_recovery_work, " +
+                "TRUNCATE TABLE test_target_scopes, oauth_revocation_targets, oauth_write_provenance, " +
+                    "write_hold_permits, write_restore_holds, write_recovery_work, " +
                     "write_transition_decisions, write_transition_fences, write_transitions, " +
                     "write_admission_fences, write_admissions, write_fences",
             )

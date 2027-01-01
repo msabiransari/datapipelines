@@ -1,6 +1,9 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.security.SecureRandom
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import javax.crypto.Cipher
@@ -187,8 +190,23 @@ internal object TestMfaSupport {
         return seed
     }
 
+    /** The per-member tables a test clears before it deletes the member, in foreign-key order. */
+    val MEMBER_TABLES =
+        listOf(
+            "member_mfa_challenges",
+            "member_mfa_enrollment_authorizations",
+            "member_authenticators",
+            "oauth_system_ceremonies",
+        )
+
+    /** Records sign-ins the way the application does, for a fixture that builds the login completion itself (#1239). */
+    fun signIns(jdbc: NamedParameterJdbcTemplate): SystemSignInOpener =
+        SystemSignInOpener(SystemCeremonyRepository(jdbc), "https://dp.example", Duration.ofHours(AuthProperties().jwt.ttlHours))
+
+    /** A session of [user] under a live sign-in of its own, as a completed sign-in leaves it (#1239). */
     fun issueAssuredSession(
         jwtService: JwtService,
+        signIns: SystemSignInOpener,
         mfaRepository: MfaRepository,
         mfaSealer: MfaSealer,
         user: User,
@@ -197,7 +215,9 @@ internal object TestMfaSupport {
     ): String {
         seedActiveAuthenticator(mfaRepository, mfaSealer, user.id)
         val epoch = mfaRepository.findAuthenticator(user.id)?.epoch ?: 1
-        val now = Instant.now().epochSecond
+        val instant = Instant.now()
+        val now = instant.epochSecond
+        val signIn = signIns.open(user.id, loginMethod, null, epoch, instant)
         return jwtService.issue(
             user = user,
             activeWorkspace = activeWorkspace,
@@ -205,6 +225,8 @@ internal object TestMfaSupport {
             mfaAtEpochSeconds = now,
             mfaEpoch = epoch,
             primaryAtEpochSeconds = now,
+            expiresAtMillis = signIn.expiresAtMillis,
+            ceremonyId = signIn.id,
         )
     }
 

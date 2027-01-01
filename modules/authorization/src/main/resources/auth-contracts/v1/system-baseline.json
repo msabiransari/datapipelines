@@ -25590,7 +25590,7 @@
       "inapplicable": "Resolves the active workspace onto the principal (§5.6)."
     },
     {
-      "id": "security-chain|chain 1 #12 | LogoutFilter | any request",
+      "id": "security-chain|chain 1 #12 | SystemSignOutFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25612,7 +25612,7 @@
       "resource_pin": null,
       "policy_pin": null,
       "access": "read",
-      "limits": "Constant per request; key and session checks read the §11.4 cache.",
+      "limits": "One short primary-PostgreSQL transaction, on logout only.",
       "errors": [],
       "safe_audit_fields": [
         "correlation_id",
@@ -25620,10 +25620,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`POST /logout`: clears the session cookie and audits (§6.5)."
+      "inapplicable": "`POST /logout` with an authentic `dp_session`: ends the recorded sign-in, its receipt and the `auth.logout` row in one transaction before the cookie is cleared; 503 with the cookie kept when the primary cannot commit (§6.5). Inert elsewhere."
     },
     {
-      "id": "security-chain|chain 1 #13 | OidcSignedInBounceFilter | any request",
+      "id": "security-chain|chain 1 #13 | LogoutFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25653,10 +25653,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "A signed-in visitor never starts a new authorization ceremony at `/oauth2/authorization/*`."
+      "inapplicable": "`POST /logout`: clears the session cookie and audits (§6.5)."
     },
     {
-      "id": "security-chain|chain 1 #14 | OAuth2AuthorizationRequestRedirectFilter | any request",
+      "id": "security-chain|chain 1 #14 | OidcSignedInBounceFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25686,10 +25686,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`/oauth2/authorization/{provider}`: the redirect to the identity provider (§5.4)."
+      "inapplicable": "A signed-in visitor never starts a new authorization ceremony at `/oauth2/authorization/*`."
     },
     {
-      "id": "security-chain|chain 1 #15 | OAuth2LoginAuthenticationFilter | any request",
+      "id": "security-chain|chain 1 #15 | OAuth2AuthorizationRequestRedirectFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25719,10 +25719,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "`/login/oauth2/code/{provider}`: the OIDC callback (§5.4–5.5)."
+      "inapplicable": "`/oauth2/authorization/{provider}`: the redirect to the identity provider (§5.4)."
     },
     {
-      "id": "security-chain|chain 1 #16 | RequestCacheAwareFilter | any request",
+      "id": "security-chain|chain 1 #16 | OAuth2LoginAuthenticationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25752,10 +25752,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Spring Security's saved-request hook (no session: nothing is saved)."
+      "inapplicable": "`/login/oauth2/code/{provider}`: the OIDC callback (§5.4–5.5)."
     },
     {
-      "id": "security-chain|chain 1 #17 | SecurityContextHolderAwareRequestFilter | any request",
+      "id": "security-chain|chain 1 #17 | RequestCacheAwareFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25785,10 +25785,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Exposes the principal through the servlet request API."
+      "inapplicable": "Spring Security's saved-request hook (no session: nothing is saved)."
     },
     {
-      "id": "security-chain|chain 1 #18 | AnonymousAuthenticationFilter | any request",
+      "id": "security-chain|chain 1 #18 | SecurityContextHolderAwareRequestFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25818,10 +25818,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Marks a request with no credential anonymous, so the §8.3 allowlist can admit it."
+      "inapplicable": "Exposes the principal through the servlet request API."
     },
     {
-      "id": "security-chain|chain 1 #19 | SessionManagementFilter | any request",
+      "id": "security-chain|chain 1 #19 | AnonymousAuthenticationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25851,10 +25851,10 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Session policy: stateless, no servlet session is created."
+      "inapplicable": "Marks a request with no credential anonymous, so the §8.3 allowlist can admit it."
     },
     {
-      "id": "security-chain|chain 1 #20 | ExceptionTranslationFilter | any request",
+      "id": "security-chain|chain 1 #20 | SessionManagementFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
@@ -25884,14 +25884,47 @@
       ],
       "denial": "Boundary and selected operation checks.",
       "replacement": "current_system_boundary",
-      "inapplicable": "Turns an access refusal into the entry point's 401/302 or the 403 handler (§8.2)."
+      "inapplicable": "Session policy: stateless, no servlet session is created."
     },
     {
-      "id": "security-chain|chain 1 #21 | AuthorizationFilter | any request",
+      "id": "security-chain|chain 1 #21 | ExceptionTranslationFilter | any request",
       "family": "security-chain",
       "source": "docs/auth.md §8.6.1",
       "discovery": "registered runtime entry",
       "owner": "chain 1 #21",
+      "edge": "any request",
+      "audience": "System",
+      "caller_kinds": [
+        "anonymous",
+        "human",
+        "service"
+      ],
+      "channels": [
+        "rest"
+      ],
+      "scope": "none",
+      "purpose": "system_boundary",
+      "pre_role": "none",
+      "permission": null,
+      "resource_pin": null,
+      "policy_pin": null,
+      "access": "read",
+      "limits": "Constant per request; key and session checks read the §11.4 cache.",
+      "errors": [],
+      "safe_audit_fields": [
+        "correlation_id",
+        "outcome"
+      ],
+      "denial": "Boundary and selected operation checks.",
+      "replacement": "current_system_boundary",
+      "inapplicable": "Turns an access refusal into the entry point's 401/302 or the 403 handler (§8.2)."
+    },
+    {
+      "id": "security-chain|chain 1 #22 | AuthorizationFilter | any request",
+      "family": "security-chain",
+      "source": "docs/auth.md §8.6.1",
+      "discovery": "registered runtime entry",
+      "owner": "chain 1 #22",
       "edge": "any request",
       "audience": "System",
       "caller_kinds": [

@@ -571,7 +571,14 @@ class MetadataPrivilegeSplitIntegrationTest {
                 "public.auth_directory_legacy_registrations",
             )
         val APPEND_ONLY =
-            setOf("public.auth_provider_versions", "public.auth_registry_audit", "public.auth_directory_audit", "public.site_operations") +
+            setOf(
+                "public.auth_provider_versions",
+                "public.auth_registry_audit",
+                "public.auth_directory_audit",
+                "public.site_operations",
+                // V81 (#1239): which writes one OAuth grant decided.
+                "public.oauth_write_provenance",
+            ) +
                 CONFIGURATION_HISTORY.keys
         val NO_DELETE =
             setOf(
@@ -587,6 +594,16 @@ class MetadataPrivilegeSplitIntegrationTest {
                 // V79 (#1338): an approval is withdrawn and an entry ended in place, never deleted.
                 "public.auth_entry_approvals",
                 "public.auth_system_entries",
+                // V81 (#1239): registrations, keys and closure receipts end in place, never deleted.
+                "public.oauth_system_clients",
+                "public.oauth_system_services",
+                "public.oauth_system_service_keys",
+                "public.oauth_system_delegation_keys",
+                "public.oauth_system_admissions",
+                "public.oauth_signing_keys",
+                "public.oauth_revocations",
+                "public.oauth_revocation_targets",
+                "public.oauth_issuer_key_commands",
             )
     }
 }

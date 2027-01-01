@@ -86,6 +86,21 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * The time limit every post-deadline case gives its operation. The steps that run before the case's hook must end inside it
+ * on a loaded machine, so it is several times what they take on a quiet one.
+ */
+private const val POST_DEADLINE_BUDGET_MS = 5_000L
+
+/**
+ * Slept inside the hook of a post-deadline case. The operation's limit began before the hook was entered, so a sleep longer
+ * than the limit always ends after it, however long the earlier steps took.
+ */
+private const val POST_DEADLINE_HOOK_SLEEP_MS = POST_DEADLINE_BUDGET_MS + 50L
+
+/** The pools' own limit for a step that names none (the settle steps inside the hooks): the product default, its ceiling. */
+private const val HARNESS_POOL_DEADLINE_MS = 3_000L
+
+/**
  * Application-layer PostgreSQL verification of P5 editorial orchestration (`EditorialSessionAuthority`,
  * `EditorShapeMappingService`, `EditorialRecordService`, `EditorialReadCoordinator`, `PagesWriterInventory`,
  * `SiteCommands` enablement, `SiteContentStoreService` detach unsettled-work/pending checks, bound
@@ -186,7 +201,7 @@ class EditorialApplicationPostgresTest {
         val peer = env.Peer("a").also { it.start() }
         val author = seedUser(env, WorkspaceRole.AUTHOR, superAdmin = false)
         val store = provisionAndRegisterStore(env, peer, "edapp")
-        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1500)
+        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = HARNESS_POOL_DEADLINE_MS)
         pools.use {
             val h = buildHarness(env, peer, store, pools)
             val site1 = h.siteCommands.createDisabled(env.workspace, "site-one")
@@ -217,7 +232,7 @@ class EditorialApplicationPostgresTest {
         val freshAuthor = seedUser(env, WorkspaceRole.AUTHOR, superAdmin = false)
         val store = provisionAndRegisterStore(env, peer, "r5app")
         val peerB = env.Peer("b").also { it.start() }
-        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1500)
+        val pools = PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = HARNESS_POOL_DEADLINE_MS)
         pools.use {
             val clockNanos = AtomicLong(1_000_000L)
             val h = buildHarness(env, peer, store, pools, maxRequestBytes = 1024L, authClock = { clockNanos.get() })
@@ -235,7 +250,7 @@ class EditorialApplicationPostgresTest {
             verifyConcurrentDisclosure(env, h, store, author, site1.id, shapeV2)
             verifyWaitAndReservationRevocation(env, h, store, author, freshAuthor, site1.id, shapeV2, clockNanos)
             verifyDelayedReadAndOwningLockTimeouts(env, h, store, freshAuthor, site1.id, shapeV2)
-            PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = 1_500L).use { peerPools ->
+            PagesContentStorePools(connectionLimit = 12, defaultDeadlineMs = HARNESS_POOL_DEADLINE_MS).use { peerPools ->
                 val second = buildHarness(env, peerB, store, peerPools, authClock = { clockNanos.get() })
                 second.contentStores.verifyStartupBindings(env.fleet)
                 verifyPostDeadlineLostAckPublishedRevision(env, h, second, store, freshAuthor, site1.id, shapeV2, clockNanos)
@@ -1406,13 +1421,13 @@ class EditorialApplicationPostgresTest {
                 siteId,
                 "faq",
                 RecordCommand.Publish(draft.id, 1L),
-                deadlineMs = 1_000L,
+                deadlineMs = POST_DEADLINE_BUDGET_MS,
                 hooks =
                     EditorialHooks(
                         afterReservationBeforeContentLock = { res ->
                             cancelHookRan = true
                             h.contentStores.recoverBound(res)
-                            Thread.sleep(1_050L)
+                            Thread.sleep(POST_DEADLINE_HOOK_SLEEP_MS)
                         },
                     ),
             )
@@ -1443,7 +1458,7 @@ class EditorialApplicationPostgresTest {
             siteId,
             "faq",
             RecordCommand.Publish(id, expectedRevision),
-            deadlineMs = 1_000L,
+            deadlineMs = POST_DEADLINE_BUDGET_MS,
             hooks =
                 EditorialHooks(
                     afterReservationBeforeContentLock = { res ->
@@ -1472,7 +1487,7 @@ class EditorialApplicationPostgresTest {
                         peerB.contentStores.recoverBound(res)
                         verifyEditorialJournalOutcome(env, peerB, store, res.operationId, OperationOutcome.COMMITTED)
                         afterSettlement()
-                        Thread.sleep(1_050L)
+                        Thread.sleep(POST_DEADLINE_HOOK_SLEEP_MS)
                     },
                 ),
         )
@@ -1562,7 +1577,7 @@ class EditorialApplicationPostgresTest {
                     if (mapping) sweep.recoverReservation(reservation) else h.contentStores.recoverBound(reservation)
                     verifyEditorialJournalOutcome(env, h, store, reservation.operationId, OperationOutcome.CANCELLED)
                     cleanup = alterSettlementProof(env, store, reservation.operationId, alteration)
-                    Thread.sleep(1_050L)
+                    Thread.sleep(POST_DEADLINE_HOOK_SLEEP_MS)
                 }
                 try {
                     shouldThrow<DatapipelinesException> {
@@ -1573,7 +1588,7 @@ class EditorialApplicationPostgresTest {
                                 "corrupt-proof",
                                 siteRev,
                                 pin,
-                                1_000L,
+                                POST_DEADLINE_BUDGET_MS,
                                 EditorMappingHooks(beforeMetadataLock = settleAndAlter),
                                 principal = h.mappingAdmin,
                             )
@@ -1585,7 +1600,7 @@ class EditorialApplicationPostgresTest {
                                 siteId,
                                 "faq",
                                 cmd,
-                                deadlineMs = 1_000L,
+                                deadlineMs = POST_DEADLINE_BUDGET_MS,
                                 hooks = EditorialHooks(afterReservationBeforeContentLock = settleAndAlter),
                             )
                         }
@@ -1658,7 +1673,7 @@ class EditorialApplicationPostgresTest {
             EditorMappingHooks(
                 beforeMetadataLock = { res ->
                     sweep.recoverReservation(res)
-                    Thread.sleep(1_050L)
+                    Thread.sleep(POST_DEADLINE_HOOK_SLEEP_MS)
                 },
             )
         shouldThrow<DatapipelinesException> {
@@ -1668,7 +1683,7 @@ class EditorialApplicationPostgresTest {
                 "post-dl-cancel",
                 siteRev,
                 activePin,
-                1_000L,
+                POST_DEADLINE_BUDGET_MS,
                 cancelHooks,
                 principal = h.mappingAdmin,
             )
@@ -1687,7 +1702,7 @@ class EditorialApplicationPostgresTest {
                         )
                     }
                     sweep.recoverReservation(res)
-                    Thread.sleep(1_050L)
+                    Thread.sleep(POST_DEADLINE_HOOK_SLEEP_MS)
                 },
             )
         h.mapping.setMapping(
@@ -1696,7 +1711,7 @@ class EditorialApplicationPostgresTest {
             "post-dl-commit",
             siteRev,
             activePin,
-            1_000L,
+            POST_DEADLINE_BUDGET_MS,
             commitHooks,
             principal = h.mappingAdmin,
         ) shouldBe
@@ -2268,6 +2283,7 @@ class EditorialApplicationPostgresTest {
             workspace = WorkspaceContext(env.workspace, "peers", role ?: WorkspaceRole.VIEWER, superAdmin),
             superAdmin = superAdmin,
             mfaEpoch = 1,
+            ceremonyId = SharedPostgres.openSignIn(env.jdbc, id),
         )
     }
 

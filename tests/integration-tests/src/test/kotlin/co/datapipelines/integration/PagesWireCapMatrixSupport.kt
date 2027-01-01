@@ -25,6 +25,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
+import java.sql.Connection
 import java.sql.DriverManager
 import java.util.Base64
 import java.util.UUID
@@ -792,8 +793,29 @@ internal object PagesWireCapMatrixSupport {
                         "ON CONFLICT DO NOTHING",
                 )
             }
+            copySignIn(env, conn, authorId)
         }
         E2eSession.seedAuthenticator(dbUrl, env.pgUser, env.pgPass, authorId.toString(), epoch = 1)
+    }
+
+    /** The session of [authorId] is live on the variant's own database too: its one recorded sign-in, under the same id (#1239). */
+    private fun copySignIn(
+        env: PagesHostDispatchProductionPreviewSupport.Env,
+        target: Connection,
+        authorId: UUID,
+    ) {
+        val signIn =
+            env.jdbc.queryForObject("SELECT id FROM public.oauth_system_ceremonies WHERE member_id = ?", UUID::class.java, authorId)
+        target
+            .prepareStatement(
+                "INSERT INTO public.oauth_system_ceremonies " +
+                    "(id, member_id, origin, login_method, factor_epoch, created_at, expires_at) " +
+                    "VALUES (?, ?, 'https://e2e.example', 'pwd', 1, NOW(), NOW() + INTERVAL '8 hours')",
+            ).use { ps ->
+                ps.setObject(1, signIn)
+                ps.setObject(2, authorId)
+                ps.executeUpdate() shouldBe 1
+            }
     }
 
     private fun bootLowCapMixedPeer(

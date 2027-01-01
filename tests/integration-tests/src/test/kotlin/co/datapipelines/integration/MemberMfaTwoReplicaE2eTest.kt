@@ -338,6 +338,21 @@ class MemberMfaTwoReplicaE2eTest {
         E2eMfa.assertRedactedContains(down.asString(), "auth.authorization_unavailable", "session outage response")
         down.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
 
+        // #1239: a sign-out that cannot be committed is not reported as one: 503, and the cookie stays for the retry.
+        val downLogout =
+            given()
+                .port(portA)
+                .asSession(session)
+                .header("Origin", "http://localhost:$portA")
+                .header("Sec-Fetch-Site", "same-origin")
+                .accept("application/json")
+                .redirects()
+                .follow(false)
+                .post("/logout")
+        downLogout.statusCode shouldBe 503
+        E2eMfa.assertRedactedContains(downLogout.asString(), "auth.authorization_unavailable", "logout outage response")
+        downLogout.headers.getValues("Set-Cookie").none { it.startsWith("dp_session=") } shouldBe true
+
         val downRecovery =
             given()
                 .port(portA)

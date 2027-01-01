@@ -31,6 +31,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.context.ApplicationContext
 import org.springframework.jdbc.core.ConnectionCallback
 import org.springframework.jdbc.core.JdbcOperations
+import org.springframework.jdbc.core.JdbcTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URLEncoder
@@ -272,7 +273,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         local: SignedInLocalUser,
     ) {
         val staleHash = "0".repeat(64)
-        val expiredJwt = issueShortLivedJwt(local.userId, local.email, ttlSec = -60L)
+        val expiredJwt = issueShortLivedJwt(env.jdbc, local.userId, local.email, ttlSec = -60L)
         assertZeroWritesOnRefusedMint(env) {
             mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", null).status shouldBe 401
             postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", null).status shouldBe 401
@@ -399,7 +400,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
     ) {
         // Short-TTL dp_session (3s): exchange one handoff before expiry -> 200 positive control on Peer B across all 3 surfaces;
         // after expiry, both unused handoff exchange and active preview cookie return 404 (0 private bytes) across all 3 surfaces.
-        val shortJwt = issueShortLivedJwt(local.userId, local.email, ttlSec = 3L)
+        val shortJwt = issueShortLivedJwt(env.jdbc, local.userId, local.email, ttlSec = 3L)
         val tokA = extractJsonToken(mintJsonPreview(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt).body)
         val uiMint = postUiPreviewForm(env.port, env.workspaceId, env.pageId, env.bodyHash, "published", shortJwt)
         uiMint.status shouldBe 200
@@ -533,7 +534,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val actorId = UUID.randomUUID()
         val email = "selector-author-${actorId.toString().take(8)}@pages1354.test"
         seedAuthorWithMfa(env, actorId, email)
-        val jwt = issueShortLivedJwt(actorId, email, ttlSec = 600L)
+        val jwt = issueShortLivedJwt(env.jdbc, actorId, email, ttlSec = 600L)
 
         val pageId = UUID.randomUUID()
         val bodyBase =
@@ -717,7 +718,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
         )
         env.jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'promoter')", env.workspaceId, promoId)
         E2eSession.seedAuthenticator(env.pgUrl, env.pgUser, env.pgPass, promoId.toString(), epoch = 1)
-        val promoJwt = issueShortLivedJwt(promoId, promoEmail, ttlSec = 600L)
+        val promoJwt = issueShortLivedJwt(env.jdbc, promoId, promoEmail, ttlSec = 600L)
         assertZeroWritesOnRefusedMint(env) {
             val stockPromoGet =
                 PagesHostDispatchTestSupport.rawHttp(
@@ -916,7 +917,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
             )
             jdbc.update("INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, 'author')", wsId, actorId)
             E2eSession.seedAuthenticator(dbUrl, env.pgUser, env.pgPass, actorId.toString(), epoch = 1)
-            val jwt = issueShortLivedJwt(actorId, email, ttlSec = 600L)
+            val jwt = issueShortLivedJwt(jdbc, actorId, email, ttlSec = 600L)
 
             // Seed shape, grant, active editor-shape mapping, and distinct published vs working record!
             val shapeId = UUID.randomUUID()
@@ -1293,6 +1294,7 @@ internal object PagesHostDispatchProductionPreviewSupport {
     }
 
     private fun issueShortLivedJwt(
+        jdbc: JdbcOperations,
         actorId: UUID,
         email: String,
         ttlSec: Long,
@@ -1305,12 +1307,13 @@ internal object PagesHostDispatchProductionPreviewSupport {
         val header = enc.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
         val iat = if (ttlSec < 0L) now - 7200L else now
         val exp = now + ttlSec
+        val signIn = E2eSession.openSignIn(jdbc as JdbcTemplate, actorId)
         val payload =
             enc.encodeToString(
                 (
                     """{"sub":"$actorId","email":"$email","name":"Preview","iss":"datapipelines",""" +
                         """"iat":$iat,"exp":$exp,"active_workspace":"$WS_NAME",""" +
-                        """"mfa_at":$iat,"mfa_epoch":1,"primary_at":$iat}"""
+                        """"mfa_at":$iat,"mfa_epoch":1,"primary_at":$iat,"sign_in":"$signIn"}"""
                 ).toByteArray(StandardCharsets.UTF_8),
             )
         val mac =

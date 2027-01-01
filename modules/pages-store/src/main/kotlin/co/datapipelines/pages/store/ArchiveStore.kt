@@ -353,15 +353,9 @@ internal class DirectoryArchiveStore(
         deadline.remaining()
         val objectsRoot = root.resolve("objects")
         if (!Files.isDirectory(objectsRoot, NOFOLLOW_LINKS)) return emptyList()
-        val clean = sanitizePrefix(prefix)
-        val out = mutableListOf<String>()
-        Files.walk(objectsRoot).use { stream ->
-            stream.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }.forEach { file ->
-                val rel = objectsRoot.relativize(file).toString().replace('\\', '/')
-                if (rel.startsWith(clean) && !rel.endsWith(STAGED)) out.add(rel)
-            }
-        }
-        return out.sorted()
+        val listing = StoredObjectListing(objectsRoot, sanitizePrefix(prefix))
+        Files.walkFileTree(objectsRoot, listing)
+        return listing.sorted()
     }
 
     private fun resolveObjectPath(objectId: String): Path {
@@ -418,7 +412,7 @@ internal class DirectoryArchiveStore(
     }
 
     private companion object {
-        const val STAGED = ".staged"
+        const val STAGED = StoredObjectListing.STAGED
         val PRIVATE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
     }
 }

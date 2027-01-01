@@ -13,8 +13,12 @@ datapipelines.auth.local.enabled	1	boolean	-	deployment	deployment	masked	auth d
 datapipelines.auth.local.lockout.duration-minutes	1	duration	minutes	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.local.lockout.max-failures	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.mfa.required	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.authorize-per-ip	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.code-ttl-seconds	1	duration	seconds	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.oauth.enabled	1	boolean	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.oauth.mfa-per-account	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.token-per-client	1	integer	-	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
+datapipelines.auth.oauth.transaction-ttl-seconds	1	duration	seconds	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.oidc.provider-read-timeout-seconds	1	duration	seconds	deployment	deployment	masked	auth deployment setting withheld by closed #1430 disclosure policy
 datapipelines.auth.oidc.providers[].approved-origins	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
 datapipelines.auth.oidc.providers[].authorization-uri	1	list_pattern	-	dedicated_admin	dedicated_admin	masked	list_pattern setting withheld; pattern members are never enumerated for display
@@ -312,7 +316,7 @@ datapipelines.visualization.max-fixture-rows-per-case	1	integer	rows	deployment	
 datapipelines.visualization.max-inputs-per-visualization	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
 datapipelines.visualization.max-visualizations-per-dashboard	1	integer	-	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
 datapipelines.visualization.session-ttl-minutes	1	duration	minutes	deployment	deployment	masked	visualizations and dashboards deployment setting withheld by closed #1430 disclosure policy
-datapipelines.web.max-request-bytes	1	integer	bytes	deployment	deployment	masked	web request limits deployment setting withheld by closed #1430 disclosure policy
+datapipelines.web.max-request-bytes	2	integer	bytes	deployment	deployment	masked	web request limits deployment setting withheld by closed #1430 disclosure policy
 datapipelines.workspaces.member-datasources-enabled	1	boolean	-	deployment	deployment	masked	workspaces deployment setting withheld by closed #1430 disclosure policy
 db-scheduler.heartbeat-interval	1	string	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)
 db-scheduler.immediate-execution-enabled	1	boolean	-	deployment	deployment	masked	framework setting withheld (outside #1430 allowlist)

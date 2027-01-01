@@ -50,7 +50,7 @@ internal class TransitionExchange(
         val locked = requireNotNull(repository.findById(row.transitionId, forUpdate = true))
         val now = parts.admissionRepository.currentDatabaseTime()
         return when {
-            !now.isBefore(locked.proofExpiresAt) -> {
+            locked.proof == null || !now.isBefore(locked.proof.expiresAt) -> {
                 rejected(TransitionError.INVALID_TOKEN, TransitionCoordinator.REASON_PROOF_EXPIRED)
             }
 
@@ -133,7 +133,7 @@ internal class TransitionExchange(
     @Suppress("TooGenericExceptionCaught") // As above: a throwing issuance rolls the consumed exchange back.
     private fun redeem(locked: TransitionRow): TransitionOutcome {
         if (repository.markExchanged(locked.transitionId) != 1) {
-            val expired = !parts.admissionRepository.currentDatabaseTime().isBefore(locked.proofExpiresAt)
+            val expired = locked.proof?.expiresAt?.let { !parts.admissionRepository.currentDatabaseTime().isBefore(it) } ?: true
             return if (expired) {
                 rejected(TransitionError.INVALID_TOKEN, TransitionCoordinator.REASON_PROOF_EXPIRED)
             } else {

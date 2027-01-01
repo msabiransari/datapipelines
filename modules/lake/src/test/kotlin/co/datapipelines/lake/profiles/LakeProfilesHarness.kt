@@ -15,7 +15,8 @@ import java.util.UUID
  * The profile and pause services wired as `LakeProfilesAutoConfiguration` wires them, over the module's one Postgres
  * and the definitions harness (tables are created through `LakeDefinitionService`, the production path). [reset]
  * empties the definitions and puts the two built-in profiles back exactly as V61 leaves them, so suites that run after
- * these see the migration's state. [clock] is the pause service's catalog clock (the database's `now()` by default).
+ * these see the migration's state (the restore is [restoreBuiltIns], which every reset that empties the managed tables
+ * calls). [clock] is the pause service's catalog clock (the database's `now()` by default).
  */
 internal class LakeProfilesHarness {
     val definitions = LakeDefinitionsHarness()
@@ -36,7 +37,6 @@ internal class LakeProfilesHarness {
 
     fun reset() {
         definitions.reset()
-        restoreBuiltIns()
         clock = { LakeTestDb.leases.catalogNowPlus(Duration.ZERO) }
         audit.events.clear()
     }
@@ -67,33 +67,38 @@ internal class LakeProfilesHarness {
 
     fun profileCount(): Int = requireNotNull(jdbc.queryForObject("SELECT count(*) FROM lake_profiles", Int::class.java))
 
-    /** The two built-ins with V61's values, marks and NULL actors; every other profile removed (no table refers to one). */
-    private fun restoreBuiltIns() {
-        jdbc.update("UPDATE lake_profiles SET is_default = FALSE WHERE is_default")
-        jdbc.update("DELETE FROM lake_profiles WHERE name NOT IN ('production', 'development')")
-        restore("production", LakeProfileFixtures.BUILT_IN, default = true)
-        restore("development", DEVELOPMENT, default = false)
-    }
-
-    private fun restore(
-        name: String,
-        values: String,
-        default: Boolean,
-    ) {
-        val updated =
-            jdbc.update(
-                "UPDATE lake_profiles SET values_json = CAST(? AS jsonb), is_default = ?, seed_pending = ?, created_by = NULL, " +
-                    "updated_by = NULL WHERE name = ?",
-                values,
-                default,
-                default,
-                name,
-            )
-        check(updated == 1) { "built-in profile $name missing" }
-    }
-
     companion object {
         /** V61's `development` document: the built-in values with the whole-day window. */
         val DEVELOPMENT: String = LakeProfileFixtures.document("maintenance.window" to "\"00:00-00:00\"")
+
+        /**
+         * The two built-ins with V61's values, marks and NULL actors; every other profile removed. Call it right after
+         * the managed tables are emptied (no table refers to a profile then): the suites of one test JVM share the
+         * database, and a suite must not inherit the profiles the one before it left (`LakeProfileResetIntegrationTest`).
+         */
+        fun restoreBuiltIns() {
+            val jdbc = LakeTestDb.jdbc
+            jdbc.update("UPDATE lake_profiles SET is_default = FALSE WHERE is_default")
+            jdbc.update("DELETE FROM lake_profiles WHERE name NOT IN ('production', 'development')")
+            restore("production", LakeProfileFixtures.BUILT_IN, default = true)
+            restore("development", DEVELOPMENT, default = false)
+        }
+
+        private fun restore(
+            name: String,
+            values: String,
+            default: Boolean,
+        ) {
+            val updated =
+                LakeTestDb.jdbc.update(
+                    "UPDATE lake_profiles SET values_json = CAST(? AS jsonb), is_default = ?, seed_pending = ?, created_by = NULL, " +
+                        "updated_by = NULL WHERE name = ?",
+                    values,
+                    default,
+                    default,
+                    name,
+                )
+            check(updated == 1) { "built-in profile $name missing" }
+        }
     }
 }

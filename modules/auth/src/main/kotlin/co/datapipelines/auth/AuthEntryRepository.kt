@@ -192,6 +192,50 @@ class AuthEntryRepository(
             redirect,
         )
 
+    /**
+     * The providers through which exactly this client, audience and return may be entered now, at most two: a sign-in that
+     * has no provider yet needs exactly one, and a second match is an ambiguity its caller refuses (#1239).
+     */
+    fun findSystemEntryProviders(
+        clientId: UUID,
+        audience: String,
+        kind: String,
+        origin: String?,
+        redirect: String,
+    ): List<UUID> =
+        jdbc.query(
+            """
+            SELECT DISTINCT e.provider_id
+              FROM public.auth_system_entries e
+              JOIN public.auth_entry_approvals a ON a.approval_id = e.approval_id
+              JOIN public.auth_providers p ON p.id = e.provider_id
+             WHERE e.status = 'ACTIVE' AND e.client_id = ? AND e.audience = ?
+               AND a.kind = ? AND a.origin IS NOT DISTINCT FROM ? AND a.redirect = ? AND a.state = 'ACTIVE'
+               AND p.state = 'ACTIVE' AND p.revoked_at IS NULL AND p.system_enabled
+             ORDER BY e.provider_id
+             LIMIT 2
+            """,
+            { rs, _ -> rs.getObject("provider_id", UUID::class.java) },
+            clientId,
+            audience,
+            kind,
+            origin,
+            redirect,
+        )
+
+    /**
+     * Holds the System registry in share mode until the caller's transaction ends. Every registry change takes the same row
+     * exclusively before it writes, so entries, approvals and providers read afterwards cannot change under the caller.
+     */
+    fun holdSystemRegistry() {
+        val held =
+            jdbc.queryForList(
+                "SELECT singleton_key FROM public.auth_registry_state WHERE singleton_key = 1 FOR SHARE",
+                Int::class.java,
+            )
+        check(held.size == 1) { "public.auth_registry_state singleton row is missing" }
+    }
+
     /** The one System entry an earlier resolution pinned, joined as [matchSystemEntries] joins it. */
     fun findSystemEntry(entryId: UUID): SystemEntryMatchRow? =
         jdbc.query("$SYSTEM_MATCH_SELECT WHERE e.entry_id = ?", SYSTEM_MATCH_MAPPER, entryId).singleOrNull()

@@ -171,7 +171,8 @@ class MfaUiController(
     ): ModelAndView {
         noStore(response)
         val principal = currentPrincipalOrNull()
-        val state = mfaService.inspectPreSession(txToken(request), MfaChallengePurpose.LOGIN_CHALLENGE, principal?.userId)
+        val purpose = MfaChallengePurpose.LOGIN_CHALLENGE
+        val state = mfaService.inspectPreSession(txToken(request), purpose, principal?.userId, principal?.ceremonyId)
         return when (state) {
             is MfaService.PreSessionState.Active -> {
                 view("mfa/challenge", request, mapOf("accountLabel" to accountLabel(state.user.displayName, state.user.email)))

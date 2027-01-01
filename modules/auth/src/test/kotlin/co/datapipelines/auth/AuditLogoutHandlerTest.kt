@@ -52,4 +52,13 @@ class AuditLogoutHandlerTest {
 
         verify { auditLogger.log("auth.logout", null, null, "10.0.0.7", "Mozilla/5.0", any()) }
     }
+
+    @Test
+    fun `a sign-out already audited with its receipt writes no second row`() {
+        val request = request().apply { setAttribute(SystemSignOutFilter.RECORDED_ATTR, true) }
+
+        handler.logout(request, MockHttpServletResponse(), null)
+
+        verify(exactly = 0) { auditLogger.log(any(), any(), any(), any(), any(), any()) }
+    }
 }

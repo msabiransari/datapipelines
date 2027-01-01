@@ -16,12 +16,14 @@ import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.ProviderPin
 import co.datapipelines.auth.ProviderSignInGate
 import co.datapipelines.auth.SharedLoginDirectoryPort
+import co.datapipelines.auth.SystemSignInOpener
 import co.datapipelines.auth.User
 import co.datapipelines.auth.UserRepository
 import co.datapipelines.auth.UserService
 import co.datapipelines.auth.WorkspaceInvitationRepository
 import co.datapipelines.auth.WorkspaceRepository
 import co.datapipelines.auth.WorkspaceService
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
@@ -92,11 +94,17 @@ internal class SystemSignInScenario(
             jwtService = jwt,
             auditLogger = store.auditLogger,
             transactionManager = store.transactionManager,
+            signIns = SystemSignInOpener(SystemCeremonyRepository(named), "https://dp.example", Duration.ofHours(props.jwt.ttlHours)),
             signInGate = ProviderSignInGate(store.authProviders, store.transactionManager),
             sharedLoginDirectory = store.sharedDirectory,
             userRepository = store.userRepository,
             invitations = LoginInvitationConsumer(invitations, cache, store.auditLogger),
         )
+
+    /** Gives [user] the active factor a completed sign-in is recorded against (#1239); a race enrolls before it starts. */
+    fun enroll(user: User) {
+        named.jdbcTemplate.update(ENROLL_FACTOR, user.id)
+    }
 
     /** Completes [user]'s sign-in after a verified TOTP: by password without [binding], through the provider with it. */
     fun complete(
@@ -104,6 +112,7 @@ internal class SystemSignInScenario(
         binding: LoginBindingPin? = null,
         providerPin: ProviderPin? = null,
     ): MfaLoginCompletion.CompletedSession {
+        enroll(user)
         val now = Instant.now()
         val challenge =
             MfaChallenge(
@@ -132,6 +141,10 @@ internal class SystemSignInScenario(
 
     private companion object {
         const val MAX_ATTEMPTS = 5
+        const val ENROLL_FACTOR =
+            "INSERT INTO public.member_authenticators (member_id, status, epoch, secret_sealed, encryption_key_version, " +
+                "last_accepted_step, enrolled_at) VALUES (?, 'ACTIVE', 1, decode(repeat('01', 40), 'hex'), 1, 1, NOW()) " +
+                "ON CONFLICT DO NOTHING"
         val CHALLENGE_LIFETIME: Duration = Duration.ofMinutes(5)
     }
 }

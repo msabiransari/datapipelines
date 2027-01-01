@@ -853,48 +853,62 @@ class BusinessIdentityRepository(
                 sid,
             ).singleOrNull()
 
-    /** Ends every active session in which the principal is the subject or the actor. */
-    fun endSessionsOfPrincipal(principalId: UUID): Int =
-        endSessions("(s.subject_principal_id = ? OR s.actor_principal_id = ?)", principalId, principalId)
+    /** Ends every live session in which the principal is the subject or the actor, and its unused opening grants. */
+    fun endSessionsOfPrincipal(principalId: UUID): Int {
+        val ended = endSessions("(s.subject_principal_id = ? OR s.actor_principal_id = ?)", principalId, principalId)
+        jdbc.update(BusinessSessionClosing.closingOpenings("o.principal_id = ?"), principalId)
+        return ended
+    }
 
-    /** Ends every active session that selects the assignment. */
+    /** Ends every live session that selects the assignment. */
     fun endSessionsOfAssignment(assignmentId: UUID): Int = endSessions("s.selected_assignment_id = ?", assignmentId)
 
-    /** Ends every active session on the client. */
-    fun endSessionsOfClient(clientId: UUID): Int = endSessions("s.client_id = ?", clientId)
+    /** Ends every live session on the client, bound or not, and its unused opening grants. */
+    fun endSessionsOfClient(clientId: UUID): Int {
+        val ended = endSessions("s.client_id = ?", clientId)
+        jdbc.update(BusinessSessionClosing.closingOpenings("o.client_id = ?"), clientId)
+        return ended
+    }
 
-    /** Ends the principal's active sessions on one client. */
+    /** Ends the principal's live sessions on one client, and its unused opening grants there. */
     fun endSessionsOfPrincipalOnClient(
         principalId: UUID,
         clientId: UUID,
-    ): Int =
-        endSessions(
-            "(s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ?",
-            principalId,
-            principalId,
-            clientId,
-        )
+    ): Int {
+        val ended =
+            endSessions(
+                "(s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ?",
+                principalId,
+                principalId,
+                clientId,
+            )
+        jdbc.update(BusinessSessionClosing.closingOpenings("o.principal_id = ? AND o.client_id = ?"), principalId, clientId)
+        return ended
+    }
 
-    /** Ends the principal's sessions on this client after its last active admission ends. */
+    /** Ends the principal's sessions and unused opening grants on this client after its last active admission ends. */
     fun endSessionsWithoutActiveAdmission(
         principalId: UUID,
         clientId: UUID,
-    ): Int =
-        endSessions(
-            """
-            (s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ?
-            AND NOT EXISTS (
-                SELECT 1 FROM business_auth.client_admissions a
-                 WHERE a.principal_id = ? AND a.client_id = s.client_id AND a.status = 'ACTIVE'
+    ): Int {
+        val ended =
+            endSessions(
+                "(s.subject_principal_id = ? OR s.actor_principal_id = ?) AND s.client_id = ? AND ${withoutAdmission("s")}",
+                principalId,
+                principalId,
+                clientId,
+                principalId,
             )
-            """.trimIndent(),
-            principalId,
+        jdbc.update(
+            BusinessSessionClosing.closingOpenings("o.principal_id = ? AND o.client_id = ? AND ${withoutAdmission("o")}"),
             principalId,
             clientId,
             principalId,
         )
+        return ended
+    }
 
-    /** Ends the principal's active sessions whose selected assignment is scoped to the tenant. */
+    /** Ends the principal's live sessions whose selected assignment is scoped to the tenant. */
     fun endSessionsOfPrincipalInTenant(
         principalId: UUID,
         tenantId: UUID,
@@ -906,10 +920,10 @@ class BusinessIdentityRepository(
             tenantId,
         )
 
-    /** Ends every active session whose selected assignment is scoped to the tenant. */
+    /** Ends every live session whose selected assignment is scoped to the tenant. */
     fun endSessionsInTenant(tenantId: UUID): Int = endSessions(SELECTED_IN_TENANT, tenantId)
 
-    /** Ends every active session whose selected assignment is of the role. */
+    /** Ends every live session whose selected assignment is of the role. */
     fun endSessionsOfRole(
         roleNamespace: String,
         roleId: UUID,
@@ -921,33 +935,21 @@ class BusinessIdentityRepository(
             roleId,
         )
 
-    /** Locks the matching sessions in id order, then ends them; [condition] is one of this class's fixed fragments. */
+    fun revokeAllActiveSessions(): Int {
+        val ended = endSessions("TRUE")
+        jdbc.update(BusinessSessionClosing.closingOpenings("TRUE"))
+        return ended
+    }
+
+    /** Ends the matching sessions with everything issued from them; [condition] is one of this class's fixed fragments. */
     private fun endSessions(
         condition: String,
         vararg arguments: Any,
-    ): Int =
-        jdbc.update(
-            """
-            UPDATE business_auth.sessions
-               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
-             WHERE sid IN (
-                   SELECT s.sid FROM business_auth.sessions s
-                    WHERE s.state IN ('ACTIVE', 'PENDING_TRANSITION') AND $condition
-                    ORDER BY s.sid
-                      FOR UPDATE
-             )
-            """,
-            *arguments,
-        )
+    ): Int = jdbc.queryForObject(BusinessSessionClosing.closing(condition), Int::class.java, *arguments) ?: 0
 
-    fun revokeAllActiveSessions(): Int =
-        jdbc.update(
-            """
-            UPDATE business_auth.sessions
-               SET state = 'REVOKED', session_revision = session_revision + 1, updated_at = clock_timestamp()
-             WHERE state IN ('ACTIVE', 'PENDING_TRANSITION')
-            """,
-        )
+    private fun withoutAdmission(alias: String): String =
+        "NOT EXISTS (SELECT 1 FROM business_auth.client_admissions a " +
+            "WHERE a.principal_id = ? AND a.client_id = $alias.client_id AND a.status = 'ACTIVE')"
 
     private companion object {
         const val SELECTED_IN_TENANT =

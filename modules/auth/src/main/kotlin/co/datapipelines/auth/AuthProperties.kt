@@ -227,11 +227,20 @@ data class AuthProperties(
     /**
      * `datapipelines.auth.oauth.*` (#1237, dp-auth-spec §4): OAuth feature toggle and shared MFA
      * per-account rate limit (5/min, range 1–10000). [Mfa] is independent of
-     * [enabled]; only enabling OAuth requires an HTTPS [baseUrl] origin.
+     * [enabled]; only enabling OAuth requires an HTTPS [baseUrl] origin. The attempt and code lifetimes and the two
+     * minute budgets of the protocol routes are #1239's.
      */
     data class OAuth(
         val enabled: Boolean = false,
         val mfaPerAccount: Int = 5,
+        /** An authorization attempt's lifetime, 60..900 seconds. */
+        val transactionTtlSeconds: Long = 600,
+        /** A single-use authorization code's lifetime, 30..600 seconds. */
+        val codeTtlSeconds: Long = 300,
+        /** The shared per-address budget of the sign-in side of the protocol, per minute. */
+        val authorizePerIp: Int = 10,
+        /** The shared per-client budget of the token side of the protocol, per minute. */
+        val tokenPerClient: Int = 60,
     )
 
     /**

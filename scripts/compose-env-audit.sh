@@ -442,18 +442,22 @@ def authorize_viewer(db, workspace):
     import base64
     import hmac
     identity = uuid.uuid4()
+    sign_in = uuid.uuid4()
     email = f"{identity}@example.invalid"
     query(f"""
         {human_user_sql(identity, email, "Viewer", is_admin=False)}
         INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ('{workspace}','{identity}','viewer');
         INSERT INTO member_authenticators(member_id,status,secret_sealed,encryption_key_version,epoch,last_accepted_step,enrolled_at)
         VALUES ('{identity}','ACTIVE',decode('01'||repeat('00',31),'hex'),1,1,0,now());
+        INSERT INTO oauth_system_ceremonies(id,member_id,origin,login_method,factor_epoch,created_at,expires_at)
+        VALUES ('{sign_in}','{identity}','https://audit.example','pwd',1,now(),now() + interval '8 hours');
     """, db)
     def encode(value):
         return base64.urlsafe_b64encode(value).rstrip(b"=")
     now = int(time.time())
     claims = dict(sub=str(identity), email=email, name="Viewer", iss="datapipelines", iat=now, exp=now+3600,
-                  active_workspace=f"boot-{workspace}", mfa_at=now, mfa_epoch=1, primary_at=now)
+                  active_workspace=f"boot-{workspace}", mfa_at=now, mfa_epoch=1, primary_at=now,
+                  sign_in=str(sign_in))
     signed = encode(b'{"alg":"HS256","typ":"JWT"}') + b"." + encode(json.dumps(claims).encode())
     key = base64.b64decode(base["DATAPIPELINES_JWT_SECRET"])
     return (signed + b"." + encode(hmac.digest(key, signed, "sha256"))).decode()
