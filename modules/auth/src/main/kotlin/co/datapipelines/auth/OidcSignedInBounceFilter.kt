@@ -64,7 +64,14 @@ class OidcSignedInBounceFilter(
             val assurance =
                 SessionAssuranceClaims.read(claims, clock().epochSecond, authProperties.jwt.ttlHours * SECONDS_PER_HOUR) ?: return false
             val userId = UUID.fromString(claims.subject)
-            val live = LiveSessionAssurance.check(mfaRepository, userId, assurance.mfaEpoch, assurance.revocationEpoch)
+            val live =
+                LiveSessionAssurance.check(
+                    mfaRepository,
+                    userId,
+                    assurance.mfaEpoch,
+                    assurance.revocationEpoch,
+                    JwtService.signInOf(claims),
+                )
             live is LiveSessionAuthorityOutcome.Valid && holdsLiveBinding(userId, claims)
         } catch (e: SessionExpiredException) {
             log.debug("Authorization request carries an expired session cookie; letting the login proceed", e)

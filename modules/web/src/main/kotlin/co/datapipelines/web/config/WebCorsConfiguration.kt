@@ -3,14 +3,18 @@ package co.datapipelines.web.config
 import co.datapipelines.auth.ApiKeyCredential
 import co.datapipelines.auth.AuthProperties
 import co.datapipelines.auth.SecurityConfig
+import co.datapipelines.auth.oauth.web.BusinessOauthHttpConfiguration
+import co.datapipelines.auth.oauth.web.BusinessRoute
 import co.datapipelines.web.CorrelationIdFilter
 import co.datapipelines.web.api.CorrelationId
 import co.datapipelines.web.ratelimit.RateLimitHeaders
+import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.env.Environment
 import org.springframework.http.HttpHeaders
 import org.springframework.web.cors.CorsConfiguration
 import org.springframework.web.cors.CorsConfigurationSource
@@ -78,15 +82,27 @@ class WebCorsConfiguration(
      * `HandlerMappingIntrospector` bean *implements* `CorsConfigurationSource`, so an unqualified
      * by-type injection is ambiguous there (web's slice tests never had the introspector bean,
      * which is why this only surfaced at app wiring time).
+     *
+     * The issuer's one registered preflight passes by where its Business chain is mounted (#1239): which origins may open a
+     * session is that chain's registry, and this filter would answer for it and allow none.
      */
     @Bean
     fun corsFilterRegistration(
         @Qualifier("corsConfigurationSource") source: CorsConfigurationSource,
+        environment: Environment,
     ): FilterRegistrationBean<CorsFilter> =
-        FilterRegistrationBean(CorsFilter(source)).apply {
+        FilterRegistrationBean(
+            if (BusinessOauthHttpConfiguration.isMounted(environment)) IssuerAwareCorsFilter(source) else CorsFilter(source),
+        ).apply {
             order = CorrelationIdFilter.ORDER + 2
             isAsyncSupported = true
         }
+
+    private class IssuerAwareCorsFilter(
+        source: CorsConfigurationSource,
+    ) : CorsFilter(source) {
+        override fun shouldNotFilter(request: HttpServletRequest): Boolean = BusinessRoute.OPEN_PREFLIGHT.matches(request)
+    }
 
     /** The first thing that touches a request, so every response carries a quotable id. */
     @Bean

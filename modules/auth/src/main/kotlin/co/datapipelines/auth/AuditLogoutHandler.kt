@@ -13,6 +13,9 @@ import org.springframework.security.web.authentication.logout.LogoutHandler
  * The principal is read from the `SecurityContext` Spring hands the logout chain, so
  * the row carries the real `user_id` (and `key_id`, when a key-authenticated client
  * calls `/logout`) rather than an anonymous marker.
+ *
+ * A session with a server-side sign-in wrote its row in the transaction that ended the sign-in ([SystemSignOutFilter],
+ * #1239); this handler then adds none.
  */
 class AuditLogoutHandler(
     private val auditLogger: AuditLogger,
@@ -23,6 +26,7 @@ class AuditLogoutHandler(
         response: HttpServletResponse,
         authentication: Authentication?,
     ) {
+        if (request.getAttribute(SystemSignOutFilter.RECORDED_ATTR) == true) return
         val principal = authentication?.principal as? AuthenticatedPrincipal
         auditLogger.log(
             event = "auth.logout",

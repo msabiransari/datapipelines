@@ -31,6 +31,7 @@ internal class BusinessAuthSchema private constructor(
                 "R__tenant_role_cardinality_downgrade_barrier.sql",
                 "V6__assignment_restore_obligations.sql",
                 "R__assignment_restore_downgrade_barrier.sql",
+                "V7__oauth_grants.sql",
             )
 
         fun create(database: String): BusinessAuthSchema {

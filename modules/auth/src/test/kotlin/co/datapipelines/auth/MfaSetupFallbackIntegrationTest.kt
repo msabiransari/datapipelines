@@ -36,7 +36,7 @@ class MfaSetupFallbackIntegrationTest {
             val key = enroll(service, user)
             replace(service, user, key)
         } finally {
-            val tables = listOf("member_mfa_challenges", "member_mfa_enrollment_authorizations", "member_authenticators")
+            val tables = TestMfaSupport.MEMBER_TABLES
             for (table in tables) {
                 jdbc.jdbcTemplate.update("DELETE FROM public.$table WHERE member_id = ?", user.id)
             }
@@ -114,7 +114,8 @@ class MfaSetupFallbackIntegrationTest {
         val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(jwtKey)), properties)
         val repository = MfaRepository(jdbc)
         val userService = UserService(users, cache, properties, audit)
-        val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, transactionManager)
+        val signIns = TestMfaSupport.signIns(jdbc)
+        val completion = MfaLoginCompletion(repository, workspaces, userService, jwt, audit, transactionManager, signIns)
         return MfaService(
             repository = repository,
             userRepository = users,

@@ -213,7 +213,7 @@ internal class ProviderRegistryLossRecoveryStartupTest : SettledLossStartupBed()
         repeat(2) {
             held(url) shouldBe held(twin)
             phase(url) shouldBe "READY"
-            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6")
+            businessVersions(url) shouldContainExactly listOf("1", "2", "3", "4", "5", "6", "7")
             heldRows(url) shouldContainExactly finalRows
             finalRows.single { it.startsWith("link:$link:") } shouldBe originalLink
             restoredV1LinkProvider(url, link) shouldBe restoredV1LinkProvider(twin, link)

@@ -193,6 +193,7 @@ internal class FleetServer(
                     FleetInstallation.EMAIL,
                     FleetInstallation.WORKSPACE,
                     seedAuthenticator = false,
+                    signIn = FleetInstallation.SIGN_IN,
                 ),
             )
         }

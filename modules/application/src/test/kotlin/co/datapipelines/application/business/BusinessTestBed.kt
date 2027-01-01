@@ -5,6 +5,7 @@ import co.datapipelines.application.SharedPostgres
 import co.datapipelines.application.ShippedMigrations
 import co.datapipelines.application.TestRepoFiles
 import co.datapipelines.application.admission.WriteAdmissionDigests
+import co.datapipelines.application.admission.WriteAdmissionHook
 import co.datapipelines.application.admission.WriteAdmissionRepository
 import co.datapipelines.application.admission.WriteAdmissionRuntimeFactory
 import co.datapipelines.application.admission.WriteAdmissionStore
@@ -117,6 +118,14 @@ private object EmptyWriter : WriterSettlement {
     ): WriterLookupOutcome = WriterLookupOutcome.NotFound
 }
 
+/** One assembly whose store admits writes under OAuth grants, once their authority is bound to [adapters]. */
+internal class OauthWriteAssembly(
+    val adapters: AuthorityTransitionAdapters,
+    val factory: WriteAdmissionRuntimeFactory,
+    val store: WriteAdmissionStore,
+    val recovery: WriteRecoveryAssembly,
+)
+
 /**
  * The Business metadata runtime over a real PostgreSQL 16 scratch database with the two shipped logins (#1292): real
  * repositories, the real admission store and the real transition service behind Spring transaction proxies. Only what
@@ -129,7 +138,7 @@ internal class BusinessTestBed private constructor(
     val migrator = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, MetadataLogins.MIGRATOR, scratch.password))
 
     /** Autocommit, and the administrator's: it sees the wait state of every login. */
-    private val observer = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, scratch.username, scratch.password))
+    val observer = JdbcTemplate(DriverManagerDataSource(scratch.jdbcUrl, scratch.username, scratch.password))
     val dataSource = RecordingDataSource(runtimePool())
     val transactionManager = DataSourceTransactionManager(dataSource)
     private val jdbc = JdbcTemplate(dataSource)
@@ -275,14 +284,45 @@ internal class BusinessTestBed private constructor(
         assembly.use { block(runtime) }
     }
 
+    /**
+     * Another active assembly over the same primary, with real registry and Business routes, whose store also runs the hook
+     * [provenance] makes for its factory (#1239 §A.4). The block binds the authority of OAuth writes.
+     */
+    fun withOauthWrites(
+        provenance: (WriteAdmissionRuntimeFactory) -> WriteAdmissionHook,
+        issuance: CredentialIssuance = NO_ISSUANCE,
+        block: (OauthWriteAssembly) -> Unit,
+    ) {
+        lateinit var built: OauthWriteAssembly
+        val factory = factory()
+        val separate =
+            AuthorityTransitionRuntime.active(
+                AuthorityTransitionSpec(
+                    authProviders,
+                    BusinessRegistryRepositories(repositories.installation, repositories.identity),
+                    named,
+                    digests,
+                ) { adapters ->
+                    val (assembly, store) = recoveryOver(adapters, adapters.eligibility, provenance(factory), issuance)
+                    built = OauthWriteAssembly(adapters, factory, store, assembly)
+                    AssembledAuthority(assembly.transitions, store)
+                },
+            )
+        BusinessMetadataRuntime.create(spec(separate.fences, separate::businessTransitions))
+        built.recovery.use { block(built) }
+    }
+
+    private fun factory() = WriteAdmissionRuntimeFactory(named, digests, WriteAdmissionRepository(named), WriterSettlementVerifier())
+
     private fun recoveryOver(
         adapters: AuthorityTransitionAdapters,
         eligibility: TransitionEligibility,
+        extraHook: WriteAdmissionHook = WriteAdmissionHook.NOOP,
+        issuance: CredentialIssuance = NO_ISSUANCE,
     ): Pair<WriteRecoveryAssembly, WriteAdmissionStore> {
-        val repository = WriteAdmissionRepository(named)
-        val factory = WriteAdmissionRuntimeFactory(named, digests, repository, WriterSettlementVerifier())
-        val hook = WriteRecoveryAssembly.enqueueHook(factory)
-        val store = proxied(WriteAdmissionStore(repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
+        val factory = factory()
+        val hook = WriteRecoveryAssembly.enqueueHook(factory).then(extraHook)
+        val store = proxied(WriteAdmissionStore(factory.repository, digests, adapters.liveAuthority, Clock.systemUTC(), hook))
         val assembly =
             WriteRecoveryAssembly.create(
                 WriteRecoverySpec(
@@ -293,7 +333,7 @@ internal class BusinessTestBed private constructor(
                     eligibility = eligibility,
                     targetResolver = adapters.targetResolver,
                     applier = adapters.applier,
-                    issuance = CredentialIssuance { error("No Business reduction issues a credential") },
+                    issuance = issuance,
                     businessHoldRecovery = adapters::businessHoldRecovery,
                 ),
             )
@@ -391,11 +431,14 @@ internal class BusinessTestBed private constructor(
     }
 
     companion object {
-        private const val POOL_SIZE = 6
+        /** The connections the replicas of one test share. */
+        const val POOL_SIZE = 6
         private const val BLOCK_WAIT_SECONDS = 15L
         private const val OBSERVER_PAUSE_MS = 20L
         private const val ADMIN_ROLE = "'00000000-0000-4000-8000-00000000b100'"
         private const val SEEDED_IDS = "(SELECT permission_id FROM business_auth.role_permissions WHERE role_id = $ADMIN_ROLE)"
+
+        private val NO_ISSUANCE = CredentialIssuance { error("No Business reduction issues a credential") }
 
         /** One database for every Business suite of this module's test JVM; each test starts with [reset]. */
         val shared: BusinessTestBed by lazy { open(SharedPostgres.scratchDatabase("business_app")) }
@@ -415,6 +458,7 @@ internal class BusinessTestBed private constructor(
                 "db/business-auth/R__tenant_role_cardinality_downgrade_barrier.sql",
                 "db/business-auth/V6__assignment_restore_obligations.sql",
                 "db/business-auth/R__assignment_restore_downgrade_barrier.sql",
+                "db/business-auth/V7__oauth_grants.sql",
             ).forEach { path ->
                 transactions.executeWithoutResult {
                     owner.execute(MetadataLogins.migration(TestRepoFiles.read("modules/app/src/main/resources/$path")))
@@ -432,7 +476,7 @@ internal class BusinessTestBed private constructor(
                      public.auth_directory_audit, public.auth_directory_inventory,
                      public.auth_identity_bindings, public.auth_identities, public.auth_provider_namespaces,
                      public.auth_registry_audit, public.auth_registry_commands, public.auth_provider_versions,
-                     public.auth_system_entries, public.auth_entry_approvals,
+                     public.auth_system_entries, public.oauth_system_clients, public.auth_entry_approvals,
                      public.auth_providers, public.users,
                      business_auth.client_entries, business_auth.applications,
                      business_auth.provider_bindings, business_auth.client_redirects, business_auth.client_audiences,

@@ -1002,6 +1002,84 @@ settings:
     apply_mode: restart
     instructions: "Set `DATAPIPELINES_AUTH_OAUTH_MFA_PER_ACCOUNT` in the deployment environment, then restart every instance."
 
+  - key: datapipelines.auth.oauth.transaction-ttl-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "OAuth sign-in attempt lifetime"
+    description: "How long an authorization attempt started at `/oauth2/authorize` stays usable, in seconds (#1239): 60 to 900. It covers the sign-in, the provider's answer and the authenticator step. Reaching the limit is expired, and the person starts again from the application."
+    example: 300
+    example_help: "A person has five minutes to finish signing in after the application sends them here."
+    default: {kind: literal, value: 600}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_OAUTH_TRANSACTION_TTL_SECONDS]
+    type: duration
+    unit: seconds
+    constraints: {min: 60, max: 900}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_AUTH_OAUTH_TRANSACTION_TTL_SECONDS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.auth.oauth.code-ttl-seconds
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "OAuth code lifetime"
+    description: "How long a single-use authorization code can be exchanged at `/oauth2/token`, in seconds (#1239): 30 to 600. A code never outlives the sign-in it came from. Reaching the limit is expired."
+    example: 60
+    example_help: "An application must exchange the code within one minute."
+    default: {kind: literal, value: 300}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_OAUTH_CODE_TTL_SECONDS]
+    type: duration
+    unit: seconds
+    constraints: {min: 30, max: 600}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_AUTH_OAUTH_CODE_TTL_SECONDS` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.auth.oauth.authorize-per-ip
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "OAuth sign-in requests per address"
+    description: "Requests per minute from one client address across `/oauth2/authorize`, the Business provider callback, the Business provider list and `/oauth2/revoke`, plus `/oauth2/token` and `/api/business/v1/open` requests whose client is not recognised (#1239): 1 to 10000. Shared by every replica through Redis. Exceeding it returns `429` with `Retry-After`; when Redis is unavailable the request gets `503`."
+    example: 30
+    example_help: "The thirty-first request from one address within a minute is refused."
+    default: {kind: literal, value: 10}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_OAUTH_AUTHORIZE_PER_IP]
+    type: integer
+    constraints: {min: 1, max: 10000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_AUTH_OAUTH_AUTHORIZE_PER_IP` in the deployment environment, then restart every instance."
+
+  - key: datapipelines.auth.oauth.token-per-client
+    version: 1
+    policy: DEFINITION_ONLY
+    category: Auth
+    label: "OAuth token requests per application"
+    description: "Requests per minute from one registered client across `/oauth2/token` and `/api/business/v1/open`, plus its verified `/oauth2/revoke` requests (#1239): 1 to 10000. Shared by every replica through Redis. Exceeding it returns `429` with `Retry-After`; when Redis is unavailable the request gets `503`."
+    example: 120
+    example_help: "The hundred and twenty-first request from one application within a minute is refused."
+    default: {kind: literal, value: 60}
+    minimum_reader_version: 1
+    aliases: [DATAPIPELINES_AUTH_OAUTH_TOKEN_PER_CLIENT]
+    type: integer
+    constraints: {min: 1, max: 10000}
+    scope: installation
+    owner: deployment
+    change_via: deployment
+    apply_mode: restart
+    instructions: "Set `DATAPIPELINES_AUTH_OAUTH_TOKEN_PER_CLIENT` in the deployment environment, then restart every instance."
+
   - key: datapipelines.auth.oidc.provider-read-timeout-seconds
     version: 1
     policy: DEFINITION_ONLY
@@ -6828,6 +6906,10 @@ reference:
       - datapipelines.auth.allow-local-only
       - datapipelines.auth.oauth.enabled
       - datapipelines.auth.oauth.mfa-per-account
+      - datapipelines.auth.oauth.transaction-ttl-seconds
+      - datapipelines.auth.oauth.code-ttl-seconds
+      - datapipelines.auth.oauth.authorize-per-ip
+      - datapipelines.auth.oauth.token-per-client
       - datapipelines.auth.oidc.provider-read-timeout-seconds
       - "datapipelines.auth.oidc.providers[].name"
       - "datapipelines.auth.oidc.providers[].client-id"

@@ -92,6 +92,7 @@ import java.util.concurrent.atomic.AtomicLong
 class ExecutionStreamPreFirstFrameTest {
     private val pipelineId = UUID.randomUUID()
     private val userId = UUID.randomUUID()
+    private val signIn = UUID.randomUUID()
     private val executionId = UUID.randomUUID()
     private val ws =
         Workspace(UUID.randomUUID(), "acme", "acme", isPersonal = false, createdBy = null, isDeleted = false, createdAt = Instant.now())
@@ -137,6 +138,7 @@ class ExecutionStreamPreFirstFrameTest {
             workspaceName = "acme",
             workspace = WorkspaceContext(ws.id, "acme", WorkspaceRole.AUTHOR),
             mfaEpoch = 1,
+            ceremonyId = signIn,
             loginMethod = LoginMethod.OIDC,
             bindingPin = directory.pin,
         )
@@ -144,7 +146,7 @@ class ExecutionStreamPreFirstFrameTest {
     private fun setupAuthority(): ExecutionStreamAuthority {
         every { users.isActive(userId) } returns true
         every { users.snapshot(userId) } returns mockk<User> { every { isAdmin } returns false }
-        every { mfaRepository.readLiveSessionAuthority(userId) } returns
+        every { mfaRepository.readLiveSessionAuthority(userId, signIn, any(), any()) } returns
             LiveSessionAuthority(
                 userId = userId,
                 isActive = true,
@@ -153,6 +155,7 @@ class ExecutionStreamPreFirstFrameTest {
                 factorStatus = MfaFactorStatus.ACTIVE,
                 factorEpoch = 1,
                 holdsDirectoryLogin = true,
+                holdsSignIn = true,
             )
         every { workspaceRepo.membershipsOf(userId) } returns
             listOf(WorkspaceMembership(ws.id, "acme", WorkspaceRole.AUTHOR, Instant.now(), workspaceActive = true))

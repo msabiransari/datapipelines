@@ -1487,6 +1487,9 @@ class ProviderRegistryApplicationIntegrationTest {
             authMethod = AuthMethod.OIDC,
             superAdmin = true,
             mfaEpoch = 1,
+            ceremonyId =
+                co.datapipelines.application.SharedPostgres
+                    .openSignIn(bed.migrator, id),
         )
     }
 

@@ -985,3 +985,17 @@ tasks.register("verifyConfigurationRolloutMatrix") {
         logger.lifecycle("rollout matrix: ${rows.size} rows, ${rolloutIds.size} checks, ${snapshots.size} snapshots")
     }
 }
+
+// #1239: scripts/rehearse-oauth-grants-downgrade.py runs a fixture of these sources as a process of its own.
+tasks.register("prepareOauthGrantsRehearsal") {
+    group = "verification"
+    description = "Writes this checkout's absolute test classpath for the OAuth grants downgrade rehearsal."
+    dependsOn(tasks.named("testClasses"))
+    val runtimeClasspath = sourceSets["test"].runtimeClasspath
+    val classpathFile = layout.buildDirectory.file("oauth-grants-rehearsal.classpath")
+    outputs.file(classpathFile)
+    outputs.upToDateWhen { false }
+    doLast {
+        classpathFile.get().asFile.writeText(runtimeClasspath.asPath + "\n")
+    }
+}

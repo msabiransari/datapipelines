@@ -855,10 +855,14 @@ internal object LegacySessions {
     private val properties = AuthProperties()
     val jwt = JwtService(JwtProperties(Base64.getEncoder().encodeToString(ByteArray(32) { (it + 3).toByte() })), properties)
 
-    /** A password session with valid MFA assurance at factor epoch 1, minted now for [user] stored at [email]. */
+    /**
+     * A password session with valid MFA assurance at factor epoch 1, minted now for [user] stored at [email]. Without a
+     * [signIn] it is the cookie of a release that recorded none (#1239).
+     */
     fun password(
         user: UUID,
         email: String,
+        signIn: UUID? = null,
     ): String {
         val now = Instant.now()
         return jwt.issue(
@@ -867,6 +871,7 @@ internal object LegacySessions {
             mfaAtEpochSeconds = now.epochSecond,
             mfaEpoch = 1,
             primaryAtEpochSeconds = now.epochSecond,
+            ceremonyId = signIn,
         )
     }
 }

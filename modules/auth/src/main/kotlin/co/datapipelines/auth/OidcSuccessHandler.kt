@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.AttemptCookie
 import jakarta.servlet.http.Cookie
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -424,7 +425,9 @@ class OidcSuccessHandler(
             refuseInactive(user.id, request, response)
             return null
         }
-        mfaService.primaryOnlyLogin(user, LoginMethod.OIDC, registrationId, pin, provisioned.bindingPin)?.let { return it }
+        mfaService
+            .primaryOnlyLogin(user, LoginMethod.OIDC, registrationId, pin, provisioned.bindingPin, AttemptCookie.read(request))
+            ?.let { return it }
         response.addCookie(MfaTokens.clearedSessionCookie(authProperties))
         val started =
             mfaService.beginPrimaryLogin(
@@ -433,6 +436,7 @@ class OidcSuccessHandler(
                 provider = registrationId,
                 providerPin = pin,
                 bindingPin = provisioned.bindingPin,
+                attemptLocator = AttemptCookie.read(request),
             )
         response.addCookie(MfaTokens.transactionCookie(started.rawToken, authProperties))
         redirectStrategy.sendRedirect(request, response, started.redirectPath)

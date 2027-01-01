@@ -29,6 +29,8 @@ internal class OidcSignInStubIdp : AutoCloseable {
         val subject: String,
         val email: String,
         val clientId: String,
+        /** When the person last proved themselves to the provider; null leaves the token without `auth_time`. */
+        val authenticatedAt: Instant? = null,
     )
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -95,6 +97,20 @@ internal class OidcSignInStubIdp : AutoCloseable {
         identities[slug] = identity
         query["nonce"]?.let { nonces[slug] = it }
         return Started(port, registrationId, start.cookies(), requireNotNull(query["state"]))
+    }
+
+    /**
+     * The next token request of [slug] signs in [identity], answering the request an application sent the browser here with:
+     * [location] is that redirect. Another [nonce] makes it the answer to somebody else's request.
+     */
+    fun answers(
+        location: String,
+        slug: String,
+        identity: Identity,
+        nonce: String? = query(location)["nonce"],
+    ) {
+        identities[slug] = identity
+        if (nonce == null) nonces.remove(slug) else nonces[slug] = nonce
     }
 
     /** The browser's return to the application's callback with a code for the identity [start] was begun for. */
@@ -177,7 +193,8 @@ internal class OidcSignInStubIdp : AutoCloseable {
     }
 
     private fun claims(identity: Identity): Map<String, Any> =
-        mapOf("sub" to identity.subject, "email" to identity.email, "email_verified" to true, "name" to "Stub ${identity.subject}")
+        mapOf("sub" to identity.subject, "email" to identity.email, "email_verified" to true, "name" to "Stub ${identity.subject}") +
+            listOfNotNull(identity.authenticatedAt?.let { "auth_time" to it.epochSecond })
 
     private fun signed(claims: Map<String, Any>): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()

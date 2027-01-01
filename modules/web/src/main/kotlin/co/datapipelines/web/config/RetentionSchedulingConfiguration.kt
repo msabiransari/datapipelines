@@ -1,6 +1,7 @@
 package co.datapipelines.web.config
 
 import co.datapipelines.application.endpoints.ExecutionCaptureStore
+import co.datapipelines.application.transition.OauthClosureMaintenance
 import co.datapipelines.auth.AuditLogRetention
 import co.datapipelines.auth.AuditProperties
 import co.datapipelines.auth.AuthProviderRepository
@@ -9,6 +10,9 @@ import co.datapipelines.auth.MfaRepository
 import co.datapipelines.auth.MfaRetentionPurge
 import co.datapipelines.auth.ProviderMetadataHttpClient
 import co.datapipelines.auth.ProviderMetadataRenewal
+import co.datapipelines.auth.business.BusinessProperties
+import co.datapipelines.auth.oauth.OauthRetentionPurge
+import co.datapipelines.auth.oauth.OauthSide
 import co.datapipelines.executor.BoundedJdbc
 import co.datapipelines.executor.ExecutionEventRepository
 import co.datapipelines.executor.ExecutionEventRetention
@@ -31,6 +35,7 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
@@ -177,6 +182,16 @@ class RetentionSchedulingConfiguration {
         return ProviderMetadataRenewal(boundedRepo, client, txManager, meterRegistry)
     }
 
+    /** #1239: expired System OAuth evidence, children before parents, in bounded batches (metadata-db §8.8). */
+    @Bean
+    fun oauthRetentionPurge(jdbc: NamedParameterJdbcTemplate): OauthRetentionPurge = OauthRetentionPurge(retentionStatements(jdbc))
+
+    /** #1239: the same for the Business side, only where Business is installed. */
+    @Bean
+    @ConditionalOnProperty(name = [BusinessProperties.ENABLED_KEY], havingValue = "true")
+    fun businessOauthRetentionPurge(jdbc: NamedParameterJdbcTemplate): OauthRetentionPurge =
+        OauthRetentionPurge(retentionStatements(jdbc), OauthSide.BUSINESS)
+
     /** #1288: result bindings whose content expired longer ago than the event record is kept (metadata-db §8.1). */
     @Bean
     fun resultReferenceRetention(
@@ -200,6 +215,8 @@ class RetentionSchedulingConfiguration {
         resultRetentionCleanup: org.springframework.beans.factory.ObjectProvider<ResultRetentionCleanup>,
         resultReferenceRetention: ResultReferenceRetention,
         waiterRecovery: ObjectProvider<ResultWaiterRecovery>,
+        oauthClosures: ObjectProvider<OauthClosureMaintenance>,
+        oauthRetention: List<OauthRetentionPurge>,
         providerMetadataRenewal: ProviderMetadataRenewal,
     ): ExecutionEventRetentionScheduler =
         ExecutionEventRetentionScheduler(
@@ -215,6 +232,8 @@ class RetentionSchedulingConfiguration {
             resultRetentionCleanup.ifAvailable,
             resultReferenceRetention,
             waiterRecovery.ifAvailable,
+            oauthClosures.ifAvailable,
+            oauthRetention,
             providerMetadataRenewal,
         )
 
@@ -286,6 +305,10 @@ class ExecutionEventRetentionScheduler(
     private val resultReferenceRetention: ResultReferenceRetention? = null,
     /** #1289: records of shared results past their retention, and owed removals; null (no engine wired) skips the step. */
     private val waiterRecovery: ResultWaiterRecovery? = null,
+    /** #1239: pending closure receipts; null (no write-recovery runtime installed) leaves them waiting durably. */
+    private val oauthClosures: OauthClosureMaintenance? = null,
+    /** #1239: expired OAuth evidence of each installed side; empty in direct constructions of tests. */
+    private val oauthRetention: List<OauthRetentionPurge> = emptyList(),
     /** #1411: bounded OIDC provider metadata renewal; null (direct constructions in tests) skips the step. */
     private val providerMetadataRenewal: ProviderMetadataRenewal? = null,
 ) {
@@ -320,6 +343,9 @@ class ExecutionEventRetentionScheduler(
         resultReferenceRetention?.let { step("result_references", ScheduledJob.RESULT_RETENTION) { it.purgeOnce() } }
         // #1289: a shared result's records go last, once neither its content nor a binding needs them.
         waiterRecovery?.let { step("result_fills", ScheduledJob.RESULT_RETENTION) { it.cleanUpOnce() } }
+        // #1239: receipts a logout, factor change or withdrawal left pending, then the evidence nothing needs any more.
+        oauthClosures?.let { step("oauth_closures", ScheduledJob.OAUTH_RETENTION) { it.runOnce() } }
+        oauthRetention.forEach { purge -> step("oauth_evidence", ScheduledJob.OAUTH_RETENTION) { purge.purgeOnce() } }
         step("keys", ScheduledJob.KEYS_PURGE) { keyPurge.purgeOnce() }
         step("audit_log", ScheduledJob.AUDIT_RETENTION) { auditRetention.purgeOnce() }
     }
@@ -359,6 +385,7 @@ class ExecutionEventRetentionScheduler(
                 ScheduledJob.MFA_RETENTION,
                 ScheduledJob.PROVIDER_METADATA_RENEWAL,
                 ScheduledJob.RESULT_RETENTION,
+                ScheduledJob.OAUTH_RETENTION,
                 ScheduledJob.KEYS_PURGE,
                 ScheduledJob.AUDIT_RETENTION,
             )

@@ -1,12 +1,19 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.FactorChangeOrigin
+import co.datapipelines.auth.oauth.OauthRevocationRepository
+import co.datapipelines.auth.oauth.OauthSide
+import co.datapipelines.auth.oauth.SystemCeremonyRepository
+import co.datapipelines.auth.oauth.SystemSignInClosing
+import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import java.time.Instant
 import java.util.UUID
 
 /**
  * Transaction-boundary hook invoked inside the same PostgreSQL transaction as an assisted
- * factor reset (#1237, dp-auth-spec §4).
+ * factor reset (#1237, dp-auth-spec §4) or a member's own factor replacement (#1239 §A.4).
  *
  * ## Where to register hooks (#1239 / #1241)
  * Register every [MfaFactorResetHook] `@Bean` inside (or `@Import`ed by)
@@ -20,6 +27,16 @@ fun interface MfaFactorResetHook {
         memberId: UUID,
         newEpoch: Int,
     )
+
+    /**
+     * The form the callers use: [origin] says whether the member replaced the factor or an administrator or the host reset
+     * it (#1239). A hook that does not care implements only the abstract one.
+     */
+    fun onFactorReset(
+        memberId: UUID,
+        newEpoch: Int,
+        origin: FactorChangeOrigin,
+    ) = onFactorReset(memberId, newEpoch)
 }
 
 /**
@@ -31,7 +48,33 @@ fun interface MfaFactorResetHook {
  * available in both contexts.
  */
 @Configuration
-class MfaFactorResetHooksConfiguration
+class MfaFactorResetHooksConfiguration {
+    /** #1239: ends every System sign-in of the retired epoch and leaves the durable closure receipt. */
+    @Bean
+    fun systemSignInClosing(jdbc: NamedParameterJdbcTemplate): SystemSignInClosing =
+        SystemSignInClosing(SystemCeremonyRepository(jdbc), OauthRevocationRepository(jdbc, OauthSide.SYSTEM))
+
+    @Bean
+    fun oauthFactorResetHook(closing: SystemSignInClosing): MfaFactorResetHook = OauthFactorResetHook(closing)
+}
+
+/** Closes what the retired factor epoch signed in, in the transaction that advances the epoch. */
+internal class OauthFactorResetHook(
+    private val closing: SystemSignInClosing,
+) : MfaFactorResetHook {
+    override fun onFactorReset(
+        memberId: UUID,
+        newEpoch: Int,
+    ) = onFactorReset(memberId, newEpoch, FactorChangeOrigin.ADMINISTRATOR)
+
+    override fun onFactorReset(
+        memberId: UUID,
+        newEpoch: Int,
+        origin: FactorChangeOrigin,
+    ) {
+        closing.factorChanged(memberId, newEpoch, origin)
+    }
+}
 
 /**
  * Single transaction-scoped factor-reset and enrollment-authorization issuance step shared by
@@ -59,7 +102,9 @@ object MfaFactorReset {
         repository.invalidateOpenChallenges(targetMemberId, now)
         val newEpoch = repository.resetAuthenticator(targetMemberId, now)
         repository.revokeOpenEnrollmentAuthorizations(targetMemberId, now)
-        resetHooks.forEach { it.onFactorReset(targetMemberId, newEpoch) }
+        val origin =
+            if (issuedVia == MfaService.ISSUED_VIA_HOST_BOOTSTRAP) FactorChangeOrigin.HOST else FactorChangeOrigin.ADMINISTRATOR
+        resetHooks.forEach { it.onFactorReset(targetMemberId, newEpoch, origin) }
         repository.insertEnrollmentAuthorization(
             id = UUID.randomUUID(),
             tokenDigest = tokenDigest,

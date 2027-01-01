@@ -41,6 +41,7 @@ internal class Fleet(
     ): FleetServer =
         launch(installation, options, environment, properties).awaitReady().also { server ->
             FleetServer.awaitTrue("the subscription of the server") { server.reads("SUBSCRIBED") > 0 }
+            installation.recordSession()
         }
 
     /** An own connection of one server to the broker. Pass [brokerThrough] to that server. */

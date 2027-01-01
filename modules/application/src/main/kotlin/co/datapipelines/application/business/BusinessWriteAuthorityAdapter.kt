@@ -39,7 +39,8 @@ fun interface BusinessAssignmentResolver {
  *
  * It holds the installation row in share mode before it resolves. Every administration command holds that row for
  * update, so an admission either sees the command's result or is committed before the command begins to look. The grant
- * fence carries the assignment's id, the same id its removal closes.
+ * fence carries the assignment's id, the same id its removal closes. A write under an OAuth grant is never decided here: the
+ * grant's own lineage decides it (#1239 §A.4), and without that adapter it is refused.
  */
 internal class BusinessLiveWriteAuthority(
     private val repos: BusinessRepositories,
@@ -77,6 +78,7 @@ internal class BusinessLiveWriteAuthority(
     }
 
     private fun verdictOf(authority: WriteAuthorityContext): LiveAuthorityVerdict {
+        if (authority.oauthGrant != null) return LiveAuthorityVerdict.Denied("oauth_grant_not_judged")
         val installation =
             repos.installation.lockInstallationForShare() ?: return LiveAuthorityVerdict.Unavailable("business_not_installed")
         val request = requestOf(authority)

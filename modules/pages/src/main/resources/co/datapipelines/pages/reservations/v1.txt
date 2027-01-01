@@ -2,7 +2,10 @@
 # segments, {} for one parameter or single-wildcard segment, and a final ** for a subtree including its root.
 # Regenerated from the tracked handlers by PagesReservationParityTest; edit only with that test.
 /.well-known/business-jwks.json
+/.well-known/oauth-authorization-server
 /.well-known/oauth-protected-resource/api/business/v1
+/.well-known/oauth-protected-resource/api/system/v1
+/.well-known/system-jwks.json
 /_pages/**
 /admin/**
 /admin/auth

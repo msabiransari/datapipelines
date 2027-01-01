@@ -26,9 +26,11 @@ enum class BindingPinVerdict(
  * the same account; a password session carries no pin and is not checked.
  *
  * Every place that judges a session asks this: [JwtAuthenticationFilter] on every request, the System registry's caller
- * check (under the registry lock and without it), the three open-stream authorities before every write and heartbeat, and
- * [OidcSignedInBounceFilter]. So an identity reset (record §2.2: it "closes its derived sessions") ends the session at
- * each of them, not only at the next request.
+ * check (under the registry lock and without it), the three open-stream authorities before every write and heartbeat,
+ * [OidcSignedInBounceFilter], and the System OAuth issuer (`SystemMintChecks` in `application`, #1239) before it gives a
+ * code or a grant and at every use of one, for the credential pinned at the sign-in that code or grant came from. So an
+ * identity reset (record §2.2: it "closes its derived sessions") ends the session at each of them, not only at the next
+ * request.
  *
  * The directory is read on primary PostgreSQL and is never cached. A read failure propagates as the caller's
  * [org.springframework.dao.DataAccessException]; each caller answers it by its own rule (the filter and the registry:

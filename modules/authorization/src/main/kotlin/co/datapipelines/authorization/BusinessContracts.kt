@@ -293,11 +293,20 @@ enum class BusinessCustomRoleStatus(
     }
 }
 
+/**
+ * The stored states of a Business session. A protocol session (#1239) starts unbound or without a chosen assignment and
+ * ends as [ENDED]; the older sessions only ever used [ACTIVE], [PENDING_TRANSITION], [REVOKED] and [EXPIRED].
+ */
 enum class BusinessSessionState(
     val wire: String,
 ) {
+    UNBOUND("UNBOUND"),
+    NO_ACCESS("NO_ACCESS"),
+    CHOOSING("CHOOSING"),
     ACTIVE("ACTIVE"),
+    ACTING("ACTING"),
     PENDING_TRANSITION("PENDING_TRANSITION"),
+    ENDED("ENDED"),
     REVOKED("REVOKED"),
     EXPIRED("EXPIRED"),
     ;

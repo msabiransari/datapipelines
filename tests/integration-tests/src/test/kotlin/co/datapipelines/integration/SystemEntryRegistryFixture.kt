@@ -25,7 +25,7 @@ internal fun entryTrustAnswers(
 
 /**
  * One System entry of [provider]: the approval goes through the real writer; its row and the client registration are
- * synthetic, because #1239 owns the System clients.
+ * synthetic, because the System client administration arrives with #1333.
  */
 internal fun RegistryDeployment.systemEntry(
     provider: UUID,
@@ -34,6 +34,16 @@ internal fun RegistryDeployment.systemEntry(
 ): SystemEntry {
     val approval = approveSystem(provider, revision)
     val entry = SystemEntry(UUID.randomUUID(), client, provider, approval)
+    harness.migrator.update(
+        "INSERT INTO public.oauth_system_clients (id, profile, kind, label, resource, origin, redirects_json, owner_user_id, " +
+            "owner_epoch) VALUES (?, 'serving_browser', 'browser', 'Synthetic', ?, ?, jsonb_build_array(CAST(? AS text)), ?, 1) " +
+            "ON CONFLICT (id) DO NOTHING",
+        client,
+        AUDIENCE,
+        ORIGIN,
+        REDIRECT,
+        superAdmin.userId,
+    )
     harness.migrator.update(
         "INSERT INTO public.auth_system_entries (entry_id, client_id, client_revision, approval_id, approval_kind, " +
             "approval_revision, provider_id, provider_revision, audience) VALUES (?, ?, 1, ?, 'browser', ?, ?, ?, ?)",

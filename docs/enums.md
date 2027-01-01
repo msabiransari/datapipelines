@@ -1,6 +1,6 @@
 # Enumerations Reference
 
-**Status:** v1.94 (living document — updated as enums evolve)
+**Status:** v1.97 (living document — updated as enums evolve)
 **Owner:** datapipelines.co core
 **Purpose:** Single source of truth for every enum value used across the system. Prevents spelling drift across specs and across the codebase.
 
@@ -393,6 +393,13 @@ Pre-created and fixed: the three member roles are the ONLY roles an `mcp` key ca
 | `auth.user.created` | Admin created a local account ([Auth §5A.1](auth.md#5a1-accounts); details carry the acting admin) |
 | `auth.user.unlocked` | Admin cleared a local account's lockout ([Auth §5A.3](auth.md#5a3-lockout)) |
 | `auth.logout` | User logged out (cookie cleared) |
+| `auth.oauth_code.issued` | A signed-in member's authorization request was allowed and one short-lived code was issued (#1239). `details`: `client_id`, `code_id`, `workspace_id`; never the code or its digest |
+| `auth.oauth_grant.issued` | A System resource token was issued, in the transaction that stored its grant (#1239). `details`: `client_id`, `grant_id`, `grant_type`, `scope`, `workspace_id` (empty for an instance token); never the token |
+| `auth.oauth_issuer_key.command_accepted` | A host operator's request to rotate or revoke a token signing key was accepted, once per command id (#1239). `details`: `command_id`, `action`, `side`, `kid`, `reason_code`, `host_operator`, `correlation_id`; never key material or the operator's evidence |
+| `auth.oauth_issuer_key.rotated` | An accepted rotation took effect: a replacement signs, the old key verifies only until its last token has expired (#1239). `details`: the accepted row's fields without `action`, plus `replacement_kid` and the applying `executor` |
+| `auth.oauth_issuer_key.revoked` | An accepted revocation took effect: the key neither signs nor verifies from this commit and its private material is erased (#1239). `details`: as for a rotation; no `replacement_kid` when the replacement is still owed or none was needed |
+| `auth.oauth_issuer_key.replaced` | The replacement a revocation still owed was installed (#1239). `details`: as for a rotation |
+| `auth.oauth_issuer_key.command_conflict` | An accepted command ended without effect because the key was no longer where the command expected it (#1239). `details`: as for a rotation; `reason_code` says why it had no effect |
 | `auth.api_key.created` | New API key issued |
 | `auth.api_key.revoked` | API key revoked |
 | `auth.api_key.revoked_by_admin` | A workspace admin or super admin revoked a member's login-minted key — with the membership's removal (`reason: member_removed`) or as an explicit act that keeps the member (`reason: admin_revoked`; the member's session keeps working, the next sign-in mints fresh) (#200, [Auth §7.4](auth.md#74-issuance)) |
@@ -1107,6 +1114,8 @@ The CHECK (`chk_executions_executed_by_key_kind`) admits these four and NULL. V3
 | `StorageRow` | [lake.md](lake.md#10-removal-and-cleanup) (`lake` declares it in `maintenance/inventory`; §62 here is the wire table) | metadata-db (the V64 CHECK), the storage breakdown's read for P8 |
 | `LakeDeliveryState`, `LakeDeliveryFailurePhase`, `LakeDeliveryAttemptOutcome` | metadata-db §4.53–§4.54 (`lake` declares them; §49–§51 here are the wire tables) | delivery landing, publication and settlement (the V55 CHECKs) |
 | `RendererKind`, `AssertionKind`, `TestRunStatus`, `DashboardObjectType`, `ActionScope`, `StateSetting`, `LayoutPosition` | the [dashboard implementation spec §3](superpowers/specs/2026-09-28-dashboard-implementation-spec.md) (`visualization` declares them; §31–§37 here are the wire tables) | [Dashboards](dashboards.md), metadata-db (the V42 CHECK), rest-api and mcp-server (L1b) |
+| The OAuth codes of §65 | [auth.md §8.6](auth.md) (`auth` declares them; §65 here is the wire table) | metadata-db (the V81 and Business V7 CHECKs) |
+| `ScheduledJob` | [observability §4.1](observability.md) (`persistence` declares it; §66 here lists the tags) | the `tick_failed` meter |
 | `ChartType` | the js-rendered charts design record (2026-11-14, §4.2; `visualization` declares it; §63 here is the wire table) | the `js-rendered` engine module (its templates register the same names and descriptors), the save path from lane F2 |
 
 ---
@@ -1470,7 +1479,7 @@ The `floor` of a cleanup part's `parts_json` entry and of `lake.cleanup.stopped`
 | `BusinessDefinitionStatus` | `DRAFT`, `RELEASED`, `DISCARDED` | Immutable version lifecycle status for portable and custom role definitions |
 | `BusinessAssignmentStatus` | `ACTIVE`, `DISABLED`, `REVOKED` | Lifecycle status of a Business role assignment |
 | `BusinessCustomRoleStatus` | `ACTIVE`, `DISABLED`, `RETIRED` | Lifecycle status of a local custom role |
-| `BusinessSessionState` | `ACTIVE`, `PENDING_TRANSITION`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row |
+| `BusinessSessionState` | `UNBOUND`, `NO_ACCESS`, `CHOOSING`, `ACTIVE`, `ACTING`, `PENDING_TRANSITION`, `ENDED`, `REVOKED`, `EXPIRED` | Lifecycle status of a Business session row. A session opened through OAuth ([Metadata DB §7.22](metadata-db.md)) uses all nine; an older one uses only `ACTIVE`, `PENDING_TRANSITION`, `REVOKED` and `EXPIRED` |
 | `BusinessTenantStatus` | `ACTIVE`, `DISABLED` | Lifecycle status of a Business tenant (built-in default tenant cannot be disabled) |
 | `BusinessControlledAuthorityKind` | `approval`, `definition`, `acting`, `cache_eviction` | A power the built-in role does not include and that no stored permission grants. Until the lane that owns it supplies an implementation, the answer is unavailable and the command ends `IMPAIRED` with `<kind>_authority_unconfigured` |
 | `AuditOutcome` (`business_auth.audit_events.outcome`) | `ALLOWED`, `DENIED`, `IMPAIRED`, `REPEATED`, `PENDING` | How one attempt ended ([Observability §7](observability.md#7-audit-log)). Every attempt leaves exactly one row |
@@ -1499,7 +1508,7 @@ The caller, proof actor, and principal receiving the login or session cannot app
 | Definitions and custom roles | `built_in_definition_immutable`, `definition_code_immutable`, `definition_code_taken`, `definition_retired`, `definition_not_releasable`, `release_requires_released_status`, `version_digest_conflict`, `owner_workspace_mismatch`, `permission_pin_unresolved`, `role_code_already_reserved`, `custom_role_code_invalid`, `custom_role_code_wildcard_or_space`, `custom_role_code_reserved_prefix`, `custom_role_empty_permissions`, `custom_role_not_active`, `custom_role_retired`, `custom_role_version_not_released` |
 | `INVALID_INPUT`, the command itself | `human_owner_forbidden`, `service_owner_required`, `content_json_invalid`, `content_digest_mismatch`, `text_out_of_bounds`, `source_revision_invalid`, `transition_proof_required` |
 | Grant resolution | `principal_inactive`, `service_owner_inactive`, `actor_inactive`, `actor_assignment_inactive`, `acting_not_allowed`, `assignment_inactive` (somebody else's and an unknown one alike), `tenant_assignment_conflict` (a verified human tenant pair has a hold or overlapping active intervals), and the tenant, client, membership and role codes above |
-| Live authority of a write | `invalid_subject_id`, `invalid_client_id`, `invalid_actor_id`, `unsupported_scope_for_business_authority`, `assignment_unresolved`, `role_mismatch`, `scope_not_allowed`, `grant_revision_stale`, `context_revision_stale`, `session_not_found`, `session_not_active`, `session_expired`, `session_binding_mismatch`, `session_revision_stale`, `session_restore_epoch_stale`, and the codes of grant resolution |
+| Live authority of a write | `invalid_subject_id`, `invalid_client_id`, `invalid_actor_id`, `unsupported_scope_for_business_authority`, `assignment_unresolved`, `role_mismatch`, `scope_not_allowed`, `grant_revision_stale`, `context_revision_stale`, `session_not_found`, `session_not_active`, `session_expired`, `session_binding_mismatch`, `session_revision_stale`, `session_restore_epoch_stale`, `oauth_grant_missing` (the write was admitted by an OAuth grant and is asked about without one), `oauth_grant_not_judged` (the caller holds an OAuth grant and this installation has no judge for it, #1239), and the codes of grant resolution |
 | Transition of a reduction | `non_business_authority_namespace`, `authority_not_found`, `authority_revision_stale`, `business_command_required`, `business_command_refused`, `business_reduction_changed`, `evidence_not_ready`, `transition_failed` |
 | Tenant hold release audit | `assignment_intervals_reconciled` (the pair's closures settled and its surviving active intervals are disjoint) |
 | `IMPAIRED` | `business_disabled`, `business_not_installed`, `metadata_unavailable`, `tenant_assignment_unavailable` (the primary cardinality snapshot could not be read), `audit_unavailable`, `role_generation_missing`, `domain_occupancy_unconfigured`, `transition_runtime_unavailable`, `approval_authority_unconfigured`, `definition_authority_unconfigured`, `acting_authority_unconfigured`, `cache_eviction_authority_unconfigured` |
@@ -1517,12 +1526,76 @@ The caller, proof actor, and principal receiving the login or session cannot app
 
 ---
 
+## 65. OAuth enumerations (#1239)
+
+What the OAuth tables of both sides store ([Metadata DB §4.104](metadata-db.md#4104-oauth-grants-oauth_-1239-v81) and Business V7). A value exists on
+one side only where the table says so. Codes with a Kotlin constant are compared with it by `OauthEnumsSpecDriftTest`.
+
+| Enum | Values | Meaning |
+|---|---|---|
+| `OauthTrigger` (`oauth_revocations.trigger_kind`) | `token_revoke`, `code_replay`, `factor_reset`, `signing_key_retirement`, `consent_withdrawal`, `action_withdrawal`, `sign_in_closure` | What a closure receipt ends authority for. Business stores only `token_revoke`, `code_replay`, `signing_key_retirement` and `consent_withdrawal` |
+| `OauthTargetKind` (`oauth_revocation_targets.target_kind`, `oauth_families.kind`) | `code_child`, `consent`, `service`, `origin_authority`, `signing_key` | What a receipt closes. The first three are also the family kinds; `origin_authority` is System only |
+| `SystemGrantType` (`oauth_grants.grant_type`) | `authorization_code`, `client_credentials`, `delegation_subject`, `token_exchange` | How a System token was issued |
+| `BusinessGrantType` (`business_auth.oauth_grants.grant_type`) | `client_credentials`, `authorization_code`, `session`, `delegation_subject`, `token_exchange` | How a Business token was issued; `session` is a resource token of a browser session |
+| `IssuerKeyState` (`oauth_signing_keys.state`) | `SIGNING`, `VERIFYING`, `RETIRED`, `QUARANTINED` | `VERIFYING` signs nothing and verifies until its last token has expired; the last two verify nothing |
+| `IssuerKeyRetirement` (`oauth_signing_keys.retire_cause`) | `rotated`, `revoked` | Why a signing key no longer verifies. The column also admits `restored`, for a key set aside after a database restore |
+| `IssuerKeyAction` (`oauth_issuer_key_commands.action`) | `rotate`, `revoke` | What a host operator asked for |
+| `IssuerKeyCommandState` (`oauth_issuer_key_commands.state`) | `PENDING`, `APPLIED`, `CONFLICT` | Where an accepted command stands |
+| `IssuerKeyProgress` (`oauth_issuer_key_commands.progress`) | `ACCEPTED`, `REPLACEMENT_DUE`, `KEY_APPLIED` | How far it got; `REPLACEMENT_DUE` means the old key is refused and no replacement signs yet |
+| `OauthPurpose` (`oauth_attempts.purpose`, `oauth_codes.purpose`) | `ordinary`, `system_delegation_pickup` | What a System code is good for |
+| `OauthCodeState` (`oauth_codes.state`) | `ISSUED`, `CONSUMED`, `CLOSED` | One authorization code; an opening grant and a sign-in proof use the same three |
+| `CeremonyCloseCause` (`oauth_system_ceremonies.close_cause`) | `logout`, `factor_replaced`, `factor_reset` | Why a management sign-in ended before its time. The column also admits `expired` |
+
+Stored without a constant of their own:
+
+| Column | Values |
+|---|---|
+| `oauth_attempts.state` | `PENDING`, `CONSUMED`, `REFUSED` |
+| `oauth_families.state`, `oauth_grants.state` | `OPEN`, `CLOSED`; `ACTIVE`, `REVOKED` |
+| `oauth_families.close_cause` | System: `token_revoked`, `code_replayed`, `factor_changed`, `member_withdrawal`, `action_withdrawal`, `sign_in_closed`, `expired`. Business: `token_revoked`, `code_replayed`, `member_withdrawal`, `session_closed`, `expired` |
+| `oauth_revocations.state` | `PENDING`, `SETTLED`, `CONFLICT` |
+| `oauth_revocations.origin_kind` | System: `client`, `member`, `administrator`, `host`. Business: `client`, `human`, `host` |
+| `oauth_system_ceremonies.state`, `oauth_system_origin_authorities.state` | `LIVE`, `CLOSED`; `LIVE`, `ENDED` |
+| The sign-in account: `factor_epoch`, `revocation_epoch` of `oauth_system_ceremonies`, `oauth_attempts`, `oauth_families`, `oauth_codes`, `oauth_grants` | Exactly one on a member's row: `factor_epoch` (1 or more) when an authenticator code was verified, or `revocation_epoch` (0 or more) when none was, because MFA was not required (#1417). Neither on a service row |
+| `oauth_system_origin_authorities.end_cause` | `member_withdrawal`, `sign_in_closed`, `factor_changed`, `pin_changed` |
+| `oauth_system_clients.kind` | `browser`, `native`, `confidential`, `delegation` |
+| `oauth_system_clients.profile` | `serving_browser`, `serving_native`, `serving_service`, `serving_delegation`, `mcp_browser`, `mcp_native`, `mcp_service`, `promotion_peer` (reserved) |
+| `business_auth.oauth_attempts.purpose` | `sign_in`, `identity_link`. The first leads to a code; the second adds a provider identity to a signed-in person |
+| `business_auth.oauth_sign_in_proofs.purpose` | `managed_onboarding`, `identity_link`, `transition_status` |
+| `business_auth.session_bearers.state`, `business_auth.page_proofs.state` | `LIVE`, `CLOSED` |
+| `write_transitions.proof_kind` | `browser`, `admin`, `oauth_internal`. The last is written by a closure executor only, in the shapes of [Metadata DB §4.104](metadata-db.md#4104-oauth-grants-oauth_-1239-v81), and never leaves the server |
+
+## 66. `ScheduledJob` — the `job` tag of a failed tick
+
+The closed set of `datapipelines.scheduled_jobs.tick_failed` ([Observability §4.1](observability.md)), in declaration order:
+
+| Value | The tick |
+|---|---|
+| `stale_sweep` | The stale execution sweep |
+| `event_retention` | The execution events' retention |
+| `audit_retention` | The audit log's retention |
+| `keys_purge` | The purge of ended keys |
+| `dashboard_refresh_sweep` | The stale dashboard refresh sweep |
+| `dashboard_refresh_retention` | The dashboard refreshes' retention |
+| `parameter_evaluation_sweep` | The stale parameter evaluation sweep |
+| `parameter_evaluation_retention` | The parameter evaluations' retention |
+| `capture_retention` | The runtime capture detail's purge |
+| `mfa_retention` | The second-factor challenges' and authorizations' purge |
+| `provider_metadata_renewal` | The renewal of provider metadata before it expires (#1411) |
+| `result_retention` | The Redis result retention cleanup |
+| `oauth_retention` | The OAuth closure receipts and the expired OAuth evidence (#1239) |
+
+---
+
 ## Appendix A: Change Log
 
 | Date | Version | Author | Change |
 |---|---|---|---|
-| 2026-12-25 | v1.94 | #1348 — renumbered at merge after v1.93 | §16 identifies private page and shape design errors. |
-| 2026-12-27 | v1.93 | local sign-in (#1417) | §15: `auth.login.success` carries `authenticator_verified` (`true`/`false`) in its details. |
+| 2026-12-25 | v1.97 | #1348 — renumbered at merge after v1.96 | §16 identifies private page and shape design errors. |
+| 2026-12-27 | v1.96 | 1239 round 3 (#1239) | §65: the two kinds of sign-in account a record and its rows hold, and that a record without a verified code holds `revocation_epoch`. |
+| 2026-12-27 | v1.95 | local sign-in (#1417) | §15: `auth.login.success` carries `authenticator_verified` (`true`/`false`) in its details. |
+| 2026-12-27 | v1.94 | 1239 round 2 (#1239, OAuth grants) | **§65** names the two purposes of a Business sign-in attempt and where the shapes of `oauth_internal` are listed. **§66** gains `provider_metadata_renewal` (#1411), missing since the two changes met. |
+| 2026-12-26 | v1.93 | 1239 (#1239, OAuth grants) | New **§65**: the states, causes, triggers and origins of the OAuth tables, with the stored-only `oauth_internal` proof kind. New **§66** `ScheduledJob`, with `oauth_retention`. §15 gains the OAuth audit events; §64 the protocol session states. |
 | 2026-12-24 | v1.92 | 1338 round 4 (#1338, browser entry approval) | New `client_entries_must_be_ended` (409). Internal writer and closure: `repair_client_not_fresh` replaces `repair_application_exists`, `closure_unproven` replaces `closure_not_recorded`. `entry_approvals_must_be_withdrawn` is now listed. |
 | 2026-12-24 | v1.91 | 1337 r11 (#1337, shared login directory) | `auth.login.identity_mismatch` now covers every ownership refusal at sign-in and records its class in `details.reason` (`local_only_account`, `linked_to_another_credential`, `cross_registration` and the four directory ownership reasons). New `auth.session.login_identity_inactive`: a session ended because its directory login no longer maps the account. |
 | 2026-12-23 | v1.90 | 1338 round 2 (#1338, browser entry approval) | Internal writer reasons: a repair never reuses an application it does not name (`repair_application_exists`); `entry_parent_missing` also covers a retained application that does not exist. |

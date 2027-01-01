@@ -72,7 +72,7 @@ class E2eCleanSeedRestorationTest : SharedOneProviderOidcE2eBase() {
     @Test
     fun `a migrated installation is new and a fresh context imports it once`() {
         val owned = ConfigurationBootDatabase("configuration_seed_reference")
-        owned.migrateThrough("80")
+        owned.migrateThrough("81")
         configurationSeed(owned.migrator) shouldBe listOf(listOf(1, true, null, null, null))
 
         val imported =

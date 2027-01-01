@@ -1,5 +1,6 @@
 package co.datapipelines.auth
 
+import co.datapipelines.auth.oauth.AttemptCookie
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -7,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import jakarta.servlet.http.Cookie
 import org.junit.jupiter.api.Test
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
@@ -29,7 +31,7 @@ class OidcSuccessHandlerTest {
         mockk<MfaService> {
             every { beginPrimaryLogin(any(), any(), any()) } returns
                 MfaService.PreSessionStarted("the.mfa.tx.token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
-            every { primaryOnlyLogin(any(), any(), any(), any(), any()) } returns null
+            every { primaryOnlyLogin(any(), any(), any(), any(), any(), any()) } returns null
         }
 
     private val userId = UUID.randomUUID()
@@ -85,6 +87,23 @@ class OidcSuccessHandlerTest {
         txCookie.path shouldBe MfaTokens.TRANSACTION_COOKIE_PATH
         txCookie.maxAge shouldBe MfaTokens.CHALLENGE_TTL_SECONDS.toInt()
         response.redirectedUrl shouldBe MfaService.CHALLENGE_PATH
+    }
+
+    @Test
+    fun `the browser's waiting application request is handed to the sign-in with and without a code (#1239 round 3)`() {
+        every { userService.findOrCreateByEmail(any(), any(), any(), any(), any()) } returns
+            UserService.Provisioned(user(), created = false)
+        every { mfaService.beginPrimaryLogin(any(), any(), any(), any(), any(), any()) } returns
+            MfaService.PreSessionStarted("the.mfa.tx.token", MfaChallengePurpose.LOGIN_CHALLENGE, MfaService.CHALLENGE_PATH)
+        val locator = "a".repeat(LOCATOR_LENGTH)
+        val request =
+            MockHttpServletRequest("GET", "/login/oauth2/code/keycloak").apply { setCookies(Cookie(AttemptCookie.NAME, locator)) }
+
+        val claims = baseClaims(extra = mapOf("email_verified" to true))
+        handler().onAuthenticationSuccess(request, MockHttpServletResponse(), authentication(claims))
+
+        verify(exactly = 1) { mfaService.primaryOnlyLogin(any(), LoginMethod.OIDC, "keycloak", any(), any(), locator) }
+        verify(exactly = 1) { mfaService.beginPrimaryLogin(any(), LoginMethod.OIDC, "keycloak", any(), any(), locator) }
     }
 
     @Test
@@ -484,5 +503,9 @@ class OidcSuccessHandlerTest {
         run(baseClaims(extra = mapOf("email_verified" to true)))
 
         verify(exactly = 1) { mfaService.beginPrimaryLogin(existingUser, LoginMethod.OIDC, "keycloak") }
+    }
+
+    private companion object {
+        const val LOCATOR_LENGTH = 43
     }
 }

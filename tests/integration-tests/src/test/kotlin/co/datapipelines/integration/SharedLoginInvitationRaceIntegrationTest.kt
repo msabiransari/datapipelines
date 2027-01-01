@@ -63,6 +63,7 @@ class SharedLoginInvitationRaceIntegrationTest {
                 val claimed = admin.claimFederatedLogin(INVITED, "I", null, REGISTRATION, SUBJECT, credential(SUBJECT))
                 invite(one, admin)
                 val signIn = SystemSignInScenario(two, two.systemUserService(), jwt, props)
+                signIn.enroll(claimed.user) // before the race: enrolling inside it would queue on the held row by itself
                 val changes = { change(admin, claimed.user.id, UUID.randomUUID()) }
                 val completes = { runCatching { signIn.complete(claimed.user, claimed.bindingPin.shouldNotBeNull(), PROVIDER_PIN) } }
                 val hold = "SELECT id FROM public.users WHERE id = '${claimed.user.id}' FOR UPDATE"

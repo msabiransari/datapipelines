@@ -275,6 +275,7 @@ val allowedInternalDependencies: Map<String, Set<String>> = mapOf(
     // something compiles against them.
     ":modules:application" to setOf(
         ":modules:pages",
+        ":modules:log-capture",
         ":modules:typesystem",
         ":modules:scripting",
         ":modules:pipeline-contract",
