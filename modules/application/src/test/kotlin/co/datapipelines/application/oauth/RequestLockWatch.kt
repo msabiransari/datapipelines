@@ -36,8 +36,11 @@ internal class RequestLockWatch(
     private val observer: JdbcTemplate,
     /** What the watched requests run on, which gives each of them the name of its connections. */
     private val requests: RecordingDataSource,
+    /** Runs at the start of each poll for the named request, before the wait state is read; this helper's test orders a race. */
+    private val beforeLook: (String) -> Unit = {},
 ) {
-    constructor(bed: BusinessTestBed) : this(requireNotNull(bed.migrator.dataSource), bed.observer, bed.dataSource)
+    constructor(bed: BusinessTestBed, beforeLook: (String) -> Unit = {}) :
+        this(requireNotNull(bed.migrator.dataSource), bed.observer, bed.dataSource, beforeLook)
 
     fun <T> queued(
         lock: String,
@@ -92,10 +95,14 @@ internal class RequestLockWatch(
         ): Waiter {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
             while (true) {
-                val before = ahead.map { it.second }
-                val fresh = waiting().filter { it.pid !in known && it.pid !in before }
+                beforeLook(name)
+                val waiters = waiting()
+                // Read after the wait state (#1439): a request entered from inside another one is recorded before the outer one
+                // can wait behind it, so a list read first can miss a waiter that this look already sees.
+                val recorded = ahead.map { it.second }
+                val fresh = waiters.filter { it.pid !in known && it.pid !in recorded }
                 check(fresh.size <= 1) { "more than one new request waits: ${fresh.map { it.name }}" }
-                fresh.singleOrNull()?.takeIf { it.name == name && it.behind.any(before::contains) }?.let { return it }
+                fresh.singleOrNull()?.takeIf { it.name == name && it.behind.any(recorded::contains) }?.let { return it }
                 check(!request.isDone) { "$name finished before it waited" }
                 check(System.nanoTime() < deadline) { "$name was not seen waiting within $TIMEOUT_SECONDS s" }
                 Thread.sleep(POLL_MILLIS)

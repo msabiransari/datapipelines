@@ -644,3 +644,4 @@ waived-for-cost co.datapipelines.application.oauth.BusinessDelegationEndingsInte
 waived-for-cost co.datapipelines.application.oauth.BusinessWriteAuthorityIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.application.oauth.BusinessCredentialIssuanceIntegrationTest  starts a container or context: PostgreSQLContainer
 waived-for-cost co.datapipelines.auth.oauth.BusinessDelegationStoresIntegrationTest  starts a container or context: PostgreSQLContainer
+waived-for-cost co.datapipelines.application.oauth.RequestLockWatchTest  starts a container or context: PostgreSQLContainer
