@@ -1347,14 +1347,14 @@ class EditorialApplicationPostgresTest {
         val site = query.siteId
         val type = query.recordType
         val pin = query.shape.pin
-        val budgetMs = 450L
+        val budgetMs = POST_DEADLINE_BUDGET_MS
         val readers =
-            listOf<(EditorialHooks) -> Any>(
-                { h.editorial.listOperator(author, env.workspace, site, type, deadlineMs = budgetMs, hooks = it) },
-                { h.editorial.getOperator(author, env.workspace, site, type, recordId, deadlineMs = budgetMs, hooks = it) },
-                { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, deadlineMs = budgetMs, hooks = it) },
-                { h.editorial.readPublicBinding(env.workspace, query, requireSiteEnabled = false, deadlineMs = budgetMs, hooks = it) },
-                {
+            listOf<Pair<String, (EditorialHooks) -> Any>>(
+                "listOperator" to { h.editorial.listOperator(author, env.workspace, site, type, deadlineMs = budgetMs, hooks = it) },
+                "getOperator" to { h.editorial.getOperator(author, env.workspace, site, type, recordId, deadlineMs = budgetMs, hooks = it) },
+                "readWorkingPreview" to { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, deadlineMs = budgetMs, hooks = it) },
+                "readPublicBinding" to { h.editorial.readPublicBinding(env.workspace, query, requireSiteEnabled = false, deadlineMs = budgetMs, hooks = it) },
+                "readPublicSitemap" to {
                     h.editorial.readPublicSitemap(
                         env.workspace,
                         site,
@@ -1369,27 +1369,97 @@ class EditorialApplicationPostgresTest {
                     )
                 },
             )
-        readers.forEach { read ->
-            checkNotNull(env.owner.dataSource).connection.use { lock ->
-                lock.autoCommit = false
-                var reached = false
-                val blockDisclosure = {
-                    lock.createStatement().use { st ->
-                        st.execute("SET LOCAL lock_timeout = '500ms'")
-                        st.execute("SET LOCAL idle_in_transaction_session_timeout = '2000ms'")
-                        st.execute("LOCK TABLE sites IN ACCESS EXCLUSIVE MODE")
+        readers.forEach { (name, read) ->
+            val source = checkNotNull(env.owner.dataSource)
+            source.connection.use { lock ->
+                source.connection.use { observer ->
+                    lock.autoCommit = false
+                    try {
+                        observeDisclosure(name, lock, observer, read)
+                    } finally {
+                        lock.rollback()
                     }
-                    reached = true
-                }
-                val hooks = EditorialHooks(beforeOperatorDisclosure = blockDisclosure, beforePublicDisclosure = blockDisclosure)
-                try {
-                    shouldThrow<DatapipelinesException> { read(hooks) }.code shouldBe PagesErrorCodes.PAGE_UNAVAILABLE
-                    reached shouldBe true
-                } finally {
-                    lock.rollback()
                 }
             }
         }
+    }
+
+    private fun observeDisclosure(
+        name: String,
+        lock: java.sql.Connection,
+        observer: java.sql.Connection,
+        read: (EditorialHooks) -> Any,
+    ) {
+        val idleMs = POST_DEADLINE_BUDGET_MS * 2
+        val holder =
+            lock.createStatement().use { st ->
+                st.executeQuery("SELECT pg_backend_pid()").use { rs ->
+                    check(rs.next()) { "$name: missing lock backend" }
+                    rs.getInt(1)
+                }
+            }
+        val hookMs = AtomicLong(-1)
+        val answerMs = AtomicLong(-1)
+        val start = System.nanoTime()
+        fun elapsed() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+        val blockDisclosure = {
+            lock.createStatement().use { st ->
+                st.execute("SET LOCAL lock_timeout = '500ms'")
+                st.execute("SET LOCAL idle_in_transaction_session_timeout = '${idleMs}ms'")
+                st.execute("LOCK TABLE sites IN ACCESS EXCLUSIVE MODE")
+            }
+            hookMs.set(elapsed())
+        }
+        val hooks = EditorialHooks(beforeOperatorDisclosure = blockDisclosure, beforePublicDisclosure = blockDisclosure)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val task =
+                pool.submit<DatapipelinesException?> {
+                    try {
+                        read(hooks)
+                        null
+                    } catch (refusal: DatapipelinesException) {
+                        refusal
+                    } finally {
+                        answerMs.set(elapsed())
+                    }
+                }
+            val backend = disclosureWaiter(observer, holder) { !task.isDone && elapsed() < idleMs }
+            val seenMs = elapsed()
+            val refusal = task.get((idleMs - elapsed()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            val took = answerMs.get()
+            checkNotNull(refusal) { "$name: no exception after $took ms" }
+            val timing = "after $took ms of $POST_DEADLINE_BUDGET_MS ms"
+            val reason = "$name: refused ${refusal.code}"
+            check(hookMs.get() >= 0) { "$reason before the disclosure hook $timing" }
+            checkNotNull(backend) { "$reason after the disclosure hook (${hookMs.get()} ms) without a lock wait, $timing" }
+            check(refusal.code == PagesErrorCodes.PAGE_UNAVAILABLE) { "$reason $timing" }
+            check(!lock.autoCommit) { "$name: lock transaction lost $timing" }
+            lock.createStatement().use { st ->
+                st.executeQuery("SELECT 1").use { check(it.next() && it.getInt(1) == 1) { "$name: lock probe failed $timing" } }
+            }
+            println("$name: backend=$backend hook=${hookMs.get()}ms wait=${seenMs}ms refusal=${took}ms code=${refusal.code}")
+        } catch (timeout: java.util.concurrent.TimeoutException) {
+            throw AssertionError("$name: no answer after ${elapsed()} ms", timeout)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun disclosureWaiter(
+        observer: java.sql.Connection,
+        holder: Int,
+        running: () -> Boolean,
+    ): Int? {
+        val sql = "SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'"
+        observer.prepareStatement(sql).use { query ->
+            query.setInt(1, holder)
+            while (running()) {
+                query.executeQuery().use { rows -> if (rows.next()) return rows.getInt(1) }
+                Thread.sleep(5)
+            }
+        }
+        return null
     }
 
     @Suppress("LongParameterList", "LongMethod")
