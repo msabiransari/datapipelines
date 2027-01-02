@@ -235,7 +235,7 @@ payload() { head -c 4096 /dev/zero > "$1"; }
 begin 0 'the harness refuses a base or setup outside its fixture and signals each holder once while owned'
 # Base: th::run is always a recorder here so nothing cleans regardless of the check under test.
 c0_rec="$FX/base-calls"
-c0_seam="th::run() { local b; b=\"\$(th::temp_base)\"; printf '%s\n' \"\$b\" >> '$c0_rec'; printf 'temp-hygiene: mode=%s base=%s\n' \"\$2\" \"\$b\"; }"
+c0_seam="th::run() { local b; b=\"\$(th::temp_base)\"; printf '%s\n' \"\$b\" >> \"\$c0_rec\"; printf 'temp-hygiene: mode=%s base=%s\n' \"\$2\" \"\$b\"; }"
 : > "$c0_rec"
 if ( PASS_TMPDIR="$FX/missing-tmp" pass c0-missing real real "$c0_seam" ) 2>"$FX/c0-missing.err"; then
   fail 'base: missing PASS_TMPDIR was not refused'
