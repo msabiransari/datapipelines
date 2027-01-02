@@ -227,28 +227,51 @@ internal object PagesDeliveryBudgetAssertions {
         source: javax.sql.DataSource,
         customer: () -> PagesDeliveryOutcome,
         preview: () -> PagesDeliveryOutcome,
+        recoverCustomer: () -> PagesDeliveryOutcome,
+        recoverPreview: () -> PagesDeliveryOutcome,
     ) {
-        val failures = mutableListOf<Int>()
-        for ((table, request) in listOf("site_routes" to customer, "workspaces" to preview)) {
+        val arms =
+            listOf(
+                RouteArm("customer", "site_routes", customer, recoverCustomer),
+                RouteArm("preview", "workspaces", preview, recoverPreview),
+            )
+        for (arm in arms) {
             source.connection.use { locker ->
                 locker.autoCommit = false
-                locker.createStatement().use { it.execute("LOCK TABLE $table IN ACCESS EXCLUSIVE MODE") }
-                val task =
-                    java.util.concurrent.CompletableFuture
-                        .supplyAsync(request)
                 try {
-                    val outcome = task.get(850, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    failures += (outcome as PagesDeliveryOutcome.Refused).status
-                } catch (_: java.util.concurrent.TimeoutException) {
-                    failures += 0
+                    locker.createStatement().use { it.execute("LOCK TABLE ${arm.table} IN ACCESS EXCLUSIVE MODE") }
+                    assertRouteBlocked(locker, arm)
                 } finally {
                     locker.rollback()
-                    task.join()
                 }
             }
-            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+            val outcome = arm.recover()
+            check(outcome is PagesDeliveryOutcome.Html && outcome.status == 200) {
+                "${arm.name}: after release of ${arm.table}: $outcome"
+            }
         }
-        failures shouldBe listOf(503, 503)
+    }
+
+    private data class RouteArm(
+        val name: String,
+        val table: String,
+        val request: () -> PagesDeliveryOutcome,
+        val recover: () -> PagesDeliveryOutcome,
+    )
+
+    private fun assertRouteBlocked(
+        locker: java.sql.Connection,
+        arm: RouteArm,
+    ) {
+        val answer = java.util.concurrent.atomic.AtomicReference<PagesDeliveryOutcome>()
+        val stage = "${arm.name}: under lock of ${arm.table}"
+        try {
+            blockedRead(locker, { arm.request().also(answer::set) })
+        } catch (failure: Exception) {
+            throw AssertionError("$stage: ${failure.message} outcome=${answer.get()}", failure)
+        } catch (failure: AssertionError) {
+            throw AssertionError("$stage: ${failure.message} outcome=${answer.get()}", failure)
+        }
     }
 
     fun verifyOptionalPrefix(root: Path) {
@@ -323,16 +346,20 @@ internal object PagesDeliveryBudgetAssertions {
         val (id, digest) = rig.seedPage("Partial", "/partial", recordDesign)
         val preview = rig.previewSnapshot(id, digest)
         val customer = { shortSvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/partial", emptyMap()) }
-        val requests = listOf(customer, { shortSvc.renderPreview(preview, emptyMap()) })
-        for (request in requests) {
-            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+        val requests =
+            listOf(
+                customer to { recoverySvc.renderCustomer(rig.workspaceId, rig.siteId, rig.customerOrigin, "/partial", emptyMap()) },
+                { shortSvc.renderPreview(preview, emptyMap()) } to { recoverySvc.renderPreview(preview, emptyMap()) },
+            )
+        for ((request, recover) in requests) {
+            (recover() as PagesDeliveryOutcome.Html).status shouldBe 200
             for (table in listOf("shapes", "site_exposure_grants")) {
                 rig.holdMetadataLock(table).use { lock ->
                     blockedRead(lock, request)
                     lock.rollback()
                 }
             }
-            (request() as PagesDeliveryOutcome.Html).status shouldBe 200
+            (recover() as PagesDeliveryOutcome.Html).status shouldBe 200
             rig.holdMarkerLock().use { marker ->
                 rig.holdContentTableLock().use { rows ->
                     blockedRead(rows, request, marker)

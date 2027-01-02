@@ -171,9 +171,14 @@ class PagesDeliveryServicePostgresTest {
     fun `customer and preview cancel blocked route metadata before the lock is released`() {
         val service = deliveryService(deadlineMs = 600L)
         val snapshot = sampleSnapshot(literalPageId, 1, literalDigest)
-        val customer = { service.renderCustomer(workspaceId, siteId, customerOrigin, "/about", emptyMap()) }
-        val preview = { service.renderPreview(snapshot, emptyMap()) }
-        PagesDeliveryBudgetAssertions.verifyRouteLockExpiry(source, customer, preview)
+        val recovery = deliveryService()
+        PagesDeliveryBudgetAssertions.verifyRouteLockExpiry(
+            source,
+            customer = { service.renderCustomer(workspaceId, siteId, customerOrigin, "/about", emptyMap()) },
+            preview = { service.renderPreview(snapshot, emptyMap()) },
+            recoverCustomer = { recovery.renderCustomer(workspaceId, siteId, customerOrigin, "/about", emptyMap()) },
+            recoverPreview = { recovery.renderPreview(snapshot, emptyMap()) },
+        )
     }
 
     @Test
