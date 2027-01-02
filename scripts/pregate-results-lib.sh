@@ -733,13 +733,30 @@ EOF
   return 0
 }
 
+# Make <dir> and succeed only when it is a directory whose physical path lies under <root>.
+pgres::_proven_tmp() { # <dir> <root>
+  local dir="$1" root="$2" real real_root
+  [ -n "$dir" ] && [ -n "$root" ] || return 1
+  mkdir -p "$dir" 2>/dev/null
+  [ -d "$dir" ] && [ -d "$root" ] || return 1
+  real="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || return 1
+  real_root="$(cd -P -- "$root" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$real" ] && [ -n "$real_root" ] && [[ "$real" == "$real_root"/* ]]
+}
+
+# Launch the copied scripts/pregate.sh only with a temp base proven inside <root>.
+pgres::_launch_fixture() { # <fixture> <temp-base> <root> <out-file>
+  local F="$1" tmp="$2" root="$3" out="$4"
+  pgres::_proven_tmp "$tmp" "$root" || return 2
+  ( cd "$F" && TMPDIR="$tmp" XDG_CACHE_HOME="$F/.fixture-cache" bash scripts/pregate.sh HEAD > "$out" 2>&1 )
+}
+
 # Runs the REAL scripts/pregate.sh inside the fixture (base = HEAD, the working-tree diff
 # is the change under test). Returns pregate's exit code. Its temp base is a fixture directory
 # beside the checkout (#983): the copied temp-hygiene step never sees the real /tmp.
 pgres::_run_fixture() {
-  local F="$1"
-  mkdir -p "$F.fixture-tmp" || return 2
-  ( cd "$F" && TMPDIR="$F.fixture-tmp" XDG_CACHE_HOME="$F/.fixture-cache" bash scripts/pregate.sh HEAD > pregate.out 2>&1 )
+  local F="${1%/}" root="${2:-${F%/*}}"
+  pgres::_launch_fixture "$F" "$F.fixture-tmp" "$root" pregate.out
 }
 
 # #983: every temp-hygiene summary line captured under <dir> names a base inside <dir>, and
@@ -756,11 +773,16 @@ pgres::_check_hygiene_bases() { # dir → 0, or prints the offending lines and r
 
 pgres::self_test() {
   local T
-  T="$(mktemp -d /tmp/pgres-selftest.XXXXXX)"
+  T="$(mktemp -d /tmp/pgres-selftest.XXXXXX)" || T=
+  if [ -z "$T" ] || ! pgres::_proven_tmp "$T/fixture-tmp" "$T"; then
+    [ -z "$T" ] || rm -rf "$T"
+    echo "  results self-test: FAIL (setup: no fixture temp base)"
+    return 1
+  fi
   trap "rm -rf '$T'" EXIT
   local fails=0
   # #983: every copied wrapper's temp base is a fixture directory, never the real /tmp.
-  mkdir -p "$T/fixture-tmp" && export TMPDIR="$T/fixture-tmp"
+  export TMPDIR="$T/fixture-tmp"
   # Hermetic: the retention cases must see the default unless they set the override.
   unset PREGATE_KEEP_RUNS
 
@@ -779,7 +801,16 @@ pgres::self_test() {
     done
   }
   count_runs() { # count_runs <runs-dir> → number of run-id-shaped child directories
-    find "$1" -mindepth 1 -maxdepth 1 -type d -name '2026*' 2>/dev/null | wc -l
+    local dir="$1" entry name n=0
+    [ -d "$dir" ] || { echo 0; return 0; }
+    for entry in "$dir"/*; do
+      [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+      name="${entry##*/}"
+      if [[ "$name" =~ ^[0-9]{8}T[0-9]{6}Z-(nogit|[0-9a-f]+)-[0-9]+(-[0-9]+)?$ ]]; then
+        n=$((n + 1))
+      fi
+    done
+    echo "$n"
   }
 
   ck_eq() { # ck_eq <name> <expected> <got>
@@ -1140,6 +1171,54 @@ pgres::self_test() {
   ck_ok "prune-symlink-root-no-delete" test -d "$T/ext-runs/20260101T000000Z-abcdef1-$((dead_pid_base + 8000))"
   ck_ok "prune-symlink-root-sentinel" test -f "$T/ext-runs/keepme.txt"
 
+  local K9 kr9
+  K9="$T/keep-years"; kr9="$K9/runs"; mkdir -p "$kr9"
+  mkdir -p "$kr9/20251231T235959Z-abcdef1-$((dead_pid_base + 5101))" \
+           "$kr9/20261231T235959Z-nogit-$((dead_pid_base + 5102))" \
+           "$kr9/20270101T000000Z-abcdef1-$((dead_pid_base + 5103))" \
+           "$kr9/20991231T235959Z-abcdef1-$((dead_pid_base + 5104))" \
+           "$kr9/2026-notes" \
+           "$kr9/20260101" \
+           "$kr9/2027T1Z-x" \
+           "$kr9/not-a-run-dir" \
+           "$kr9/20270101T000000Z-notes"
+  : > "$kr9/20270102T000000Z-abcdef1-$((dead_pid_base + 5105))"
+  ck_eq "count-spans-years" "4" "$(count_runs "$kr9")"
+  PREGATE_KEEP_RUNS=2 pgres::prune_runs "$K9" "" >/dev/null 2>&1; unset PREGATE_KEEP_RUNS
+  ck_eq "prune-spans-years-keeps-2" "2" "$(count_runs "$kr9")"
+  ck_ok "prune-spans-years-keeps-2099" test -d "$kr9/20991231T235959Z-abcdef1-$((dead_pid_base + 5104))"
+  ck_ok "prune-spans-years-keeps-2027" test -d "$kr9/20270101T000000Z-abcdef1-$((dead_pid_base + 5103))"
+  ck_ok "prune-spans-years-drops-2026" test ! -d "$kr9/20261231T235959Z-nogit-$((dead_pid_base + 5102))"
+  ck_ok "prune-spans-years-drops-2025" test ! -d "$kr9/20251231T235959Z-abcdef1-$((dead_pid_base + 5101))"
+  ck_ok "prune-spans-years-keeps-2026-notes" test -d "$kr9/2026-notes"
+  ck_ok "prune-spans-years-keeps-20260101" test -d "$kr9/20260101"
+  ck_ok "prune-spans-years-keeps-2027T1Z-x" test -d "$kr9/2027T1Z-x"
+  ck_ok "prune-spans-years-keeps-not-a-run-dir" test -d "$kr9/not-a-run-dir"
+  ck_ok "prune-spans-years-keeps-stamp-notes" test -d "$kr9/20270101T000000Z-notes"
+  ck_ok "prune-spans-years-keeps-run-id-file" test -f "$kr9/20270102T000000Z-abcdef1-$((dead_pid_base + 5105))"
+
+  # #1449: the results self-test starts a copied wrapper only with a proven fixture temp base.
+  local P_OK="$T/tmp-proof-ok" P_LINK="$T/tmp-proof-link" P_FIX="$T/tmp-proof-fix" P_LOG="$T/tmp-proof-log"
+  local p_miss_rc p_link_rc p_ok_rc p_l1_rc p_l2_rc p_calls
+  mkdir -p "$P_OK" "$P_FIX"
+  ln -s "${T%/*}" "$P_LINK"
+  : > "$P_LOG"
+  read -r p_miss_rc p_link_rc p_ok_rc p_l1_rc p_l2_rc <<< "$(
+    mkdir() { return 0; }
+    bash() { printf '%s\n' "$*" >> "$P_LOG"; return 0; }
+    r1=0; pgres::_proven_tmp "$T/tmp-proof-missing" "$T" || r1=$?
+    r2=0; pgres::_proven_tmp "$P_LINK" "$T" || r2=$?
+    r3=0; pgres::_proven_tmp "$P_OK" "$T" || r3=$?
+    l1=0; pgres::_run_fixture "$P_FIX" || l1=$?
+    l2=0; PREGATE_KEEP_RUNS=0 pgres::_launch_fixture "$P_FIX" "$T/tmp-proof-unmade" "$T" wiring-bad.out || l2=$?
+    printf '%s %s %s %s %s\n' "$r1" "$r2" "$r3" "$l1" "$l2"
+  )"
+  p_calls="$(wc -l < "$P_LOG")"
+  ck_ok "proven-tmp-refuses-missing" test "$p_miss_rc" -ne 0
+  ck_ok "proven-tmp-refuses-outside-link" test "$p_link_rc" -ne 0
+  ck_ok "proven-tmp-accepts-inside-dir" test "$p_ok_rc" -eq 0
+  ck_eq "wrapper-needs-proven-tmp" "rc1=2 rc2=2 calls=0" "rc1=$p_l1_rc rc2=$p_l2_rc calls=$p_calls"
+
   # ---- 7. production wiring: the REAL pregate prunes and propagates failure -----
   local W
   W="$T/wiring"
@@ -1151,11 +1230,14 @@ pgres::self_test() {
   ck_ok "wiring-dropped-oldest" test ! -d "$W/.pregate-logs/runs/20260101T000001Z-abcdef1-$((dead_pid_base + 9001))"
   ck_ok "wiring-prune-flag-zero" grep -q 'prune=0' "$W/.pregate-logs/0-verdict.log"
 
-  local W2
+  local W2 w2_rc=0
   W2="$T/wiring-bad"
   ck_ok "wiring-bad-fixture-built" pgres::_fixture "$W2" happy
-  if ( cd "$W2" && XDG_CACHE_HOME="$W2/.fixture-cache" PREGATE_KEEP_RUNS=0 bash scripts/pregate.sh HEAD > wiring-bad.out 2>&1 ); then
+  PREGATE_KEEP_RUNS=0 pgres::_launch_fixture "$W2" "$T/fixture-tmp" "$T" wiring-bad.out || w2_rc=$?
+  if [ "$w2_rc" -eq 0 ]; then
     echo "  FAIL wiring-bad-refuses-pass (exit was 0)"; fails=$((fails + 1))
+  elif [ "$w2_rc" -eq 2 ]; then
+    echo "  FAIL wiring-bad-refuses-pass (launch refused, exit 2)"; fails=$((fails + 1))
   else echo "  ok   wiring-bad-refuses-pass"; fi
   ck_ok "wiring-bad-verdict-fail" grep -q 'PRE-GATE FAIL' "$W2/.pregate-logs/0-verdict.log"
   ck_ok "wiring-bad-prune-flag" grep -q 'prune=1' "$W2/.pregate-logs/0-verdict.log"

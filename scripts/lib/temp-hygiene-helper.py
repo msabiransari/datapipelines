@@ -409,7 +409,10 @@ class Resolver:
         return self.everything if dev is None else self.by_dev.get(dev, frozenset()) | self.unscoped
 
     def fresh_tables(self, pids: list[str]) -> dict[int, Mount]:
-        """The tables of the namespaces of `pids`, read NOW (each mount we hold a descriptor on is pinned)."""
+        """The tables of the namespaces of `pids`, read NOW (each mount we hold a descriptor on is pinned).
+
+        A namespace is closed only once a read returns a non-empty table; an empty or unreadable table leaves it open.
+        """
         mounts: dict[int, Mount] = {}
         seen: set[str] = set()
         for pid in pids:
@@ -419,11 +422,14 @@ class Resolver:
                 namespace = ""
             if namespace and namespace in seen:
                 continue
-            seen.add(namespace)
             self.tables_read += 1
             if namespace:
                 self.namespaces.add(namespace)
-            mounts.update(self.read_table("/proc/%s/mountinfo" % pid)[0])
+            table = self.read_table("/proc/%s/mountinfo" % pid)[0]
+            if table:
+                if namespace:
+                    seen.add(namespace)
+                mounts.update(table)
         return mounts
 
     def find_mount(self, mount_id: int, fresh: bool = False) -> Optional[Mount]:
