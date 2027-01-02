@@ -1351,9 +1351,21 @@ class EditorialApplicationPostgresTest {
         val readers =
             listOf<Pair<String, (EditorialHooks) -> Any>>(
                 "listOperator" to { h.editorial.listOperator(author, env.workspace, site, type, deadlineMs = budgetMs, hooks = it) },
-                "getOperator" to { h.editorial.getOperator(author, env.workspace, site, type, recordId, deadlineMs = budgetMs, hooks = it) },
-                "readWorkingPreview" to { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, deadlineMs = budgetMs, hooks = it) },
-                "readPublicBinding" to { h.editorial.readPublicBinding(env.workspace, query, requireSiteEnabled = false, deadlineMs = budgetMs, hooks = it) },
+                "getOperator" to {
+                    h.editorial.getOperator(
+                        author,
+                        env.workspace,
+                        site,
+                        type,
+                        recordId,
+                        deadlineMs = budgetMs,
+                        hooks = it,
+                    )
+                },
+                "readWorkingPreview" to
+                    { h.editorial.readWorkingPreview(author, env.workspace, query, { true }, { true }, deadlineMs = budgetMs, hooks = it) },
+                "readPublicBinding" to
+                    { h.editorial.readPublicBinding(env.workspace, query, requireSiteEnabled = false, deadlineMs = budgetMs, hooks = it) },
                 "readPublicSitemap" to {
                     h.editorial.readPublicSitemap(
                         env.workspace,
@@ -1373,12 +1385,7 @@ class EditorialApplicationPostgresTest {
             val source = checkNotNull(env.owner.dataSource)
             source.connection.use { lock ->
                 source.connection.use { observer ->
-                    lock.autoCommit = false
-                    try {
-                        observeDisclosure(name, lock, observer, read)
-                    } finally {
-                        lock.rollback()
-                    }
+                    observeDisclosure(name, budgetMs, lock, observer, read)
                 }
             }
         }
@@ -1386,10 +1393,12 @@ class EditorialApplicationPostgresTest {
 
     private fun observeDisclosure(
         name: String,
+        budgetMs: Long,
         lock: java.sql.Connection,
         observer: java.sql.Connection,
         read: (EditorialHooks) -> Any,
     ) {
+        lock.autoCommit = false
         val idleMs = POST_DEADLINE_BUDGET_MS * 2
         val holder =
             lock.createStatement().use { st ->
@@ -1401,6 +1410,7 @@ class EditorialApplicationPostgresTest {
         val hookMs = AtomicLong(-1)
         val answerMs = AtomicLong(-1)
         val start = System.nanoTime()
+
         fun elapsed() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
         val blockDisclosure = {
             lock.createStatement().use { st ->
@@ -1429,7 +1439,7 @@ class EditorialApplicationPostgresTest {
             val refusal = task.get((idleMs - elapsed()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
             val took = answerMs.get()
             checkNotNull(refusal) { "$name: no exception after $took ms" }
-            val timing = "after $took ms of $POST_DEADLINE_BUDGET_MS ms"
+            val timing = "after $took ms of $budgetMs ms"
             val reason = "$name: refused ${refusal.code}"
             check(hookMs.get() >= 0) { "$reason before the disclosure hook $timing" }
             checkNotNull(backend) { "$reason after the disclosure hook (${hookMs.get()} ms) without a lock wait, $timing" }
@@ -1443,6 +1453,7 @@ class EditorialApplicationPostgresTest {
             throw AssertionError("$name: no answer after ${elapsed()} ms", timeout)
         } finally {
             pool.shutdownNow()
+            lock.rollback()
         }
     }
 
@@ -1455,12 +1466,16 @@ class EditorialApplicationPostgresTest {
         observer.prepareStatement(sql).use { query ->
             query.setInt(1, holder)
             while (running()) {
-                query.executeQuery().use { rows -> if (rows.next()) return rows.getInt(1) }
+                val pid = waitingBackend(query)
+                if (pid != null) return pid
                 Thread.sleep(5)
             }
         }
         return null
     }
+
+    private fun waitingBackend(query: java.sql.PreparedStatement): Int? =
+        query.executeQuery().use { rows -> if (rows.next()) rows.getInt(1) else null }
 
     @Suppress("LongParameterList", "LongMethod")
     private fun verifyPostDeadlineLostAckPublishedRevision(

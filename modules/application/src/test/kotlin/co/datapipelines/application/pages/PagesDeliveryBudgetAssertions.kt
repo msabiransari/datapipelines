@@ -236,19 +236,24 @@ internal object PagesDeliveryBudgetAssertions {
                 RouteArm("preview", "workspaces", preview, recoverPreview),
             )
         for (arm in arms) {
-            source.connection.use { locker ->
-                locker.autoCommit = false
-                try {
-                    locker.createStatement().use { it.execute("LOCK TABLE ${arm.table} IN ACCESS EXCLUSIVE MODE") }
-                    assertRouteBlocked(locker, arm)
-                } finally {
-                    locker.rollback()
-                }
-            }
+            source.connection.use { locker -> holdRouteLock(locker, arm) }
             val outcome = arm.recover()
             check(outcome is PagesDeliveryOutcome.Html && outcome.status == 200) {
                 "${arm.name}: after release of ${arm.table}: $outcome"
             }
+        }
+    }
+
+    private fun holdRouteLock(
+        locker: java.sql.Connection,
+        arm: RouteArm,
+    ) {
+        locker.autoCommit = false
+        try {
+            locker.createStatement().use { it.execute("LOCK TABLE ${arm.table} IN ACCESS EXCLUSIVE MODE") }
+            assertRouteBlocked(locker, arm)
+        } finally {
+            locker.rollback()
         }
     }
 
@@ -263,7 +268,9 @@ internal object PagesDeliveryBudgetAssertions {
         locker: java.sql.Connection,
         arm: RouteArm,
     ) {
-        val answer = java.util.concurrent.atomic.AtomicReference<PagesDeliveryOutcome>()
+        val answer =
+            java.util.concurrent.atomic
+                .AtomicReference<PagesDeliveryOutcome>()
         val stage = "${arm.name}: under lock of ${arm.table}"
         try {
             blockedRead(locker, { arm.request().also(answer::set) })
