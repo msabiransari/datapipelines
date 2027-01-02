@@ -2,28 +2,25 @@
 # temp-hygiene-test.sh — the self-test of scripts/lib/temp-hygiene.sh (#983, DEVELOPMENT.md §9.7).
 # Run by `scripts/pregate.sh --self-test`, and so by gate.sh's pregate self-test stage.
 #
-# Fixture temp directories only: every pass of the library gets TMPDIR = a fixture directory
-# (the temp base), so nothing outside $T is ever a candidate. The self-test fails when any
-# summary line it captured names a base outside its fixtures, and it prints the number of
-# cases it ran. Seams are the library's own shell functions (and, in case 47 only, its
-# TH_LIB_DIR shell variable, so the real helper runs through a wrapper that reports one mount's
-# type), replaced inside the pass's subshell after sourcing; no environment variable switches
-# the lease or the scan off.
+# Fixture temp directories only: every entry (pass, step, wrapper) proves that the temp base
+# the library would use lies inside $T before calling the library (proven in case 0), so
+# nothing outside $T is ever a candidate. The self-test also fails when any summary line it
+# captured names a base outside its fixtures, and prints the number of cases it ran. Seams are
+# the library's own shell functions (and, in cases 47 and 48, its TH_LIB_DIR shell variable,
+# so the real helper runs behind a wrapper), replaced inside the pass's subshell after
+# sourcing; no environment variable switches the lease or the scan off.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 LIB="$ROOT/scripts/lib/temp-hygiene.sh"
 HELPER="$ROOT/scripts/lib/temp-hygiene-helper.py"
-unset VERIFICATION_TMP_SWEEP VERIFICATION_TMP_SWEEP_AGE_S
+unset VERIFICATION_TMP_SWEEP VERIFICATION_TMP_SWEEP_AGE_S PASS_TMPDIR
 # The shipped budget is 60 s of wall clock. On a slow host a pass can need more: it stops early and a case that is not
 # about the budget fails. Every pass and wrapper here gets an hour; the budget cases move the clock or the deadline.
 export VERIFICATION_TMP_BUDGET_S=3600
 T="$(mktemp -d "${TMPDIR:-/tmp}/temp-hygiene-test.XXXXXX")" || exit 2
-T="$(cd "$T" && pwd -P)"
-HOLDERS=()
+T="$(cd "$T" && pwd -P)" && [ -n "$T" ] || exit 2
 cleanup() {
-  local pid
-  for pid in "${HOLDERS[@]}"; do kill "$pid" 2>/dev/null; done
-  for pid in "${HOLDERS[@]}"; do wait "$pid" 2>/dev/null; done
+  if declare -F stop_holders >/dev/null 2>&1; then stop_holders; fi
   chmod -R u+rwx "$T" 2>/dev/null
   rm -rf "$T"
 }
@@ -38,10 +35,28 @@ CASES=0; SKIPS=0; FAILS=0; PASSN=0; CASE=
 
 fail() { echo "  FAIL case $CASE: $*" >&2; FAILS=$((FAILS + 1)); }
 skip() { echo "  skip case $CASE: $*"; SKIPS=$((SKIPS + 1)); }
+fixture_base() { # fixture_base <tmpdir> → prints th::temp_base when inside $T, else returns 1
+  local base; base="$(TMPDIR="$1" th::temp_base)" || return 1
+  case "$base" in "$T"/*) printf '%s\n' "$base" ;; *) return 1 ;; esac
+}
+check_fixture_base() { # check_fixture_base <tmpdir> → 0 if inside $T, else prints value & base on stderr
+  local base; base="$(TMPDIR="$1" th::temp_base)" || base='<error>'
+  case "$base" in
+    "$T"/*) printf '%s\n' "$base" ;;
+    *) printf 'refused temp base: TMPDIR=%s resolves to %s (outside %s)\n' "$1" "$base" "$T" >&2; return 1 ;;
+  esac
+}
 begin() { # begin <case> <title>
+  local dir
   CASE="$1"; CASES=$((CASES + 1)); TITLE="$2"; CASE_FAILS="$FAILS"
   FX="$T/case$1"; BASE="$FX/tmp"; CO="$FX/checkout"
   mkdir -p "$BASE" "$CO" "$FX/outside"
+  for dir in "$BASE" "$CO" "$FX/outside"; do
+    if [ "$(fixture_base "$dir")" != "$dir" ]; then
+      echo "temp-hygiene self-test: SETUP FAILED case $1: $dir" >&2
+      exit 2
+    fi
+  done
 }
 explain_case() {
   local record
@@ -51,6 +66,7 @@ explain_case() {
   done
 }
 finish() {
+  if ! fixture_base "$BASE" >/dev/null; then fail "fixture base $BASE is no longer inside $T"; fi
   [ "$FAILS" -eq "$CASE_FAILS" ] || explain_case
   stop_holders
   if [ "$FAILS" -eq "$CASE_FAILS" ]; then echo "  ok   case $CASE: $TITLE"; fi
@@ -63,13 +79,23 @@ expect() { # expect <field> <value>
   local got; got="$(field "$1")"
   [ "$got" = "$2" ] || fail "summary $1=$got, expected $2: $(grep '^temp-hygiene: mode=' "$OUT")"
 }
+put_record() { printf '%s\n' "$2" > "$1"; }
+fixture_root() { # fixture_root <checkout> → prints root inside proven $BASE, or $FX/no-root/none
+  local base root
+  base="$(fixture_base "$BASE")" && root="$(TMPDIR="$base" th::print_root "$1")" && [[ "$root" == "$base"/* ]] || {
+    echo "  setup refused case $CASE: no root inside fixture for $1 (base=$BASE)" >&2
+    printf '%s\n' "$FX/no-root/none"
+    return 1
+  }
+  printf '%s\n' "$root"
+}
 mkroot() { # mkroot <checkout> → prints the root; parent and root 0700, record beside it
   local root parent
-  root="$(TMPDIR="$BASE" th::print_root "$1")"
+  root="$(fixture_root "$1")" || { printf '%s\n' "$root"; return 1; }
   parent="${root%/*}"
   mkdir -p "$parent" && chmod 700 "$parent"
   mkdir -p "$root" && chmod 700 "$root"
-  printf '%s\n' "$(cd "$1" && pwd -P)" > "$root.checkout"
+  put_record "$root.checkout" "$(cd "$1" && pwd -P)"
   printf '%s\n' "$root"
 }
 
@@ -117,7 +143,7 @@ leave_out_foreign_doubt() {
 
 # One pass of the library in a subshell: pass <label> <root-mode> <shared-mode> [seam code].
 pass() {
-  local label="$1" rmode="$2" smode="$3" seams="${4:-}"
+  local label="$1" rmode="$2" smode="$3" seams="${4:-}" rc=0
   PASSN=$((PASSN + 1))
   OUT="$FX/out.$PASSN"; ERR="$FX/err.$PASSN"; LIST="$FX/list.$PASSN"
   (
@@ -127,14 +153,20 @@ pass() {
     source "$LIB"
     leave_out_foreign_doubt
     eval "$seams"
+    check_fixture_base "$TMPDIR" >/dev/null || exit 97
     th::run "$CO" "$rmode" "$smode" "$label" "$LIST"
-  ) > "$OUT" 2> "$ERR" 9>&- 10>&- 11>&-
+  ) > "$OUT" 2> "$ERR" 9>&- 10>&- 11>&- || rc=$?
+  if [ "$rc" -eq 97 ]; then
+    PASSN=$((PASSN - 1))
+    fail "pass $label refused: $(cat "$ERR")"
+    return 1
+  fi
   grep '^temp-hygiene: mode=' "$OUT" >> "$T/summaries"
   [ "$(grep -c '^temp-hygiene: mode=' "$OUT")" -eq 1 ] || fail "pass $label printed no single summary line: $(cat "$OUT" "$ERR")"
 }
 # The wrappers' entry point, with the environment the caller set: step [seam code].
 step() {
-  local seams="${1:-}"
+  local seams="${1:-}" rc=0
   PASSN=$((PASSN + 1))
   OUT="$FX/out.$PASSN"; ERR="$FX/err.$PASSN"; LIST="$FX/list.$PASSN"
   (
@@ -142,19 +174,34 @@ step() {
     # shellcheck source=lib/temp-hygiene.sh
     source "$LIB"
     eval "$seams"
+    check_fixture_base "$TMPDIR" >/dev/null || exit 97
     th::step "$CO" "$LIST"
     echo "wrapper-continued rc=$?"
-  ) > "$OUT" 2> "$ERR" 9>&- 10>&- 11>&-
+  ) > "$OUT" 2> "$ERR" 9>&- 10>&- 11>&- || rc=$?
+  if [ "$rc" -eq 97 ]; then
+    PASSN=$((PASSN - 1))
+    fail "step refused: $(cat "$ERR")"
+    return 1
+  fi
   grep '^temp-hygiene: mode=' "$OUT" >> "$T/summaries"
 }
 
 # Live processes. Each closes the wrapper descriptors and is killed at the end of its case.
 CASE_HOLDERS=()
-remember() { HOLDERS+=("$1"); CASE_HOLDERS+=("$1"); }
+CASE_HOLDER_STARTS=()
+holder_start() { local s IFS=' '; HOLDER_START=; { IFS= read -r s < "/proc/$1/stat"; } 2>/dev/null || return 0; [[ "$s" == *") "* ]] || return 0; set -- ${s##*) }; HOLDER_START="${20-}"; }
+holder_signal() { kill "$1" 2>/dev/null; }
+holder_wait() { wait "$1" 2>/dev/null; }
+remember() { holder_start "$1"; CASE_HOLDERS+=("$1"); CASE_HOLDER_STARTS+=("$HOLDER_START"); }
 stop_holders() {
-  local pid
-  for pid in "${CASE_HOLDERS[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
-  CASE_HOLDERS=()
+  local pid start
+  while [ "${#CASE_HOLDERS[@]}" -gt 0 ]; do
+    pid="${CASE_HOLDERS[0]}"; start="${CASE_HOLDER_STARTS[0]}"
+    CASE_HOLDERS=("${CASE_HOLDERS[@]:1}"); CASE_HOLDER_STARTS=("${CASE_HOLDER_STARTS[@]:1}")
+    holder_start "$pid"
+    if [ -n "$start" ] && [ "$HOLDER_START" = "$start" ]; then holder_signal "$pid"; fi
+    holder_wait "$pid"
+  done
 }
 wait_for() { # wait_for <test command...>: up to 5 s
   local i
@@ -183,6 +230,125 @@ time.sleep(600)' 9>&- 10>&- 11>&- &
   remember "$!"; wait_for test -e "$ready" || fail "mapping holder of $1 did not start"
 }
 payload() { head -c 4096 /dev/zero > "$1"; }
+
+# ---- 0: harness stays inside its fixture and signals only owned holders (#1449) --------------
+begin 0 'the harness refuses a base or setup outside its fixture and signals each holder once while owned'
+# Base: th::run is always a recorder here so nothing cleans regardless of the check under test.
+c0_rec="$FX/base-calls"
+c0_seam="th::run() { local b; b=\"\$(th::temp_base)\"; printf '%s\n' \"\$b\" >> \"\$c0_rec\"; printf 'temp-hygiene: mode=%s base=%s\n' \"\$2\" \"\$b\"; }"
+: > "$c0_rec"
+if ( PASS_TMPDIR="$FX/missing-tmp" pass c0-missing real real "$c0_seam" ) 2>"$FX/c0-missing.err"; then
+  fail 'base: missing PASS_TMPDIR was not refused'
+fi
+[ "$(wc -l < "$c0_rec")" -eq 0 ] || fail "base: missing PASS_TMPDIR reached recorder ($(wc -l < "$c0_rec") call(s): $(cat "$c0_rec"))"
+grep -qF "$FX/missing-tmp" "$FX/c0-missing.err" && grep -qF "$(TMPDIR="$FX/missing-tmp" th::temp_base)" "$FX/c0-missing.err" \
+  || fail "base: missing refusal omitted value or base: $(cat "$FX/c0-missing.err")"
+: > "$c0_rec"
+if ( PASS_TMPDIR="${T%/*}" pass c0-outside real real "$c0_seam" ) 2>"$FX/c0-outside.err"; then
+  fail 'base: outside PASS_TMPDIR was not refused'
+fi
+[ "$(wc -l < "$c0_rec")" -eq 0 ] || fail "base: outside PASS_TMPDIR reached recorder ($(wc -l < "$c0_rec") call(s): $(cat "$c0_rec"))"
+grep -qF "${T%/*}" "$FX/c0-outside.err" && grep -qF "$(TMPDIR="${T%/*}" th::temp_base)" "$FX/c0-outside.err" \
+  || fail "base: outside refusal omitted value or base: $(cat "$FX/c0-outside.err")"
+: > "$c0_rec"
+ln -s "$BASE" "$FX/base-alias"
+PASS_TMPDIR="$FX/base-alias" pass c0-alias real real "$c0_seam"
+[ "$(wc -l < "$c0_rec")" -eq 1 ] && [ "$(cat "$c0_rec")" = "$BASE" ] \
+  || fail "base: alias expected 1 call with $BASE, got $(wc -l < "$c0_rec") ($(cat "$c0_rec"))"
+
+# Setup: mkdir, chmod and put_record replaced by recorders (no filesystem writes).
+c0_ops="$FX/setup-begin.ops"; : > "$c0_ops"
+c0_brc=0
+(
+  mkdir() { local a; for a in "$@"; do [[ "$a" == -* ]] || printf 'mkdir %s\n' "$a" >> "$c0_ops"; done; return 0; }
+  chmod() { local a; for a in "$@"; do [[ "$a" == -* || "$a" == [0-7]* ]] || printf 'chmod %s\n' "$a" >> "$c0_ops"; done; return 0; }
+  put_record() { printf 'record %s\n' "$1" >> "$c0_ops"; }
+  begin 0probe 'probe'
+  echo reached
+) >"$FX/c0-begin.out" 2>"$FX/c0-begin.err" || c0_brc=$?
+[ "$c0_brc" -eq 2 ] || fail "setup: begin probe exited $c0_brc, expected 2"
+grep -qF "temp-hygiene self-test: SETUP FAILED case 0probe:" "$FX/c0-begin.err" \
+  || fail "setup: missing SETUP FAILED line: $(cat "$FX/c0-begin.err")"
+! grep -qF 'reached' "$FX/c0-begin.out" || fail 'setup: begin probe printed reached'
+[ -s "$c0_ops" ] && ! grep -qvE "^(mkdir|chmod|record) $T/" "$c0_ops" \
+  || fail "setup: begin probe recorded path outside $T: $(cat "$c0_ops")"
+
+c0_ops="$FX/setup-mkroot.ops"; : > "$c0_ops"
+c0_mrc=0
+c0_mout="$(
+  mkdir() { local a; for a in "$@"; do [[ "$a" == -* ]] || printf 'mkdir %s\n' "$a" >> "$c0_ops"; done; return 0; }
+  chmod() { local a; for a in "$@"; do [[ "$a" == -* || "$a" == [0-7]* ]] || printf 'chmod %s\n' "$a" >> "$c0_ops"; done; return 0; }
+  put_record() { printf 'record %s\n' "$1" >> "$c0_ops"; }
+  BASE="$FX/missing-base"
+  mkroot "$CO" 2>"$FX/c0-mkroot.err"
+)" || c0_mrc=$?
+[ "$c0_mrc" -ne 0 ] || fail "setup: mkroot with missing base returned 0 (out=$c0_mout)"
+[ "$(wc -l < "$c0_ops")" -eq 0 ] || fail "setup: mkroot recorded $(wc -l < "$c0_ops") op(s): $(tr '\n' ';' < "$c0_ops")"
+case "$c0_mout" in "$FX"/*) ;; *) fail "setup: mkroot printed path outside $FX: $c0_mout" ;; esac
+
+c0_ctrl="$(mkroot "$CO")" || fail 'setup: control mkroot failed'
+case "$c0_ctrl" in "$BASE"/*) ;; *) fail "setup: control root outside $BASE: $c0_ctrl" ;; esac
+[ -d "$c0_ctrl" ] && [ -f "$c0_ctrl.checkout" ] || fail "setup: control root or record missing: $c0_ctrl"
+
+# Holders, recorded: synthetic numbers above 4194304, table-backed start times, recording sinks.
+c0_hlog="$FX/holders.log"; : > "$c0_hlog"
+(
+  declare -A ST=([90000001]=111 [90000002]=222 [90000003]=333 [90000004]=444 [90000005]=555 [90000006]=666 [90000007]=777)
+  holder_start() { HOLDER_START="${ST[$1]-}"; }
+  holder_signal() {
+    printf 'sig %s\n' "$1" >> "$c0_hlog"
+    if [ "$1" = 90000005 ]; then ST[90000006]=9999; fi
+  }
+  holder_wait() { printf 'wait %s\n' "$1" >> "$c0_hlog"; }
+  CASE_HOLDERS=(); CASE_HOLDER_STARTS=()
+  printf '== A-then-B ==\n' >> "$c0_hlog"
+  remember 90000001; stop_holders; remember 90000002; stop_holders
+  printf 'left=%s\n' "${#CASE_HOLDERS[@]}" >> "$c0_hlog"
+  printf '== both-alive ==\n' >> "$c0_hlog"
+  remember 90000003; remember 90000004; stop_holders
+  printf 'left=%s\n' "${#CASE_HOLDERS[@]}" >> "$c0_hlog"
+  printf '== number-reused ==\n' >> "$c0_hlog"
+  remember 90000005; remember 90000006; stop_holders
+  printf 'left=%s\n' "${#CASE_HOLDERS[@]}" >> "$c0_hlog"
+  printf '== gone-early ==\n' >> "$c0_hlog"
+  remember 90000007; ST[90000007]=; stop_holders
+  printf 'left=%s\n' "${#CASE_HOLDERS[@]}" >> "$c0_hlog"
+)
+c0_hexp="$(cat <<'EOF'
+== A-then-B ==
+sig 90000001
+wait 90000001
+sig 90000002
+wait 90000002
+left=0
+== both-alive ==
+sig 90000003
+wait 90000003
+sig 90000004
+wait 90000004
+left=0
+== number-reused ==
+sig 90000005
+wait 90000005
+wait 90000006
+left=0
+== gone-early ==
+wait 90000007
+left=0
+EOF
+)"
+[ "$(cat "$c0_hlog")" = "$c0_hexp" ] || fail "holders recorded mismatch: $(tr '\n' '|' < "$c0_hlog")"
+
+# Holders, live control with the real functions.
+hold_cwd "$BASE"
+c0_lpid="${CASE_HOLDERS[0]-}"; c0_lstart="${CASE_HOLDER_STARTS[0]-}"
+[ -n "$c0_lpid" ] && [ -n "$c0_lstart" ] || fail 'holders live: missing pid or start time'
+stop_holders
+[ "${#CASE_HOLDERS[@]}" -eq 0 ] && [ "${#CASE_HOLDER_STARTS[@]}" -eq 0 ] \
+  || fail "holders live: list not empty after stop_holders (${#CASE_HOLDERS[@]})"
+holder_start "$c0_lpid"
+[ "$HOLDER_START" != "$c0_lstart" ] || fail "holders live: pid $c0_lpid still has start time $c0_lstart"
+finish
 
 # ---- 1-4: files ---------------------------------------------------------------------------
 begin 1 'a listed, old, unused file is removed'
@@ -455,7 +621,7 @@ finish
 
 # ---- 19: a hostile parent ----------------------------------------------------------------------
 begin 19 'a parent that is a symlink or writable by others: nothing removed through it'
-root="$(TMPDIR="$BASE" th::print_root "$CO")"; parent="${root%/*}"; key="${root##*/}"
+root="$(fixture_root "$CO")"; parent="${root%/*}"; key="${root##*/}"
 mkdir -p "$FX/outside/sentinel/$key"; payload "$FX/outside/sentinel/$key/f"
 ln -s "$FX/outside/sentinel" "$parent"
 pass c19a real real
@@ -527,8 +693,13 @@ runpy.run_path(str(Path(__file__).with_name("temp-hygiene-helper-real.py")), run
 PY
 done
 wrapper() { # wrapper <checkout> <script> [args]: the copied wrapper, its own lock cache, this case's temp base
-  local co="$1"; shift
+  local co="$1" base; shift
   PASSN=$((PASSN + 1)); OUT="$FX/out.$PASSN"
+  if ! base="$(check_fixture_base "$BASE" 2>&1)"; then
+    PASSN=$((PASSN - 1))
+    fail "wrapper $* refused: $base"
+    return 1
+  fi
   ( cd "$co" && TMPDIR="$BASE" XDG_CACHE_HOME="$co/.fixture-cache" DATAPIPELINES_VERIFICATION_MEM_FLOOR_MB=0 \
       timeout 300 bash "$@" ) > "$OUT" 2>&1 9>&- 10>&- 11>&-
   grep '^temp-hygiene: mode=' "$OUT" >> "$T/summaries"
@@ -1259,6 +1430,282 @@ else
   kill -0 "$HOLDER" 2>/dev/null || fail 'the FUSE holder did not stay alive through the empty-base pass'
   expect fuse-processes 1; expect processes-in-doubt 0; expect root-state absent
 fi
+finish
+
+begin 48 'an empty or unreadable mountinfo table does not stand for its namespace (#1449)'
+# Part 1: the lookup rule, in memory (fixed 3-process list, no host processes, no cleanup).
+c48_p1="$(HELPER="$HELPER" python3 -I -B - 2>&1 <<'PY'
+import importlib.util, io, os, re, sys, time
+
+spec = importlib.util.spec_from_file_location("helper", os.environ["HELPER"])
+helper = importlib.util.module_from_spec(spec)
+sys.modules["helper"] = helper
+spec.loader.exec_module(helper)
+
+real_open = open
+real_readlink = os.readlink
+real_listdir = os.listdir
+real_fresh = helper.Resolver.fresh_tables
+OWN = real_open("/proc/self/mountinfo", "rb").read()
+A, B = "mnt:[A]", "mnt:[B]"
+SWEEP = ["101", "102", "103"]
+
+EXPECTED = [
+    ("pair", True, [("pair", ["101:empty", "self:usable"])]),
+    ("sweep", True, [("pair", ["101:empty", "self:empty"]), ("sweep", ["101:empty", "102:usable"])]),
+    ("usable-first", True, [("pair", ["101:usable"])]),
+    ("first-unreadable", True, [("pair", ["101:refused", "self:usable"])]),
+    ("other-namespace", True, [("pair", ["101:empty", "self:empty"]), ("sweep", ["101:empty", "102:empty", "103:usable"])]),
+    ("all-empty", False, [("pair", ["101:empty", "self:empty"]), ("sweep", ["101:empty", "102:empty", "103:empty"])]),
+    ("all-unreadable", False, [("pair", ["101:refused", "self:refused"]), ("sweep", ["101:refused", "102:refused", "103:refused"])]),
+]
+
+def outcome(mode, ns, kind, pid):
+    if mode == "other-namespace":
+        return "usable" if ns[pid] == B else "empty"
+    if mode == "all-empty":
+        return "empty"
+    if mode == "all-unreadable":
+        return "refused"
+    if mode == "usable-first":
+        return "usable"
+    miss = "refused" if mode == "first-unreadable" else "empty"
+    if mode in ("pair", "first-unreadable"):
+        return "usable" if kind == "pair" and pid == "self" else miss
+    if mode == "sweep":
+        return "usable" if kind == "sweep" and pid in ("102", "103") else "empty"
+    raise SystemExit("unknown mode: " + mode)
+
+failures = 0
+for mode, exp_found, exp_calls in EXPECTED:
+    ns = {"101": A, "102": A, "103": B if mode == "other-namespace" else A, "self": A}
+    calls = []
+    state = {"on": False}
+
+    def readlink(path, *a, **k):
+        m = re.fullmatch(r"/proc/([^/]+)/ns/mnt", path) if isinstance(path, str) else None
+        return ns[m.group(1)] if m and m.group(1) in ns else real_readlink(path, *a, **k)
+
+    def listdir(path="."):
+        return list(SWEEP) if path == "/proc" else real_listdir(path)
+
+    def faked_open(path, *a, **k):
+        m = re.fullmatch(r"/proc/([^/]+)/mountinfo", path) if state["on"] and isinstance(path, str) else None
+        if not m:
+            return real_open(path, *a, **k)
+        pid = m.group(1)
+        kind = calls[-1][0]
+        what = outcome(mode, ns, kind, pid)
+        calls[-1][1].append("%s:%s" % (pid, what))
+        if what == "refused":
+            raise PermissionError(13, "stand-in", path)
+        return io.BytesIO(OWN if what == "usable" else b"")
+
+    def wrapped(self, pids):
+        calls.append(("pair" if "self" in pids else "sweep", []))
+        state["on"] = True
+        try:
+            return real_fresh(self, pids)
+        finally:
+            state["on"] = False
+
+    resolver = helper.Resolver({}, time.time() + 60)
+    try:
+        target = sorted(resolver.own_mounts)[0]
+        dev = resolver.own_mounts[target].dev
+        os.readlink, os.listdir = readlink, listdir
+        helper.open = faked_open
+        helper.Resolver.fresh_tables = wrapped
+        resolver.pid = "101"
+        found = resolver.find_mount(target, fresh=True)
+        find_calls = list(calls)
+        ok = (found is not None) == exp_found and find_calls == exp_calls
+        extra = ""
+        if not exp_found:
+            resolver.superblock = lambda fd: (True, dev, False)
+            resolver.by_dev = {dev: frozenset({"/c/entry", "/c/sibling"}), "0:0": frozenset({"/elsewhere"})}
+            resolver.unscoped = frozenset()
+            resolver.everything = frozenset({"/c/entry", "/c/sibling", "/elsewhere"})
+            resolver.fs_paths = {"/c/entry": "/zz/entry", "/c/sibling": "/zz/sibling", "/elsewhere": "/e"}
+            kept, doubted = resolver.above_root(-1, target)
+            extra = " above_root=(%s, %s)" % (sorted(kept), doubted)
+            ok = ok and doubted is True and sorted(kept) == ["/c/entry", "/c/sibling"]
+        tag = "OK" if ok else "FAIL"
+        print("%s %s answer=%s calls=%s%s" % (tag, mode, "line" if found is not None else "none", find_calls, extra))
+        if not ok:
+            failures += 1
+    finally:
+        os.readlink, os.listdir = real_readlink, real_listdir
+        helper.open = real_open
+        helper.Resolver.fresh_tables = real_fresh
+        os.close(resolver.own_root)
+
+sys.exit(1 if failures else 0)
+PY
+)" || fail "part 1 (in-memory lookup rule):
+$c48_p1"
+
+# Part 2: the cleanup decision on the fixture (test + descendants only, own process last).
+c48_lib="$FX/outside/fake-lib-48"
+mkdir -p "$c48_lib"
+cat > "$c48_lib/temp-hygiene-helper.py" <<'PY'
+import importlib.util, io, os, re, sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+here = os.path.dirname(os.path.abspath(__file__))
+real, fixture_pid, mode, log_path = open(os.path.join(here, "fake.conf")).read().splitlines()[:4]
+real_open = open
+real_listdir = os.listdir
+OWN = real_open("/proc/self/mountinfo", "rb").read()
+own_pid = str(os.getpid())
+
+def fixture_process(pid: str) -> bool:
+    seen: set[str] = set()
+    while pid.isdigit() and pid != "0" and pid not in seen:
+        if pid == fixture_pid:
+            return True
+        seen.add(pid)
+        try:
+            status = Path("/proc", pid, "status").read_text()
+        except OSError:
+            return False
+        pid = next((line.split()[1] for line in status.splitlines() if line.startswith("PPid:")), "0")
+    return False
+
+def fixture_listdir(path="."):
+    entries = real_listdir(path)
+    if path == "/proc":
+        mine = [entry for entry in entries if entry.isdigit() and fixture_process(entry)]
+        ordered = [p for p in mine if p != own_pid]
+        if own_pid in mine:
+            ordered.append(own_pid)
+        return [entry for entry in entries if not entry.isdigit()] + ordered
+    return entries
+
+spec = importlib.util.spec_from_file_location("helper", real)
+helper = importlib.util.module_from_spec(spec)
+sys.modules["helper"] = helper
+spec.loader.exec_module(helper)
+
+state = {"on": False, "kind": "", "reads": []}
+
+def outcome(kind: str, pid: str) -> str:
+    if mode == "pair":
+        return "usable" if kind == "pair" and pid == "self" else "empty"
+    if mode == "first-unreadable":
+        return "usable" if kind == "pair" and pid == "self" else "refused"
+    if mode == "sweep":
+        return "usable" if kind == "sweep" and pid == own_pid else "empty"
+    if mode == "all-empty":
+        return "empty"
+    if mode == "all-unreadable":
+        return "refused"
+    raise SystemExit("unknown mode: " + mode)
+
+def faked_open(path, *a, **k):
+    m = re.fullmatch(r"/proc/([^/]+)/mountinfo", path) if state["on"] and isinstance(path, str) else None
+    if not m:
+        return real_open(path, *a, **k)
+    pid = m.group(1)
+    what = outcome(state["kind"], pid)
+    state["reads"].append("%s:%s" % (pid, what))
+    if what == "refused":
+        raise PermissionError(13, "stand-in", path)
+    return io.BytesIO(OWN if what == "usable" else b"")
+
+real_fresh = helper.Resolver.fresh_tables
+
+def wrapped_fresh(self, pids):
+    kind = "pair" if "self" in pids else "sweep"
+    reads = []
+    state["kind"] = kind
+    state["reads"] = reads
+    state["on"] = True
+    try:
+        return real_fresh(self, pids)
+    finally:
+        state["on"] = False
+        with real_open(log_path, "a") as fh:
+            fh.write("%s %s\n" % (kind, " ".join(reads)))
+
+os.listdir = fixture_listdir
+helper.open = faked_open
+helper.Resolver.fresh_tables = wrapped_fresh
+sys.exit(helper.main())
+PY
+
+c48_root="$(mkroot "$CO")"
+for c48_mode in pair sweep first-unreadable all-empty all-unreadable; do
+  c48_entry="$c48_root/live-$c48_mode"
+  c48_sib="$c48_root/unused-$c48_mode"
+  c48_log="$FX/reads.$c48_mode"
+  rm -rf "$c48_entry" "$c48_sib"
+  fill_entry "$c48_entry"; fill_entry "$c48_sib"
+  : > "$c48_log"
+  printf '%s\n%s\n%s\n%s\n' "$HELPER" "$BASHPID" "$c48_mode" "$c48_log" > "$c48_lib/fake.conf"
+  hold_cwd "$c48_entry"
+  HOLDER="${CASE_HOLDERS[${#CASE_HOLDERS[@]}-1]}"
+  pass "c48-$c48_mode" real real 'TH_LIB_DIR="$FX/outside/fake-lib-48"'
+  held_whole "$c48_entry"
+  case "$c48_mode" in
+    pair|sweep|first-unreadable)
+      gone "$c48_sib" "$c48_mode: unused sibling"
+      expect dirs-kept-live 1; expect processes-in-doubt 0
+      ;;
+    all-empty|all-unreadable)
+      exists "$c48_sib/closed-file" "$c48_mode: unused sibling closed-file"
+      exists "$c48_sib/nested/closed-file" "$c48_mode: unused sibling nested/closed-file"
+      expect processes-in-doubt 1; expect root-removed 0
+      grep -q 'why=no-table-line.*site=above-root-table\|site=above-root-table.*why=no-table-line' "$FX/doubt.$PASSN" \
+        || fail "$c48_mode: missing why=no-table-line at site=above-root-table in $(cat "$FX/doubt.$PASSN" 2>/dev/null)"
+      ;;
+  esac
+  c48_chk="$(python3 -I -B - "$c48_mode" "$c48_log" 2>&1 <<'PY'
+import sys
+mode, path = sys.argv[1], sys.argv[2]
+lines = [line.strip().split() for line in open(path) if line.strip()]
+calls = [(parts[0], parts[1:]) for parts in lines]
+errors = []
+for kind, reads in calls:
+    usable_idx = [i for i, r in enumerate(reads) if r.endswith(":usable")]
+    if usable_idx and usable_idx[0] != len(reads) - 1:
+        errors.append("read after usable in %s: %s" % (kind, reads))
+if mode == "pair":
+    if not any(k == "pair" and any(r.endswith(":empty") for r in rs[:-1]) and rs and rs[-1].endswith(":usable") for k, rs in calls):
+        errors.append("no pair call read empty then usable")
+    if any(k == "sweep" and any(r.endswith(":usable") for r in rs) for k, rs in calls):
+        errors.append("sweep call had usable read")
+elif mode == "first-unreadable":
+    if not any(k == "pair" and any(r.endswith(":refused") for r in rs[:-1]) and rs and rs[-1].endswith(":usable") for k, rs in calls):
+        errors.append("no pair call read refused then usable")
+    if any(k == "sweep" and any(r.endswith(":usable") for r in rs) for k, rs in calls):
+        errors.append("sweep call had usable read")
+elif mode == "sweep":
+    if any(k == "pair" and any(r.endswith(":usable") for r in rs) for k, rs in calls):
+        errors.append("pair call had usable read")
+    if not any(k == "sweep" and any(r.endswith(":empty") for r in rs[:-1]) and rs and rs[-1].endswith(":usable") for k, rs in calls):
+        errors.append("no sweep call read empty then usable")
+elif mode == "all-empty":
+    all_reads = [r for _, rs in calls for r in rs]
+    if not all_reads:
+        errors.append("no reads recorded")
+    if any(not r.endswith(":empty") for r in all_reads):
+        errors.append("non-empty read in all-empty: %s" % all_reads)
+elif mode == "all-unreadable":
+    all_reads = [r for _, rs in calls for r in rs]
+    if not all_reads:
+        errors.append("no reads recorded")
+    if any(not r.endswith(":refused") for r in all_reads):
+        errors.append("non-refused read in all-unreadable: %s" % all_reads)
+if errors:
+    print("; ".join(errors), "calls=", calls)
+    sys.exit(1)
+PY
+)" || fail "$c48_mode: recorded reads check failed: $c48_chk"
+  stop_holders
+  rm -rf "$c48_entry" "$c48_sib"
+done
 finish
 
 # ---- every captured summary names a fixture base ---------------------------------------------

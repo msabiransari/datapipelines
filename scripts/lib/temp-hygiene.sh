@@ -37,8 +37,8 @@
 #
 # Seams for the self-test (scripts/temp-hygiene-test.sh) are shell functions it replaces
 # after sourcing: th::_now (the pass's age clock), th::_clock (the budget clock),
-# th::_proc_refs (one process's read), th::_lease_mode, th::_remover_extra_args; case 47 also
-# sets TH_LIB_DIR in the pass's subshell (the real helper behind a wrapper). TH_LIB_DIR is
+# th::_proc_refs (one process's read), th::_lease_mode, th::_remover_extra_args; cases 47 and
+# 48 also set TH_LIB_DIR in the pass's subshell (the real helper behind a wrapper). TH_LIB_DIR is
 # assigned when this file is sourced, so no environment variable can switch off or redirect
 # the lease test or the process scan.
 
