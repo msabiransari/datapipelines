@@ -18,6 +18,20 @@ internal data class TotpStepChoice(
         /** A code chosen after [wait] is still admitted this long afterwards. */
         val GUARD: Duration = Duration.ofSeconds(2)
 
+        /** Recheck after each pause in case the clock moved past the expected boundary. */
+        fun next(
+            lastAccepted: Long?,
+            clock: () -> Instant = Instant::now,
+            pause: (Duration) -> Unit = Thread::sleep,
+        ): Long {
+            var choice = of(clock(), lastAccepted)
+            while (choice.wait > Duration.ZERO) {
+                pause(choice.wait)
+                choice = of(clock(), lastAccepted)
+            }
+            return choice.step
+        }
+
         /** The step to submit at [now], after [wait], for a factor whose last accepted step is [lastAccepted]. */
         fun of(
             now: Instant,
