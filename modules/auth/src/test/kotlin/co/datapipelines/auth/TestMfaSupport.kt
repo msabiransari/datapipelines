@@ -236,12 +236,14 @@ internal object TestMfaSupport {
         mfaRepository: MfaRepository,
         mfaSealer: MfaSealer,
         rawTxToken: String,
+        clock: () -> Instant = Instant::now,
+        pause: (Duration) -> Unit = Thread::sleep,
     ): String {
         val challenge =
             checkNotNull(mfaRepository.findChallengeByDigest(MfaTokens.sha256Hex(rawTxToken))) {
                 "Pre-session MFA challenge missing for token"
             }
-        val now = Instant.now()
+        val now = clock()
         return when (challenge.purpose) {
             MfaChallengePurpose.LOGIN_ENROLL -> {
                 val recovery =
@@ -272,22 +274,21 @@ internal object TestMfaSupport {
                     )
                 val started = mfaService.startEnrollment(fresh.rawToken, recovery.enrollmentToken, "127.0.0.1")
                 val display = (started as MfaService.EnrollStartResult.DisplayOnce).display
-                val step = (now.epochSecond / TotpEngine.PERIOD_SECONDS) - 1L
+                val step = TotpStepChoice.next(null, clock, pause)
                 val code = TotpEngine.codeAt(display.manualSecret, step)
                 val verified = mfaService.verifyEnrollment(fresh.rawToken, code, "127.0.0.1", "127.0.0.1", "test")
-                (verified as MfaService.VerifyResult.Verified).session.jwt
+                check(verified is MfaService.VerifyResult.Verified) { "Enrollment refused: $verified" }
+                verified.session.jwt
             }
 
             MfaChallengePurpose.LOGIN_CHALLENGE -> {
                 val factor = checkNotNull(mfaRepository.findAuthenticator(challenge.memberId))
                 val seed = mfaSealer.open(challenge.memberId, factor.secretSealed!!, factor.encryptionKeyVersion!!)
-                val currentStep = now.epochSecond / TotpEngine.PERIOD_SECONDS
-                val nextStep =
-                    maxOf(currentStep - 1L, (factor.lastAcceptedStep ?: (currentStep - 2L)) + 1L)
-                        .coerceAtMost(currentStep + 1L)
+                val nextStep = TotpStepChoice.next(factor.lastAcceptedStep, clock, pause)
                 val code = TotpEngine.codeAt(seed, nextStep)
                 val verified = mfaService.verifyChallenge(rawTxToken, code, null, "127.0.0.1", "127.0.0.1", "test")
-                (verified as MfaService.VerifyResult.Verified).session.jwt
+                check(verified is MfaService.VerifyResult.Verified) { "Challenge refused: $verified" }
+                verified.session.jwt
             }
 
             else -> {

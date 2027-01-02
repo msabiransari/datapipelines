@@ -336,12 +336,7 @@ internal class ProviderPinFixture(
     fun nextCode(userId: UUID): String {
         val factor = checkNotNull(mfaRepository.findAuthenticator(userId))
         val seed = sealer.open(userId, checkNotNull(factor.secretSealed), checkNotNull(factor.encryptionKeyVersion))
-        var choice = TotpStepChoice.of(Instant.now(), factor.lastAcceptedStep)
-        while (choice.wait > Duration.ZERO) {
-            Thread.sleep(choice.wait)
-            choice = TotpStepChoice.of(Instant.now(), factor.lastAcceptedStep)
-        }
-        return TotpEngine.codeAt(seed, choice.step)
+        return TotpEngine.codeAt(seed, TotpStepChoice.next(factor.lastAcceptedStep))
     }
 
     fun completeChallenge(

@@ -20,6 +20,7 @@ import co.datapipelines.auth.oauth.RevokeRequest
 import co.datapipelines.auth.oauth.TokenOutcome
 import co.datapipelines.auth.oauth.TokenRequest
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
@@ -51,6 +52,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -181,18 +184,88 @@ class OauthProtocolRoutesTest {
                 "?" + ordinary() + "&prompt=login",
                 "",
             )
-        val expected = queries.map { answerOf(get("/oauth2/authorize$it")) }
+        val expected = queries.map { timedAnswer("/oauth2/authorize$it") }
         expected.map { it.first } shouldContainExactly listOf(302, 400, 400, 302)
+        expected[0].third.second shouldContainExactly
+            listOf("__Host-dp_business_attempt=$LOCATOR; Expires=<Max-Age=600>; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax")
+        expected[1].third.second.shouldBeEmpty()
+        expected[2].third.second.shouldBeEmpty()
+        expected[3].third.second shouldContainExactly
+            listOf("__Host-dp_oauth_attempt=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; Secure; HttpOnly; SameSite=Lax")
         listOf(sessions::live, sessions::over, sessions::impaired).forEach { become ->
             become()
-            queries.map { answerOf(get("/oauth2/authorize$it", "Cookie" to sessions.cookie)) } shouldContainExactly expected
+            queries.map { timedAnswer("/oauth2/authorize$it", "Cookie" to sessions.cookie) } shouldContainExactly expected
             sessions.verifyReads(0)
+        }
+        verifyCookieExpiryControls(sessions, queries.first(), expected.first())
+    }
+
+    /** Forced second-boundary determinism and lifetime-change / drift controls (#1295 R6-1 / #1436). */
+    private fun verifyCookieExpiryControls(
+        sessions: ScriptedSessions,
+        businessQuery: String,
+        expectedBusiness: Triple<Int, String?, Pair<String, List<String>>>,
+    ) {
+        val t0 = Instant.parse("2026-12-30T09:06:15Z").epochSecond
+        val tail = "Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax"
+        val atT0 =
+            normalizeCookie("__Host-dp_business_attempt=$LOCATOR; Expires=Wed, 30 Dec 2026 09:16:15 GMT; $tail", t0..t0)
+        val atT1 =
+            normalizeCookie("__Host-dp_business_attempt=$LOCATOR; Expires=Wed, 30 Dec 2026 09:16:16 GMT; $tail", (t0 + 1)..(t0 + 1))
+        atT1 shouldBe atT0
+
+        backend.onAuthorize = { _, _ -> AuthorizeOutcome.UpstreamRequired(PROVIDER, LOCATOR, 599) }
+        sessions.live()
+        val shorter = timedAnswer("/oauth2/authorize$businessQuery", "Cookie" to sessions.cookie)
+        shorter shouldNotBe expectedBusiness
+        shorter.third.second.single() shouldContain "Max-Age=599"
+        sessions.verifyReads(0)
+
+        shouldThrow<AssertionError> {
+            normalizeCookie("__Host-dp_business_attempt=$LOCATOR; Expires=Wed, 30 Dec 2026 09:16:13 GMT; $tail", t0..t0)
+        }
+        shouldThrow<AssertionError> {
+            normalizeCookie("__Host-dp_business_attempt=$LOCATOR; $tail", t0..t0)
         }
     }
 
+    private fun timedAnswer(
+        path: String,
+        vararg headers: Pair<String, String>,
+    ): Triple<Int, String?, Pair<String, List<String>>> {
+        val before = Instant.now().epochSecond
+        val response = get(path, *headers)
+        val after = maxOf(before, Instant.now().epochSecond)
+        return answerOf(response, before..after)
+    }
+
     /** Everything of an answer that could depend on who is signed in. */
-    private fun answerOf(response: HttpResponse<String>) =
-        Triple(response.statusCode(), response.header("Location"), response.body() to response.headers().allValues("Set-Cookie"))
+    private fun answerOf(
+        response: HttpResponse<String>,
+        window: LongRange,
+    ) = Triple(
+        response.statusCode(),
+        response.header("Location"),
+        response.body() to response.headers().allValues("Set-Cookie").map { normalizeCookie(it, window) },
+    )
+
+    private fun normalizeCookie(
+        raw: String,
+        window: LongRange,
+    ): String {
+        val parts = raw.split("; ")
+        val maxAge = parts.singleOrNull { it.startsWith("Max-Age=") }?.removePrefix("Max-Age=")?.toLong()
+        if (maxAge == null || maxAge <= 0L) return raw
+        val expiresParts = parts.filter { it.startsWith("Expires=") }
+        expiresParts.size shouldBe 1
+        val expiresEpoch =
+            ZonedDateTime
+                .parse(expiresParts.single().removePrefix("Expires="), DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant()
+                .epochSecond
+        (expiresEpoch in (window.first + maxAge)..(window.last + maxAge)) shouldBe true
+        return parts.joinToString("; ") { if (it.startsWith("Expires=")) "Expires=<Max-Age=$maxAge>" else it }
+    }
 
     @Test
     fun `a session is judged once when it is asked for, cleared only when it is over`() {

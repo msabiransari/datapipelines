@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import java.security.SecureRandom
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -41,6 +42,85 @@ class MfaSetupFallbackIntegrationTest {
                 jdbc.jdbcTemplate.update("DELETE FROM public.$table WHERE member_id = ?", user.id)
             }
             jdbc.jdbcTemplate.update("DELETE FROM public.users WHERE id = ?", user.id)
+        }
+    }
+
+    @Test
+    fun `enrollment completes across a step boundary`() {
+        exerciseBoundary()
+    }
+
+    @Test
+    fun `challenge completes across a step boundary and immediately again`() {
+        exerciseBoundary(challenge = true)
+    }
+
+    @Test
+    fun `enrollment chooses after setup crosses a step boundary outside the guard`() {
+        exerciseBoundary(jump = true)
+    }
+
+    private fun exerciseBoundary(
+        challenge: Boolean = false,
+        jump: Boolean = false,
+    ) {
+        val dataSource = SharedPostgres.dataSource()
+        val jdbc = NamedParameterJdbcTemplate(dataSource)
+        val users = UserRepository(jdbc)
+        val id = UUID.randomUUID().toString()
+        val user = users.insertHumanFixture("$id@example.test", "Boundary", null, "test", id)
+        val clock = BoundaryClock()
+        val service = createService(users, jdbc, DataSourceTransactionManager(dataSource), clock::serviceTime)
+        val repository = MfaRepository(jdbc)
+        val sealer = MfaSealer(TestMfaSupport.sealer)
+
+        fun login() = service.beginPrimaryLogin(user, LoginMethod.OIDC, user.provider).rawToken
+
+        fun complete(token: String) {
+            TestMfaSupport.completePreSessionMfa(service, repository, sealer, token, clock::read, clock::pause).isNotBlank() shouldBe true
+        }
+
+        try {
+            if (challenge) complete(login())
+            val token = login()
+            clock.arm(jump)
+            complete(token)
+            if (challenge) complete(login())
+            if (jump) clock.pauses shouldBe emptyList<Duration>()
+        } finally {
+            for (table in TestMfaSupport.MEMBER_TABLES) {
+                jdbc.jdbcTemplate.update("DELETE FROM public.$table WHERE member_id = ?", user.id)
+            }
+            jdbc.jdbcTemplate.update("DELETE FROM public.users WHERE id = ?", user.id)
+        }
+    }
+
+    private class BoundaryClock {
+        private val end = NOW.plusSeconds(2 * TotpEngine.PERIOD_SECONDS)
+        private var time = NOW
+        private var advance = Duration.ZERO
+        private var jumpPending = false
+        val pauses = mutableListOf<Duration>()
+
+        fun arm(jump: Boolean) {
+            jumpPending = jump
+            time = if (jump) end.minusSeconds(3) else end.minusMillis(100)
+            if (!jump) advance = Duration.ofMillis(200)
+        }
+
+        fun serviceTime(): Instant {
+            if (jumpPending) {
+                time = end.plusSeconds(1)
+                jumpPending = false
+            }
+            return read()
+        }
+
+        fun read(): Instant = time.also { time += advance }
+
+        fun pause(duration: Duration) {
+            pauses.add(duration)
+            time += duration
         }
     }
 
@@ -104,6 +184,7 @@ class MfaSetupFallbackIntegrationTest {
         users: UserRepository,
         jdbc: NamedParameterJdbcTemplate,
         transactionManager: DataSourceTransactionManager,
+        clock: () -> Instant = { NOW },
     ): MfaService {
         val properties = AuthProperties()
         val cache = AuthCache(properties)
@@ -128,7 +209,7 @@ class MfaSetupFallbackIntegrationTest {
             auditLogger = audit,
             authProperties = properties,
             transactionManager = transactionManager,
-            clock = { NOW },
+            clock = clock,
         )
     }
 

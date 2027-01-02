@@ -60,6 +60,22 @@ class TotpStepChoiceTest {
         }
     }
 
+    @Test
+    fun `submission waits once for the boundary and remains valid through the guard`() {
+        var now = STEP_START + PERIOD - TENTH
+        val pauses = mutableListOf<Duration>()
+        val step =
+            TotpStepChoice.next(null, { now }) {
+                pauses.add(it)
+                now += it
+            }
+        pauses shouldBe listOf(TENTH)
+        step shouldBe STEP
+        val code = TotpEngine.codeAt(seed, step)
+        TotpEngine.verify(seed, code, now) shouldBe step
+        TotpEngine.verify(seed, code, now + TotpStepChoice.GUARD) shouldBe step
+    }
+
     private companion object {
         val PERIOD: Duration = Duration.ofSeconds(TotpEngine.PERIOD_SECONDS)
         val TENTH: Duration = Duration.ofMillis(100)
